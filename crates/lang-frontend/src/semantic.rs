@@ -1321,10 +1321,16 @@ impl Analyzer {
     ) -> Option<()> {
         match predicate {
             PredicateExpr::TypeEq { value, span } => {
-                self.apply_type_predicate(value, *span, parts)?;
+                self.apply_type_predicate(value, false, *span, parts)?;
+            }
+            PredicateExpr::TypeNe { value, span } => {
+                self.apply_type_predicate(value, true, *span, parts)?;
             }
             PredicateExpr::TagEq { value, span } => {
-                self.apply_tag_predicate(value, *span, parts)?;
+                self.apply_tag_predicate(value, false, *span, parts)?;
+            }
+            PredicateExpr::TagNe { value, span } => {
+                self.apply_tag_predicate(value, true, *span, parts)?;
             }
             PredicateExpr::Score {
                 objective,
@@ -1346,6 +1352,7 @@ impl Analyzer {
     fn apply_type_predicate(
         &mut self,
         value: &str,
+        negated: bool,
         span: Span,
         parts: &mut SelectorParts,
     ) -> Option<()> {
@@ -1358,25 +1365,68 @@ impl Analyzer {
             );
             return None;
         }
-        if let Some(existing) = &parts.entity_type {
-            if existing != value {
-                self.error(
-                    codes::SELECT_UNSATISFIABLE,
-                    "type",
-                    span,
-                    "conjoined entity type predicates select no entity",
-                );
-                return None;
-            }
+        let candidate = if negated {
+            format!("!{value}")
         } else {
-            parts.entity_type = Some(value.to_owned());
+            value.to_owned()
+        };
+        if let Some(existing) = &parts.entity_type {
+            if existing == &candidate {
+                return Some(());
+            }
+            let existing_negated = existing.strip_prefix('!');
+            match (existing_negated, negated) {
+                (None, true) if existing == value => {
+                    self.error(
+                        codes::SELECT_UNSATISFIABLE,
+                        "type",
+                        span,
+                        "conjoined positive and negative entity type predicates select no entity",
+                    );
+                    return None;
+                }
+                (None, true) => return Some(()),
+                (Some(old), false) if old == value => {
+                    self.error(
+                        codes::SELECT_UNSATISFIABLE,
+                        "type",
+                        span,
+                        "conjoined positive and negative entity type predicates select no entity",
+                    );
+                    return None;
+                }
+                (Some(_), false) => {
+                    parts.entity_type = Some(candidate);
+                    return Some(());
+                }
+                (None, false) => {
+                    self.error(
+                        codes::SELECT_UNSATISFIABLE,
+                        "type",
+                        span,
+                        "conjoined entity type predicates select no entity",
+                    );
+                    return None;
+                }
+                (Some(_), true) => {
+                    self.error(
+                        codes::SELECT_UNSUPPORTED,
+                        "type",
+                        span,
+                        "only one negated entity type predicate is supported in a select conjunction",
+                    );
+                    return None;
+                }
+            }
         }
+        parts.entity_type = Some(candidate);
         Some(())
     }
 
     fn apply_tag_predicate(
         &mut self,
         value: &str,
+        negated: bool,
         span: Span,
         parts: &mut SelectorParts,
     ) -> Option<()> {
@@ -1398,7 +1448,11 @@ impl Analyzer {
             );
             return None;
         }
-        parts.tag = Some(value.to_owned());
+        parts.tag = Some(if negated {
+            format!("!{value}")
+        } else {
+            value.to_owned()
+        });
         Some(())
     }
 
@@ -1477,7 +1531,6 @@ impl Analyzer {
         parts.scores.insert(objective.to_owned(), (low, high));
         Some(())
     }
-
     fn analyze_condition(&mut self, condition: &Condition) -> Option<AnalyzedCondition> {
         match condition {
             Condition::Bool { value, .. } => Some(AnalyzedCondition::Bool(*value)),

@@ -206,9 +206,23 @@ pub enum PredicateExpr {
         /// Source span.
         span: Span,
     },
+    /// `p.type != "resource"`
+    TypeNe {
+        /// Entity type resource location to exclude.
+        value: String,
+        /// Source span.
+        span: Span,
+    },
     /// `p.tag == "name"`
     TagEq {
         /// Entity tag name.
+        value: String,
+        /// Source span.
+        span: Span,
+    },
+    /// `p.tag != "name"`
+    TagNe {
+        /// Entity tag name to exclude.
         value: String,
         /// Source span.
         span: Span,

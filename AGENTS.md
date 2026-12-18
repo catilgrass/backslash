@@ -65,7 +65,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/16-m2-bounded-while.md` | Current synchronous bounded `while`, hidden iteration budget, LoopBranch lowering, and remaining limits |
 | `docs/17-m2-function-abi.md` | Current typed pure Int functions and Void procedures, static parameter/result slots, return lowering, and purity limits |
 | `docs/18-m2-execute-blocks.md` | Current execute block syntax/lowering, generated block functions, self scoping, and remaining anchor/select limits |
-| `docs/19-m2-restricted-select.md` | Current restricted select whitelist, positive interval merging, selector refinement diagnostics, and unsupported predicate forms |
+| `docs/19-m2-restricted-select.md` | Restricted select whitelist, interval merging, selector refinement diagnostics, and unsupported predicate forms; negative type/tag update in docs/41 |
 | `docs/20-runtime-position-backends.md` | Research and design for runtime position variables: 1.20.1 marker facts, backend-owned carriers, and open lifecycle contracts |
 | `docs/21-m3-coroutine-control-flow.md` | Current main-coroutine `await` inside if/while, state-block dispatch targets, and remaining coroutine ABI limits |
 | `docs/22-runtime-anchor-first-slice.md` | Current first-slice runtime anchors: std.anchor spawn/destroy, execute at, abstract IR slots, marker carrier, and lifecycle limits |
@@ -87,6 +87,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/38-hook-milestone-closeout.md` | Hook milestone closeout: supported observer set, real-server evidence, test totals, remaining payload and interception limits |
 | `docs/39-hook-tame-entity-provider.md` | Current `player.tame_entity` tame_animal provider, primary player binding, two-wolf taming probe and no-target-payload boundary |
 | `docs/40-hook-start-riding-provider.md` | Current `player.start_riding` started_riding provider, primary player binding, command mount/dismount probe and no-vehicle-payload boundary |
+| `docs/41-selector-negative-type-tag-predicates.md` | Restricted select negative type/tag predicates, merge rules, and real 1.20.1 selector behavior probe |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 

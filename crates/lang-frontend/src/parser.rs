@@ -988,15 +988,32 @@ impl<'tokens> Parser<'tokens> {
         let field = self.expect_name("a predicate field")?;
         match field.text.as_str() {
             "type" | "tag" => {
-                if !self.expect_kind(&TokenKind::EqEq, "`==` in the selector predicate") {
-                    return None;
-                }
+                let negated = match self.current().kind {
+                    TokenKind::EqEq => {
+                        self.bump();
+                        false
+                    }
+                    TokenKind::NotEq => {
+                        self.bump();
+                        true
+                    }
+                    _ => {
+                        self.error(
+                            codes::SYNTAX,
+                            self.current().span,
+                            "expected `==` or `!=` in the selector predicate",
+                        );
+                        return None;
+                    }
+                };
                 let (value, value_span) = self.parse_text_literal()?;
                 let span = start.join(value_span);
-                if field.text == "type" {
-                    Some(PredicateExpr::TypeEq { value, span })
-                } else {
-                    Some(PredicateExpr::TagEq { value, span })
+                match (field.text.as_str(), negated) {
+                    ("type", false) => Some(PredicateExpr::TypeEq { value, span }),
+                    ("type", true) => Some(PredicateExpr::TypeNe { value, span }),
+                    ("tag", false) => Some(PredicateExpr::TagEq { value, span }),
+                    ("tag", true) => Some(PredicateExpr::TagNe { value, span }),
+                    _ => None,
                 }
             }
             "scores" => {
@@ -1423,7 +1440,9 @@ impl<'tokens> Parser<'tokens> {
 const fn predicate_span(predicate: &PredicateExpr) -> Span {
     match predicate {
         PredicateExpr::TypeEq { span, .. }
+        | PredicateExpr::TypeNe { span, .. }
         | PredicateExpr::TagEq { span, .. }
+        | PredicateExpr::TagNe { span, .. }
         | PredicateExpr::Score { span, .. }
         | PredicateExpr::And { span, .. } => *span,
     }

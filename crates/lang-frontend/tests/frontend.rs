@@ -799,6 +799,51 @@ fn main() {
 }
 
 #[test]
+fn restricted_select_compiles_negative_type_and_tag_predicates() {
+    let source = "\
+namespace ns;
+use std.exe;
+fn main() {
+    tellraw(select(@e, p => p.type != \"minecraft:zombie\" && p.tag == \"marked\"), \"hi\");
+    execute as select(@e, p => p.type == \"minecraft:cow\" && p.tag != \"marked\") {
+        raw(\"say c\");
+    };
+    tellraw(select(@e, p => p.type != \"minecraft:zombie\" && p.type == \"minecraft:cow\"), \"cow\");
+}";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    let main = analyzed.main_function();
+    assert!(matches!(
+        &main.statements[0],
+        AnalyzedStmt::Tellraw { selector, .. }
+            if selector == "@e[type=!minecraft:zombie,tag=marked]"
+    ));
+    assert!(matches!(
+        &main.statements[1],
+        AnalyzedStmt::Execute { selector: Some(selector), .. }
+            if selector == "@e[type=minecraft:cow,tag=!marked]"
+    ));
+    assert!(matches!(
+        &main.statements[2],
+        AnalyzedStmt::Tellraw { selector, .. }
+            if selector == "@e[type=minecraft:cow]"
+    ));
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn main() { tellraw(select(@e, p => p.type != \"a\" && p.type == \"a\"), \"hi\"); }"
+        ),
+        vec![codes::SELECT_UNSATISFIABLE]
+    );
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn main() { tellraw(select(@e, p => p.type != \"a\" && p.type != \"b\"), \"hi\"); }"
+        ),
+        vec![codes::SELECT_UNSUPPORTED]
+    );
+}
+
+#[test]
 fn restricted_select_rejects_unsupported_predicates() {
     assert_eq!(
         diagnostic_codes(

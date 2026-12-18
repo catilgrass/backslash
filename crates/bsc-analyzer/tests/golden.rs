@@ -478,6 +478,38 @@ execute as @e[type=minecraft:zombie,tag=marked] run function sel:__bs/internal/_
 }
 
 #[test]
+fn restricted_select_accepts_negative_type_and_tag_predicates() {
+    let source = "\
+namespace selneg;
+use std.exe;
+fn main() {
+    tellraw(select(@e, p => p.type == \"minecraft:cow\" && p.tag != \"marked\"), \"negative\");
+    execute as select(@e, p => p.type != \"minecraft:zombie\" && p.tag == \"kept\") {
+        raw(\"say kept\");
+    };
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/selneg/functions/main.mcfunction"),
+        "tellraw @e[type=minecraft:cow,tag=!marked] {\"text\":\"negative\"}\n\
+execute as @e[type=!minecraft:zombie,tag=kept] run function selneg:__bs/internal/__bs_block_0\n"
+    );
+    assert_eq!(
+        contents("data/selneg/functions/__bs/internal/__bs_block_0.mcfunction"),
+        "say kept\n"
+    );
+}
+
+#[test]
 fn coroutine_control_flow_uses_state_blocks_and_only_resumes_suspend_targets() {
     let source = "\
 namespace coro;
