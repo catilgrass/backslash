@@ -36,6 +36,7 @@ pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
     capabilities.insert_with_payloads("player.shot_crossbow", &[0]);
     capabilities.insert_with_payloads("player.inventory_changed", &[0]);
     capabilities.insert_with_payloads("player.changed_dimension", &[0]);
+    capabilities.insert_with_payloads("player.item_damaged", &[0]);
     capabilities
 }
 
@@ -377,6 +378,7 @@ impl NamespaceEmitter<'_> {
             "player.shot_crossbow" => Some(("minecraft:shot_crossbow", false)),
             "player.inventory_changed" => Some(("minecraft:inventory_changed", false)),
             "player.changed_dimension" => Some(("minecraft:changed_dimension", false)),
+            "player.item_damaged" => Some(("minecraft:item_durability_changed", false)),
             _ => None,
         }) else {
             return;
