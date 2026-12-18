@@ -1,0 +1,37 @@
+//! Integration coverage for the backend hook capability registry.
+
+#[test]
+/// The capability registry lists only verified observers and primary payload field 0.
+fn hook_capabilities_match_the_verified_observer_set() {
+    let capabilities = lang_backend::hook_capabilities();
+    let observers = [
+        "player.hurt",
+        "player.hurt_entity",
+        "player.kill_entity",
+        "block.place",
+        "block.interact",
+        "entity.interact",
+        "item.consume",
+        "player.using_item",
+    ];
+    assert!(capabilities.supports("tick"));
+    assert!(!capabilities.supports_payload("tick", 0));
+    for event in observers {
+        assert!(capabilities.supports(event), "{event}");
+        assert!(capabilities.supports_payload(event, 0), "{event} primary");
+        assert!(!capabilities.supports_payload(event, 1), "{event} second");
+    }
+    for event in [
+        "block.break",
+        "entity.hurt",
+        "entity.death",
+        "player.join",
+        "player.leave",
+        "item.use",
+        "player.tamed_animal",
+        "unknown.event",
+    ] {
+        assert!(!capabilities.supports(event), "{event}");
+        assert!(!capabilities.supports_payload(event, 0), "{event}");
+    }
+}

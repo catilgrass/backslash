@@ -1080,3 +1080,19 @@ fn current_backend_rejects_second_payloads_for_new_observers_and_remaining_event
         assert_eq!(output.diagnostics[0].code, "BSL3022", "{hook}");
     }
 }
+
+#[test]
+fn item_use_is_rejected_at_the_parser_level_due_to_the_reserved_use_keyword() {
+    let source = "namespace ns; use std.exe; fn main() {} hook item.use(player) {}";
+    let output = compile(source);
+    assert!(output.pack.is_none());
+    assert!(!output.diagnostics.is_empty());
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code == "BSL2001"),
+        "{:?}",
+        output.diagnostics
+    );
+}
