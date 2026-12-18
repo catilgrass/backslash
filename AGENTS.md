@@ -70,7 +70,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/21-m3-coroutine-control-flow.md` | Current main-coroutine `await` inside if/while, state-block dispatch targets, and remaining coroutine ABI limits |
 | `docs/22-runtime-anchor-first-slice.md` | Current first-slice runtime anchors: std.anchor spawn/destroy, execute at, abstract IR slots, marker carrier, and lifecycle limits |
 | `docs/23-hook-tick-state.md` | Current hook stage 1: hook tick with period, persistent hook-private state, tick dispatcher integration, and the final hook plan reference |
-| `docs/24-hook-capability-registry.md` | Hook event signature registry and backend `HookCapabilities` gating introduced with tick only; current event set and remaining work are summarized in docs 27 through 35 |
+| `docs/24-hook-capability-registry.md` | Hook event signature registry and backend `HookCapabilities` gating introduced with tick only; current event set and remaining work are summarized in docs 27 through 36 |
 | `docs/25-hook-before-syntax-rejection.md` | `hook before ... -> Bool` syntax is parsed, while semantic analysis rejects interception on the current non-native backend |
 | `docs/26-hook-tick-server-probe-and-condition-snapshot.md` | Real 1.20.1 server evidence for tick/period/state/reload plus the timer-order and condition-snapshot lowering fixes |
 | `docs/27-hook-advancement-event-providers.md` | `player.hurt` and `block.place` advancement providers, primary entity context, no second-payload bindings, and bot probe evidence |
@@ -82,6 +82,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/33-hook-block-interact-provider.md` | Current `block.interact` item_used_on_block provider, primary player binding, overlap with block.place, and bot probe evidence |
 | `docs/34-hook-entity-interact-provider.md` | Current `entity.interact` player_interacted_with_entity provider, primary player binding, feed interaction probe and empty-hand boundary |
 | `docs/35-hook-item-consume-provider.md` | Current `item.consume` consume_item provider, primary player binding, cookie consumption probe and no-item-payload boundary |
+| `docs/36-hook-using-item-provider.md` | Current `player.using_item` using_item provider, repeated per-tick observation while using an item, primary player binding, and spyglass probe |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 
