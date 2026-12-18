@@ -1,0 +1,15 @@
+# bsc
+
+> Status: placeholder. This repository contains no compiler code, Cargo workspace, or editor extension yet.
+
+## Introduction
+
+`bsc` is the compiler and toolchain for **backslash**, a small staged language that compiles to vanilla Minecraft Java Edition 1.20.1 data packs. Compile-time values and checks are resolved by the compiler; runtime behavior lowers to ordinary commands, generated functions, and a generated runtime layer. Minecraft selectors, NBT paths, and commands remain explicit rather than being hidden behind a general-purpose object model.
+
+The design baseline, language decisions, Minecraft 1.20.1 lowering rules, VS Code extension plan, workflow, and verification gates live in the separate `bsc-docs` repository. The first implementation target is the compiler CLI vertical slice. A thin VS Code extension follows as M1.5. The GPUI desktop editor is deferred.
+
+## Boundary
+
+`bsc` does not aim to be a general-purpose programming language, an interpreter, a cross-version compatibility layer, or a hidden abstraction over Minecraft commands. It does not include a GUI editor in the current plan. Unsupported or unprovable constructs must fail with diagnostics rather than silently degrade.
+
+The `bsc-docs` repository is authoritative for language semantics, command lowering, client protocols, and acceptance criteria. The `ref-impl` directory is a read-only reference skeleton for package names, layout, toolchain, and crate conventions. Implementation starts by creating this repository's own tree from that reference; `ref-impl` itself is never modified. Agents working in this repository must read [AGENTS.md](AGENTS.md) before making changes.

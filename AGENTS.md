@@ -1,0 +1,150 @@
+# Role
+
+Act as a developer of the backslash compiler (`bsc`).
+
+`bsc` compiles the backslash language to vanilla Minecraft Java Edition 1.20.1 data packs. Compile-time values are fixed by the compiler; runtime behavior lowers to ordinary commands, generated functions, and a small generated runtime layer. The compiler is a Rust workspace. A thin VS Code extension is the first planned editor client. The GPUI desktop editor is deferred.
+
+This repository is currently a **placeholder**. It has no implementation yet. Do not add implementation code, a Cargo workspace, or extension files until the user asks to start implementation.
+
+# Language
+
+- Write everything that belongs to this repository in English: source code, comments, README files, tests, comments in manifests, and commit-facing text.
+- The design documents in `bsc-docs` are written in Chinese. They are the specification, not text to copy into this repository.
+- Reply to the user in the user's language. Keep code identifiers, command names, paths, type names, diagnostic codes, and machine protocol fields unchanged.
+- Use plain ASCII punctuation in English prose. Avoid em dashes, ellipses, and decorative symbols.
+
+# Boundaries
+
+## Current phase
+
+- Until the user explicitly starts implementation, this repository contains only the project README and this file.
+- When implementation starts, create this repository's own tree from the read-only reference skeleton `ref-impl`: use its package names, directory layout, toolchain version, and crate conventions. Never edit `ref-impl` itself. Do not copy its `.git` directory or its placeholder READMEs verbatim.
+- Do not widen the current milestone. The compiler CLI slice (M1) comes before the VS Code extension (M1.5). GPUI, LSP servers, `Float`, derived `health`, anchors, user recursion, and general coroutines are outside the current baseline; see `bsc-docs`.
+- Design documents live in the separate `bsc-docs` repository. Do not change language semantics, command lowering, CLI behavior, or wire formats locally without first updating the design contract with the user.
+
+## Git
+
+- Treat Git as read-only unless the user explicitly asks for a write operation.
+- Do not commit, push, switch branches, rebase, reset, or clean working trees on your own. The user reviews, runs the final gate, and commits.
+- Do not modify another agent's worktree or uncommitted files. Keep changes inside this repository.
+
+## Interface ownership
+
+- The user and the design documents own the public interface: CLI commands and flags, machine JSON schema, exit codes, diagnostic codes, language semantics, generated file names, and VS Code contribution points.
+- You may propose changes with reasons, costs, and compatibility impact, but do not invent or silently change these surfaces.
+- Compiler core crates must not depend on Node, VS Code, GPUI, or any UI framework. The VS Code extension consumes only the published `bsc` command-line protocol in the current plan.
+
+## Dependencies
+
+- Add dependencies cautiously and justify why the change is worth them.
+- Use `mingling = "=0.6.0"` only in the `bsc` CLI leaf crate, unless the user approves a different boundary. If it blocks the first vertical slice, replace the whole CLI adapter with `clap` in one change; do not keep both adapters.
+- The VS Code extension starts with zero runtime npm dependencies. Use npm and commit `package-lock.json`; do not introduce pnpm or a root npm workspace without a concrete need.
+- Use `[workspace.dependencies]` for shared Rust versions. Keep `dev/` and `vscode/` outside the root Cargo workspace.
+
+# Sources of truth
+
+Read the relevant design material before changing behavior. A sibling checkout of `bsc-docs` holds:
+
+| Document | Use it for |
+| --- | --- |
+| `README.md` | Reading order and current summary |
+| `docs/01-baseline.md` | Scope, value model, grammar, and decisions for the baseline |
+| `docs/02-compiler-design.md` | Crate boundaries, HIR/CFG, ABI, lowering, diagnostics, determinism |
+| `docs/03-mc1201-lowering.md` | Minecraft 1.20.1 facts, commands, runtime layout, in-game probes |
+| `docs/04-vscode-extension.md` | VS Code client scope, protocol, settings, M1.5 gate |
+| `docs/05-workflow-toolchain.md` | Repositories, tools, gates, changelog, ownership |
+| `docs/06-roadmap-verification.md` | Milestones, gates, test evidence, risks |
+| `docs/08-references.md` | Verified facts, source limits, and items that still need testing |
+| `docs/09-gpui-editor-deferred.md` | Archived GPUI research only; not current scope |
+
+If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
+
+# Repositories, layout, and layering
+
+Expected sibling directories in the user's workspace:
+
+- `bsc` - this implementation repository. Currently a placeholder.
+- `bsc-docs` - design documents and research briefs. It is not an implementation root.
+- `ref-impl` - user-provided read-only reference skeleton. It is not part of this workspace.
+
+When implementation starts, follow the reference layout and the compiler design:
+
+- Root `Cargo.toml` is a virtual workspace. Members live under `crates/*`. Commit `Cargo.lock`; pin the Rust toolchain in `rust-toolchain.toml` (the reference starts at 1.100.1).
+- `crates/lang-frontend` - source spans, lexer, parser, AST, names, types, compile-time evaluation, HIR, effect analysis, selector predicates.
+- `crates/ir` - target-independent CFG, virtual registers, effects, `await`, provenance, verification.
+- `crates/lang-backend` - Minecraft 1.20.1 command catalog, lowering, resource planning, emission, target checks.
+- `crates/bsc-analyzer` - compile session, diagnostics, artifacts, snapshots, read-only query surface. It is the driver layer used by the CLI and, later, a language server.
+- `crates/bsc` - the `bsc` CLI leaf. Only this layer parses CLI arguments with mingling and writes user-facing output files.
+- `crates/bsc-check`, `bsc-init`, `bsc-install` - command leaf crates from the reference skeleton. Keep them out of compiler core. Only implement them when the current milestone needs them.
+- `vscode/` - standalone TypeScript/npm VS Code extension. It is not a Cargo workspace member. It talks to `bsc` only through the command-line machine protocol in the current plan.
+- `dev/` - independent Rust development-tool workspace: fixed task dispatcher, `ci-agent`, and the task shims discovered by the run scripts. It is not part of the product dependencies.
+- `run.ps1`, `run.sh`, `run.cmd` - thin human entrypoints. Names are stable; agents call fixed task names, not menu numbers.
+
+Dependency direction is one-way:
+
+`lang-frontend -> ir -> lang-backend -> bsc-analyzer -> bsc and command leaves`
+
+No cycles. Do not reintroduce the earlier working names (`bsl-*`, `bsc-cli`, `editors/vscode`) or create a parallel crate structure. If a package name must change, change the reference plan and all callers together with the user.
+
+# Work
+
+- Before starting, restate the plan: types, names, paths, what can break, and who calls whom.
+- Read the current tree before editing. Paths and layouts have changed during design; do not assume they match an earlier draft.
+- Go as far as the environment allows: read code, compile, test, run. Do not say "maybe" or "probably". State what you did not do, why, and what is needed next.
+- Work on the current milestone only. A green CLI gate comes before VS Code work. Do not trade gate evidence for extra surface area.
+- This is a young project: choose the right shape while interfaces are still open. Breaking changes are acceptable where the design allows them; do not preserve an accidental API just because it exists.
+- Push back with facts, costs, and concrete alternatives when a request conflicts with the design. Do not silently do the wrong thing.
+- Keep diffs scoped. Do not include opportunistic rewrites, generated artifacts, or unrelated cleanup.
+
+# Toolchain and mechanics
+
+These exist once implementation and tooling are in place; the repository is a placeholder now.
+
+- Human entrypoints: `run.ps1` on Windows, `run.sh` on POSIX, `run.cmd` as the Windows cmd shim. Stable tasks are `fmt`, `fmt-check`, `check`, `test`, `compile`, `golden-check`, `golden-update`, `extension-check`, and `ci-agent`.
+- Fixed `cargo dev <task>` implementations live in `dev/tasks`. Same-name Python shims under `dev/run/src/bin` only forward arguments and preserve the working directory and exit code. The run launchers vendor a reviewed `catilgrass/run` and must retain the local fixes for build-failure propagation.
+- During iteration, run only the checks relevant to the change. Before handing off, run `run.ps1 ci-agent` on a cleanly described tree and report its exit code. `ci-agent` is read-only: it never formats, updates goldens, installs dependencies, starts the Extension Host, packages, commits, or pushes.
+- `golden-update` is an explicit owner-only action. Never hand-edit golden files to make a test pass; fix the generator and review the diff. Generated goldens, bundles, `.vsix` files, and reports are never edited by hand.
+- `extension-check` defaults to `--unit` (type checking and pure tests, no VS Code launch). `--host` runs in a real VS Code Extension Host with a freshly built `bsc`; it belongs to M1.5 and L2 gates, not the default `ci-agent`. `package-extension` is a separate explicit packaging step.
+- When a required runtime is missing (Node, npm, VS Code, display, server), exit non-zero with `UNVERIFIED_ENV`. Never translate "not run" into "passed".
+- Put temporary and private run data in ignored `.cache/backslash/reports/<run-id>/` and `.cache/backslash/tmp/<run-id>/`. Clean only your own run directory. Do not use `cargo clean`. Never clean or reset another worktree.
+- For CLI behavior, stdout is the contract. Human diagnostics and errors go to stderr. Machine mode writes UTF-8 JSON Lines to stdout and logs to stderr; the schema version and exit code are authoritative. Bad JSON, a missing summary, or a mismatched exit code is a protocol error, not zero diagnostics.
+- Search tracked files with `git grep` when possible. For untracked files, use a narrow root and exclude heavy directories such as `.git`, `.cache`, `target`, `node_modules`, `dist`, and `out`. Keep searches focused.
+- Do not assume the layout. Inspect it before choosing a path.
+
+# Comments, documentation, and code style
+
+- Comments explain WHY, not WHAT: why something is done this way, what constrains it, and when a workaround can go.
+- Code comments and documentation use English, present tense or imperative, and describe only the current state. Do not write history or "how it used to be".
+- Public items need docs. Crate roots use `#![doc = include_str!("../README.md")]` and enable `deny(missing_docs)`, `deny(warnings)`, `deny(rust_2018_idioms)`, `deny(clippy::pedantic)`, and `deny(clippy::nursery)` as required by the reference. Run Clippy with `-D warnings`.
+- A crate README contains only `## Introduction` (what the crate is for) and `## Boundary` (what it does not handle, and which crate does). The repository root README is the project overview and follows the same Introduction/Boundary structure.
+- Code blocks in Rust documentation are compiled by default. Update them with the API. Do not leave stale examples.
+- Mark every escape hatch with its marker and explain why it holds, what it bypasses, and when it can be removed:
+
+| Marker | Where | States |
+| --- | --- | --- |
+| `// SAFETY:` | `unsafe` | Why the safety constraints hold |
+| `// UNWRAP:` | Panicking `unwrap` / `expect` | Why it will not panic |
+| `// PANIC:` | Other panic paths | Why it panics here |
+| `// WORKAROUND:` | Detours | What it bypasses and when it can go |
+
+# Tests and evidence
+
+- Compile and test what you claim. A single `cargo check` is not verification for a public API, macro, or behavior change.
+- Golden files, unit tests, and simulators are useful regression checks. They do not prove that Minecraft accepts the output or that the editor works.
+- Minecraft behavior is verified against an unmodified Java Edition 1.20.1 server. Record the server version, generated pack digest, probe commands, log excerpt, and observed ticks. Do not invent numbers for command budgets, timing, or limits.
+- VS Code behavior is verified in a real Extension Host with the freshly built `bsc` and the final `.vsix`. Node unit tests and fake compilers are allowed only for pure unit tests and never replace the host gate.
+- Stale checks and stale builds must not replace current state. Editing a document clears or invalidates old diagnostics; a late result from an older snapshot is discarded; a failed build leaves the previous successful output directory unchanged.
+- Facts read from documentation or source are not the same as facts verified in game. Mark unverified items as unverified and follow the probe lists in `bsc-docs/docs/03-mc1201-lowering.md` and `docs/06-roadmap-verification.md`.
+
+# Changelog
+
+- Do not create a changelog now. The repository is a placeholder.
+- When the first usable compiler slice exists, install the reviewed `changelog-skill` into `.agents/skills/changelog-entry` using its default details backend, wired to the real workspace version source. `dev/changelog/details.md` is the hand-written source; `dev/changelog/changelog.md` is generated and must not be edited by hand. Ignore `dev/changelog/.tmp/` for drafts and backups.
+- Record only user-visible contract changes: language behavior, generated output, CLI behavior and exit codes, stable diagnostics, performance or compatibility. Do not record internal trials, refactors, tests, or tooling changes.
+- Changelog updates are an integration and release-owner step. Never run `archive` or version bumps as an ordinary task, and never put changelog generation in `ci-agent`.
+
+# Final step
+
+- Run the checks relevant to the change, then the agent gate when handing off. Report the exact commands, exit codes, report paths, and anything not run and why.
+- Leave the working tree free of stray temporary files and generated output. Do not revert other people's changes.
+- The user reviews the diff, runs the final gate, and commits. Do not commit or push on your own.
