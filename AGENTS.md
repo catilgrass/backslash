@@ -38,7 +38,7 @@ Implementation has started at the user's request. The current active slice is th
 
 - Add dependencies cautiously and justify why the change is worth them.
 - Use mingling only in the `bsc` CLI leaf crate. By explicit user direction it is the unreleased GitHub dependency at tag `unreleased`, with the rola-shaped feature set: `experimental`, `usage_lang`, `picker`, `comp`, `pathf`, `structural_renderer`, and `json_serde_fmt`. With this set, command-generated types are visible to `gen_program!`; do not restore manual `__internal_*` imports. `serde` with derive is needed by the structural renderer. Do not keep a second CLI adapter.
-- The VS Code extension starts with zero runtime npm dependencies. Use npm and commit `package-lock.json`; do not introduce pnpm or a root npm workspace without a concrete need.
+- The VS Code extension starts with zero runtime package dependencies. By explicit user direction it uses pnpm 10.34.10 with its own `pnpm-lock.yaml` and `vscode/.npmrc` (`node-linker=hoisted` for reliable VS Code tooling on Windows); run `pnpm install --frozen-lockfile` from `vscode/`. Do not introduce npm/`package-lock.json` or a root pnpm workspace.
 - Use `[workspace.dependencies]` for shared Rust versions. Keep `dev/` and `vscode/` outside the root Cargo workspace.
 
 # Sources of truth
@@ -78,7 +78,7 @@ The implementation follows the reference layout and the compiler design:
 - `crates/bsc-analyzer` - compile session, diagnostics, artifacts, snapshots, read-only query surface. It is the driver layer used by the CLI and, later, a language server.
 - `crates/bsc` - the `bsc` CLI leaf. Only this layer parses CLI arguments with mingling and writes user-facing output files.
 - `crates/bsc-check`, `bsc-init`, `bsc-install` - command leaf crates from the reference skeleton. Keep them out of compiler core. Only implement them when the current milestone needs them.
-- `vscode/` - standalone TypeScript/npm VS Code extension. It is not a Cargo workspace member. It talks to `bsc` only through the command-line machine protocol in the current plan.
+- `vscode/` - standalone TypeScript/pnpm VS Code extension. It is not a Cargo workspace member. It talks to `bsc` only through the command-line machine protocol in the current plan.
 - `dev/` - independent Rust development-tool workspace: fixed task dispatcher, `ci-agent`, and the task shims discovered by the run scripts. It is not part of the product dependencies.
 - `run.ps1`, `run.sh`, `run.cmd` - thin human entrypoints. Names are stable; agents call fixed task names, not menu numbers.
 
@@ -107,7 +107,7 @@ No cycles. Do not reintroduce the earlier working names (`bsl-*`, `bsc-cli`, `ed
 
 # Toolchain and mechanics
 
-The compiler workspace, vendored launchers, Python task shims, the independent `dev/` task workspace, and the first `vscode/` extension source are in place. `extension-check --unit` runs the pure npm tests; `--host` remains an explicit `UNVERIFIED_ENV` placeholder until a real VS Code Extension Host is available. The rules below remain the contract for those entrypoints.
+The compiler workspace, vendored launchers, Python task shims, the independent `dev/` task workspace, and the first `vscode/` extension source are in place. `extension-check --unit` runs the pure pnpm tests; `--host` remains an explicit `UNVERIFIED_ENV` placeholder until a real VS Code Extension Host is available. The rules below remain the contract for those entrypoints.
 
 - Human entrypoints: `run.ps1` on Windows, `run.sh` on POSIX, `run.cmd` as the Windows cmd shim. Stable tasks are `fmt`, `fmt-check`, `check`, `test`, `compile`, `golden-check`, `golden-update`, `extension-check`, and `ci-agent`.
 - `export` is an explicit distribution task requested by the user, outside the original nine and never part of `ci-agent`. Following rola's export shape, it clears only the ignored root `build/` tree, builds release `bsc` into `build/bin/bsc(.exe)`, packages `vscode/` into `build/vscode/backslash.vsix`, and copies `README.md` and `LICENSE` to the build root. It does not publish or install anything; do not add it to read-only gates.
@@ -115,7 +115,7 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 - During iteration, run only the checks relevant to the change. Before handing off, run `run.ps1 ci-agent` on a cleanly described tree and report its exit code. `ci-agent` is read-only: it never formats, updates goldens, installs dependencies, starts the Extension Host, packages, commits, or pushes.
 - `golden-update` is an explicit owner-only action. Never hand-edit golden files to make a test pass; fix the generator and review the diff. Generated goldens, bundles, `.vsix` files, and reports are never edited by hand.
 - `extension-check` defaults to `--unit` (type checking and pure tests, no VS Code launch). `--host` runs in a real VS Code Extension Host with a freshly built `bsc`; it belongs to M1.5 and L2 gates, not the default `ci-agent`. `package-extension` is a separate explicit packaging step.
-- When a required runtime is missing (Node, npm, VS Code, display, server), exit non-zero with `UNVERIFIED_ENV`. Never translate "not run" into "passed".
+- When a required runtime is missing (Node, pnpm, VS Code, display, server), exit non-zero with `UNVERIFIED_ENV`. Never translate "not run" into "passed".
 - Put temporary and private run data in ignored `.cache/backslash/reports/<run-id>/` and `.cache/backslash/tmp/<run-id>/`. Clean only your own run directory. Do not use `cargo clean`. Never clean or reset another worktree.
 - For CLI behavior, stdout is the contract. Human diagnostics and errors go to stderr. Machine mode writes UTF-8 JSON Lines to stdout and logs to stderr; the schema version and exit code are authoritative. Bad JSON, a missing summary, or a mismatched exit code is a protocol error, not zero diagnostics.
 - Search tracked files with `git grep` when possible. For untracked files, use a narrow root and exclude heavy directories such as `.git`, `.cache`, `target`, `node_modules`, `dist`, and `out`. Keep searches focused.

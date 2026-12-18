@@ -3,7 +3,7 @@ test/**
 out/**
 node_modules/**
 scripts/**
-package-lock.json
+pnpm-lock.yaml
 tsconfig.json
 tsconfig.test.json
 .node-version

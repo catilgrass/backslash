@@ -496,15 +496,15 @@ fn extension_check(session: &mut Session, args: &[String]) -> i32 {
     let extension = session.root.join("vscode");
     if !extension.join("package.json").is_file() || !extension.join("node_modules").is_dir() {
         eprintln!(
-            "UNVERIFIED_ENV: vscode/package.json or vscode/node_modules is missing; run `npm ci` in vscode/ first."
+            "UNVERIFIED_ENV: vscode/package.json or vscode/node_modules is missing; run `pnpm install --frozen-lockfile` in vscode/ first."
         );
         return 2;
     }
     session.run(
-        "npm run test:unit",
-        &npm_program(),
+        "pnpm run test:unit",
+        &pnpm_program(),
         &[
-            "--prefix".to_owned(),
+            "--dir".to_owned(),
             "vscode".to_owned(),
             "run".to_owned(),
             "test:unit".to_owned(),
@@ -512,11 +512,11 @@ fn extension_check(session: &mut Session, args: &[String]) -> i32 {
     )
 }
 
-fn npm_program() -> OsString {
+fn pnpm_program() -> OsString {
     if cfg!(windows) {
-        OsString::from("npm.cmd")
+        OsString::from("pnpm.cmd")
     } else {
-        OsString::from("npm")
+        OsString::from("pnpm")
     }
 }
 
@@ -579,10 +579,10 @@ fn export_task(session: &mut Session) -> i32 {
         return 2;
     }
     let code = session.run(
-        "npm run package",
-        &npm_program(),
+        "pnpm run package",
+        &pnpm_program(),
         &[
-            "--prefix".to_owned(),
+            "--dir".to_owned(),
             "vscode".to_owned(),
             "run".to_owned(),
             "package".to_owned(),
@@ -599,7 +599,7 @@ fn export_task(session: &mut Session) -> i32 {
         .map(|entry| entry.path())
         .find(|path| path.extension() == Some(OsStr::new("vsix")));
     let Some(vsix_source) = vsix_entry else {
-        eprintln!("error: npm run package did not produce a VSIX");
+        eprintln!("error: pnpm run package did not produce a VSIX");
         return 2;
     };
     let vsix_destination = build.join("vscode").join("backslash.vsix");
@@ -772,7 +772,7 @@ fn print_task_help(task: &str) {
             "Usage: cargo dev compile [source] [--out <dir>]\nDefaults: examples/hello.bsl and an isolated .cache/backslash/tmp/<run-id>/pack directory."
         ),
         "extension-check" => println!(
-            "Usage: cargo dev extension-check [--unit|--host]\n--unit runs the VS Code extension's pure npm tests. --host is not configured and reports UNVERIFIED_ENV."
+            "Usage: cargo dev extension-check [--unit|--host]\n--unit runs the VS Code extension's pure pnpm tests. --host is not configured and reports UNVERIFIED_ENV."
         ),
         "export" => println!(
             "Usage: cargo dev export\nClears the ignored build/ directory, builds release bsc into build/bin/, packages vscode/ into build/vscode/backslash.vsix, and copies README.md and LICENSE to build/."

@@ -118,11 +118,11 @@
   "scripts": {
     "build:types": "tsc --noEmit",
     "build:bundle": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --minify --outfile=dist/extension.js",
-    "build": "npm run build:types && npm run build:bundle",
+    "build": "pnpm run build:types && pnpm run build:bundle",
     "test:compile": "tsc -p tsconfig.test.json",
-    "test:unit": "npm run test:compile && mocha \"out/test/**/*.test.js\"",
-    "test": "npm run test:unit",
-    "package": "npm run build && node scripts/mkdir-vsix.mjs && vsce package --out build/vsix/backslash-vscode-0.1.0.vsix --no-dependencies"
+    "test:unit": "pnpm run test:compile && mocha \"out/test/**/*.test.js\"",
+    "test": "pnpm run test:unit",
+    "package": "pnpm run build && node scripts/mkdir-vsix.mjs && vsce package --out build/vsix/backslash-vscode-0.1.0.vsix --no-dependencies"
   },
   "devDependencies": {
     "@types/mocha": "10.0.10",
@@ -135,5 +135,5 @@
     "mocha": "11.7.5",
     "typescript": "5.9.3"
   },
-  "packageManager": "npm@11.17.0"
+  "packageManager": "pnpm@10.34.10"
 }

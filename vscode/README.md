@@ -12,8 +12,9 @@ streams the current document snapshot through standard input.
 
 ## Development
 
-Run `npm ci` first. `npm run build` runs TypeScript type checking and produces
-`dist/extension.js` with esbuild. `npm test` runs the pure function tests.
-`npm run package` creates an installable VSIX in `build/vsix/`.
+Run `pnpm install --frozen-lockfile` first. `pnpm run build` runs TypeScript
+type checking and produces `dist/extension.js` with esbuild. `pnpm test`
+runs the pure function tests. `pnpm run package` creates an installable VSIX
+in `build/vsix/`.
 
-The extension has no runtime npm dependencies. It never ships or downloads `bsc`.
+The extension has no runtime package dependencies. It never ships or downloads `bsc`.

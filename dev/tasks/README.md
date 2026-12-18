@@ -9,5 +9,5 @@ dependencies.
 
 It does not implement compiler semantics, write pack files itself, start a
 Minecraft server, or run a VS Code Extension Host. `extension-check --unit`
-runs the `vscode/` pure npm tests; `--host` reports `UNVERIFIED_ENV` until a
+runs the `vscode/` pure pnpm tests; `--host` reports `UNVERIFIED_ENV` until a
 real Extension Host configuration and VS Code installation are available.
