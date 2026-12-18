@@ -857,6 +857,45 @@ async function provideLspFormatting(
   return edits;
 }
 
+async function provideLspWorkspaceSymbols(query: string): Promise<vscode.SymbolInformation[]> {
+  const document = vscode.workspace.textDocuments.find(
+    (candidate) => candidate.languageId === "backslash",
+  );
+  if (document === undefined) {
+    return [];
+  }
+  const result = await lspDocumentRequest(document, "workspace/symbol", { query });
+  if (!Array.isArray(result)) {
+    return [];
+  }
+  const symbols: vscode.SymbolInformation[] = [];
+  for (const entry of result) {
+    const record = asRecord(entry);
+    const name = record?.name;
+    const kind = asNumber(record?.kind);
+    const locationRecord = asRecord(record?.location);
+    const uri = locationRecord?.uri;
+    const range = lspRange(locationRecord?.range);
+    if (
+      typeof name !== "string" ||
+      kind === undefined ||
+      typeof uri !== "string" ||
+      range === undefined
+    ) {
+      continue;
+    }
+    symbols.push(
+      new vscode.SymbolInformation(
+        name,
+        lspSymbolKind(kind),
+        "",
+        new vscode.Location(vscode.Uri.parse(uri), range),
+      ),
+    );
+  }
+  return symbols;
+}
+
 function runProcess(
   executable: string,
   args: string[],
@@ -1231,6 +1270,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.languages.registerDocumentFormattingEditProvider("backslash", {
       provideDocumentFormattingEdits: (document, options) =>
         provideLspFormatting(document, options),
+    }),
+    vscode.languages.registerWorkspaceSymbolProvider({
+      provideWorkspaceSymbols: (query) => provideLspWorkspaceSymbols(query),
     }),
   );
   context.subscriptions.push(

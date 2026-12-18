@@ -211,6 +211,40 @@ impl Server {
                 });
                 vec![response(id, &Value::Array(result))]
             }
+            "workspace/symbol" => {
+                let Some(id) = request_id else {
+                    return Vec::new();
+                };
+                let query = params
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_lowercase();
+                let mut results = Vec::new();
+                for (uri, document) in &self.documents {
+                    let analysis = analyze_document(&document.text);
+                    for definition in &analysis.definitions {
+                        if definition.scope.start != 0
+                            || !matches!(
+                                definition.kind,
+                                DocumentSymbolKind::Function | DocumentSymbolKind::Constant
+                            )
+                            || !definition.name.to_lowercase().contains(&query)
+                        {
+                            continue;
+                        }
+                        results.push(json!({
+                            "name": definition.name,
+                            "kind": symbol_kind_number(definition.kind),
+                            "location": {
+                                "uri": uri,
+                                "range": range_to_lsp(&document.text, definition.range),
+                            },
+                        }));
+                    }
+                }
+                vec![response(id, &Value::Array(results))]
+            }
             _ => request_id.map_or_else(Vec::new, |id| {
                 vec![error_response(id, -32601, "method not found")]
             }),
@@ -331,6 +365,7 @@ fn initialize_result() -> Value {
                 "full": true,
             },
             "documentFormattingProvider": true,
+            "workspaceSymbolProvider": true,
         },
         "serverInfo": {
             "name": "bsc-lsp",
@@ -410,16 +445,7 @@ fn position_to_lsp(source: &str, mut byte: usize) -> Value {
 }
 
 fn symbol_to_lsp(source: &str, symbol: &DocumentSymbol) -> Value {
-    let kind = match symbol.kind {
-        DocumentSymbolKind::Namespace => 3,
-        DocumentSymbolKind::Use => 2,
-        DocumentSymbolKind::Constant => 14,
-        DocumentSymbolKind::Function => 12,
-        DocumentSymbolKind::Parameter
-        | DocumentSymbolKind::State
-        | DocumentSymbolKind::Variable => 13,
-        DocumentSymbolKind::Hook => 24,
-    };
+    let kind = symbol_kind_number(symbol.kind);
     let mut value = json!({
         "name": symbol.name,
         "kind": kind,
@@ -431,6 +457,19 @@ fn symbol_to_lsp(source: &str, symbol: &DocumentSymbol) -> Value {
         value["detail"] = Value::String(detail.clone());
     }
     value
+}
+
+const fn symbol_kind_number(kind: DocumentSymbolKind) -> u32 {
+    match kind {
+        DocumentSymbolKind::Namespace => 3,
+        DocumentSymbolKind::Use => 2,
+        DocumentSymbolKind::Constant => 14,
+        DocumentSymbolKind::Function => 12,
+        DocumentSymbolKind::Parameter
+        | DocumentSymbolKind::State
+        | DocumentSymbolKind::Variable => 13,
+        DocumentSymbolKind::Hook => 24,
+    }
 }
 
 fn cursor_offset(source: &str, params: &Value) -> Option<usize> {
@@ -1579,6 +1618,44 @@ mod tests {
             },
         }));
         assert_eq!(already[0]["result"], json!([]));
+    }
+
+    #[test]
+    fn workspace_symbols_search_open_documents_and_report_locations() {
+        let mut server = Server::new();
+        let first = "file:///one.bsl";
+        let second = "file:///two.bsl";
+        let _ = server.handle(&open(
+            first,
+            "namespace one;\nfn helper(a: Int) -> Int { return a; }\nfn main() {}\n",
+            1,
+        ));
+        let _ = server.handle(&open(
+            second,
+            "namespace two;\nconst HELPER_LIMIT = 2;\nfn main() {}\n",
+            1,
+        ));
+        let out = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 90,
+            "method": "workspace/symbol",
+            "params": {"query": "hel"},
+        }));
+        let symbols = out[0]["result"].as_array().unwrap();
+        assert_eq!(symbols.len(), 2);
+        let helper = symbols
+            .iter()
+            .find(|symbol| symbol["name"] == "helper")
+            .unwrap();
+        assert_eq!(helper["kind"], 12);
+        assert_eq!(helper["location"]["uri"], first);
+        assert_eq!(helper["location"]["range"]["start"]["line"], 1);
+        let constant = symbols
+            .iter()
+            .find(|symbol| symbol["name"] == "HELPER_LIMIT")
+            .unwrap();
+        assert_eq!(constant["kind"], 14);
+        assert_eq!(constant["location"]["uri"], second);
     }
 
     #[test]
