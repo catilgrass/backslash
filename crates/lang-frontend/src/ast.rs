@@ -131,7 +131,7 @@ pub enum Stmt {
     /// A function return statement.
     Return(ReturnStmt),
     /// An `execute ... { ... }` block.
-    Execute(ExecuteStmt),
+    Execute(Box<ExecuteStmt>),
 }
 
 impl Stmt {
@@ -155,14 +155,77 @@ impl Stmt {
 /// An execute-context block that is lowered to its own function.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecuteStmt {
-    /// Optional bare selector for `execute as`.
-    pub selector: Option<String>,
+    /// Optional selector expression for `execute as`.
+    pub selector: Option<SelectorValue>,
     /// Optional compile-time coordinates for `execute positioned`.
     pub position: Option<[IntExpr; 3]>,
     /// Block body.
     pub body: Block,
     /// Span of the whole statement.
     pub span: Span,
+}
+
+/// A selector literal or restricted compile-time `select` refinement.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SelectorValue {
+    /// A bare selector literal.
+    Literal(String),
+    /// A `select(base, p => predicate)` expression.
+    Select(SelectExpr),
+}
+
+/// A restricted compile-time selector refinement.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SelectExpr {
+    /// Base selector without arguments.
+    pub base: String,
+    /// Predicate binder name.
+    pub binder: Name,
+    /// Positive conjunction predicate.
+    pub predicate: PredicateExpr,
+    /// Span of the whole select expression.
+    pub span: Span,
+}
+
+/// Whitelisted selector predicate atoms and their conjunctions.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PredicateExpr {
+    /// `p.type == "resource"`
+    TypeEq {
+        /// Entity type resource location.
+        value: String,
+        /// Source span.
+        span: Span,
+    },
+    /// `p.tag == "name"`
+    TagEq {
+        /// Entity tag name.
+        value: String,
+        /// Source span.
+        span: Span,
+    },
+    /// `p.scores.objective <op> constant`
+    Score {
+        /// Scoreboard objective name.
+        objective: String,
+        /// Objective span.
+        objective_span: Span,
+        /// Comparison operator.
+        op: CompareOp,
+        /// Compile-time integer boundary.
+        value: IntExpr,
+        /// Source span.
+        span: Span,
+    },
+    /// Positive conjunction of two predicates.
+    And {
+        /// Left predicate.
+        left: Box<Self>,
+        /// Right predicate.
+        right: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
 }
 
 /// A function return statement.
@@ -312,6 +375,8 @@ pub enum CallArgValue {
     Int(IntExpr),
     /// The `self` selector value, valid only inside an execute block.
     SelfValue,
+    /// A restricted compile-time selector refinement.
+    Select(SelectExpr),
 }
 
 /// Binary integer operators supported in compile-time expressions.

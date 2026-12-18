@@ -115,6 +115,12 @@ pub enum TokenKind {
     EqEq,
     /// `!=`
     NotEq,
+    /// `=>`
+    FatArrow,
+    /// `&&`
+    AmpAmp,
+    /// `||`
+    OrOr,
     /// `+`
     Plus,
     /// `-`
@@ -437,6 +443,9 @@ fn comparison(text: &str) -> Option<(TokenKind, usize)> {
         (">=", TokenKind::Ge),
         ("==", TokenKind::EqEq),
         ("!=", TokenKind::NotEq),
+        ("=>", TokenKind::FatArrow),
+        ("&&", TokenKind::AmpAmp),
+        ("||", TokenKind::OrOr),
     ] {
         if text.starts_with(spelling) {
             return Some((kind, spelling.len()));

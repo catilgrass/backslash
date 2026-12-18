@@ -2,8 +2,8 @@
 
 use crate::ast::{
     AssignStmt, AwaitStmt, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl, ExecuteStmt,
-    FnDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Path, Program, ReturnStmt, Stmt, ValueType,
-    WhileStmt,
+    FnDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Path, PredicateExpr, Program, ReturnStmt,
+    SelectExpr, SelectorValue, Stmt, ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::span::Span;
@@ -250,6 +250,40 @@ struct Analyzer {
 struct FunctionSignature {
     parameter_count: usize,
     returns_int: bool,
+}
+
+#[derive(Default)]
+struct SelectorParts {
+    entity_type: Option<String>,
+    tag: Option<String>,
+    scores: BTreeMap<String, (Option<i64>, Option<i64>)>,
+}
+
+fn format_score_range(low: Option<i64>, high: Option<i64>) -> String {
+    match (low, high) {
+        (Some(low), Some(high)) if low == high => low.to_string(),
+        (Some(low), Some(high)) => format!("{low}..{high}"),
+        (Some(low), None) => format!("{low}.."),
+        (None, Some(high)) => format!("..{high}"),
+        (None, None) => String::new(),
+    }
+}
+
+fn is_safe_selector_token(value: &str, allow_uppercase: bool) -> bool {
+    !value.is_empty()
+        && value.chars().all(|character| {
+            character.is_ascii_digit()
+                || matches!(character, '_' | '-' | '.' | ':' | '/')
+                || character.is_ascii_lowercase()
+                || (allow_uppercase && character.is_ascii_uppercase())
+        })
+}
+
+fn is_safe_objective_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.' | '+' | ':')
+        })
 }
 
 impl Analyzer {
@@ -792,6 +826,10 @@ impl Analyzer {
             );
             return None;
         }
+        let selector = match &statement.selector {
+            Some(value) => Some(self.resolve_selector(value)?),
+            None => None,
+        };
         let position = if let Some([x, y, z]) = &statement.position {
             Some([self.evaluate(x)?, self.evaluate(y)?, self.evaluate(z)?])
         } else {
@@ -834,11 +872,219 @@ impl Analyzer {
         self.forbid_control_flow = saved_forbid_control_flow;
         self.in_execute_block = saved_in_execute_block;
         Some(AnalyzedStmt::Execute {
-            selector: statement.selector.clone(),
+            selector,
             position,
             function,
             span: statement.span,
         })
+    }
+
+    fn resolve_selector(&mut self, value: &SelectorValue) -> Option<String> {
+        match value {
+            SelectorValue::Literal(selector) => Some(selector.clone()),
+            SelectorValue::Select(select) => self.compile_select(select),
+        }
+    }
+
+    fn compile_select(&mut self, select: &SelectExpr) -> Option<String> {
+        if !matches!(select.base.as_str(), "@a" | "@e" | "@p" | "@r" | "@s") {
+            self.error(
+                codes::SELECT_UNSUPPORTED,
+                "type",
+                select.span,
+                "`select` requires a bare `@a`, `@e`, `@p`, `@r`, or `@s` base selector",
+            );
+            return None;
+        }
+        let mut parts = SelectorParts::default();
+        self.apply_selector_predicate(&select.predicate, &mut parts)?;
+        let mut arguments = Vec::new();
+        if let Some(entity_type) = &parts.entity_type {
+            arguments.push(format!("type={entity_type}"));
+        }
+        if let Some(tag) = &parts.tag {
+            arguments.push(format!("tag={tag}"));
+        }
+        if !parts.scores.is_empty() {
+            let ranges = parts
+                .scores
+                .iter()
+                .map(|(objective, (low, high))| {
+                    format!("{objective}={}", format_score_range(*low, *high))
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            arguments.push(format!("scores={{{ranges}}}"));
+        }
+        if arguments.is_empty() {
+            Some(select.base.clone())
+        } else {
+            Some(format!("{}[{}]", select.base, arguments.join(",")))
+        }
+    }
+
+    fn apply_selector_predicate(
+        &mut self,
+        predicate: &PredicateExpr,
+        parts: &mut SelectorParts,
+    ) -> Option<()> {
+        match predicate {
+            PredicateExpr::TypeEq { value, span } => {
+                self.apply_type_predicate(value, *span, parts)?;
+            }
+            PredicateExpr::TagEq { value, span } => {
+                self.apply_tag_predicate(value, *span, parts)?;
+            }
+            PredicateExpr::Score {
+                objective,
+                objective_span,
+                op,
+                value,
+                span,
+            } => {
+                self.apply_score_predicate(objective, *objective_span, *op, value, *span, parts)?;
+            }
+            PredicateExpr::And { left, right, .. } => {
+                self.apply_selector_predicate(left, parts)?;
+                self.apply_selector_predicate(right, parts)?;
+            }
+        }
+        Some(())
+    }
+
+    fn apply_type_predicate(
+        &mut self,
+        value: &str,
+        span: Span,
+        parts: &mut SelectorParts,
+    ) -> Option<()> {
+        if !is_safe_selector_token(value, false) {
+            self.error(
+                codes::SELECT_UNSUPPORTED,
+                "type",
+                span,
+                "entity type must be a lowercase resource location",
+            );
+            return None;
+        }
+        if let Some(existing) = &parts.entity_type {
+            if existing != value {
+                self.error(
+                    codes::SELECT_UNSATISFIABLE,
+                    "type",
+                    span,
+                    "conjoined entity type predicates select no entity",
+                );
+                return None;
+            }
+        } else {
+            parts.entity_type = Some(value.to_owned());
+        }
+        Some(())
+    }
+
+    fn apply_tag_predicate(
+        &mut self,
+        value: &str,
+        span: Span,
+        parts: &mut SelectorParts,
+    ) -> Option<()> {
+        if !is_safe_selector_token(value, true) {
+            self.error(
+                codes::SELECT_UNSUPPORTED,
+                "type",
+                span,
+                "entity tag must be a non-empty tag token",
+            );
+            return None;
+        }
+        if parts.tag.is_some() {
+            self.error(
+                codes::SELECT_UNSUPPORTED,
+                "type",
+                span,
+                "only one tag predicate is supported in a select conjunction",
+            );
+            return None;
+        }
+        parts.tag = Some(value.to_owned());
+        Some(())
+    }
+
+    fn apply_score_predicate(
+        &mut self,
+        objective: &str,
+        objective_span: Span,
+        op: CompareOp,
+        value: &IntExpr,
+        span: Span,
+        parts: &mut SelectorParts,
+    ) -> Option<()> {
+        if matches!(op, CompareOp::Ne) {
+            self.error(
+                codes::SELECT_UNSUPPORTED,
+                "type",
+                span,
+                "`!=` cannot be represented as one positive score interval",
+            );
+            return None;
+        }
+        if !is_safe_objective_name(objective) {
+            self.error(
+                codes::SELECT_UNSUPPORTED,
+                "type",
+                objective_span,
+                "scoreboard objective name contains unsupported characters",
+            );
+            return None;
+        }
+        if let IntExpr::Constant(path) = value
+            && path.segments.len() == 1
+            && self.variables.contains_key(&path.segments[0].text)
+        {
+            self.error(
+                codes::SELECT_UNSUPPORTED,
+                "type",
+                span,
+                "runtime locals cannot be used in a select predicate",
+            );
+            return None;
+        }
+        let boundary = i64::from(self.evaluate(value)?);
+        let (mut low, mut high) = parts.scores.get(objective).copied().unwrap_or((None, None));
+        match op {
+            CompareOp::Lt => {
+                high = Some(high.map_or(boundary - 1, |existing| existing.min(boundary - 1)));
+            }
+            CompareOp::Le => {
+                high = Some(high.map_or(boundary, |existing| existing.min(boundary)));
+            }
+            CompareOp::Gt => {
+                low = Some(low.map_or(boundary + 1, |existing| existing.max(boundary + 1)));
+            }
+            CompareOp::Ge => {
+                low = Some(low.map_or(boundary, |existing| existing.max(boundary)));
+            }
+            CompareOp::Eq => {
+                low = Some(low.map_or(boundary, |existing| existing.max(boundary)));
+                high = Some(high.map_or(boundary, |existing| existing.min(boundary)));
+            }
+            CompareOp::Ne => return None,
+        }
+        if high.is_some_and(|value| value < i64::from(i32::MIN))
+            || low.is_some_and(|value| value > i64::from(i32::MAX))
+            || matches!((low, high), (Some(low), Some(high)) if low > high)
+        {
+            self.error(
+                codes::SELECT_UNSATISFIABLE,
+                "type",
+                span,
+                "conjoined score predicates leave no representable interval",
+            );
+            return None;
+        }
+        parts.scores.insert(objective.to_owned(), (low, high));
+        Some(())
     }
 
     fn analyze_condition(&mut self, condition: &Condition) -> Option<AnalyzedCondition> {
@@ -1267,6 +1513,9 @@ impl Analyzer {
         }
         let selector = match &statement.args[0].value {
             CallArgValue::Selector(selector) => selector.clone(),
+            CallArgValue::Select(select) => {
+                self.resolve_selector(&SelectorValue::Select(select.clone()))?
+            }
             CallArgValue::SelfValue if self.in_execute_block => "@s".to_owned(),
             CallArgValue::SelfValue => {
                 self.error(
@@ -1289,7 +1538,10 @@ impl Analyzer {
         };
         let text = match &statement.args[1].value {
             CallArgValue::Text(text) => text.clone(),
-            CallArgValue::Selector(_) | CallArgValue::Int(_) | CallArgValue::SelfValue => {
+            CallArgValue::Selector(_)
+            | CallArgValue::Select(_)
+            | CallArgValue::Int(_)
+            | CallArgValue::SelfValue => {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",

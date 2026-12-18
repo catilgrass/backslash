@@ -743,3 +743,64 @@ fn execute_block_errors_are_reported() {
         vec![codes::INVALID_AWAIT]
     );
 }
+
+#[test]
+fn restricted_select_compiles_positive_conjunctions() {
+    let source = "\
+namespace ns;
+use std.exe;
+fn main() {
+    tellraw(select(@a, p => p.scores.bs.hero >= 10 && p.scores.bs.hero < 20), \"hi\");
+    execute as select(@e, p => p.type == \"minecraft:zombie\" && p.tag == \"marked\") {
+        raw(\"say z\");
+    };
+}";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    let main = analyzed.main_function();
+    assert!(matches!(
+        &main.statements[0],
+        AnalyzedStmt::Tellraw { selector, .. }
+            if selector == "@a[scores={bs.hero=10..19}]"
+    ));
+    assert!(matches!(
+        &main.statements[1],
+        AnalyzedStmt::Execute { selector: Some(selector), .. }
+            if selector == "@e[type=minecraft:zombie,tag=marked]"
+    ));
+}
+
+#[test]
+fn restricted_select_rejects_unsupported_predicates() {
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn main() { tellraw(select(@a, p => p.scores.x > 1 || p.scores.x < 5), \"hi\"); }"
+        ),
+        vec![codes::SELECT_UNSUPPORTED]
+    );
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn main() { tellraw(select(@a, p => p.scores.x != 3), \"hi\"); }"
+        ),
+        vec![codes::SELECT_UNSUPPORTED]
+    );
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn main() { tellraw(select(@a, p => p.scores.x > 5 && p.scores.x < 3), \"hi\"); }"
+        ),
+        vec![codes::SELECT_UNSATISFIABLE]
+    );
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn main() { let x = 1; tellraw(select(@a, p => p.scores.x > x), \"hi\"); }"
+        ),
+        vec![codes::SELECT_UNSUPPORTED]
+    );
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn main() { tellraw(select(@a, p => p.tag == \"a\" && p.tag == \"b\"), \"hi\"); }"
+        ),
+        vec![codes::SELECT_UNSUPPORTED]
+    );
+}

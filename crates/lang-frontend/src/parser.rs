@@ -2,8 +2,8 @@
 
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    ExecuteStmt, FnDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Param, Path, Program, ReturnStmt,
-    Stmt, UseDecl, ValueType, WhileStmt,
+    ExecuteStmt, FnDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Param, Path, PredicateExpr,
+    Program, ReturnStmt, SelectExpr, SelectorValue, Stmt, UseDecl, ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -397,7 +397,7 @@ impl<'tokens> Parser<'tokens> {
             }
             if self.check_keyword(Keyword::Execute) {
                 if let Some(statement) = self.parse_execute() {
-                    statements.push(Stmt::Execute(statement));
+                    statements.push(Stmt::Execute(Box::new(statement)));
                 }
                 continue;
             }
@@ -639,22 +639,203 @@ impl<'tokens> Parser<'tokens> {
         })
     }
 
-    fn parse_selector_value(&mut self) -> Option<String> {
+    fn parse_selector_value(&mut self) -> Option<SelectorValue> {
+        if self.is_select_call_start() {
+            return self.parse_select_call().map(SelectorValue::Select);
+        }
         match &self.current().kind {
             TokenKind::Selector(selector) => {
                 let value = selector.clone();
                 self.bump();
-                Some(value)
+                Some(SelectorValue::Literal(value))
             }
             TokenKind::Keyword(Keyword::SelfValue) => {
                 self.bump();
-                Some("@s".to_owned())
+                Some(SelectorValue::Literal("@s".to_owned()))
             }
             _ => {
                 let span = self.current().span;
                 self.error(codes::SYNTAX, span, "expected a selector or `self`");
                 None
             }
+        }
+    }
+
+    fn is_select_call_start(&self) -> bool {
+        matches!(&self.current().kind, TokenKind::Identifier(name) if name == "select")
+            && matches!(
+                self.tokens.get(self.position + 1),
+                Some(Token {
+                    kind: TokenKind::LParen,
+                    ..
+                })
+            )
+    }
+
+    fn parse_select_call(&mut self) -> Option<SelectExpr> {
+        let start = self.current().span;
+        self.bump();
+        if !self.expect_kind(&TokenKind::LParen, "`(` after `select`") {
+            self.skip_to_closing_paren();
+            return None;
+        }
+        let base = match &self.current().kind {
+            TokenKind::Selector(selector) => {
+                let value = selector.clone();
+                self.bump();
+                value
+            }
+            TokenKind::Keyword(Keyword::SelfValue) => {
+                self.bump();
+                "@s".to_owned()
+            }
+            _ => {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "`select` expects a bare selector as its first argument",
+                );
+                self.skip_to_closing_paren();
+                return None;
+            }
+        };
+        if !self.expect_kind(&TokenKind::Comma, "`,` after the select base selector") {
+            self.skip_to_closing_paren();
+            return None;
+        }
+        let Some(binder) = self.expect_name("a predicate parameter") else {
+            self.skip_to_closing_paren();
+            return None;
+        };
+        if !self.expect_kind(&TokenKind::FatArrow, "`=>` after the predicate parameter") {
+            self.skip_to_closing_paren();
+            return None;
+        }
+        let Some(predicate) = self.parse_predicate(&binder) else {
+            self.skip_to_closing_paren();
+            return None;
+        };
+        if !self.expect_kind(&TokenKind::RParen, "`)` after the select predicate") {
+            self.skip_to_closing_paren();
+            return None;
+        }
+        let span = start.join(self.previous_span());
+        Some(SelectExpr {
+            base,
+            binder,
+            predicate,
+            span,
+        })
+    }
+
+    fn parse_predicate(&mut self, binder: &Name) -> Option<PredicateExpr> {
+        let mut left = self.parse_predicate_atom(binder)?;
+        loop {
+            if self.eat_kind(&TokenKind::AmpAmp) {
+                let right = self.parse_predicate_atom(binder)?;
+                let span = predicate_span(&left).join(predicate_span(&right));
+                left = PredicateExpr::And {
+                    left: Box::new(left),
+                    right: Box::new(right),
+                    span,
+                };
+            } else if self.eat_kind(&TokenKind::OrOr) {
+                let span = self.previous_span();
+                self.error(
+                    codes::SELECT_UNSUPPORTED,
+                    span,
+                    "`||` cannot be represented as one positive selector",
+                );
+                return None;
+            } else {
+                break;
+            }
+        }
+        Some(left)
+    }
+
+    fn parse_predicate_atom(&mut self, binder: &Name) -> Option<PredicateExpr> {
+        let start = self.current().span;
+        let object = self.expect_name("the predicate parameter")?;
+        if object.text != binder.text {
+            self.error(
+                codes::SELECT_UNSUPPORTED,
+                object.span,
+                format!(
+                    "predicate references `{}` instead of `{}`",
+                    object.text, binder.text
+                ),
+            );
+            return None;
+        }
+        if !self.expect_kind(&TokenKind::Dot, "`.` after the predicate parameter") {
+            return None;
+        }
+        let field = self.expect_name("a predicate field")?;
+        match field.text.as_str() {
+            "type" | "tag" => {
+                if !self.expect_kind(&TokenKind::EqEq, "`==` in the selector predicate") {
+                    return None;
+                }
+                let (value, value_span) = self.parse_text_literal()?;
+                let span = start.join(value_span);
+                if field.text == "type" {
+                    Some(PredicateExpr::TypeEq { value, span })
+                } else {
+                    Some(PredicateExpr::TagEq { value, span })
+                }
+            }
+            "scores" => {
+                if !self.expect_kind(&TokenKind::Dot, "`.` after `scores`") {
+                    return None;
+                }
+                let objective = self.parse_path("an objective name after `scores.`")?;
+                let op = match self.current().kind {
+                    TokenKind::Lt => CompareOp::Lt,
+                    TokenKind::Le => CompareOp::Le,
+                    TokenKind::Gt => CompareOp::Gt,
+                    TokenKind::Ge => CompareOp::Ge,
+                    TokenKind::EqEq => CompareOp::Eq,
+                    TokenKind::NotEq => CompareOp::Ne,
+                    _ => {
+                        let span = self.current().span;
+                        self.error(codes::SYNTAX, span, "expected a score comparison operator");
+                        return None;
+                    }
+                };
+                self.bump();
+                let value = self.parse_coordinate()?;
+                let span = start.join(value.span());
+                Some(PredicateExpr::Score {
+                    objective: objective.joined(),
+                    objective_span: objective.span,
+                    op,
+                    value,
+                    span,
+                })
+            }
+            other => {
+                self.error(
+                    codes::SELECT_UNSUPPORTED,
+                    field.span,
+                    format!("predicate field `{other}` is not in the supported whitelist"),
+                );
+                None
+            }
+        }
+    }
+
+    fn parse_text_literal(&mut self) -> Option<(String, Span)> {
+        if let TokenKind::Text(text) = &self.current().kind {
+            let value = text.clone();
+            let span = self.current().span;
+            self.bump();
+            Some((value, span))
+        } else {
+            let span = self.current().span;
+            self.error(codes::SYNTAX, span, "expected a string literal");
+            None
         }
     }
 
@@ -785,27 +966,35 @@ impl<'tokens> Parser<'tokens> {
                 return None;
             }
             let arg_span = self.current().span;
-            let value = match &self.current().kind {
-                TokenKind::Selector(selector) => {
-                    let value = CallArgValue::Selector(selector.clone());
-                    self.bump();
-                    value
-                }
-                TokenKind::Text(text) => {
-                    let value = CallArgValue::Text(text.clone());
-                    self.bump();
-                    value
-                }
-                TokenKind::Keyword(Keyword::SelfValue) => {
-                    self.bump();
-                    CallArgValue::SelfValue
-                }
-                _ => {
-                    let Some(expression) = self.parse_int_expr() else {
-                        self.skip_to_statement_end();
-                        return None;
-                    };
-                    CallArgValue::Int(expression)
+            let value = if self.is_select_call_start() {
+                let Some(select) = self.parse_select_call() else {
+                    self.skip_to_statement_end();
+                    return None;
+                };
+                CallArgValue::Select(select)
+            } else {
+                match &self.current().kind {
+                    TokenKind::Selector(selector) => {
+                        let value = CallArgValue::Selector(selector.clone());
+                        self.bump();
+                        value
+                    }
+                    TokenKind::Text(text) => {
+                        let value = CallArgValue::Text(text.clone());
+                        self.bump();
+                        value
+                    }
+                    TokenKind::Keyword(Keyword::SelfValue) => {
+                        self.bump();
+                        CallArgValue::SelfValue
+                    }
+                    _ => {
+                        let Some(expression) = self.parse_int_expr() else {
+                            self.skip_to_statement_end();
+                            return None;
+                        };
+                        CallArgValue::Int(expression)
+                    }
                 }
             };
             args.push(CallArg {
@@ -1015,5 +1204,14 @@ impl<'tokens> Parser<'tokens> {
             }
             self.bump();
         }
+    }
+}
+
+const fn predicate_span(predicate: &PredicateExpr) -> Span {
+    match predicate {
+        PredicateExpr::TypeEq { span, .. }
+        | PredicateExpr::TagEq { span, .. }
+        | PredicateExpr::Score { span, .. }
+        | PredicateExpr::And { span, .. } => *span,
     }
 }

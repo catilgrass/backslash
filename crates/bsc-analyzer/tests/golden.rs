@@ -428,3 +428,37 @@ fn main() {
             .any(|file| file.path == "data/exe/functions/__bs/init.mcfunction")
     );
 }
+
+#[test]
+fn restricted_select_refines_tellraw_and_execute_as_selectors() {
+    let source = "\
+namespace sel;
+use std.exe;
+const LOW = 10;
+const HIGH = 20;
+fn main() {
+    tellraw(select(@a, p => p.scores.bs.hero >= LOW && p.scores.bs.hero < HIGH), \"hi\");
+    execute as select(@e, p => p.type == \"minecraft:zombie\" && p.tag == \"marked\") {
+        raw(\"say z\");
+    };
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/sel/functions/main.mcfunction"),
+        "tellraw @a[scores={bs.hero=10..19}] {\"text\":\"hi\"}\n\
+execute as @e[type=minecraft:zombie,tag=marked] run function sel:__bs/internal/__bs_block_0\n"
+    );
+    assert_eq!(
+        contents("data/sel/functions/__bs/internal/__bs_block_0.mcfunction"),
+        "say z\n"
+    );
+}

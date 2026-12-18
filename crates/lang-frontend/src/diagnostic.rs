@@ -51,6 +51,10 @@ pub mod codes {
     pub const MISSING_RETURN: &str = "BSL3018";
     /// A pure Int function contains a command, await, or procedure call.
     pub const PURITY_VIOLATION: &str = "BSL3019";
+    /// A select predicate uses a form outside the positive selector whitelist.
+    pub const SELECT_UNSUPPORTED: &str = "BSL3020";
+    /// A select predicate conjunction leaves no score interval.
+    pub const SELECT_UNSATISFIABLE: &str = "BSL3021";
     /// A name cannot be resolved.
     pub const UNKNOWN_NAME: &str = "BSL3005";
     /// A call names no known command function.
