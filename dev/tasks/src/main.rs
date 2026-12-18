@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const TASKS: [&str; 9] = [
+const TASKS: [&str; 10] = [
     "fmt",
     "fmt-check",
     "check",
@@ -23,6 +23,7 @@ const TASKS: [&str; 9] = [
     "golden-check",
     "golden-update",
     "extension-check",
+    "export",
     "ci-agent",
 ];
 
@@ -234,6 +235,7 @@ fn dispatch(session: &mut Session, args: &[String]) -> i32 {
         "golden-check" => no_args(session, args, |session| golden_task(session, false)),
         "golden-update" => no_args(session, args, |session| golden_task(session, true)),
         "extension-check" => extension_check(session, args),
+        "export" => no_args(session, args, export_task),
         "ci-agent" => no_args(session, args, ci_agent),
         _ => 2,
     }
@@ -498,14 +500,9 @@ fn extension_check(session: &mut Session, args: &[String]) -> i32 {
         );
         return 2;
     }
-    let npm = if cfg!(windows) {
-        OsString::from("npm.cmd")
-    } else {
-        OsString::from("npm")
-    };
     session.run(
         "npm run test:unit",
-        &npm,
+        &npm_program(),
         &[
             "--prefix".to_owned(),
             "vscode".to_owned(),
@@ -513,6 +510,114 @@ fn extension_check(session: &mut Session, args: &[String]) -> i32 {
             "test:unit".to_owned(),
         ],
     )
+}
+
+fn npm_program() -> OsString {
+    if cfg!(windows) {
+        OsString::from("npm.cmd")
+    } else {
+        OsString::from("npm")
+    }
+}
+
+fn copy_export(source: &Path, destination: &Path) -> Result<(), String> {
+    fs::copy(source, destination).map(|_| ()).map_err(|error| {
+        format!(
+            "cannot copy {} to {}: {error}",
+            source.display(),
+            destination.display()
+        )
+    })
+}
+
+fn export_task(session: &mut Session) -> i32 {
+    let root = session.root.clone();
+    let build = root.join("build");
+    if build.exists()
+        && let Err(error) = fs::remove_dir_all(&build)
+    {
+        eprintln!("error: cannot clear export directory: {error}");
+        return 2;
+    }
+    if let Err(error) = fs::create_dir_all(build.join("bin"))
+        .and_then(|()| fs::create_dir_all(build.join("vscode")))
+    {
+        eprintln!("error: cannot create export directories: {error}");
+        return 2;
+    }
+    let code = session.cargo(
+        "cargo build --release bsc",
+        &[
+            "build",
+            "--release",
+            "-p",
+            "bsc",
+            "--bin",
+            "bsc",
+            "--offline",
+        ],
+    );
+    if code != 0 {
+        return code;
+    }
+    let binary_name = format!("bsc{}", env::consts::EXE_SUFFIX);
+    let binary_source = root.join("target").join("release").join(&binary_name);
+    let binary_destination = build.join("bin").join(&binary_name);
+    if let Err(error) = copy_export(&binary_source, &binary_destination) {
+        eprintln!("error: {error}");
+        return 2;
+    }
+    session
+        .writes
+        .push(binary_destination.display().to_string());
+
+    let vsix_source_dir = root.join("vscode").join("build").join("vsix");
+    if vsix_source_dir.exists()
+        && let Err(error) = fs::remove_dir_all(&vsix_source_dir)
+    {
+        eprintln!("error: cannot clear old VSIX staging: {error}");
+        return 2;
+    }
+    let code = session.run(
+        "npm run package",
+        &npm_program(),
+        &[
+            "--prefix".to_owned(),
+            "vscode".to_owned(),
+            "run".to_owned(),
+            "package".to_owned(),
+        ],
+    );
+    if code != 0 {
+        return code;
+    }
+    let vsix_entry = fs::read_dir(&vsix_source_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension() == Some(OsStr::new("vsix")));
+    let Some(vsix_source) = vsix_entry else {
+        eprintln!("error: npm run package did not produce a VSIX");
+        return 2;
+    };
+    let vsix_destination = build.join("vscode").join("backslash.vsix");
+    if let Err(error) = copy_export(&vsix_source, &vsix_destination) {
+        eprintln!("error: {error}");
+        return 2;
+    }
+    session.writes.push(vsix_destination.display().to_string());
+    for file in ["README.md", "LICENSE"] {
+        let destination = build.join(file);
+        if let Err(error) = copy_export(&root.join(file), &destination) {
+            eprintln!("error: {error}");
+            return 2;
+        }
+        session.writes.push(destination.display().to_string());
+    }
+    println!("exported {}", build.display());
+    0
 }
 
 type Check = (&'static str, fn(&mut Session) -> i32);
@@ -616,7 +721,7 @@ fn snapshot_directory(
         if path.is_dir() {
             if matches!(
                 name.to_str(),
-                Some(".git" | ".cache" | "target" | "node_modules" | "dist" | "out")
+                Some(".git" | ".cache" | "target" | "build" | "node_modules" | "dist" | "out")
             ) {
                 continue;
             }
@@ -657,7 +762,7 @@ fn format_command(program: &OsStr, args: &[String]) -> String {
 
 fn print_help() {
     println!(
-        "Usage: cargo dev <task> [arguments]\n\nTasks:\n  fmt              Format Rust sources in place\n  fmt-check        Check Rust formatting without writing\n  check            Run workspace Clippy with warnings denied\n  test             Run workspace unit and integration tests\n  compile          Build bsc and compile a source to an isolated pack\n  golden-check     Compare fixed input against committed goldens and determinism\n  golden-update    Owner-only: regenerate the committed golden directory\n  extension-check  Run VS Code unit tests (--unit); --host reports UNVERIFIED_ENV here\n  ci-agent         Read-only gate: fmt-check, check, test, golden-check, extension-check --unit"
+        "Usage: cargo dev <task> [arguments]\n\nTasks:\n  fmt              Format Rust sources in place\n  fmt-check        Check Rust formatting without writing\n  check            Run workspace Clippy with warnings denied\n  test             Run workspace unit and integration tests\n  compile          Build bsc and compile a source to an isolated pack\n  golden-check     Compare fixed input against committed goldens and determinism\n  golden-update    Owner-only: regenerate the committed golden directory\n  extension-check  Run VS Code unit tests (--unit); --host reports UNVERIFIED_ENV here\n  export           Build the hand-off tree under build/: bin/, vscode/, README.md, LICENSE\n  ci-agent         Read-only gate: fmt-check, check, test, golden-check, extension-check --unit"
     );
 }
 
@@ -668,6 +773,9 @@ fn print_task_help(task: &str) {
         ),
         "extension-check" => println!(
             "Usage: cargo dev extension-check [--unit|--host]\n--unit runs the VS Code extension's pure npm tests. --host is not configured and reports UNVERIFIED_ENV."
+        ),
+        "export" => println!(
+            "Usage: cargo dev export\nClears the ignored build/ directory, builds release bsc into build/bin/, packages vscode/ into build/vscode/backslash.vsix, and copies README.md and LICENSE to build/."
         ),
         _ => println!("Usage: cargo dev {task}\nThis task takes no arguments."),
     }
