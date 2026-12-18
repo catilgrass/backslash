@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { LspMessageParser, LspSession, encodeLspMessage, type LspMessage } from "../src/lsp";
+import {
+  LspMessageParser,
+  LspSession,
+  encodeLspMessage,
+  lspConfigurationChanged,
+  type LspMessage,
+} from "../src/lsp";
 
 describe("LSP framing and session state", () => {
   it("decodes split and coalesced frames using UTF-8 byte lengths", () => {
@@ -53,5 +59,12 @@ describe("LSP framing and session state", () => {
     const request = session.request("initialize");
     session.failPending("bsc-lsp exited");
     await assert.rejects(request, /bsc-lsp exited/);
+  });
+
+  it("restarts only for LSP-related configuration changes", () => {
+    assert.equal(lspConfigurationChanged(["backslash.lspPath"]), true);
+    assert.equal(lspConfigurationChanged(["backslash.lsp.enabled"]), true);
+    assert.equal(lspConfigurationChanged(["backslash.bscPath"]), true);
+    assert.equal(lspConfigurationChanged(["editor.fontSize", "files.autoSave"]), false);
   });
 });

@@ -7,6 +7,17 @@ export interface LspMessage {
   error?: { code?: number; message?: string; data?: unknown };
 }
 
+/** Settings whose changes require recreating the LSP process and resyncing open files. */
+export const LSP_CONFIGURATION_KEYS: readonly string[] = [
+  "backslash.lspPath",
+  "backslash.lsp.enabled",
+  "backslash.bscPath",
+];
+
+export function lspConfigurationChanged(touched: readonly string[]): boolean {
+  return LSP_CONFIGURATION_KEYS.some((key) => touched.includes(key));
+}
+
 /** Incremental Content-Length frame decoder for one stdio stream. */
 export class LspMessageParser {
   private buffer = Buffer.alloc(0);

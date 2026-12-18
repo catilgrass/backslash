@@ -560,16 +560,31 @@ fn export_task(session: &mut Session) -> i32 {
     if code != 0 {
         return code;
     }
-    let binary_name = format!("bsc{}", env::consts::EXE_SUFFIX);
-    let binary_source = root.join("target").join("release").join(&binary_name);
-    let binary_destination = build.join("bin").join(&binary_name);
-    if let Err(error) = copy_export(&binary_source, &binary_destination) {
-        eprintln!("error: {error}");
-        return 2;
+    let code = session.cargo(
+        "cargo build --release bsc-lsp",
+        &[
+            "build",
+            "--release",
+            "-p",
+            "bsc-lsp",
+            "--bin",
+            "bsc-lsp",
+            "--offline",
+        ],
+    );
+    if code != 0 {
+        return code;
     }
-    session
-        .writes
-        .push(binary_destination.display().to_string());
+    for stem in ["bsc", "bsc-lsp"] {
+        let binary_name = format!("{stem}{}", env::consts::EXE_SUFFIX);
+        let binary_source = root.join("target").join("release").join(&binary_name);
+        let binary_destination = build.join("bin").join(&binary_name);
+        if let Err(error) = copy_export(&binary_source, &binary_destination) {
+            eprintln!("error: {error}");
+            return 2;
+        }
+        session.writes.push(binary_destination.display().to_string());
+    }
 
     let vsix_source_dir = root.join("vscode").join("build").join("vsix");
     if vsix_source_dir.exists()
@@ -775,7 +790,7 @@ fn print_task_help(task: &str) {
             "Usage: cargo dev extension-check [--unit|--host]\n--unit runs the VS Code extension's pure pnpm tests. --host is not configured and reports UNVERIFIED_ENV."
         ),
         "export" => println!(
-            "Usage: cargo dev export\nClears the ignored build/ directory, builds release bsc into build/bin/, packages vscode/ into build/vscode/backslash.vsix, and copies README.md and LICENSE to build/."
+            "Usage: cargo dev export\nClears the ignored build/ directory, builds release bsc and bsc-lsp into build/bin/, packages vscode/ into build/vscode/backslash.vsix, and copies README.md and LICENSE to build/."
         ),
         _ => println!("Usage: cargo dev {task}\nThis task takes no arguments."),
     }

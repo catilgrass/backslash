@@ -22,7 +22,8 @@ Manual Check and Build remain available on the same snapshot path and the same
 diagnostics collection.
 `backslash.lspPath` can name the server directly; otherwise it is discovered
 beside the resolved `bsc`, then under the workspace `target/debug`,
-`target/release`, and `PATH`. Start failures are logged once and never reported
+`target/release`, and `PATH`. Changing `backslash.lspPath`, `backslash.lsp.enabled`
+or `backslash.bscPath` recreates running servers and resynchronizes open files. Start failures are logged once and never reported
 as a clean document. Completion is a visible-symbol/keyword list in code, is
 suppressed in strings and line comments, and offers std/anchor/use members;
 cross-file queries and real Extension Host acceptance remain pending.

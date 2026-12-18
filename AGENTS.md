@@ -107,6 +107,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/58-lsp-rename-and-document-highlight.md` | Same-document semantic rename/prepareRename and document highlight, alias-safe rename rules and VS Code provider wiring |
 | `docs/59-lsp-context-aware-completion.md` | Lexical completion context, suppression in strings/comments, std.anchor/use member completions and textEdit replacement ranges |
 | `docs/60-lsp-signature-help.md` | Call-site signature help query, active-parameter tracking for user and builtin calls, and VS Code SignatureHelp provider |
+| `docs/61-lsp-export-and-config-restart.md` | Export packaging of bsc-lsp beside bsc, VS Code LSP config-change restart/resync and lifecycle evidence |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 

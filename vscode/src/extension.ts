@@ -4,7 +4,14 @@ import { statSync } from "node:fs";
 import * as vscode from "vscode";
 
 import { byteSpanToRange } from "./coordinates";
-import { LspMessageParser, LspSession, encodeLspMessage, type LspMessage } from "./lsp";
+import {
+  LSP_CONFIGURATION_KEYS,
+  LspMessageParser,
+  LspSession,
+  encodeLspMessage,
+  lspConfigurationChanged,
+  type LspMessage,
+} from "./lsp";
 import { parseJsonLines, type DiagnosticRecord, type SummaryRecord } from "./protocol";
 import { discoverBsc, discoverLsp, resolveOutputDirectory, workingDirectory } from "./settings";
 import {
@@ -430,6 +437,20 @@ function closeLspDocument(document: vscode.TextDocument): void {
     if (handle.announced.delete(uri)) {
       handle.session.notify("textDocument/didClose", { textDocument: { uri } });
     }
+  }
+}
+
+function stopAllLsp(reason: string): void {
+  const handles = [...lspHandles.values()];
+  lspHandles.clear();
+  for (const handle of handles) {
+    handle.failed = true;
+    handle.session.failPending(reason);
+    for (const uri of handle.announced) {
+      diagnosticCollection.delete(vscode.Uri.parse(uri));
+    }
+    handle.announced.clear();
+    handle.process.kill();
   }
 }
 
@@ -1092,6 +1113,18 @@ export function activate(context: vscode.ExtensionContext): void {
       refreshStatus();
     }),
     vscode.window.onDidChangeActiveTextEditor(() => refreshStatus()),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      const touched = LSP_CONFIGURATION_KEYS.filter((key) => event.affectsConfiguration(key));
+      if (lspConfigurationChanged(touched)) {
+        stopAllLsp("bsc-lsp restarted after configuration change");
+        reportedLspIssues.clear();
+        for (const document of vscode.workspace.textDocuments) {
+          if (document.languageId === "backslash") {
+            void syncLspDocument(document);
+          }
+        }
+      }
+    }),
   );
   refreshStatus();
   for (const document of vscode.workspace.textDocuments) {
@@ -1103,9 +1136,5 @@ export function activate(context: vscode.ExtensionContext): void {
 
 export function deactivate(): void {
   sessions.clear();
-  for (const handle of lspHandles.values()) {
-    handle.session.failPending("extension deactivated");
-    handle.process.kill();
-  }
-  lspHandles.clear();
+  stopAllLsp("extension deactivated");
 }
