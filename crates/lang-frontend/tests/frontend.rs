@@ -1063,4 +1063,26 @@ hook player.hurt(victim, _) {
         "namespace ns; use std.exe; fn main() {} hook tick { tellraw(self, \"no\"); }",
     );
     assert_eq!(tick_self.diagnostics[0].code, codes::INVALID_ARGUMENT);
+
+    let mut primary_capability = HookCapabilities::only_tick();
+    primary_capability.insert_with_payloads("player.hurt", &[0]);
+    let primary_source = "\
+namespace ns;
+use std.exe;
+fn main() {}
+hook player.hurt(victim, _) {
+    tellraw(victim, \"ouch\");
+    execute as victim {
+        raw(\"say assigned\");
+    };
+}";
+    let primary = analyze_source_with_hook_capabilities(primary_source, &primary_capability);
+    assert!(primary.diagnostics.is_empty(), "{:?}", primary.diagnostics);
+    assert_eq!(
+        primary.analyzed.unwrap_or_else(|| unreachable!()).hooks[0].event,
+        "player.hurt"
+    );
+    let second_source = unsupported_binding.replace("victim, _", "victim, amount");
+    let second_payload = analyze_source_with_hook_capabilities(&second_source, &primary_capability);
+    assert_eq!(second_payload.diagnostics[0].code, codes::HOOK_UNSUPPORTED);
 }

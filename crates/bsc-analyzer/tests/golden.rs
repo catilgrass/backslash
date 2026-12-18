@@ -787,3 +787,40 @@ function attack:__bs/internal/__bs_hook_0\n"
             .any(|file| file.path == "data/minecraft/tags/functions/tick.json")
     );
 }
+
+#[test]
+fn primary_entity_binding_aliases_self_in_tellraw_and_execute_as() {
+    let source = "\
+namespace alias;
+use std.exe;
+fn main() {}
+hook player.hurt(victim, _) {
+    tellraw(victim, \"ouch\");
+    execute as victim {
+        raw(\"say aliased\");
+    };
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/alias/advancements/__bs/hooks/0.json"),
+        "{\"criteria\":{\"event\":{\"trigger\":\"minecraft:entity_hurt_player\"}},\"rewards\":{\"function\":\"alias:__bs/hooks/0\"}}\n"
+    );
+    assert_eq!(
+        contents("data/alias/functions/__bs/internal/__bs_hook_0.mcfunction"),
+        "tellraw @s {\"text\":\"ouch\"}\n\
+execute as @s run function alias:__bs/internal/__bs_block_0\n"
+    );
+    assert_eq!(
+        contents("data/alias/functions/__bs/internal/__bs_block_0.mcfunction"),
+        "say aliased\n"
+    );
+}

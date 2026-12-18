@@ -177,6 +177,8 @@ pub struct ExecuteStmt {
 pub enum SelectorValue {
     /// A bare selector literal.
     Literal(String),
+    /// A hook primary entity binding, resolved to `@s` inside its hook.
+    Binding(Name),
     /// A `select(base, p => predicate)` expression.
     Select(SelectExpr),
 }

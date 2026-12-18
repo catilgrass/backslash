@@ -23,9 +23,9 @@ const MAX_TICKS: u32 = 1_000_000;
 #[must_use]
 pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
     let mut capabilities = lang_frontend::HookCapabilities::only_tick();
-    capabilities.insert_without_payload("player.hurt");
-    capabilities.insert_without_payload("player.hurt_entity");
-    capabilities.insert_without_payload("block.place");
+    capabilities.insert_with_payloads("player.hurt", &[0]);
+    capabilities.insert_with_payloads("player.hurt_entity", &[0]);
+    capabilities.insert_with_payloads("block.place", &[0]);
     capabilities
 }
 

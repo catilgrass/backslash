@@ -366,6 +366,7 @@ struct Analyzer {
     in_execute_block: bool,
     hook_capabilities: HookCapabilities,
     hook_self_available: bool,
+    hook_entity_bindings: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -440,6 +441,7 @@ impl Analyzer {
             in_execute_block: false,
             hook_capabilities,
             hook_self_available: false,
+            hook_entity_bindings: BTreeSet::new(),
         }
     }
 
@@ -883,6 +885,7 @@ impl Analyzer {
         let saved_control_depth = self.control_depth;
         let saved_in_execute_block = self.in_execute_block;
         let saved_hook_self_available = self.hook_self_available;
+        let saved_hook_entity_bindings = self.hook_entity_bindings.clone();
         self.local_constants.clear();
         self.variables.clear();
         self.anchors.clear();
@@ -893,6 +896,12 @@ impl Analyzer {
         self.control_depth = 0;
         self.in_execute_block = false;
         self.hook_self_available = event != "tick";
+        self.hook_entity_bindings.clear();
+        if let Some(binding) = hook.bindings.first()
+            && let Some(name) = &binding.name
+        {
+            self.hook_entity_bindings.insert(name.text.clone());
+        }
         let mut states = Vec::new();
         let mut first_body = 0_usize;
         while let Some(Stmt::State(declaration)) = hook.body.statements.get(first_body) {
@@ -912,6 +921,7 @@ impl Analyzer {
         self.control_depth = saved_control_depth;
         self.in_execute_block = saved_in_execute_block;
         self.hook_self_available = saved_hook_self_available;
+        self.hook_entity_bindings = saved_hook_entity_bindings;
         Some(AnalyzedHook {
             function_name,
             event,
@@ -1240,6 +1250,19 @@ impl Analyzer {
     fn resolve_selector(&mut self, value: &SelectorValue) -> Option<String> {
         match value {
             SelectorValue::Literal(selector) => Some(selector.clone()),
+            SelectorValue::Binding(name) => {
+                if self.hook_entity_bindings.contains(&name.text) {
+                    Some("@s".to_owned())
+                } else {
+                    self.error(
+                        codes::UNKNOWN_VARIABLE,
+                        "name",
+                        name.span,
+                        format!("unknown hook entity binding `{}`", name.text),
+                    );
+                    None
+                }
+            }
             SelectorValue::Select(select) => self.compile_select(select),
         }
     }
@@ -2002,6 +2025,12 @@ impl Analyzer {
                 self.resolve_selector(&SelectorValue::Select(select.clone()))?
             }
             CallArgValue::SelfValue if self.in_execute_block || self.hook_self_available => {
+                "@s".to_owned()
+            }
+            CallArgValue::Int(IntExpr::Constant(path))
+                if path.segments.len() == 1
+                    && self.hook_entity_bindings.contains(&path.segments[0].text) =>
+            {
                 "@s".to_owned()
             }
             CallArgValue::SelfValue => {

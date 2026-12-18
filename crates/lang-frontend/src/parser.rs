@@ -858,6 +858,14 @@ impl<'tokens> Parser<'tokens> {
                 self.bump();
                 Some(SelectorValue::Literal("@s".to_owned()))
             }
+            TokenKind::Identifier(name) => {
+                let name = Name {
+                    text: name.clone(),
+                    span: self.current().span,
+                };
+                self.bump();
+                Some(SelectorValue::Binding(name))
+            }
             _ => {
                 let span = self.current().span;
                 self.error(codes::SYNTAX, span, "expected a selector or `self`");
