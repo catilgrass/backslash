@@ -1430,6 +1430,46 @@ function totem:__bs/internal/__bs_hook_0\n"
 }
 
 #[test]
+fn player_filled_bucket_advancement_provider_uses_the_primary_player_binding() {
+    let source = "\
+namespace bucket;
+use std.exe;
+fn main() {}
+hook player.filled_bucket(player, _) {
+    tellraw(player, \"filled\");
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/bucket/advancements/__bs/hooks/0.json"),
+        "{\"criteria\":{\"event\":{\"trigger\":\"minecraft:filled_bucket\"}},\"rewards\":{\"function\":\"bucket:__bs/hooks/0\"}}\n"
+    );
+    assert_eq!(
+        contents("data/bucket/functions/__bs/hooks/0.mcfunction"),
+        "advancement revoke @s only bucket:__bs/hooks/0\n\
+function bucket:__bs/internal/__bs_hook_0\n"
+    );
+    assert_eq!(
+        contents("data/bucket/functions/__bs/internal/__bs_hook_0.mcfunction"),
+        "tellraw @s {\"text\":\"filled\"}\n"
+    );
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|file| file.path == "data/minecraft/tags/functions/tick.json")
+    );
+}
+
+#[test]
 fn current_backend_rejects_unavailable_payloads_events_and_interception() {
     let hooks = [
         "hook player.hurt(victim, amount) {}",
@@ -1469,6 +1509,7 @@ fn current_backend_rejects_second_payloads_for_new_observers_and_remaining_event
         "hook player.changed_dimension(player, dimension) {}",
         "hook player.item_damaged(player, item) {}",
         "hook player.used_totem(player, item) {}",
+        "hook player.filled_bucket(player, item) {}",
         "hook entity.death(entity) {}",
         "hook player.leave(player) {}",
     ];
@@ -1504,6 +1545,7 @@ fn all_supported_observer_providers_compile_in_one_pack() {
         ("player.changed_dimension", "changed_dimension"),
         ("player.item_damaged", "item_durability_changed"),
         ("player.used_totem", "used_totem"),
+        ("player.filled_bucket", "filled_bucket"),
     ];
     let mut source = String::from("namespace allhooks; use std.exe; fn main() {}\n");
     for (event, _) in providers {

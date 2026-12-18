@@ -20,6 +20,7 @@ fn hook_capabilities_match_the_verified_observer_set() {
         "player.changed_dimension",
         "player.item_damaged",
         "player.used_totem",
+        "player.filled_bucket",
     ];
     assert!(capabilities.supports("tick"));
     assert!(!capabilities.supports_payload("tick", 0));

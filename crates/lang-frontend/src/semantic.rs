@@ -424,6 +424,7 @@ fn hook_binding_count(event: &str) -> Option<usize> {
         | "player.changed_dimension"
         | "player.item_damaged"
         | "player.used_totem"
+        | "player.filled_bucket"
         | "entity.hurt"
         | "entity.interact"
         | "item.consume"

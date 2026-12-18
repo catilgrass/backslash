@@ -38,6 +38,7 @@ pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
     capabilities.insert_with_payloads("player.changed_dimension", &[0]);
     capabilities.insert_with_payloads("player.item_damaged", &[0]);
     capabilities.insert_with_payloads("player.used_totem", &[0]);
+    capabilities.insert_with_payloads("player.filled_bucket", &[0]);
     capabilities
 }
 
@@ -381,6 +382,7 @@ impl NamespaceEmitter<'_> {
             "player.changed_dimension" => Some(("minecraft:changed_dimension", false)),
             "player.item_damaged" => Some(("minecraft:item_durability_changed", false)),
             "player.used_totem" => Some(("minecraft:used_totem", false)),
+            "player.filled_bucket" => Some(("minecraft:filled_bucket", false)),
             _ => None,
         }) else {
             return;
