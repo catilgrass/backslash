@@ -228,6 +228,7 @@ fn main() {
         Operation::ExecuteBlock {
             selector: Some(selector),
             position: Some([0, 64, 0]),
+            at_anchor: None,
             function,
         } if selector == "@a" && function == "__bs_block_0"
     ));
@@ -293,4 +294,50 @@ fn main() {
             .iter()
             .any(|block| matches!(&block.terminator, Terminator::LoopBranch { .. }))
     );
+}
+
+#[test]
+fn lowers_anchor_spawn_execute_at_and_destroy() {
+    let analyzed = analyze(
+        "\
+namespace ns;
+use std.exe;
+fn main() {
+    let place = std.anchor.spawn(1, 64, -2);
+    execute at place {
+        raw(\"say here\");
+    };
+    std.anchor.destroy(place);
+}",
+    );
+    let program = lower(&analyzed);
+    assert!(program.validate().is_ok());
+    let main = program.main_function();
+    assert_eq!(main.anchor_count, 1);
+    assert!(matches!(
+        &main.entry().operations[0],
+        Operation::AnchorSpawn {
+            slot: 0,
+            position: [1, 64, -2],
+        }
+    ));
+    assert!(matches!(
+        &main.entry().operations[1],
+        Operation::ExecuteBlock {
+            selector: None,
+            position: None,
+            at_anchor: Some(0),
+            ..
+        }
+    ));
+    assert!(matches!(
+        &main.entry().operations[2],
+        Operation::AnchorDestroy { slot: 0 }
+    ));
+    let block = program
+        .functions
+        .iter()
+        .find(|function| function.name == "__bs_block_0")
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(block.anchor_count, 0);
 }

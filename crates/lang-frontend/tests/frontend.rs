@@ -830,3 +830,70 @@ fn restricted_select_rejects_unsupported_predicates() {
         vec![codes::SELECT_UNSUPPORTED]
     );
 }
+
+#[test]
+fn runtime_anchors_lower_to_spawn_destroy_and_execute_at() {
+    let source = "\
+namespace ns;
+use std.exe;
+use std.anchor;
+fn main() {
+    let place = anchor.spawn(1, 64, -2);
+    execute at place {
+        raw(\"say here\");
+    };
+    anchor.destroy(place);
+}";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    let main = analyzed.main_function();
+    assert_eq!(main.anchor_count, 1);
+    assert_eq!(main.local_count, 0);
+    assert!(matches!(
+        &main.statements[0],
+        AnalyzedStmt::AnchorSpawn {
+            slot: 0,
+            position: [1, 64, -2],
+            ..
+        }
+    ));
+    assert!(matches!(
+        &main.statements[1],
+        AnalyzedStmt::Execute {
+            selector: None,
+            position: None,
+            at_anchor: Some(0),
+            function,
+            ..
+        } if function == "__bs_block_0"
+    ));
+    assert!(matches!(
+        &main.statements[2],
+        AnalyzedStmt::AnchorDestroy { slot: 0, .. }
+    ));
+}
+
+#[test]
+fn runtime_anchor_errors_are_reported() {
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() { let p = std.anchor.spawn(1, 2); }"),
+        vec![codes::INVALID_CALL]
+    );
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; fn f() -> Int { let p = std.anchor.spawn(1, 2, 3); return 1; } fn main() {}"
+        ),
+        vec![codes::PURITY_VIOLATION]
+    );
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn main() { execute at missing { raw(\"say hi\"); }; }"
+        ),
+        vec![codes::UNKNOWN_VARIABLE]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() { std.anchor.destroy(missing); }"),
+        vec![codes::UNKNOWN_VARIABLE]
+    );
+}

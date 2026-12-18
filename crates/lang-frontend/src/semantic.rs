@@ -48,6 +48,8 @@ pub struct AnalyzedFunction {
     pub local_count: u32,
     /// Number of leading local slots that are function parameters.
     pub parameter_count: u32,
+    /// Number of runtime anchor slots allocated for this function.
+    pub anchor_count: u32,
     /// Whether the function returns an Int through the result slot.
     pub returns_int: bool,
     /// Span of the declaration.
@@ -140,8 +142,26 @@ pub enum AnalyzedStmt {
         selector: Option<String>,
         /// Optional compile-time coordinates for `execute positioned`.
         position: Option<[i32; 3]>,
+        /// Optional local anchor slot for `execute at`.
+        at_anchor: Option<u32>,
         /// Generated block function name.
         function: String,
+        /// Source span.
+        span: Span,
+    },
+    /// Spawn a runtime position anchor at compile-time coordinates.
+    AnchorSpawn {
+        /// Anchor slot within the function.
+        slot: u32,
+        /// Compile-time coordinates.
+        position: [i32; 3],
+        /// Source span.
+        span: Span,
+    },
+    /// Destroy a runtime position anchor.
+    AnchorDestroy {
+        /// Anchor slot within the function.
+        slot: u32,
         /// Source span.
         span: Span,
     },
@@ -161,7 +181,9 @@ impl AnalyzedStmt {
             | Self::If { span, .. }
             | Self::While { span, .. }
             | Self::Return { span, .. }
-            | Self::Execute { span, .. } => *span,
+            | Self::Execute { span, .. }
+            | Self::AnchorSpawn { span, .. }
+            | Self::AnchorDestroy { span, .. } => *span,
         }
     }
 }
@@ -240,6 +262,8 @@ struct Analyzer {
     returns_int: bool,
     control_depth: usize,
     signatures: BTreeMap<String, FunctionSignature>,
+    anchors: BTreeMap<String, u32>,
+    next_anchor: u32,
     block_counter: u32,
     generated_functions: Vec<AnalyzedFunction>,
     in_execute_block: bool,
@@ -300,6 +324,8 @@ impl Analyzer {
             returns_int: false,
             control_depth: 0,
             signatures: BTreeMap::new(),
+            anchors: BTreeMap::new(),
+            next_anchor: 0,
             block_counter: 0,
             generated_functions: Vec::new(),
             in_execute_block: false,
@@ -341,6 +367,8 @@ impl Analyzer {
             self.local_constants.clear();
             self.variables.clear();
             self.next_local = 0;
+            self.anchors.clear();
+            self.next_anchor = 0;
             self.current_function.clone_from(&function.name.text);
             self.returns_int = function.return_type == ValueType::Int;
             self.control_depth = 0;
@@ -375,6 +403,7 @@ impl Analyzer {
                 statements,
                 local_count: self.next_local,
                 parameter_count: u32::try_from(function.params.len()).unwrap_or(u32::MAX),
+                anchor_count: self.next_anchor,
                 returns_int: self.returns_int,
                 span: function.span,
             });
@@ -431,7 +460,7 @@ impl Analyzer {
     fn collect_imports(&mut self, program: &Program) {
         for declaration in &program.uses {
             let path = declaration.path.joined();
-            let module = if path == "std.time" || path == "std.exe" {
+            let module = if path == "std.time" || path == "std.exe" || path == "std.anchor" {
                 Some(path.clone())
             } else {
                 None
@@ -443,7 +472,7 @@ impl Analyzer {
                     declaration.span,
                     format!("module `{path}` is not available in v0.1"),
                 )
-                .with_note("v0.1 provides `std.time` and `std.exe`");
+                .with_note("available modules are `std.time`, `std.exe`, and `std.anchor`");
                 self.diagnostics.push(diagnostic);
                 continue;
             };
@@ -595,6 +624,7 @@ impl Analyzer {
         }
         if self.local_constants.contains_key(&name)
             || self.variables.contains_key(&name)
+            || self.anchors.contains_key(&name)
             || self.top_constants.contains_key(&name)
             || functions.contains_key(&name)
         {
@@ -626,6 +656,7 @@ impl Analyzer {
                 continue;
             }
             if self.variables.contains_key(name)
+                || self.anchors.contains_key(name)
                 || self.local_constants.contains_key(name)
                 || self.top_constants.contains_key(name)
                 || declared.contains_key(name)
@@ -715,10 +746,12 @@ impl Analyzer {
         let condition = self.analyze_condition(&statement.condition)?;
         let outer_variables = self.variables.clone();
         let outer_constants = self.local_constants.clone();
+        let outer_anchors = self.anchors.clone();
         self.control_depth += 1;
         let then_branch = self.check_statements(&statement.then_branch.statements, declared);
         self.variables = outer_variables.clone();
         self.local_constants = outer_constants.clone();
+        self.anchors = outer_anchors.clone();
         let else_branch = statement
             .else_branch
             .as_ref()
@@ -728,6 +761,7 @@ impl Analyzer {
         self.control_depth -= 1;
         self.variables = outer_variables;
         self.local_constants = outer_constants;
+        self.anchors = outer_anchors;
         Some(AnalyzedStmt::If {
             condition,
             then_branch,
@@ -744,11 +778,13 @@ impl Analyzer {
         let condition = self.analyze_condition(&statement.condition)?;
         let outer_variables = self.variables.clone();
         let outer_constants = self.local_constants.clone();
+        let outer_anchors = self.anchors.clone();
         self.control_depth += 1;
         let body = self.check_statements(&statement.body.statements, declared);
         self.control_depth -= 1;
         self.variables = outer_variables;
         self.local_constants = outer_constants;
+        self.anchors = outer_anchors;
         Some(AnalyzedStmt::While {
             condition,
             body,
@@ -814,35 +850,57 @@ impl Analyzer {
         } else {
             None
         };
+        let at_anchor = if let Some(anchor) = &statement.at {
+            let Some(slot) = self.anchors.get(&anchor.text).copied() else {
+                self.error(
+                    codes::UNKNOWN_VARIABLE,
+                    "name",
+                    anchor.span,
+                    format!("unknown runtime anchor `{}`", anchor.text),
+                );
+                return None;
+            };
+            Some(slot)
+        } else {
+            None
+        };
         let function = format!("__bs_block_{}", self.block_counter);
         self.block_counter += 1;
         let saved_variables = self.variables.clone();
         let saved_constants = self.local_constants.clone();
+        let saved_anchors = self.anchors.clone();
         let saved_next_local = self.next_local;
+        let saved_next_anchor = self.next_anchor;
         let saved_current_function = self.current_function.clone();
         let saved_returns_int = self.returns_int;
         let saved_control_depth = self.control_depth;
         let saved_in_execute_block = self.in_execute_block;
         self.variables.clear();
+        self.anchors.clear();
         self.next_local = 0;
+        self.next_anchor = 0;
         self.current_function.clone_from(&function);
         self.returns_int = false;
         self.control_depth = 0;
         self.in_execute_block = true;
         let body = self.check_statements(&statement.body.statements, declared);
         let local_count = self.next_local;
+        let anchor_count = self.next_anchor;
         self.generated_functions.push(AnalyzedFunction {
             name: function.clone(),
             public: false,
             statements: body,
             local_count,
             parameter_count: 0,
+            anchor_count,
             returns_int: false,
             span: statement.span,
         });
         self.variables = saved_variables;
         self.local_constants = saved_constants;
+        self.anchors = saved_anchors;
         self.next_local = saved_next_local;
+        self.next_anchor = saved_next_anchor;
         self.current_function = saved_current_function;
         self.returns_int = saved_returns_int;
         self.control_depth = saved_control_depth;
@@ -850,6 +908,7 @@ impl Analyzer {
         Some(AnalyzedStmt::Execute {
             selector,
             position,
+            at_anchor,
             function,
             span: statement.span,
         })
@@ -1127,6 +1186,7 @@ impl Analyzer {
             return None;
         }
         if self.variables.contains_key(name)
+            || self.anchors.contains_key(name)
             || self.local_constants.contains_key(name)
             || self.top_constants.contains_key(name)
             || functions.contains_key(name)
@@ -1139,6 +1199,11 @@ impl Analyzer {
             );
             return None;
         }
+        if let IntExpr::Call { callee, args, .. } = &statement.value
+            && matches!(self.anchor_builtin(callee), Some(AnchorBuiltin::Spawn))
+        {
+            return self.check_anchor_spawn(statement, args);
+        }
         let value = self.analyze_runtime_expr(&statement.value)?;
         let slot = self.next_local;
         self.next_local += 1;
@@ -1148,6 +1213,61 @@ impl Analyzer {
             value,
             span: statement.span,
         })
+    }
+
+    fn check_anchor_spawn(
+        &mut self,
+        statement: &LetStmt,
+        args: &[IntExpr],
+    ) -> Option<AnalyzedStmt> {
+        if self.returns_int {
+            self.error(
+                codes::PURITY_VIOLATION,
+                "type",
+                statement.span,
+                "pure Int functions cannot spawn runtime anchors",
+            );
+            return None;
+        }
+        if args.len() != 3 {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                statement.span,
+                "`anchor.spawn` expects three compile-time integer coordinates",
+            );
+            return None;
+        }
+        let x = self.evaluate(&args[0])?;
+        let y = self.evaluate(&args[1])?;
+        let z = self.evaluate(&args[2])?;
+        let slot = self.next_anchor;
+        self.next_anchor += 1;
+        self.anchors.insert(statement.name.text.clone(), slot);
+        Some(AnalyzedStmt::AnchorSpawn {
+            slot,
+            position: [x, y, z],
+            span: statement.span,
+        })
+    }
+
+    fn anchor_builtin(&self, path: &Path) -> Option<AnchorBuiltin> {
+        let segments: Vec<&str> = path
+            .segments
+            .iter()
+            .map(|segment| segment.text.as_str())
+            .collect();
+        match segments.as_slice() {
+            ["std", "anchor", "spawn"] => Some(AnchorBuiltin::Spawn),
+            ["std", "anchor", "destroy"] => Some(AnchorBuiltin::Destroy),
+            ["anchor", "spawn"] if self.imports.contains("std.anchor") => {
+                Some(AnchorBuiltin::Spawn)
+            }
+            ["anchor", "destroy"] if self.imports.contains("std.anchor") => {
+                Some(AnchorBuiltin::Destroy)
+            }
+            _ => None,
+        }
     }
 
     fn check_assign(&mut self, statement: &AssignStmt) -> Option<AnalyzedStmt> {
@@ -1396,20 +1516,22 @@ impl Analyzer {
             );
             return None;
         }
-        if let Some(builtin) = self.lookup_builtin(&statement.callee) {
-            return match builtin {
-                Builtin::Wait => {
+        if let Some(anchor_builtin) = self.anchor_builtin(&statement.callee) {
+            return match anchor_builtin {
+                AnchorBuiltin::Spawn => {
                     self.error(
                         codes::INVALID_CALL,
                         "type",
-                        statement.callee.span,
-                        "`wait` must be used as `await wait(...)`",
+                        statement.span,
+                        "`anchor.spawn` must be used as the initializer of `let`",
                     );
                     None
                 }
-                Builtin::Tellraw => self.check_tellraw(statement),
-                Builtin::Raw => self.check_raw(statement),
+                AnchorBuiltin::Destroy => self.check_anchor_destroy(statement),
             };
+        }
+        if let Some(builtin) = self.lookup_builtin(&statement.callee) {
+            return self.check_builtin_call(statement, builtin);
         }
         if statement.callee.segments.len() == 1 {
             let target = &statement.callee.segments[0];
@@ -1475,6 +1597,70 @@ impl Analyzer {
         }
         self.report_unresolved_call(&statement.callee);
         None
+    }
+
+    fn check_builtin_call(
+        &mut self,
+        statement: &CallStmt,
+        builtin: Builtin,
+    ) -> Option<AnalyzedStmt> {
+        match builtin {
+            Builtin::Wait => {
+                self.error(
+                    codes::INVALID_CALL,
+                    "type",
+                    statement.callee.span,
+                    "`wait` must be used as `await wait(...)`",
+                );
+                None
+            }
+            Builtin::Tellraw => self.check_tellraw(statement),
+            Builtin::Raw => self.check_raw(statement),
+        }
+    }
+
+    fn check_anchor_destroy(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
+        if statement.args.len() != 1 {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                statement.span,
+                "`anchor.destroy` expects one runtime anchor variable",
+            );
+            return None;
+        }
+        let CallArgValue::Int(IntExpr::Constant(path)) = &statement.args[0].value else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.args[0].span,
+                "the argument to `anchor.destroy` must be a runtime anchor variable",
+            );
+            return None;
+        };
+        if path.segments.len() != 1 {
+            self.error(
+                codes::UNKNOWN_VARIABLE,
+                "name",
+                path.span,
+                "unknown runtime anchor",
+            );
+            return None;
+        }
+        let name = path.segments[0].text.as_str();
+        let Some(slot) = self.anchors.get(name).copied() else {
+            self.error(
+                codes::UNKNOWN_VARIABLE,
+                "name",
+                path.span,
+                format!("unknown runtime anchor `{name}`"),
+            );
+            return None;
+        };
+        Some(AnalyzedStmt::AnchorDestroy {
+            slot,
+            span: statement.span,
+        })
     }
 
     fn check_tellraw(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
@@ -1726,6 +1912,12 @@ enum Builtin {
     Wait,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AnchorBuiltin {
+    Spawn,
+    Destroy,
+}
+
 struct CallEdge {
     caller: String,
     callee: String,
@@ -1794,8 +1986,11 @@ fn collect_statement_calls(caller: &str, statements: &[AnalyzedStmt], calls: &mu
                     span: *span,
                 });
             }
-            AnalyzedStmt::Tellraw { .. } | AnalyzedStmt::Raw { .. } | AnalyzedStmt::Wait { .. } => {
-            }
+            AnalyzedStmt::Tellraw { .. }
+            | AnalyzedStmt::Raw { .. }
+            | AnalyzedStmt::Wait { .. }
+            | AnalyzedStmt::AnchorSpawn { .. }
+            | AnalyzedStmt::AnchorDestroy { .. } => {}
         }
     }
 }

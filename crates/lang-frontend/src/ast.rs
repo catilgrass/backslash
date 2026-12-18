@@ -159,6 +159,8 @@ pub struct ExecuteStmt {
     pub selector: Option<SelectorValue>,
     /// Optional compile-time coordinates for `execute positioned`.
     pub position: Option<[IntExpr; 3]>,
+    /// Optional runtime anchor variable for `execute at`.
+    pub at: Option<Name>,
     /// Block body.
     pub body: Block,
     /// Span of the whole statement.

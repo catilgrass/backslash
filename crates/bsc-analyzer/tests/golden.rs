@@ -527,3 +527,46 @@ function coro:__bs/state/main/6\n"
             .contains("scoreboard objectives add bs.coro.vars dummy\n")
     );
 }
+
+#[test]
+fn runtime_anchor_uses_backend_marker_carrier_and_cleanup() {
+    let source = "\
+namespace loc;
+use std.exe;
+fn main() {
+    let place = std.anchor.spawn(1, 64, -2);
+    execute at place {
+        raw(\"say here\");
+    };
+    std.anchor.destroy(place);
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/loc/functions/main.mcfunction"),
+        "kill @e[type=minecraft:marker,tag=bs.loc.main.a0,limit=1]\n\
+summon minecraft:marker 1 64 -2 {Tags:[\"bs.loc.main.a0\"]}\n\
+execute at @e[type=minecraft:marker,tag=bs.loc.main.a0,limit=1] run function loc:__bs/internal/__bs_block_0\n\
+kill @e[type=minecraft:marker,tag=bs.loc.main.a0,limit=1]\n"
+    );
+    assert_eq!(
+        contents("data/loc/functions/__bs/init.mcfunction"),
+        "kill @e[type=minecraft:marker,tag=bs.loc.main.a0,limit=1]\n"
+    );
+    assert_eq!(
+        contents("data/loc/functions/__bs/internal/__bs_block_0.mcfunction"),
+        "say here\n"
+    );
+    assert_eq!(
+        contents("data/minecraft/tags/functions/load.json"),
+        "{\"values\":[\"loc:__bs/init\"]}\n"
+    );
+}

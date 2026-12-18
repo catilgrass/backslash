@@ -185,6 +185,26 @@ impl Program {
                 ),
             });
         }
+        let anchor_slot = match operation {
+            Operation::AnchorSpawn { slot, .. }
+            | Operation::AnchorDestroy { slot }
+            | Operation::ExecuteBlock {
+                at_anchor: Some(slot),
+                ..
+            } => Some(*slot),
+            _ => None,
+        };
+        if let Some(slot) = anchor_slot
+            && slot >= function.anchor_count
+        {
+            return Err(ValidationError {
+                block: block_index,
+                message: format!(
+                    "anchor slot {slot} in `{}` is outside its {} slots",
+                    function.name, function.anchor_count
+                ),
+            });
+        }
         Ok(())
     }
 }
@@ -203,6 +223,8 @@ pub struct Function {
     pub local_count: u32,
     /// Number of leading local slots that hold parameters.
     pub parameter_count: u32,
+    /// Number of runtime anchor slots allocated for this function.
+    pub anchor_count: u32,
     /// Whether this is a pure Int function with a result slot.
     pub returns_int: bool,
     /// Basic blocks in allocation order. Block zero is the entry block.
@@ -272,8 +294,22 @@ pub enum Operation {
         selector: Option<String>,
         /// Optional compile-time coordinates for `execute positioned`.
         position: Option<[i32; 3]>,
+        /// Optional runtime anchor slot for `execute at`.
+        at_anchor: Option<u32>,
         /// Generated block function name.
         function: String,
+    },
+    /// Spawn a runtime position anchor at compile-time coordinates.
+    AnchorSpawn {
+        /// Anchor slot.
+        slot: u32,
+        /// Compile-time coordinates.
+        position: [i32; 3],
+    },
+    /// Destroy a runtime position anchor.
+    AnchorDestroy {
+        /// Anchor slot.
+        slot: u32,
     },
     /// Declare and initialize a runtime integer local.
     Let {
@@ -386,6 +422,7 @@ fn lower_function(analyzed: &AnalyzedFunction) -> Function {
         public: analyzed.public,
         local_count,
         parameter_count: analyzed.parameter_count,
+        anchor_count: analyzed.anchor_count,
         returns_int: analyzed.returns_int,
         blocks: builder.blocks,
     }
@@ -439,6 +476,7 @@ impl BlockBuilder {
                 AnalyzedStmt::Execute {
                     selector,
                     position,
+                    at_anchor,
                     function,
                     ..
                 } => {
@@ -447,8 +485,22 @@ impl BlockBuilder {
                         .push(Operation::ExecuteBlock {
                             selector: selector.clone(),
                             position: *position,
+                            at_anchor: *at_anchor,
                             function: function.clone(),
                         });
+                }
+                AnalyzedStmt::AnchorSpawn { slot, position, .. } => {
+                    self.blocks[current]
+                        .operations
+                        .push(Operation::AnchorSpawn {
+                            slot: *slot,
+                            position: *position,
+                        });
+                }
+                AnalyzedStmt::AnchorDestroy { slot, .. } => {
+                    self.blocks[current]
+                        .operations
+                        .push(Operation::AnchorDestroy { slot: *slot });
                 }
                 AnalyzedStmt::Let { slot, value, .. } => {
                     self.blocks[current].operations.push(Operation::Let {

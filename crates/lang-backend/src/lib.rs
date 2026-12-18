@@ -146,19 +146,35 @@ impl NamespaceEmitter<'_> {
             .functions
             .iter()
             .any(|function| function.local_count > 0 || function.returns_int);
+        let has_anchors = self
+            .program
+            .functions
+            .iter()
+            .any(|function| function.anchor_count > 0);
         let functions = self.program.functions.clone();
         for function in &functions {
             let is_main = function.name == "main";
             if is_main && coroutine {
-                self.emit_coroutine_main(function, &objective, &vars_objective, has_locals);
+                self.emit_coroutine_main(
+                    function,
+                    &objective,
+                    &vars_objective,
+                    has_locals,
+                    has_anchors,
+                );
             } else {
                 self.emit_sync_function(function, &vars_objective);
             }
         }
-        if has_locals && !coroutine {
+        if (has_locals || has_anchors) && !coroutine {
+            let mut init_lines = Vec::new();
+            if has_locals {
+                init_lines.push(format!("scoreboard objectives add {vars_objective} dummy"));
+            }
+            init_lines.extend(anchor_cleanup_lines(self.program, namespace));
             self.files.push(file(
                 &format!("data/{namespace}/functions/__bs/init.mcfunction"),
-                lines_to_text(&[format!("scoreboard objectives add {vars_objective} dummy")]),
+                lines_to_text(&init_lines),
             ));
             self.load.push(format!("{namespace}:__bs/init"));
         }
@@ -170,6 +186,7 @@ impl NamespaceEmitter<'_> {
         objective: &str,
         vars_objective: &str,
         has_locals: bool,
+        has_anchors: bool,
     ) {
         let namespace = self.namespace;
         let mut next_temp = 0_u32;
@@ -203,9 +220,13 @@ impl NamespaceEmitter<'_> {
             &function_path(namespace, function),
             lines_to_text(&main_lines),
         ));
+        let mut init = init_lines(objective, has_locals.then_some(vars_objective));
+        if has_anchors {
+            init.extend(anchor_cleanup_lines(self.program, namespace));
+        }
         self.files.push(file(
             &format!("data/{namespace}/functions/__bs/init.mcfunction"),
-            lines_to_text(&init_lines(objective, has_locals.then_some(vars_objective))),
+            lines_to_text(&init),
         ));
         self.files.push(file(
             &format!("data/{namespace}/functions/__bs/runtime.mcfunction"),
@@ -357,6 +378,25 @@ fn runtime_lines(main: &Function, objective: &str, namespace: &str) -> Vec<Strin
     lines
 }
 
+fn anchor_tag(namespace: &str, function: &str, slot: u32) -> String {
+    format!("bs.{namespace}.{function}.a{slot}")
+}
+
+fn anchor_selector(tag: &str) -> String {
+    format!("@e[type=minecraft:marker,tag={tag},limit=1]")
+}
+
+fn anchor_cleanup_lines(program: &Program, namespace: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for function in &program.functions {
+        for slot in 0..function.anchor_count {
+            let tag = anchor_tag(namespace, &function.name, slot);
+            lines.push(format!("kill {}", anchor_selector(&tag)));
+        }
+    }
+    lines
+}
+
 fn append_operations(
     lines: &mut Vec<String>,
     program: &Program,
@@ -406,28 +446,17 @@ fn append_operations(
             Operation::ExecuteBlock {
                 selector,
                 position,
+                at_anchor,
                 function: callee,
-            } => {
-                if let Some(target) = program
-                    .functions
-                    .iter()
-                    .find(|candidate| &candidate.name == callee)
-                {
-                    let target_id = function_id(&program.namespace, target);
-                    if selector.is_none() && position.is_none() {
-                        lines.push(format!("function {target_id}"));
-                    } else {
-                        let mut prefix = String::from("execute");
-                        if let Some(selector) = selector {
-                            let _ = write!(prefix, " as {selector}");
-                        }
-                        if let Some([x, y, z]) = position {
-                            let _ = write!(prefix, " positioned {x} {y} {z}");
-                        }
-                        lines.push(format!("{prefix} run function {target_id}"));
-                    }
-                }
-            }
+            } => append_execute_block(
+                lines,
+                program,
+                function,
+                selector.as_deref(),
+                *position,
+                *at_anchor,
+                callee,
+            ),
             Operation::Let { slot, value } | Operation::Assign { slot, value } => {
                 let operand = emit_int_expression(
                     lines,
@@ -454,8 +483,57 @@ fn append_operations(
                     local_holder(&function.name, *slot)
                 ));
             }
+            Operation::AnchorSpawn {
+                slot,
+                position: [x, y, z],
+            } => {
+                let tag = anchor_tag(&program.namespace, &function.name, *slot);
+                lines.push(format!("kill {}", anchor_selector(&tag)));
+                lines.push(format!(
+                    "summon minecraft:marker {x} {y} {z} {{Tags:[\"{tag}\"]}}"
+                ));
+            }
+            Operation::AnchorDestroy { slot } => {
+                let tag = anchor_tag(&program.namespace, &function.name, *slot);
+                lines.push(format!("kill {}", anchor_selector(&tag)));
+            }
         }
     }
+}
+
+fn append_execute_block(
+    lines: &mut Vec<String>,
+    program: &Program,
+    function: &Function,
+    selector: Option<&str>,
+    position: Option<[i32; 3]>,
+    at_anchor: Option<u32>,
+    callee: &str,
+) {
+    let Some(target) = program
+        .functions
+        .iter()
+        .find(|candidate| candidate.name == callee)
+    else {
+        return;
+    };
+    let target_id = function_id(&program.namespace, target);
+    if selector.is_none() && position.is_none() && at_anchor.is_none() {
+        lines.push(format!("function {target_id}"));
+        return;
+    }
+    let mut prefix = String::from("execute");
+    if let Some(selector) = selector {
+        let _ = write!(prefix, " as {selector}");
+    }
+    if let Some([x, y, z]) = position {
+        let _ = write!(prefix, " positioned {x} {y} {z}");
+    }
+    if let Some(slot) = at_anchor {
+        let tag = anchor_tag(&program.namespace, &function.name, slot);
+        let _ = write!(prefix, " at {}", anchor_selector(&tag));
+    }
+    lines.push(format!("{prefix} run function {target_id}"));
 }
 
 enum Operand {

@@ -560,6 +560,7 @@ impl<'tokens> Parser<'tokens> {
         self.bump();
         let mut selector = None;
         let mut position = None;
+        let mut at = None;
         while !self.check_kind(&TokenKind::LBrace) {
             if self.at_eof() {
                 let span = self.current().span;
@@ -595,6 +596,16 @@ impl<'tokens> Parser<'tokens> {
                     self.skip_statement();
                     return None;
                 }
+                if at.is_some() {
+                    let span = self.current().span;
+                    self.error(
+                        codes::SYNTAX,
+                        span,
+                        "`at` and `positioned` cannot be combined in one execute block",
+                    );
+                    self.skip_statement();
+                    return None;
+                }
                 let mut coordinates = Vec::with_capacity(3);
                 for _ in 0..3 {
                     let Some(coordinate) = self.parse_coordinate() else {
@@ -609,20 +620,16 @@ impl<'tokens> Parser<'tokens> {
                     coordinates.remove(0),
                 ]);
             } else if self.check_keyword(Keyword::At) {
-                let span = self.current().span;
-                self.error(
-                    codes::UNSUPPORTED,
-                    span,
-                    "`execute at` requires anchors and is not supported yet",
-                );
-                self.skip_statement();
-                return None;
+                if !self.parse_at_clause(&mut at, position.is_some()) {
+                    self.skip_statement();
+                    return None;
+                }
             } else {
                 let span = self.current().span;
                 self.error(
                     codes::SYNTAX,
                     span,
-                    "expected `as`, `positioned`, or `{` after `execute`",
+                    "expected `as`, `positioned`, `at`, or `{` after `execute`",
                 );
                 self.skip_statement();
                 return None;
@@ -634,9 +641,37 @@ impl<'tokens> Parser<'tokens> {
         Some(ExecuteStmt {
             selector,
             position,
+            at,
             body,
             span: start.join(end),
         })
+    }
+
+    fn parse_at_clause(&mut self, at: &mut Option<Name>, has_position: bool) -> bool {
+        self.bump();
+        if at.is_some() {
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "duplicate `at` clause in execute block",
+            );
+            return false;
+        }
+        if has_position {
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "`at` and `positioned` cannot be combined in one execute block",
+            );
+            return false;
+        }
+        let Some(anchor) = self.expect_name("an anchor variable after `at`") else {
+            return false;
+        };
+        *at = Some(anchor);
+        true
     }
 
     fn parse_selector_value(&mut self) -> Option<SelectorValue> {
