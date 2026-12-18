@@ -887,6 +887,43 @@ fn main() {
 }
 
 #[test]
+fn restricted_select_canonicalizes_equivalent_predicate_orders() {
+    let sources = [
+        "\
+namespace ns; use std.exe; fn main() { tellraw(select(@a, p => p.type == \"minecraft:cow\" && p.type != \"minecraft:zombie\" && p.tag == \"b\" && p.tag == \"a\" && p.tag != \"d\" && p.tag != \"c\" && p.scores.bs.hero >= 2 && p.scores.bs.hero <= 7), \"hi\"); }",
+        "\
+namespace ns; use std.exe; fn main() { tellraw(select(@a, p => p.scores.bs.hero <= 7 && p.tag != \"c\" && p.type != \"minecraft:zombie\" && p.tag == \"a\" && p.type == \"minecraft:cow\" && p.tag != \"d\" && p.scores.bs.hero >= 2 && p.tag == \"b\"), \"hi\"); }",
+    ];
+    for source in sources {
+        let result = analyze_source(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+        let main = analyzed.main_function();
+        assert!(matches!(
+            &main.statements[0],
+            AnalyzedStmt::Tellraw { selector, .. }
+                if selector
+                    == "@a[type=minecraft:cow,tag=a,tag=b,tag=!c,tag=!d,scores={bs.hero=2..7}]"
+        ));
+    }
+    let duplicate = analyze_source(
+        "namespace ns; use std.exe; fn main() { tellraw(select(@a, p => p.type != \"minecraft:zombie\" && p.type != \"minecraft:zombie\"), \"hi\"); }",
+    );
+    assert!(
+        duplicate.diagnostics.is_empty(),
+        "{:?}",
+        duplicate.diagnostics
+    );
+    let analyzed = duplicate.analyzed.unwrap_or_else(|| unreachable!());
+    let main = analyzed.main_function();
+    assert!(matches!(
+        &main.statements[0],
+        AnalyzedStmt::Tellraw { selector, .. }
+            if selector == "@a[type=!minecraft:zombie]"
+    ));
+}
+
+#[test]
 fn restricted_select_rejects_unsupported_predicates() {
     assert_eq!(
         diagnostic_codes(

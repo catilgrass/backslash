@@ -70,7 +70,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/21-m3-coroutine-control-flow.md` | Current main-coroutine `await` inside if/while, state-block dispatch targets, and remaining coroutine ABI limits |
 | `docs/22-runtime-anchor-first-slice.md` | Current first-slice runtime anchors: std.anchor spawn/destroy, execute at, abstract IR slots, marker carrier, and lifecycle limits |
 | `docs/23-hook-tick-state.md` | Current hook stage 1: hook tick with period, persistent hook-private state, tick dispatcher integration, and the final hook plan reference |
-| `docs/24-hook-capability-registry.md` | Hook event signature registry and backend `HookCapabilities` gating introduced with tick only; current event set and remaining work are summarized in docs 27 through 47 |
+| `docs/24-hook-capability-registry.md` | Hook event signature registry and backend `HookCapabilities` gating introduced with tick only; current event set and remaining work are summarized in docs 27 through 48 |
 | `docs/25-hook-before-syntax-rejection.md` | `hook before ... -> Bool` syntax is parsed, while semantic analysis rejects interception on the current non-native backend |
 | `docs/26-hook-tick-server-probe-and-condition-snapshot.md` | Real 1.20.1 server evidence for tick/period/state/reload plus the timer-order and condition-snapshot lowering fixes |
 | `docs/27-hook-advancement-event-providers.md` | `player.hurt` and `block.place` advancement providers, primary entity context, no second-payload bindings, and bot probe evidence |
@@ -94,6 +94,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/45-hook-inventory-changed-provider.md` | Current `player.inventory_changed` inventory_changed provider, primary player binding, multi-trigger bot probe and no-item-slot-payload boundary |
 | `docs/46-hook-changed-dimension-provider.md` | Current `player.changed_dimension` changed_dimension provider, primary player binding, two-session overworld/nether teleport probe and no-dimension-payload boundary |
 | `docs/47-hook-item-damaged-provider.md` | Current `player.item_damaged` item_durability_changed provider, primary player binding, two-session flint-and-steel probe and no-item-durability-payload boundary |
+| `docs/48-selector-canonical-order-regression.md` | Selector canonical output order regression: equivalent predicate ordering and duplicate negative type idempotence |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 
