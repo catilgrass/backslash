@@ -25,6 +25,7 @@ pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
     let mut capabilities = lang_frontend::HookCapabilities::only_tick();
     capabilities.insert_with_payloads("player.hurt", &[0]);
     capabilities.insert_with_payloads("player.hurt_entity", &[0]);
+    capabilities.insert_with_payloads("player.kill_entity", &[0]);
     capabilities.insert_with_payloads("block.place", &[0]);
     capabilities
 }
@@ -354,6 +355,7 @@ impl NamespaceEmitter<'_> {
         let Some((trigger, requires_location)) = (match hook.event.as_str() {
             "player.hurt" => Some(("minecraft:entity_hurt_player", false)),
             "player.hurt_entity" => Some(("minecraft:player_hurt_entity", false)),
+            "player.kill_entity" => Some(("minecraft:player_killed_entity", false)),
             "block.place" => Some(("minecraft:placed_block", true)),
             _ => None,
         }) else {

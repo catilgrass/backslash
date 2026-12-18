@@ -824,3 +824,43 @@ execute as @s run function alias:__bs/internal/__bs_block_0\n"
         "say aliased\n"
     );
 }
+
+#[test]
+fn player_kill_entity_advancement_uses_the_attacker_as_primary_binding() {
+    let source = "\
+namespace kill;
+use std.exe;
+fn main() {}
+hook player.kill_entity(killer, _) {
+    tellraw(killer, \"kill\");
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/kill/advancements/__bs/hooks/0.json"),
+        "{\"criteria\":{\"event\":{\"trigger\":\"minecraft:player_killed_entity\"}},\"rewards\":{\"function\":\"kill:__bs/hooks/0\"}}\n"
+    );
+    assert_eq!(
+        contents("data/kill/functions/__bs/hooks/0.mcfunction"),
+        "advancement revoke @s only kill:__bs/hooks/0\n\
+function kill:__bs/internal/__bs_hook_0\n"
+    );
+    assert_eq!(
+        contents("data/kill/functions/__bs/internal/__bs_hook_0.mcfunction"),
+        "tellraw @s {\"text\":\"kill\"}\n"
+    );
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|file| file.path == "data/minecraft/tags/functions/tick.json")
+    );
+}

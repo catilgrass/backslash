@@ -412,8 +412,8 @@ fn is_safe_objective_name(value: &str) -> bool {
 fn hook_binding_count(event: &str) -> Option<usize> {
     match event {
         "tick" => Some(0),
-        "player.hurt" | "player.hurt_entity" | "entity.hurt" | "block.break" | "block.place"
-        | "block.interact" => Some(2),
+        "player.hurt" | "player.hurt_entity" | "player.kill_entity" | "entity.hurt"
+        | "block.break" | "block.place" | "block.interact" => Some(2),
         "entity.death" | "player.join" | "player.leave" | "item.use" => Some(1),
         _ => None,
     }
