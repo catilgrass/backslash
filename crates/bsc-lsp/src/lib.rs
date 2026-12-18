@@ -9,7 +9,7 @@
 
 use bsc_analyzer::{
     CompletionContext, Diagnostic, DocumentDefinition, DocumentSymbol, DocumentSymbolKind,
-    Severity, Span, analyze_document, completion_context,
+    Severity, Span, analyze_document, completion_context, signature_help,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -164,6 +164,15 @@ impl Server {
                 });
                 vec![response(id, &Value::Array(result))]
             }
+            "textDocument/signatureHelp" => {
+                let Some(id) = request_id else {
+                    return Vec::new();
+                };
+                let result = self.document_at(&params).map_or(Value::Null, |document| {
+                    signature_help_result(&document.text, &params)
+                });
+                vec![response(id, &result)]
+            }
             _ => request_id.map_or_else(Vec::new, |id| {
                 vec![error_response(id, -32601, "method not found")]
             }),
@@ -268,6 +277,10 @@ fn initialize_result() -> Value {
             },
             "renameProvider": {"prepareProvider": true},
             "documentHighlightProvider": true,
+            "signatureHelpProvider": {
+                "triggerCharacters": ["(", ","],
+                "retriggerCharacters": [","],
+            },
         },
         "serverInfo": {
             "name": "bsc-lsp",
@@ -757,6 +770,28 @@ fn document_highlight_result(source: &str, params: &Value) -> Vec<Value> {
         .collect()
 }
 
+fn signature_help_result(source: &str, params: &Value) -> Value {
+    let Some(offset) = cursor_offset(source, params) else {
+        return Value::Null;
+    };
+    let Some(help) = signature_help(source, offset) else {
+        return Value::Null;
+    };
+    let parameters = help
+        .parameters
+        .iter()
+        .map(|label| json!({"label": label}))
+        .collect::<Vec<_>>();
+    json!({
+        "signatures": [{
+            "label": help.label,
+            "parameters": parameters,
+        }],
+        "activeSignature": 0,
+        "activeParameter": help.active_parameter,
+    })
+}
+
 /// Reads one Content-Length framed JSON-RPC message.
 ///
 /// # Errors
@@ -1142,6 +1177,46 @@ mod tests {
             items[0]["textEdit"]["range"]["start"],
             items[0]["textEdit"]["range"]["end"]
         );
+    }
+
+    #[test]
+    fn signature_help_returns_user_parameter_names_and_active_parameter() {
+        let mut server = Server::new();
+        let uri = "file:///signature.bsl";
+        let source = "namespace live;\nfn helper(a: Int, b: Int) -> Int { return a + b; }\nfn main() {\n    let x = helper(1, 2);\n}\n";
+        let _ = server.handle(&open(uri, source, 1));
+        let offset = source.find("helper(1, 2)").unwrap() + 10;
+        let before = &source[..offset];
+        let line = before.matches('\n').count();
+        let character = before.rsplit('\n').next().unwrap().len();
+        let out = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 40,
+            "method": "textDocument/signatureHelp",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": {"line": line, "character": character},
+            },
+        }));
+        assert_eq!(
+            out[0]["result"]["signatures"][0]["label"],
+            "fn helper(a: Int, b: Int) -> Int"
+        );
+        assert_eq!(
+            out[0]["result"]["signatures"][0]["parameters"][1]["label"],
+            "b: Int"
+        );
+        assert_eq!(out[0]["result"]["activeParameter"], 1);
+        let outside = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 41,
+            "method": "textDocument/signatureHelp",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": {"line": 0, "character": 0},
+            },
+        }));
+        assert_eq!(outside[0]["result"], Value::Null);
     }
 
     #[test]

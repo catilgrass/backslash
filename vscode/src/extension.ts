@@ -676,6 +676,43 @@ async function provideLspDocumentHighlights(
   return highlights;
 }
 
+async function provideLspSignatureHelp(
+  document: vscode.TextDocument,
+  position: vscode.Position,
+): Promise<vscode.SignatureHelp | undefined> {
+  const result = await lspDocumentRequest(document, "textDocument/signatureHelp", {
+    position: { line: position.line, character: position.character },
+    context: { triggerKind: 1, isRetrigger: false },
+  });
+  const record = asRecord(result);
+  const rawSignatures = Array.isArray(record?.signatures) ? record.signatures : [];
+  const signatures: vscode.SignatureInformation[] = [];
+  for (const entry of rawSignatures) {
+    const signature = asRecord(entry);
+    const label = signature?.label;
+    if (typeof label !== "string") {
+      continue;
+    }
+    const information = new vscode.SignatureInformation(label);
+    const rawParameters = Array.isArray(signature?.parameters) ? signature.parameters : [];
+    information.parameters = rawParameters.flatMap((parameter) => {
+      const parameterRecord = asRecord(parameter);
+      return typeof parameterRecord?.label === "string"
+        ? [new vscode.ParameterInformation(parameterRecord.label)]
+        : [];
+    });
+    signatures.push(information);
+  }
+  if (signatures.length === 0) {
+    return undefined;
+  }
+  const help = new vscode.SignatureHelp();
+  help.signatures = signatures;
+  help.activeSignature = asNumber(record?.activeSignature) ?? 0;
+  help.activeParameter = asNumber(record?.activeParameter) ?? 0;
+  return help;
+}
+
 function runProcess(
   executable: string,
   args: string[],
@@ -1020,6 +1057,15 @@ export function activate(context: vscode.ExtensionContext): void {
       provideDocumentHighlights: (document, position) =>
         provideLspDocumentHighlights(document, position),
     }),
+    vscode.languages.registerSignatureHelpProvider(
+      "backslash",
+      {
+        provideSignatureHelp: (document, position) =>
+          provideLspSignatureHelp(document, position),
+      },
+      "(",
+      ",",
+    ),
   );
   context.subscriptions.push(
     vscode.workspace.onDidOpenTextDocument((document) => {

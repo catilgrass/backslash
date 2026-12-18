@@ -15,11 +15,13 @@ pub use lang_backend::{Artifact, Pack};
 pub use lang_frontend::{Diagnostic, Severity, Span};
 
 mod document;
+mod signature;
 
 pub use document::{
     CompletionContext, DocumentAnalysis, DocumentDefinition, DocumentOccurrence, DocumentSymbol,
     DocumentSymbolKind, analyze_document, completion_context,
 };
+pub use signature::{DocumentSignatureHelp, signature_help};
 
 /// Result of compiling one source snapshot.
 #[derive(Clone, Debug, Default)]

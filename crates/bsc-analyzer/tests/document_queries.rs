@@ -2,7 +2,9 @@
 
 #![allow(clippy::too_many_lines)]
 
-use bsc_analyzer::{CompletionContext, DocumentSymbolKind, analyze_document, completion_context};
+use bsc_analyzer::{
+    CompletionContext, DocumentSymbolKind, analyze_document, completion_context, signature_help,
+};
 
 fn nth_offset(source: &str, needle: &str, occurrence: usize) -> usize {
     source
@@ -150,4 +152,28 @@ fn completion_context_suppresses_strings_selectors_and_line_comments() {
         completion_context(unterminated, unterminated.len()),
         CompletionContext::String
     );
+}
+
+#[test]
+fn signature_help_tracks_user_and_builtin_calls_and_arguments() {
+    let source = "namespace demo;\nuse std.exe;\nfn helper(a: Int, b: Int) -> Int { return a + b; }\nfn main() {\n    let x = helper(1, 2);\n    let y = helper(10, 20) + helper(3, 4);\n    tellraw(@a, \"ok\");\n}\n";
+    let first_call = source.find("helper(1, 2)").unwrap();
+    let first = signature_help(source, first_call + 7).unwrap();
+    assert_eq!(first.label, "fn helper(a: Int, b: Int) -> Int");
+    assert_eq!(first.parameters, ["a: Int", "b: Int"]);
+    assert_eq!(first.active_parameter, 0);
+    let second_argument = signature_help(source, first_call + 10).unwrap();
+    assert_eq!(second_argument.active_parameter, 1);
+    let nested_call = source.find("helper(3, 4)").unwrap();
+    let nested = signature_help(source, nested_call + 8).unwrap();
+    assert_eq!(nested.label, "fn helper(a: Int, b: Int) -> Int");
+    assert_eq!(nested.active_parameter, 0);
+    let tellraw = source.find("tellraw(@a").unwrap() + 8;
+    let builtin = signature_help(source, tellraw).unwrap();
+    assert_eq!(builtin.label, "tellraw(selector, text)");
+    assert_eq!(builtin.parameters, ["selector", "text"]);
+    assert_eq!(builtin.active_parameter, 0);
+    let text = source.find("\"ok\"").unwrap() + 1;
+    assert_eq!(signature_help(source, text).unwrap().active_parameter, 1);
+    assert!(signature_help(source, source.find("namespace").unwrap()).is_none());
 }
