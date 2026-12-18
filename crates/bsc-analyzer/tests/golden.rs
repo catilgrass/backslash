@@ -1521,6 +1521,7 @@ fn current_backend_rejects_second_payloads_for_new_observers_and_remaining_event
         "hook player.brewed_potion(player, potion) {}",
         "hook player.target_hit(player, target) {}",
         "hook player.constructed_beacon(player, beacon) {}",
+        "hook player.levitation(player, effect) {}",
         "hook entity.death(entity) {}",
         "hook player.leave(player) {}",
     ];
@@ -1568,6 +1569,7 @@ fn all_supported_observer_providers_compile_in_one_pack() {
         ("player.brewed_potion", "brewed_potion"),
         ("player.target_hit", "target_hit"),
         ("player.constructed_beacon", "construct_beacon"),
+        ("player.levitation", "levitation"),
     ];
     let mut source = String::from("namespace allhooks; use std.exe; fn main() {}\n");
     for (event, _) in providers {

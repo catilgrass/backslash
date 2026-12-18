@@ -50,6 +50,7 @@ pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
     capabilities.insert_with_payloads("player.brewed_potion", &[0]);
     capabilities.insert_with_payloads("player.target_hit", &[0]);
     capabilities.insert_with_payloads("player.constructed_beacon", &[0]);
+    capabilities.insert_with_payloads("player.levitation", &[0]);
     capabilities
 }
 
@@ -405,6 +406,7 @@ impl NamespaceEmitter<'_> {
             "player.brewed_potion" => Some(("minecraft:brewed_potion", false)),
             "player.target_hit" => Some(("minecraft:target_hit", false)),
             "player.constructed_beacon" => Some(("minecraft:construct_beacon", false)),
+            "player.levitation" => Some(("minecraft:levitation", false)),
             _ => None,
         }) else {
             return;

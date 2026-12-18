@@ -32,6 +32,7 @@ fn hook_capabilities_match_the_verified_observer_set() {
         "player.brewed_potion",
         "player.target_hit",
         "player.constructed_beacon",
+        "player.levitation",
     ];
     assert!(capabilities.supports("tick"));
     assert!(!capabilities.supports_payload("tick", 0));
