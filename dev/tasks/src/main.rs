@@ -233,7 +233,7 @@ fn dispatch(session: &mut Session, args: &[String]) -> i32 {
         "compile" => compile_task(session, args),
         "golden-check" => no_args(session, args, |session| golden_task(session, false)),
         "golden-update" => no_args(session, args, |session| golden_task(session, true)),
-        "extension-check" => extension_check(args),
+        "extension-check" => extension_check(session, args),
         "ci-agent" => no_args(session, args, ci_agent),
         _ => 2,
     }
@@ -479,13 +479,40 @@ fn collect_files(
     Ok(())
 }
 
-fn extension_check(args: &[String]) -> i32 {
+fn extension_check(session: &mut Session, args: &[String]) -> i32 {
     if args.iter().any(|arg| arg != "--unit" && arg != "--host") || args.len() > 1 {
         eprintln!("error: extension-check accepts only `--unit` or `--host`");
         return 2;
     }
-    eprintln!("UNVERIFIED_ENV: `vscode/` is not implemented yet; extension-check cannot pass.");
-    2
+    let host_mode = args.iter().any(|arg| arg == "--host");
+    if host_mode {
+        eprintln!(
+            "UNVERIFIED_ENV: Extension Host acceptance is not available in this environment; no VS Code installation or host test configuration was found."
+        );
+        return 2;
+    }
+    let extension = session.root.join("vscode");
+    if !extension.join("package.json").is_file() || !extension.join("node_modules").is_dir() {
+        eprintln!(
+            "UNVERIFIED_ENV: vscode/package.json or vscode/node_modules is missing; run `npm ci` in vscode/ first."
+        );
+        return 2;
+    }
+    let npm = if cfg!(windows) {
+        OsString::from("npm.cmd")
+    } else {
+        OsString::from("npm")
+    };
+    session.run(
+        "npm run test:unit",
+        &npm,
+        &[
+            "--prefix".to_owned(),
+            "vscode".to_owned(),
+            "run".to_owned(),
+            "test:unit".to_owned(),
+        ],
+    )
 }
 
 type Check = (&'static str, fn(&mut Session) -> i32);
@@ -534,7 +561,7 @@ fn ci_agent(session: &mut Session) -> i32 {
         return code;
     }
     if session.root.join("vscode").is_dir() {
-        let code = extension_check(&["--unit".to_owned()]);
+        let code = extension_check(session, &["--unit".to_owned()]);
         if code != 0 {
             eprintln!("ci-agent: first failing step: extension-check --unit (exit {code})");
             return code;
@@ -630,7 +657,7 @@ fn format_command(program: &OsStr, args: &[String]) -> String {
 
 fn print_help() {
     println!(
-        "Usage: cargo dev <task> [arguments]\n\nTasks:\n  fmt              Format Rust sources in place\n  fmt-check        Check Rust formatting without writing\n  check            Run workspace Clippy with warnings denied\n  test             Run workspace unit and integration tests\n  compile          Build bsc and compile a source to an isolated pack\n  golden-check     Compare fixed input against committed goldens and determinism\n  golden-update    Owner-only: regenerate the committed golden directory\n  extension-check  Report UNVERIFIED_ENV until vscode/ exists\n  ci-agent         Read-only gate: fmt-check, check, test, golden-check"
+        "Usage: cargo dev <task> [arguments]\n\nTasks:\n  fmt              Format Rust sources in place\n  fmt-check        Check Rust formatting without writing\n  check            Run workspace Clippy with warnings denied\n  test             Run workspace unit and integration tests\n  compile          Build bsc and compile a source to an isolated pack\n  golden-check     Compare fixed input against committed goldens and determinism\n  golden-update    Owner-only: regenerate the committed golden directory\n  extension-check  Run VS Code unit tests (--unit); --host reports UNVERIFIED_ENV here\n  ci-agent         Read-only gate: fmt-check, check, test, golden-check, extension-check --unit"
     );
 }
 
@@ -640,7 +667,7 @@ fn print_task_help(task: &str) {
             "Usage: cargo dev compile [source] [--out <dir>]\nDefaults: examples/hello.bsl and an isolated .cache/backslash/tmp/<run-id>/pack directory."
         ),
         "extension-check" => println!(
-            "Usage: cargo dev extension-check [--unit|--host]\nNo VS Code extension exists yet; both modes report UNVERIFIED_ENV and exit 2."
+            "Usage: cargo dev extension-check [--unit|--host]\n--unit runs the VS Code extension's pure npm tests. --host is not configured and reports UNVERIFIED_ENV."
         ),
         _ => println!("Usage: cargo dev {task}\nThis task takes no arguments."),
     }

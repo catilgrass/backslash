@@ -1,0 +1,139 @@
+{
+  "name": "backslash-vscode",
+  "publisher": "backslash-dev",
+  "displayName": "Backslash",
+  "description": "Thin VS Code workbench for the backslash compiler",
+  "version": "0.1.0",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://git.catilgrass.cn/backslash/bsc"
+  },
+  "engines": {
+    "vscode": "^1.150.0",
+    "node": ">=24.0.0"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "restrictedConfigurations": [
+        "backslash.bscPath",
+        "backslash.outputDirectory"
+      ]
+    }
+  },
+  "activationEvents": [],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "backslash",
+        "aliases": [
+          "Backslash",
+          "backslash"
+        ],
+        "extensions": [
+          ".bsl"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "backslash",
+        "scopeName": "source.backslash",
+        "path": "./syntaxes/backslash.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "backslash.check",
+        "title": "Backslash: Check Current File"
+      },
+      {
+        "command": "backslash.build",
+        "title": "Backslash: Build Data Pack"
+      },
+      {
+        "command": "backslash.openGenerated",
+        "title": "Backslash: Open Generated Data Pack"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "backslash.check",
+          "when": "resourceLangId == backslash",
+          "group": "navigation@90"
+        },
+        {
+          "command": "backslash.build",
+          "when": "resourceLangId == backslash",
+          "group": "navigation@91"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "backslash.check",
+          "when": "resourceLangId == backslash",
+          "group": "navigation@90"
+        },
+        {
+          "command": "backslash.build",
+          "when": "resourceLangId == backslash",
+          "group": "navigation@91"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Backslash",
+      "properties": {
+        "backslash.bscPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Path to the native `bsc` executable. Empty uses workspace `target/debug`, `target/release`, then `PATH`; a non-empty value is used as given and never falls back."
+        },
+        "backslash.outputDirectory": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Exact data-pack output directory. Empty lets `bsc` use `dist/<namespace>/` under the working directory; a relative value is resolved against the document's workspace folder, or its file directory when no folder is open."
+        },
+        "backslash.diagnostics.mode": {
+          "type": "string",
+          "enum": [
+            "manual"
+          ],
+          "default": "manual",
+          "scope": "application",
+          "description": "Diagnostics are produced only by the explicit Check command in this release."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build:types": "tsc --noEmit",
+    "build:bundle": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --minify --outfile=dist/extension.js",
+    "build": "npm run build:types && npm run build:bundle",
+    "test:compile": "tsc -p tsconfig.test.json",
+    "test:unit": "npm run test:compile && mocha \"out/test/**/*.test.js\"",
+    "test": "npm run test:unit",
+    "package": "npm run build && node scripts/mkdir-vsix.mjs && vsce package --out build/vsix/backslash-vscode-0.1.0.vsix --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/mocha": "10.0.10",
+    "@types/node": "24.10.0",
+    "@types/vscode": "1.150.0",
+    "@vscode/test-cli": "0.0.12",
+    "@vscode/test-electron": "2.5.2",
+    "@vscode/vsce": "3.6.2",
+    "esbuild": "0.25.8",
+    "mocha": "11.7.5",
+    "typescript": "5.9.3"
+  },
+  "packageManager": "npm@11.17.0"
+}

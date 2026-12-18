@@ -8,5 +8,6 @@ dependencies.
 ## Boundary
 
 It does not implement compiler semantics, write pack files itself, start a
-Minecraft server, or run a VS Code Extension Host. `vscode/` is not implemented
-yet, so `extension-check` reports `UNVERIFIED_ENV` instead of passing.
+Minecraft server, or run a VS Code Extension Host. `extension-check --unit`
+runs the `vscode/` pure npm tests; `--host` reports `UNVERIFIED_ENV` until a
+real Extension Host configuration and VS Code installation are available.

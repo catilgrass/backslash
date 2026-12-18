@@ -1,0 +1,12 @@
+src/**
+test/**
+out/**
+node_modules/**
+scripts/**
+package-lock.json
+tsconfig.json
+tsconfig.test.json
+.node-version
+.gitignore
+.vscodeignore
+*.map
