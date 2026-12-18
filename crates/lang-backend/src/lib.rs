@@ -52,6 +52,7 @@ pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
     capabilities.insert_with_payloads("player.constructed_beacon", &[0]);
     capabilities.insert_with_payloads("player.levitation", &[0]);
     capabilities.insert_with_payloads("player.channeled_lightning", &[0]);
+    capabilities.insert_with_payloads("player.ride_entity_in_lava", &[0]);
     capabilities
 }
 
@@ -409,6 +410,7 @@ impl NamespaceEmitter<'_> {
             "player.constructed_beacon" => Some(("minecraft:construct_beacon", false)),
             "player.levitation" => Some(("minecraft:levitation", false)),
             "player.channeled_lightning" => Some(("minecraft:channeled_lightning", false)),
+            "player.ride_entity_in_lava" => Some(("minecraft:ride_entity_in_lava", false)),
             _ => None,
         }) else {
             return;

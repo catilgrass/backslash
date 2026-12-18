@@ -34,6 +34,7 @@ fn hook_capabilities_match_the_verified_observer_set() {
         "player.constructed_beacon",
         "player.levitation",
         "player.channeled_lightning",
+        "player.ride_entity_in_lava",
     ];
     assert!(capabilities.supports("tick"));
     assert!(!capabilities.supports_payload("tick", 0));
@@ -54,8 +55,8 @@ fn hook_capabilities_match_the_verified_observer_set() {
         "player.enter_block",
         "player.fishing_rod_hooked",
         "player.honey_block_slide",
-        "player.killed_by_crossbow",
         "player.bad_omen",
+        "player.killed_by_crossbow",
         "player.nether_travel",
         "player.tamed_animal",
         "unknown.event",

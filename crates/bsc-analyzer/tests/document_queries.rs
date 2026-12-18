@@ -295,8 +295,9 @@ fn supported_hook_events_match_the_backend_capability_set() {
     assert!(events.contains(&"player.constructed_beacon".to_owned()));
     assert!(events.contains(&"player.levitation".to_owned()));
     assert!(events.contains(&"player.channeled_lightning".to_owned()));
+    assert!(events.contains(&"player.ride_entity_in_lava".to_owned()));
     assert!(!events.contains(&"block.break".to_owned()));
-    assert_eq!(events.len(), 30);
+    assert_eq!(events.len(), 31);
 }
 
 #[test]
