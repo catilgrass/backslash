@@ -864,3 +864,29 @@ function kill:__bs/internal/__bs_hook_0\n"
             .any(|file| file.path == "data/minecraft/tags/functions/tick.json")
     );
 }
+
+#[test]
+fn current_backend_rejects_unavailable_payloads_events_and_interception() {
+    let hooks = [
+        "hook player.hurt(victim, amount) {}",
+        "hook player.hurt_entity(attacker, victim) {}",
+        "hook player.kill_entity(killer, victim) {}",
+        "hook block.place(player, position) {}",
+        "hook block.break(player, position) {}",
+        "hook entity.hurt(victim, amount) {}",
+        "hook player.join(player) {}",
+        "hook before player.hurt(victim, amount) -> Bool { return true; }",
+    ];
+    for hook in hooks {
+        let source = format!("namespace ns; use std.exe; fn main() {{}} {hook}");
+        let output = compile(&source);
+        assert!(output.pack.is_none(), "{hook}");
+        assert_eq!(
+            output.diagnostics.len(),
+            1,
+            "{hook}: {:?}",
+            output.diagnostics
+        );
+        assert_eq!(output.diagnostics[0].code, "BSL3022", "{hook}");
+    }
+}
