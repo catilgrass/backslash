@@ -316,11 +316,7 @@ fn main() {
 }
 
 #[test]
-fn while_in_coroutines_and_body_scope_leaks_are_rejected() {
-    assert_eq!(
-        diagnostic_codes("namespace ns; use std.time; fn main() { await wait(1); while true {} }"),
-        vec![codes::UNSUPPORTED]
-    );
+fn while_body_scope_leaks_are_rejected() {
     assert_eq!(
         diagnostic_codes("namespace ns; fn main() { while true { let x = 1; } x = 2; }"),
         vec![codes::UNKNOWN_VARIABLE]
@@ -657,15 +653,45 @@ fn main() {
 }
 
 #[test]
-fn control_flow_in_coroutines_and_branch_scope_leaks_are_rejected() {
-    assert_eq!(
-        diagnostic_codes("namespace ns; use std.time; fn main() { await wait(1); if true {} }"),
-        vec![codes::UNSUPPORTED]
-    );
+fn branch_scope_leaks_are_rejected() {
     assert_eq!(
         diagnostic_codes("namespace ns; fn main() { if true { let y = 1; } y = 2; }"),
         vec![codes::UNKNOWN_VARIABLE]
     );
+}
+
+#[test]
+fn coroutine_control_flow_accepts_await_in_branches_and_loops() {
+    let source = "\
+namespace ns;
+use std.time;
+fn main() {
+    let i = 0;
+    if i < 1 {
+        await wait(1);
+    } else {
+        await wait(3);
+    }
+    while i < 2 {
+        i = i + 1;
+        await wait(2);
+    }
+}";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    let main = analyzed.main_function();
+    assert!(matches!(
+        &main.statements[1],
+        AnalyzedStmt::If { then_branch, else_branch, .. }
+            if matches!(&then_branch[0], AnalyzedStmt::Wait { ticks: 1, .. })
+                && matches!(&else_branch[0], AnalyzedStmt::Wait { ticks: 3, .. })
+    ));
+    assert!(matches!(
+        &main.statements[2],
+        AnalyzedStmt::While { body, .. }
+            if matches!(&body[1], AnalyzedStmt::Wait { ticks: 2, .. })
+    ));
 }
 
 #[test]

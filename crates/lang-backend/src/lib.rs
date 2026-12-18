@@ -12,6 +12,7 @@
 
 use ir::{Block, Function, Operation, Program, Terminator};
 use lang_frontend::{AnalyzedCondition, AnalyzedIntExpr, CompareOp, IntOp};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 const PACK_FORMAT: u32 = 15;
@@ -177,6 +178,7 @@ impl NamespaceEmitter<'_> {
             function,
             namespace,
             vars_objective,
+            coroutine_main: true,
         };
         let mut main_lines = vec![
             format!("execute unless score #main.state {objective} matches 0 run return 0"),
@@ -237,6 +239,7 @@ impl NamespaceEmitter<'_> {
             function,
             namespace,
             vars_objective,
+            coroutine_main: false,
         };
         let mut lines = Vec::new();
         append_operations(
@@ -338,7 +341,15 @@ fn runtime_lines(main: &Function, objective: &str, namespace: &str) -> Vec<Strin
     let mut lines = vec![format!(
         "execute store result score #bs.now {objective} run time query gametime"
     )];
-    for index in 1..main.blocks.len() {
+    let resume_targets: BTreeSet<usize> = main
+        .blocks
+        .iter()
+        .filter_map(|block| match &block.terminator {
+            Terminator::Suspend { next, .. } => Some(*next),
+            _ => None,
+        })
+        .collect();
+    for index in resume_targets {
         lines.push(format!(
             "execute if score #main.state {objective} matches {index} if score #main.due {objective} <= #bs.now {objective} run function {namespace}:__bs/state/main/{index}"
         ));
@@ -632,7 +643,7 @@ fn append_terminator(
         Terminator::Jump { target } => {
             lines.push(format!(
                 "function {}",
-                block_target_id(context.namespace, function, *target)
+                block_target_id(context.namespace, function, *target, context.coroutine_main,)
             ));
         }
         Terminator::Branch {
@@ -683,6 +694,7 @@ struct BlockContext<'a> {
     function: &'a Function,
     namespace: &'a str,
     vars_objective: &'a str,
+    coroutine_main: bool,
 }
 
 fn append_branch(
@@ -695,8 +707,18 @@ fn append_branch(
     let (then_block, else_block) = targets;
     let function = context.function;
     let objective = context.vars_objective;
-    let then_id = block_target_id(context.namespace, function, then_block);
-    let else_id = block_target_id(context.namespace, function, else_block);
+    let then_id = block_target_id(
+        context.namespace,
+        function,
+        then_block,
+        context.coroutine_main,
+    );
+    let else_id = block_target_id(
+        context.namespace,
+        function,
+        else_block,
+        context.coroutine_main,
+    );
     match condition {
         AnalyzedCondition::Bool(true) => lines.push(format!("function {then_id}")),
         AnalyzedCondition::Bool(false) => lines.push(format!("function {else_id}")),
@@ -756,8 +778,18 @@ fn append_loop_branch(
     let function = context.function;
     let objective = context.vars_objective;
     let (body_block, exit_block) = targets;
-    let body_id = block_target_id(context.namespace, function, body_block);
-    let exit_id = block_target_id(context.namespace, function, exit_block);
+    let body_id = block_target_id(
+        context.namespace,
+        function,
+        body_block,
+        context.coroutine_main,
+    );
+    let exit_id = block_target_id(
+        context.namespace,
+        function,
+        exit_block,
+        context.coroutine_main,
+    );
     let counter = local_holder(&function.name, remaining_slot);
     if matches!(condition, AnalyzedCondition::Bool(false)) {
         lines.push(format!("function {exit_id}"));
@@ -817,9 +849,16 @@ fn block_path(namespace: &str, function: &str, index: usize) -> String {
     format!("data/{namespace}/functions/__bs/blocks/{function}/{index}.mcfunction")
 }
 
-fn block_target_id(namespace: &str, function: &Function, target: usize) -> String {
+fn block_target_id(
+    namespace: &str,
+    function: &Function,
+    target: usize,
+    coroutine_main: bool,
+) -> String {
     if target == 0 {
         function_id(namespace, function)
+    } else if coroutine_main {
+        format!("{namespace}:__bs/state/main/{target}")
     } else {
         format!("{namespace}:__bs/blocks/{}/{target}", function.name)
     }

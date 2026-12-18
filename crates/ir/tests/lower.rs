@@ -246,3 +246,51 @@ fn main() {
         }]
     );
 }
+
+#[test]
+fn lowers_coroutine_branches_and_loops_with_suspends() {
+    let analyzed = analyze(
+        "\
+namespace coro;
+use std.time;
+fn main() {
+    let i = 0;
+    if i < 1 {
+        await wait(1);
+    } else {
+        await wait(3);
+    }
+    while i < 2 {
+        i = i + 1;
+        await wait(2);
+    }
+}",
+    );
+    let program = lower(&analyzed);
+    assert!(program.validate().is_ok());
+    assert!(program.is_coroutine());
+    let main = program.main_function();
+    assert_eq!(main.blocks.len(), 10);
+    assert!(matches!(
+        &main.entry().terminator,
+        Terminator::Branch {
+            then_block: 1,
+            else_block: 2,
+            ..
+        }
+    ));
+    let suspend_targets: Vec<usize> = main
+        .blocks
+        .iter()
+        .filter_map(|block| match &block.terminator {
+            Terminator::Suspend { next, .. } => Some(*next),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(suspend_targets, vec![4, 5, 9]);
+    assert!(
+        main.blocks
+            .iter()
+            .any(|block| matches!(&block.terminator, Terminator::LoopBranch { .. }))
+    );
+}

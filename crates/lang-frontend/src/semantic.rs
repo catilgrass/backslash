@@ -237,7 +237,6 @@ struct Analyzer {
     variables: BTreeMap<String, u32>,
     next_local: u32,
     current_function: String,
-    forbid_control_flow: bool,
     returns_int: bool,
     control_depth: usize,
     signatures: BTreeMap<String, FunctionSignature>,
@@ -298,7 +297,6 @@ impl Analyzer {
             variables: BTreeMap::new(),
             next_local: 0,
             current_function: String::new(),
-            forbid_control_flow: false,
             returns_int: false,
             control_depth: 0,
             signatures: BTreeMap::new(),
@@ -344,7 +342,6 @@ impl Analyzer {
             self.variables.clear();
             self.next_local = 0;
             self.current_function.clone_from(&function.name.text);
-            self.forbid_control_flow = statements_contain_await(&function.body.statements);
             self.returns_int = function.return_type == ValueType::Int;
             self.control_depth = 0;
             if function.name.text == "main" && (!function.params.is_empty() || self.returns_int) {
@@ -715,15 +712,6 @@ impl Analyzer {
         statement: &IfStmt,
         declared: &BTreeMap<String, bool>,
     ) -> Option<AnalyzedStmt> {
-        if self.forbid_control_flow {
-            self.error(
-                codes::UNSUPPORTED,
-                "semantic",
-                statement.span,
-                "control flow inside a function with `await` is not supported yet",
-            );
-            return None;
-        }
         let condition = self.analyze_condition(&statement.condition)?;
         let outer_variables = self.variables.clone();
         let outer_constants = self.local_constants.clone();
@@ -753,15 +741,6 @@ impl Analyzer {
         statement: &WhileStmt,
         declared: &BTreeMap<String, bool>,
     ) -> Option<AnalyzedStmt> {
-        if self.forbid_control_flow {
-            self.error(
-                codes::UNSUPPORTED,
-                "semantic",
-                statement.span,
-                "control flow inside a function with `await` is not supported yet",
-            );
-            return None;
-        }
         let condition = self.analyze_condition(&statement.condition)?;
         let outer_variables = self.variables.clone();
         let outer_constants = self.local_constants.clone();
@@ -843,14 +822,12 @@ impl Analyzer {
         let saved_current_function = self.current_function.clone();
         let saved_returns_int = self.returns_int;
         let saved_control_depth = self.control_depth;
-        let saved_forbid_control_flow = self.forbid_control_flow;
         let saved_in_execute_block = self.in_execute_block;
         self.variables.clear();
         self.next_local = 0;
         self.current_function.clone_from(&function);
         self.returns_int = false;
         self.control_depth = 0;
-        self.forbid_control_flow = false;
         self.in_execute_block = true;
         let body = self.check_statements(&statement.body.statements, declared);
         let local_count = self.next_local;
@@ -869,7 +846,6 @@ impl Analyzer {
         self.current_function = saved_current_function;
         self.returns_int = saved_returns_int;
         self.control_depth = saved_control_depth;
-        self.forbid_control_flow = saved_forbid_control_flow;
         self.in_execute_block = saved_in_execute_block;
         Some(AnalyzedStmt::Execute {
             selector,
@@ -1754,26 +1730,6 @@ struct CallEdge {
     caller: String,
     callee: String,
     span: Span,
-}
-
-fn statements_contain_await(statements: &[Stmt]) -> bool {
-    statements.iter().any(|statement| match statement {
-        Stmt::Await(_) => true,
-        Stmt::If(statement) => {
-            statements_contain_await(&statement.then_branch.statements)
-                || statement
-                    .else_branch
-                    .as_ref()
-                    .is_some_and(|branch| statements_contain_await(&branch.statements))
-        }
-        Stmt::While(statement) => statements_contain_await(&statement.body.statements),
-        Stmt::Const(_)
-        | Stmt::Let(_)
-        | Stmt::Assign(_)
-        | Stmt::Call(_)
-        | Stmt::Return(_)
-        | Stmt::Execute(_) => false,
-    })
 }
 
 const fn compare_ints(op: CompareOp, left: i32, right: i32) -> bool {

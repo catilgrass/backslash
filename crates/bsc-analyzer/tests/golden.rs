@@ -462,3 +462,68 @@ execute as @e[type=minecraft:zombie,tag=marked] run function sel:__bs/internal/_
         "say z\n"
     );
 }
+
+#[test]
+fn coroutine_control_flow_uses_state_blocks_and_only_resumes_suspend_targets() {
+    let source = "\
+namespace coro;
+use std.time;
+fn main() {
+    let i = 0;
+    if i < 1 {
+        await wait(1);
+    } else {
+        await wait(3);
+    }
+    while i < 2 {
+        i = i + 1;
+        await wait(2);
+    }
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/coro/functions/__bs/runtime.mcfunction"),
+        "execute store result score #bs.now bs.coro.state run time query gametime\n\
+execute if score #main.state bs.coro.state matches 4 if score #main.due bs.coro.state <= #bs.now bs.coro.state run function coro:__bs/state/main/4\n\
+execute if score #main.state bs.coro.state matches 5 if score #main.due bs.coro.state <= #bs.now bs.coro.state run function coro:__bs/state/main/5\n\
+execute if score #main.state bs.coro.state matches 9 if score #main.due bs.coro.state <= #bs.now bs.coro.state run function coro:__bs/state/main/9\n"
+    );
+    assert_eq!(
+        contents("data/coro/functions/__bs/state/main/4.mcfunction"),
+        "function coro:__bs/state/main/3\n"
+    );
+    assert_eq!(
+        contents("data/coro/functions/__bs/state/main/5.mcfunction"),
+        "function coro:__bs/state/main/3\n"
+    );
+    assert_eq!(
+        contents("data/coro/functions/__bs/state/main/9.mcfunction"),
+        "scoreboard players remove #main.__local.1 bs.coro.vars 1\n\
+function coro:__bs/state/main/6\n"
+    );
+    assert!(
+        contents("data/coro/functions/__bs/state/main/1.mcfunction")
+            .contains("scoreboard players add #main.due bs.coro.state 1\n")
+    );
+    assert!(
+        contents("data/coro/functions/__bs/state/main/1.mcfunction")
+            .ends_with("scoreboard players set #main.state bs.coro.state 4\n")
+    );
+    assert!(
+        contents("data/coro/functions/__bs/state/main/2.mcfunction")
+            .ends_with("scoreboard players set #main.state bs.coro.state 5\n")
+    );
+    assert!(
+        contents("data/coro/functions/__bs/init.mcfunction")
+            .contains("scoreboard objectives add bs.coro.vars dummy\n")
+    );
+}

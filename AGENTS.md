@@ -67,6 +67,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/18-m2-execute-blocks.md` | Current execute block syntax/lowering, generated block functions, self scoping, and remaining anchor/select limits |
 | `docs/19-m2-restricted-select.md` | Current restricted select whitelist, positive interval merging, selector refinement diagnostics, and unsupported predicate forms |
 | `docs/20-runtime-position-backends.md` | Research and design for runtime position variables: 1.20.1 marker facts, backend-owned carriers, and open lifecycle contracts; not yet implemented |
+| `docs/21-m3-coroutine-control-flow.md` | Current main-coroutine `await` inside if/while, state-block dispatch targets, and remaining coroutine ABI limits |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 
