@@ -182,6 +182,15 @@ impl Server {
                     .map_or_else(Vec::new, |document| folding_range_result(&document.text));
                 vec![response(id, &Value::Array(result))]
             }
+            "textDocument/codeAction" => {
+                let Some(id) = request_id else {
+                    return Vec::new();
+                };
+                let result = self.document_at(&params).map_or_else(Vec::new, |document| {
+                    code_action_result(&document.text, &params)
+                });
+                vec![response(id, &Value::Array(result))]
+            }
             _ => request_id.map_or_else(Vec::new, |id| {
                 vec![error_response(id, -32601, "method not found")]
             }),
@@ -291,6 +300,9 @@ fn initialize_result() -> Value {
                 "retriggerCharacters": [","],
             },
             "foldingRangeProvider": true,
+            "codeActionProvider": {
+                "codeActionKinds": ["quickfix"],
+            },
         },
         "serverInfo": {
             "name": "bsc-lsp",
@@ -827,6 +839,91 @@ fn folding_range_result(source: &str) -> Vec<Value> {
         .collect()
 }
 
+fn import_from_note(note: &str) -> Option<&str> {
+    note.strip_prefix("import `")?.split('`').next()
+}
+
+fn namespace_end_offset(source: &str) -> Option<usize> {
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        let trimmed = line.trim_start_matches('\u{feff}').trim_start();
+        if trimmed.starts_with("namespace ") && trimmed.contains(';') {
+            return Some(offset + line.len());
+        }
+        offset += line.len();
+    }
+    None
+}
+
+fn requested_range_offsets(source: &str, range: &Value) -> Option<(usize, usize)> {
+    let start = range.get("start")?;
+    let end = range.get("end")?;
+    let start_line = u32::try_from(start.get("line")?.as_u64()?).ok()?;
+    let start_character = u32::try_from(start.get("character")?.as_u64()?).ok()?;
+    let end_line = u32::try_from(end.get("line")?.as_u64()?).ok()?;
+    let end_character = u32::try_from(end.get("character")?.as_u64()?).ok()?;
+    Some((
+        offset_from_lsp(source, start_line, start_character)?,
+        offset_from_lsp(source, end_line, end_character)?,
+    ))
+}
+
+fn code_action_result(source: &str, params: &Value) -> Vec<Value> {
+    let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    let requested = params
+        .get("range")
+        .and_then(|range| requested_range_offsets(source, range));
+    let Some(insertion) = namespace_end_offset(source) else {
+        return Vec::new();
+    };
+    let analysis = analyze_document(source);
+    let mut actions = Vec::new();
+    let mut seen = BTreeSet::new();
+    for diagnostic in &analysis.diagnostics {
+        if diagnostic.code != "BSL3006" {
+            continue;
+        }
+        if let Some((request_start, request_end)) = requested
+            && !(diagnostic.span.start <= request_end && request_start <= diagnostic.span.end)
+        {
+            continue;
+        }
+        for note in &diagnostic.notes {
+            let Some(module) = import_from_note(note) else {
+                continue;
+            };
+            if !matches!(module, "std.exe" | "std.time" | "std.anchor")
+                || source.contains(&format!("use {module};"))
+                || !seen.insert(module.to_owned())
+            {
+                continue;
+            }
+            let newline = if insertion > 0 && !source[..insertion].ends_with('\n') {
+                "\n"
+            } else {
+                ""
+            };
+            let mut changes = serde_json::Map::new();
+            changes.insert(
+                uri.to_owned(),
+                json!([{
+                    "range": range_to_lsp(source, Span::point(insertion)),
+                    "newText": format!("{newline}use {module};\n"),
+                }]),
+            );
+            actions.push(json!({
+                "title": format!("Add `use {module}`"),
+                "kind": "quickfix",
+                "diagnostics": [diagnostic_to_lsp(source, diagnostic)],
+                "edit": {"changes": Value::Object(changes)},
+            }));
+        }
+    }
+    actions
+}
+
 /// Reads one Content-Length framed JSON-RPC message.
 ///
 /// # Errors
@@ -1287,6 +1384,36 @@ mod tests {
                 .iter()
                 .all(|range| range["endLine"].as_u64() > range["startLine"].as_u64())
         );
+    }
+
+    #[test]
+    fn code_actions_add_missing_std_import_after_namespace() {
+        let mut server = Server::new();
+        let uri = "file:///quickfix.bsl";
+        let source = "namespace live;\nfn main() { raw(\"say hi\"); }\n";
+        let _ = server.handle(&open(uri, source, 1));
+        let out = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 60,
+            "method": "textDocument/codeAction",
+            "params": {
+                "textDocument": {"uri": uri},
+                "range": {
+                    "start": {"line": 1, "character": 0},
+                    "end": {"line": 1, "character": 30},
+                },
+                "context": {"diagnostics": [], "only": ["quickfix"]},
+            },
+        }));
+        let actions = out[0]["result"].as_array().unwrap();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0]["title"], "Add `use std.exe`");
+        assert_eq!(actions[0]["kind"], "quickfix");
+        let edits = actions[0]["edit"]["changes"][uri].as_array().unwrap();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0]["newText"], "use std.exe;\n");
+        assert_eq!(edits[0]["range"]["start"]["line"], 1);
+        assert_eq!(edits[0]["range"]["start"]["character"], 0);
     }
 
     #[test]

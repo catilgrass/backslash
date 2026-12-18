@@ -619,16 +619,8 @@ async function provideLspCompletion(
   return new vscode.CompletionList(items, list?.isIncomplete === true);
 }
 
-async function provideLspRename(
-  document: vscode.TextDocument,
-  position: vscode.Position,
-  newName: string,
-): Promise<vscode.WorkspaceEdit | undefined> {
-  const result = await lspDocumentRequest(document, "textDocument/rename", {
-    position: { line: position.line, character: position.character },
-    newName,
-  });
-  const changes = asRecord(asRecord(result)?.changes);
+function lspWorkspaceEdit(value: unknown): vscode.WorkspaceEdit | undefined {
+  const changes = asRecord(asRecord(value)?.changes);
   if (changes === undefined) {
     return undefined;
   }
@@ -650,6 +642,18 @@ async function provideLspRename(
     edit.set(vscode.Uri.parse(uri), edits);
   }
   return edit;
+}
+
+async function provideLspRename(
+  document: vscode.TextDocument,
+  position: vscode.Position,
+  newName: string,
+): Promise<vscode.WorkspaceEdit | undefined> {
+  const result = await lspDocumentRequest(document, "textDocument/rename", {
+    position: { line: position.line, character: position.character },
+    newName,
+  });
+  return lspWorkspaceEdit(result);
 }
 
 async function provideLspPrepareRename(
@@ -764,6 +768,44 @@ async function provideLspFoldingRanges(
     );
   }
   return ranges;
+}
+
+async function provideLspCodeActions(
+  document: vscode.TextDocument,
+  range: vscode.Range,
+  context: vscode.CodeActionContext,
+): Promise<vscode.CodeAction[]> {
+  const result = await lspDocumentRequest(document, "textDocument/codeAction", {
+    range: {
+      start: { line: range.start.line, character: range.start.character },
+      end: { line: range.end.line, character: range.end.character },
+    },
+    context: {
+      triggerKind: 1,
+      only: context.only === undefined ? [] : [context.only.value],
+    },
+  });
+  if (!Array.isArray(result)) {
+    return [];
+  }
+  const actions: vscode.CodeAction[] = [];
+  for (const entry of result) {
+    const record = asRecord(entry);
+    if (typeof record?.title !== "string") {
+      continue;
+    }
+    const kind =
+      record.kind === "quickfix"
+        ? vscode.CodeActionKind.QuickFix
+        : undefined;
+    const action = new vscode.CodeAction(record.title, kind);
+    const edit = lspWorkspaceEdit(record.edit);
+    if (edit !== undefined) {
+      action.edit = edit;
+    }
+    actions.push(action);
+  }
+  return actions;
 }
 
 function runProcess(
@@ -1122,6 +1164,14 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.languages.registerFoldingRangeProvider("backslash", {
       provideFoldingRanges: (document) => provideLspFoldingRanges(document),
     }),
+    vscode.languages.registerCodeActionsProvider(
+      "backslash",
+      {
+        provideCodeActions: (document, range, context) =>
+          provideLspCodeActions(document, range, context),
+      },
+      { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] },
+    ),
   );
   context.subscriptions.push(
     vscode.workspace.onDidOpenTextDocument((document) => {

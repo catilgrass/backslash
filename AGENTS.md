@@ -109,6 +109,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/60-lsp-signature-help.md` | Call-site signature help query, active-parameter tracking for user and builtin calls, and VS Code SignatureHelp provider |
 | `docs/61-lsp-export-and-config-restart.md` | Export packaging of bsc-lsp beside bsc, VS Code LSP config-change restart/resync and lifecycle evidence |
 | `docs/62-lsp-folding-ranges.md` | Analyzer folding spans, LSP foldingRange ranges for declarations/control blocks and VS Code FoldingRangeProvider |
+| `docs/63-lsp-quick-fix-missing-imports.md` | Compiler-note-driven quick fixes for missing std imports, LSP codeAction and VS Code QuickFix provider |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 

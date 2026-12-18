@@ -16,8 +16,9 @@ When the workspace is trusted and `backslash.lsp.enabled` is true, the extension
 starts `bsc-lsp` over stdio and sends full unsaved document snapshots through
 `didOpen` and `didChange`. The server publishes live diagnostics, the native
 document outline through `documentSymbol`, hover signatures, go-to-definition,
-same-document references, completion, signature help, folding ranges, safe
-same-document rename and document highlights from the analyzer's resolved definitions.
+same-document references, completion, signature help, folding ranges, quick-fix
+missing std imports, safe same-document rename and document highlights from the
+analyzer's resolved definitions.
 Manual Check and Build remain available on the same snapshot path and the same
 diagnostics collection.
 `backslash.lspPath` can name the server directly; otherwise it is discovered
