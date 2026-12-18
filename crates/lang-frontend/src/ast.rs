@@ -130,6 +130,8 @@ pub enum Stmt {
     While(WhileStmt),
     /// A function return statement.
     Return(ReturnStmt),
+    /// An `execute ... { ... }` block.
+    Execute(ExecuteStmt),
 }
 
 impl Stmt {
@@ -145,8 +147,22 @@ impl Stmt {
             Self::If(statement) => statement.span,
             Self::While(statement) => statement.span,
             Self::Return(statement) => statement.span,
+            Self::Execute(statement) => statement.span,
         }
     }
+}
+
+/// An execute-context block that is lowered to its own function.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExecuteStmt {
+    /// Optional bare selector for `execute as`.
+    pub selector: Option<String>,
+    /// Optional compile-time coordinates for `execute positioned`.
+    pub position: Option<[IntExpr; 3]>,
+    /// Block body.
+    pub body: Block,
+    /// Span of the whole statement.
+    pub span: Span,
 }
 
 /// A function return statement.
@@ -294,6 +310,8 @@ pub enum CallArgValue {
     Text(String),
     /// A runtime integer expression.
     Int(IntExpr),
+    /// The `self` selector value, valid only inside an execute block.
+    SelfValue,
 }
 
 /// Binary integer operators supported in compile-time expressions.

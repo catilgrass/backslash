@@ -64,6 +64,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/15-m2-if-else.md` | Current synchronous `if`/`else` CFG lowering, generated block functions, comparison guards, and coroutine restriction |
 | `docs/16-m2-bounded-while.md` | Current synchronous bounded `while`, hidden iteration budget, LoopBranch lowering, and remaining limits |
 | `docs/17-m2-function-abi.md` | Current typed pure Int functions and Void procedures, static parameter/result slots, return lowering, and purity limits |
+| `docs/18-m2-execute-blocks.md` | Current execute block syntax/lowering, generated block functions, self scoping, and remaining anchor/select limits |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 

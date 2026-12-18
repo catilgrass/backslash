@@ -392,6 +392,31 @@ fn append_operations(
                     ));
                 }
             }
+            Operation::ExecuteBlock {
+                selector,
+                position,
+                function: callee,
+            } => {
+                if let Some(target) = program
+                    .functions
+                    .iter()
+                    .find(|candidate| &candidate.name == callee)
+                {
+                    let target_id = function_id(&program.namespace, target);
+                    if selector.is_none() && position.is_none() {
+                        lines.push(format!("function {target_id}"));
+                    } else {
+                        let mut prefix = String::from("execute");
+                        if let Some(selector) = selector {
+                            let _ = write!(prefix, " as {selector}");
+                        }
+                        if let Some([x, y, z]) = position {
+                            let _ = write!(prefix, " positioned {x} {y} {z}");
+                        }
+                        lines.push(format!("{prefix} run function {target_id}"));
+                    }
+                }
+            }
             Operation::Let { slot, value } | Operation::Assign { slot, value } => {
                 let operand = emit_int_expression(
                     lines,

@@ -392,3 +392,39 @@ fn main() {
         "scoreboard players operation #main.__tmp.1 bs.abi2.vars = #twice.__result bs.abi2.vars\n"
     ));
 }
+
+#[test]
+fn execute_block_emits_a_prefixed_call_and_a_separate_function() {
+    let source = "\
+namespace exe;
+use std.exe;
+fn main() {
+    execute as @a positioned 0 64 0 {
+        tellraw(self, \"hi\");
+    };
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/exe/functions/main.mcfunction"),
+        "execute as @a positioned 0 64 0 run function exe:__bs/internal/__bs_block_0\n"
+    );
+    assert_eq!(
+        contents("data/exe/functions/__bs/internal/__bs_block_0.mcfunction"),
+        "tellraw @s {\"text\":\"hi\"}\n"
+    );
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|file| file.path == "data/exe/functions/__bs/init.mcfunction")
+    );
+}

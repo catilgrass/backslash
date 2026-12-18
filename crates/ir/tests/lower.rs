@@ -206,3 +206,43 @@ fn main() {
         } if function == "add" && arguments.len() == 2
     ));
 }
+
+#[test]
+fn lowers_execute_block_to_a_generated_function_operation() {
+    let analyzed = analyze(
+        "\
+namespace exe;
+use std.exe;
+fn main() {
+    execute as @a positioned 0 64 0 {
+        tellraw(self, \"hi\");
+    };
+}",
+    );
+    let program = lower(&analyzed);
+    assert!(program.validate().is_ok());
+    assert_eq!(program.functions.len(), 2);
+    let main = program.main_function();
+    assert!(matches!(
+        &main.entry().operations[0],
+        Operation::ExecuteBlock {
+            selector: Some(selector),
+            position: Some([0, 64, 0]),
+            function,
+        } if selector == "@a" && function == "__bs_block_0"
+    ));
+    let block = program
+        .functions
+        .iter()
+        .find(|function| function.name == "__bs_block_0")
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(block.parameter_count, 0);
+    assert!(!block.returns_int);
+    assert_eq!(
+        block.entry().operations,
+        vec![Operation::Tellraw {
+            selector: "@s".to_owned(),
+            text: "hi".to_owned(),
+        }]
+    );
+}

@@ -2,8 +2,8 @@
 
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    FnDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Param, Path, Program, ReturnStmt, Stmt, UseDecl,
-    ValueType, WhileStmt,
+    ExecuteStmt, FnDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Param, Path, Program, ReturnStmt,
+    Stmt, UseDecl, ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -395,6 +395,12 @@ impl<'tokens> Parser<'tokens> {
                 }
                 continue;
             }
+            if self.check_keyword(Keyword::Execute) {
+                if let Some(statement) = self.parse_execute() {
+                    statements.push(Stmt::Execute(statement));
+                }
+                continue;
+            }
             if self.is_assignment_start() {
                 if let Some(statement) = self.parse_assignment() {
                     statements.push(Stmt::Assign(statement));
@@ -423,10 +429,8 @@ impl<'tokens> Parser<'tokens> {
     }
 
     fn check_unsupported_statement(&self) -> bool {
-        matches!(
-            self.current().kind,
-            TokenKind::Keyword(Keyword::Else | Keyword::Execute)
-        ) || self.check_kind(&TokenKind::LBrace)
+        matches!(self.current().kind, TokenKind::Keyword(Keyword::Else))
+            || self.check_kind(&TokenKind::LBrace)
     }
 
     fn is_assignment_start(&self) -> bool {
@@ -551,6 +555,144 @@ impl<'tokens> Parser<'tokens> {
         })
     }
 
+    fn parse_execute(&mut self) -> Option<ExecuteStmt> {
+        let start = self.current().span;
+        self.bump();
+        let mut selector = None;
+        let mut position = None;
+        while !self.check_kind(&TokenKind::LBrace) {
+            if self.at_eof() {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "expected `{` after execute clauses");
+                return None;
+            }
+            if self.check_keyword(Keyword::As) {
+                self.bump();
+                if selector.is_some() {
+                    let span = self.current().span;
+                    self.error(
+                        codes::SYNTAX,
+                        span,
+                        "duplicate `as` clause in execute block",
+                    );
+                    self.skip_statement();
+                    return None;
+                }
+                let Some(value) = self.parse_selector_value() else {
+                    self.skip_statement();
+                    return None;
+                };
+                selector = Some(value);
+            } else if self.check_keyword(Keyword::Positioned) {
+                self.bump();
+                if position.is_some() {
+                    let span = self.current().span;
+                    self.error(
+                        codes::SYNTAX,
+                        span,
+                        "duplicate `positioned` clause in execute block",
+                    );
+                    self.skip_statement();
+                    return None;
+                }
+                let mut coordinates = Vec::with_capacity(3);
+                for _ in 0..3 {
+                    let Some(coordinate) = self.parse_coordinate() else {
+                        self.skip_statement();
+                        return None;
+                    };
+                    coordinates.push(coordinate);
+                }
+                position = Some([
+                    coordinates.remove(0),
+                    coordinates.remove(0),
+                    coordinates.remove(0),
+                ]);
+            } else if self.check_keyword(Keyword::At) {
+                let span = self.current().span;
+                self.error(
+                    codes::UNSUPPORTED,
+                    span,
+                    "`execute at` requires anchors and is not supported yet",
+                );
+                self.skip_statement();
+                return None;
+            } else {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "expected `as`, `positioned`, or `{` after `execute`",
+                );
+                self.skip_statement();
+                return None;
+            }
+        }
+        let body = self.parse_block();
+        let end = self.previous_span();
+        self.expect_semicolon("after the execute block");
+        Some(ExecuteStmt {
+            selector,
+            position,
+            body,
+            span: start.join(end),
+        })
+    }
+
+    fn parse_selector_value(&mut self) -> Option<String> {
+        match &self.current().kind {
+            TokenKind::Selector(selector) => {
+                let value = selector.clone();
+                self.bump();
+                Some(value)
+            }
+            TokenKind::Keyword(Keyword::SelfValue) => {
+                self.bump();
+                Some("@s".to_owned())
+            }
+            _ => {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "expected a selector or `self`");
+                None
+            }
+        }
+    }
+
+    fn parse_coordinate(&mut self) -> Option<IntExpr> {
+        let start = self.current().span;
+        let negative = self.eat_kind(&TokenKind::Minus);
+        let token = self.current().clone();
+        let operand = match token.kind {
+            TokenKind::Integer(value) => {
+                self.bump();
+                IntExpr::Literal {
+                    value,
+                    span: token.span,
+                }
+            }
+            TokenKind::Identifier(_) => {
+                IntExpr::Constant(self.parse_path("a coordinate constant")?)
+            }
+            _ => {
+                self.error(
+                    codes::SYNTAX,
+                    token.span,
+                    "expected an integer literal or constant coordinate",
+                );
+                return None;
+            }
+        };
+        if negative {
+            let span = start.join(operand.span());
+            Some(IntExpr::Neg {
+                operand: Box::new(operand),
+                span,
+            })
+        } else {
+            Some(operand)
+        }
+    }
+
     fn parse_condition(&mut self) -> Option<Condition> {
         let start = self.current().span;
         if self.check_keyword(Keyword::True) {
@@ -653,6 +795,10 @@ impl<'tokens> Parser<'tokens> {
                     let value = CallArgValue::Text(text.clone());
                     self.bump();
                     value
+                }
+                TokenKind::Keyword(Keyword::SelfValue) => {
+                    self.bump();
+                    CallArgValue::SelfValue
                 }
                 _ => {
                     let Some(expression) = self.parse_int_expr() else {

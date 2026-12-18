@@ -1,8 +1,9 @@
 //! Name resolution, type checks, and compile-time evaluation for v0.1.
 
 use crate::ast::{
-    AssignStmt, AwaitStmt, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl, FnDecl, IfStmt,
-    IntExpr, IntOp, LetStmt, Name, Path, Program, ReturnStmt, Stmt, ValueType, WhileStmt,
+    AssignStmt, AwaitStmt, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl, ExecuteStmt,
+    FnDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Path, Program, ReturnStmt, Stmt, ValueType,
+    WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::span::Span;
@@ -133,6 +134,17 @@ pub enum AnalyzedStmt {
         /// Source span.
         span: Span,
     },
+    /// Invoke a separately generated execute-context block function.
+    Execute {
+        /// Optional selector for `execute as`.
+        selector: Option<String>,
+        /// Optional compile-time coordinates for `execute positioned`.
+        position: Option<[i32; 3]>,
+        /// Generated block function name.
+        function: String,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl AnalyzedStmt {
@@ -148,7 +160,8 @@ impl AnalyzedStmt {
             | Self::Assign { span, .. }
             | Self::If { span, .. }
             | Self::While { span, .. }
-            | Self::Return { span, .. } => *span,
+            | Self::Return { span, .. }
+            | Self::Execute { span, .. } => *span,
         }
     }
 }
@@ -228,6 +241,9 @@ struct Analyzer {
     returns_int: bool,
     control_depth: usize,
     signatures: BTreeMap<String, FunctionSignature>,
+    block_counter: u32,
+    generated_functions: Vec<AnalyzedFunction>,
+    in_execute_block: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -252,6 +268,9 @@ impl Analyzer {
             returns_int: false,
             control_depth: 0,
             signatures: BTreeMap::new(),
+            block_counter: 0,
+            generated_functions: Vec::new(),
+            in_execute_block: false,
         }
     }
 
@@ -329,6 +348,7 @@ impl Analyzer {
                 span: function.span,
             });
         }
+        functions.extend(std::mem::take(&mut self.generated_functions));
         // Rebuild call edges after statements hold their resolved targets.
         let calls = collect_call_edges(&functions);
         self.check_recursion(&calls);
@@ -646,6 +666,11 @@ impl Analyzer {
                         checked.push(statement);
                     }
                 }
+                Stmt::Execute(statement) => {
+                    if let Some(statement) = self.check_execute(statement, declared) {
+                        checked.push(statement);
+                    }
+                }
             }
         }
         checked
@@ -749,6 +774,69 @@ impl Analyzer {
         let value = self.analyze_runtime_expr(expression)?;
         Some(AnalyzedStmt::Return {
             value,
+            span: statement.span,
+        })
+    }
+
+    fn check_execute(
+        &mut self,
+        statement: &ExecuteStmt,
+        declared: &BTreeMap<String, bool>,
+    ) -> Option<AnalyzedStmt> {
+        if self.returns_int {
+            self.error(
+                codes::PURITY_VIOLATION,
+                "type",
+                statement.span,
+                "pure Int functions cannot contain execute blocks",
+            );
+            return None;
+        }
+        let position = if let Some([x, y, z]) = &statement.position {
+            Some([self.evaluate(x)?, self.evaluate(y)?, self.evaluate(z)?])
+        } else {
+            None
+        };
+        let function = format!("__bs_block_{}", self.block_counter);
+        self.block_counter += 1;
+        let saved_variables = self.variables.clone();
+        let saved_constants = self.local_constants.clone();
+        let saved_next_local = self.next_local;
+        let saved_current_function = self.current_function.clone();
+        let saved_returns_int = self.returns_int;
+        let saved_control_depth = self.control_depth;
+        let saved_forbid_control_flow = self.forbid_control_flow;
+        let saved_in_execute_block = self.in_execute_block;
+        self.variables.clear();
+        self.next_local = 0;
+        self.current_function.clone_from(&function);
+        self.returns_int = false;
+        self.control_depth = 0;
+        self.forbid_control_flow = false;
+        self.in_execute_block = true;
+        let body = self.check_statements(&statement.body.statements, declared);
+        let local_count = self.next_local;
+        self.generated_functions.push(AnalyzedFunction {
+            name: function.clone(),
+            public: false,
+            statements: body,
+            local_count,
+            parameter_count: 0,
+            returns_int: false,
+            span: statement.span,
+        });
+        self.variables = saved_variables;
+        self.local_constants = saved_constants;
+        self.next_local = saved_next_local;
+        self.current_function = saved_current_function;
+        self.returns_int = saved_returns_int;
+        self.control_depth = saved_control_depth;
+        self.forbid_control_flow = saved_forbid_control_flow;
+        self.in_execute_block = saved_in_execute_block;
+        Some(AnalyzedStmt::Execute {
+            selector: statement.selector.clone(),
+            position,
+            function,
             span: statement.span,
         })
     }
@@ -1179,6 +1267,16 @@ impl Analyzer {
         }
         let selector = match &statement.args[0].value {
             CallArgValue::Selector(selector) => selector.clone(),
+            CallArgValue::SelfValue if self.in_execute_block => "@s".to_owned(),
+            CallArgValue::SelfValue => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    statement.args[0].span,
+                    "`self` is only available inside execute blocks",
+                );
+                return None;
+            }
             CallArgValue::Text(_) | CallArgValue::Int(_) => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -1191,7 +1289,7 @@ impl Analyzer {
         };
         let text = match &statement.args[1].value {
             CallArgValue::Text(text) => text.clone(),
-            CallArgValue::Selector(_) | CallArgValue::Int(_) => {
+            CallArgValue::Selector(_) | CallArgValue::Int(_) | CallArgValue::SelfValue => {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
@@ -1417,7 +1515,12 @@ fn statements_contain_await(statements: &[Stmt]) -> bool {
                     .is_some_and(|branch| statements_contain_await(&branch.statements))
         }
         Stmt::While(statement) => statements_contain_await(&statement.body.statements),
-        Stmt::Const(_) | Stmt::Let(_) | Stmt::Assign(_) | Stmt::Call(_) | Stmt::Return(_) => false,
+        Stmt::Const(_)
+        | Stmt::Let(_)
+        | Stmt::Assign(_)
+        | Stmt::Call(_)
+        | Stmt::Return(_)
+        | Stmt::Execute(_) => false,
     })
 }
 
@@ -1475,6 +1578,13 @@ fn collect_statement_calls(caller: &str, statements: &[AnalyzedStmt], calls: &mu
             } => {
                 collect_condition_calls(caller, condition, calls);
                 collect_statement_calls(caller, body, calls);
+            }
+            AnalyzedStmt::Execute { function, span, .. } => {
+                calls.push(CallEdge {
+                    caller: caller.to_owned(),
+                    callee: function.clone(),
+                    span: *span,
+                });
             }
             AnalyzedStmt::Tellraw { .. } | AnalyzedStmt::Raw { .. } | AnalyzedStmt::Wait { .. } => {
             }

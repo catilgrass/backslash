@@ -180,7 +180,7 @@ fn main() {
 
 #[test]
 fn unsupported_constructs_are_explicit_errors() {
-    let source = "namespace ns; fn main() { execute as @a; }";
+    let source = "namespace ns; fn main() { else; }";
     let result = analyze_source(source);
     assert!(result.analyzed.is_none());
     assert_eq!(result.diagnostics[0].code, codes::UNSUPPORTED);
@@ -675,4 +675,71 @@ fn parser_recovers_at_statement_boundaries() {
     assert!(!parsed.diagnostics.is_empty());
     assert_eq!(parsed.program.functions.len(), 1);
     assert!(analyze(&parsed.program).diagnostics.is_empty());
+}
+
+#[test]
+fn execute_blocks_generate_independent_scoped_functions() {
+    let source = "\
+namespace ns;
+use std.exe;
+fn main() {
+    let outer = 1;
+    execute as @a positioned 1 64 -2 {
+        tellraw(self, \"hi\");
+        let inner = 2;
+        if inner > 1 {
+            raw(\"say local\");
+        }
+    };
+}";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    assert_eq!(analyzed.functions.len(), 2);
+    let main = analyzed.main_function();
+    assert_eq!(main.statements.len(), 2);
+    assert!(matches!(
+        &main.statements[1],
+        AnalyzedStmt::Execute {
+            selector: Some(selector),
+            position: Some([1, 64, -2]),
+            function,
+            ..
+        } if selector == "@a" && function == "__bs_block_0"
+    ));
+    let block = analyzed
+        .functions
+        .iter()
+        .find(|function| function.name == "__bs_block_0")
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(block.parameter_count, 0);
+    assert_eq!(block.local_count, 1);
+    assert!(matches!(
+        &block.statements[0],
+        AnalyzedStmt::Tellraw { selector, text, .. } if selector == "@s" && text == "hi"
+    ));
+}
+
+#[test]
+fn execute_block_errors_are_reported() {
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn main() { let x = 1; execute { let y = x; }; }"
+        ),
+        vec![codes::UNKNOWN_NAME]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; use std.exe; fn main() { tellraw(self, \"hi\"); }"),
+        vec![codes::INVALID_ARGUMENT]
+    );
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn bad() -> Int { execute { raw(\"say hi\"); }; return 1; } fn main() {}"
+        ),
+        vec![codes::PURITY_VIOLATION]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; use std.time; fn main() { execute { await wait(1); }; }"),
+        vec![codes::INVALID_AWAIT]
+    );
 }

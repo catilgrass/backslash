@@ -79,76 +79,111 @@ impl Program {
                 });
             }
             for (block_index, block) in function.blocks.iter().enumerate() {
-                let targets: Vec<usize> = match &block.terminator {
-                    Terminator::Suspend { next, .. } => vec![*next],
-                    Terminator::Jump { target } => vec![*target],
-                    Terminator::Branch {
-                        then_block,
-                        else_block,
-                        ..
-                    } => vec![*then_block, *else_block],
-                    Terminator::LoopBranch {
-                        body_block,
-                        exit_block,
-                        ..
-                    } => vec![*body_block, *exit_block],
-                    Terminator::Return | Terminator::ReturnValue { .. } => Vec::new(),
-                };
-                for target in targets {
-                    if target >= function.blocks.len() {
-                        return Err(ValidationError {
-                            block: block_index,
-                            message: format!(
-                                "target block {target} in `{}` is outside the function",
-                                function.name
-                            ),
-                        });
-                    }
-                }
+                Self::validate_terminator(function, block_index, &block.terminator)?;
                 for operation in &block.operations {
-                    if let Operation::Call {
-                        function: callee, ..
-                    } = operation
-                        && !self
-                            .functions
-                            .iter()
-                            .any(|candidate| &candidate.name == callee)
-                    {
-                        return Err(ValidationError {
-                            block: block_index,
-                            message: format!(
-                                "function `{}` calls unknown function `{callee}`",
-                                function.name
-                            ),
-                        });
-                    }
-                    if let Operation::Let { slot, .. }
-                    | Operation::Assign { slot, .. }
-                    | Operation::ResetLoopCounter { slot, .. }
-                    | Operation::DecrementLoopCounter { slot } = operation
-                        && *slot >= function.local_count
-                    {
-                        return Err(ValidationError {
-                            block: block_index,
-                            message: format!(
-                                "local slot {slot} in `{}` is outside its {} slots",
-                                function.name, function.local_count
-                            ),
-                        });
-                    }
-                }
-                if let Terminator::LoopBranch { remaining_slot, .. } = &block.terminator
-                    && *remaining_slot >= function.local_count
-                {
-                    return Err(ValidationError {
-                        block: block_index,
-                        message: format!(
-                            "loop slot {remaining_slot} in `{}` is outside its {} slots",
-                            function.name, function.local_count
-                        ),
-                    });
+                    self.validate_operation(function, block_index, operation)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn validate_terminator(
+        function: &Function,
+        block_index: usize,
+        terminator: &Terminator,
+    ) -> Result<(), ValidationError> {
+        let targets: Vec<usize> = match terminator {
+            Terminator::Suspend { next, .. } => vec![*next],
+            Terminator::Jump { target } => vec![*target],
+            Terminator::Branch {
+                then_block,
+                else_block,
+                ..
+            } => vec![*then_block, *else_block],
+            Terminator::LoopBranch {
+                body_block,
+                exit_block,
+                ..
+            } => vec![*body_block, *exit_block],
+            Terminator::Return | Terminator::ReturnValue { .. } => Vec::new(),
+        };
+        for target in targets {
+            if target >= function.blocks.len() {
+                return Err(ValidationError {
+                    block: block_index,
+                    message: format!(
+                        "target block {target} in `{}` is outside the function",
+                        function.name
+                    ),
+                });
+            }
+        }
+        if let Terminator::LoopBranch { remaining_slot, .. } = terminator
+            && *remaining_slot >= function.local_count
+        {
+            return Err(ValidationError {
+                block: block_index,
+                message: format!(
+                    "loop slot {remaining_slot} in `{}` is outside its {} slots",
+                    function.name, function.local_count
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    fn validate_operation(
+        &self,
+        function: &Function,
+        block_index: usize,
+        operation: &Operation,
+    ) -> Result<(), ValidationError> {
+        if let Operation::Call {
+            function: callee, ..
+        } = operation
+            && !self
+                .functions
+                .iter()
+                .any(|candidate| &candidate.name == callee)
+        {
+            return Err(ValidationError {
+                block: block_index,
+                message: format!(
+                    "function `{}` calls unknown function `{callee}`",
+                    function.name
+                ),
+            });
+        }
+        if let Operation::ExecuteBlock {
+            function: callee, ..
+        } = operation
+            && !self
+                .functions
+                .iter()
+                .any(|candidate| &candidate.name == callee)
+        {
+            return Err(ValidationError {
+                block: block_index,
+                message: format!(
+                    "execute block in `{}` names unknown function `{callee}`",
+                    function.name
+                ),
+            });
+        }
+        if let Operation::Let { slot, .. }
+        | Operation::Assign { slot, .. }
+        | Operation::ResetLoopCounter { slot, .. }
+        | Operation::DecrementLoopCounter { slot } = operation
+            && *slot >= function.local_count
+        {
+            return Err(ValidationError {
+                block: block_index,
+                message: format!(
+                    "local slot {slot} in `{}` is outside its {} slots",
+                    function.name, function.local_count
+                ),
+            });
         }
         Ok(())
     }
@@ -230,6 +265,15 @@ pub enum Operation {
         function: String,
         /// Checked arguments in source order.
         arguments: Vec<AnalyzedIntExpr>,
+    },
+    /// Invoke a separately generated execute block function.
+    ExecuteBlock {
+        /// Optional selector for `execute as`.
+        selector: Option<String>,
+        /// Optional compile-time coordinates for `execute positioned`.
+        position: Option<[i32; 3]>,
+        /// Generated block function name.
+        function: String,
     },
     /// Declare and initialize a runtime integer local.
     Let {
@@ -391,6 +435,20 @@ impl BlockBuilder {
                         function: function.clone(),
                         arguments: arguments.clone(),
                     });
+                }
+                AnalyzedStmt::Execute {
+                    selector,
+                    position,
+                    function,
+                    ..
+                } => {
+                    self.blocks[current]
+                        .operations
+                        .push(Operation::ExecuteBlock {
+                            selector: selector.clone(),
+                            position: *position,
+                            function: function.clone(),
+                        });
                 }
                 AnalyzedStmt::Let { slot, value, .. } => {
                     self.blocks[current].operations.push(Operation::Let {
