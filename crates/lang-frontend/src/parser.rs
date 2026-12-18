@@ -1,8 +1,8 @@
 //! Recursive-descent parser for backslash v0.1.
 
 use crate::ast::{
-    AwaitStmt, Block, CallArg, CallArgValue, CallStmt, FnDecl, IntExpr, IntOp, Name, Path, Program,
-    Stmt, UseDecl,
+    AwaitStmt, Block, CallArg, CallArgValue, CallStmt, ConstDecl, FnDecl, IntExpr, IntOp, Name,
+    Path, Program, Stmt, UseDecl,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -148,9 +148,17 @@ impl<'tokens> Parser<'tokens> {
                 program.uses.push(declaration);
             }
         }
-        while self.check_keyword(Keyword::Pub) || self.check_keyword(Keyword::Fn) {
-            if let Some(declaration) = self.parse_function() {
-                program.functions.push(declaration);
+        loop {
+            if self.check_keyword(Keyword::Const) {
+                if let Some(declaration) = self.parse_const_declaration() {
+                    program.constants.push(declaration);
+                }
+            } else if self.check_keyword(Keyword::Pub) || self.check_keyword(Keyword::Fn) {
+                if let Some(declaration) = self.parse_function() {
+                    program.functions.push(declaration);
+                }
+            } else {
+                break;
             }
         }
         if !self.at_eof() {
@@ -158,7 +166,7 @@ impl<'tokens> Parser<'tokens> {
             self.error(
                 codes::SYNTAX,
                 span,
-                "unexpected token at top level; v0.1 accepts `namespace`, `use`, `fn`, and `pub fn`",
+                "unexpected token at top level; v0.1 accepts `namespace`, `use`, `const`, `fn`, and `pub fn`",
             );
         }
         program
@@ -180,6 +188,24 @@ impl<'tokens> Parser<'tokens> {
         Some(UseDecl {
             span: start.join(end_before_semicolon),
             path,
+        })
+    }
+
+    fn parse_const_declaration(&mut self) -> Option<ConstDecl> {
+        let start = self.current().span;
+        self.bump();
+        let name = self.expect_name("a constant name after `const`")?;
+        if !self.expect_kind(&TokenKind::Equal, "`=` after the constant name") {
+            self.skip_to_statement_end();
+            return None;
+        }
+        let value = self.parse_int_expr()?;
+        let before_semicolon = self.previous_span();
+        self.expect_semicolon("after the constant declaration");
+        Some(ConstDecl {
+            name,
+            value,
+            span: start.join(before_semicolon),
         })
     }
 
@@ -282,6 +308,12 @@ impl<'tokens> Parser<'tokens> {
             if self.eat_kind(&TokenKind::Semicolon) {
                 continue;
             }
+            if self.check_keyword(Keyword::Const) {
+                if let Some(declaration) = self.parse_const_declaration() {
+                    statements.push(Stmt::Const(declaration));
+                }
+                continue;
+            }
             if self.check_keyword(Keyword::Await) {
                 if let Some(statement) = self.parse_await() {
                     statements.push(Stmt::Await(statement));
@@ -313,8 +345,7 @@ impl<'tokens> Parser<'tokens> {
         matches!(
             self.current().kind,
             TokenKind::Keyword(
-                Keyword::Const
-                    | Keyword::Let
+                Keyword::Let
                     | Keyword::If
                     | Keyword::Else
                     | Keyword::While

@@ -59,6 +59,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/10-m1-implementation.md` | Current implementation slice, evidence, and known gaps |
 | `docs/11-vscode-m1-5.md` | Current M1.5 VS Code extension implementation, pure-test evidence, and host-gate gaps |
 | `docs/12-cli-direct-build.md` | Direct `bsc file.bsl` / hidden `__compile`, `bsc build` config and `--level`, includes, `pub` visibility, shared backend/logging flags |
+| `docs/13-m2-const-bindings.md` | Current compile-time integer `const` bindings and the M2 follow-up order |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 

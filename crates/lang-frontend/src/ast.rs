@@ -39,6 +39,8 @@ pub struct Program {
     pub namespace: Option<Name>,
     /// All `use` declarations in source order.
     pub uses: Vec<UseDecl>,
+    /// Compile-time integer constants in declaration order.
+    pub constants: Vec<ConstDecl>,
     /// All function declarations in source order.
     pub functions: Vec<FnDecl>,
 }
@@ -48,6 +50,17 @@ pub struct Program {
 pub struct UseDecl {
     /// Imported module path.
     pub path: Path,
+    /// Span of the whole declaration.
+    pub span: Span,
+}
+
+/// A compile-time integer constant declaration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConstDecl {
+    /// Constant name.
+    pub name: Name,
+    /// Compile-time integer expression.
+    pub value: IntExpr,
     /// Span of the whole declaration.
     pub span: Span,
 }
@@ -81,6 +94,8 @@ pub enum Stmt {
     Await(AwaitStmt),
     /// A command-function call.
     Call(CallStmt),
+    /// A block-local compile-time integer constant.
+    Const(ConstDecl),
 }
 
 impl Stmt {
@@ -90,6 +105,7 @@ impl Stmt {
         match self {
             Self::Await(statement) => statement.span,
             Self::Call(statement) => statement.span,
+            Self::Const(declaration) => declaration.span,
         }
     }
 }

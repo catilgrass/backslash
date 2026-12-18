@@ -97,6 +97,8 @@ pub enum TokenKind {
     Semicolon,
     /// `.`
     Dot,
+    /// `=`
+    Equal,
     /// `+`
     Plus,
     /// `-`
@@ -388,6 +390,7 @@ const fn punctuation(character: char) -> Option<TokenKind> {
         ',' => TokenKind::Comma,
         ';' => TokenKind::Semicolon,
         '.' => TokenKind::Dot,
+        '=' => TokenKind::Equal,
         '+' => TokenKind::Plus,
         '-' => TokenKind::Minus,
         '*' => TokenKind::Star,

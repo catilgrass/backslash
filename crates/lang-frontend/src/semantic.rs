@@ -1,7 +1,7 @@
 //! Name resolution, type checks, and compile-time evaluation for v0.1.
 
 use crate::ast::{
-    AwaitStmt, CallArgValue, CallStmt, FnDecl, IntExpr, IntOp, Name, Path, Program, Stmt,
+    AwaitStmt, CallArgValue, CallStmt, ConstDecl, FnDecl, IntExpr, IntOp, Name, Path, Program, Stmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::span::Span;
@@ -113,6 +113,10 @@ pub fn analyze(program: &Program) -> AnalyzeOutput {
 struct Analyzer {
     imports: BTreeSet<String>,
     diagnostics: Vec<Diagnostic>,
+    local_constants: BTreeMap<String, i32>,
+    top_constants: BTreeMap<String, IntExpr>,
+    top_constant_values: BTreeMap<String, i32>,
+    top_constant_state: BTreeMap<String, u8>,
 }
 
 impl Analyzer {
@@ -120,6 +124,10 @@ impl Analyzer {
         Self {
             imports: BTreeSet::new(),
             diagnostics: Vec::new(),
+            local_constants: BTreeMap::new(),
+            top_constants: BTreeMap::new(),
+            top_constant_values: BTreeMap::new(),
+            top_constant_state: BTreeMap::new(),
         }
     }
 
@@ -138,11 +146,16 @@ impl Analyzer {
         let namespace = self.check_namespace(program.namespace.as_ref());
         self.collect_imports(program);
         let declared = self.collect_functions(&program.functions, program.namespace.as_ref());
+        self.collect_constants(&program.constants, &declared);
         let mut functions = Vec::new();
         for function in &program.functions {
+            self.local_constants.clear();
             let mut statements = Vec::new();
             for statement in &function.body.statements {
                 match statement {
+                    Stmt::Const(declaration) => {
+                        self.check_local_constant(declaration, &declared);
+                    }
                     Stmt::Await(await_statement) => {
                         if function.name.text != "main" {
                             self.error(
@@ -323,6 +336,109 @@ impl Analyzer {
             ),
         );
         false
+    }
+
+    fn collect_constants(&mut self, constants: &[ConstDecl], functions: &BTreeMap<String, bool>) {
+        self.top_constants.clear();
+        self.top_constant_values.clear();
+        self.top_constant_state.clear();
+        for declaration in constants {
+            let name = declaration.name.text.clone();
+            if !self.validate_constant_name(&declaration.name) {
+                continue;
+            }
+            if self.top_constants.contains_key(&name) || functions.contains_key(&name) {
+                self.error(
+                    codes::DUPLICATE_CONSTANT,
+                    "name",
+                    declaration.name.span,
+                    format!("constant `{name}` conflicts with an existing declaration"),
+                );
+                continue;
+            }
+            self.top_constants.insert(name, declaration.value.clone());
+        }
+        let names: Vec<String> = self.top_constants.keys().cloned().collect();
+        for name in names {
+            let span = Span::point(0);
+            let _ = self.resolve_top_constant(&name, span);
+        }
+    }
+
+    fn validate_constant_name(&mut self, name: &Name) -> bool {
+        let text = &name.text;
+        let mut characters = text.chars();
+        let valid_start = characters
+            .next()
+            .is_some_and(|character| character.is_ascii_alphabetic() || character == '_');
+        let valid_rest = characters.all(|character| {
+            character.is_ascii_alphanumeric() || character == '_' || character == '-'
+        });
+        let reserved =
+            matches!(text.as_str(), "std" | "minecraft" | "bs") || text.starts_with("__bs");
+        if valid_start && valid_rest && !reserved {
+            return true;
+        }
+        let message = if reserved {
+            format!("constant name `{text}` is reserved")
+        } else {
+            format!("invalid constant name `{text}`")
+        };
+        self.error(codes::INVALID_CONSTANT_NAME, "name", name.span, message);
+        false
+    }
+
+    fn check_local_constant(
+        &mut self,
+        declaration: &ConstDecl,
+        functions: &BTreeMap<String, bool>,
+    ) {
+        let name = declaration.name.text.clone();
+        if !self.validate_constant_name(&declaration.name) {
+            return;
+        }
+        if self.local_constants.contains_key(&name)
+            || self.top_constants.contains_key(&name)
+            || functions.contains_key(&name)
+        {
+            self.error(
+                codes::DUPLICATE_CONSTANT,
+                "name",
+                declaration.name.span,
+                format!("constant `{name}` conflicts with an existing declaration"),
+            );
+            return;
+        }
+        if let Some(value) = self.evaluate(&declaration.value) {
+            self.local_constants.insert(name, value);
+        }
+    }
+
+    fn resolve_top_constant(&mut self, name: &str, span: Span) -> Option<i32> {
+        if let Some(value) = self.top_constant_values.get(name) {
+            return Some(*value);
+        }
+        match self.top_constant_state.get(name).copied().unwrap_or(0) {
+            1 => {
+                self.error(
+                    codes::CONSTANT_CYCLE,
+                    "const",
+                    span,
+                    format!("constant `{name}` depends on itself"),
+                );
+                return None;
+            }
+            2 => return None,
+            _ => {}
+        }
+        let expression = self.top_constants.get(name).cloned()?;
+        self.top_constant_state.insert(name.to_owned(), 1);
+        let value = self.evaluate(&expression);
+        self.top_constant_state.insert(name.to_owned(), 2);
+        if let Some(value) = value {
+            self.top_constant_values.insert(name.to_owned(), value);
+        }
+        value
     }
 
     fn check_await(&mut self, statement: &AwaitStmt) -> Option<AnalyzedStmt> {
@@ -621,6 +737,15 @@ impl Analyzer {
     }
 
     fn resolve_constant(&mut self, path: &Path) -> Option<i32> {
+        if path.segments.len() == 1 {
+            let name = path.segments[0].text.clone();
+            if let Some(value) = self.local_constants.get(&name) {
+                return Some(*value);
+            }
+            if self.top_constants.contains_key(&name) {
+                return self.resolve_top_constant(&name, path.span);
+            }
+        }
         let segments: Vec<&str> = path
             .segments
             .iter()
@@ -641,7 +766,7 @@ impl Analyzer {
                 path.span,
                 format!("unknown constant `{joined}`"),
             )
-            .with_note("v0.1 provides `std.time.TICK` and `std.time.SECOND`");
+            .with_note("declare a `const` name or use `std.time.TICK` and `std.time.SECOND`");
             self.diagnostics.push(diagnostic);
         }
         value

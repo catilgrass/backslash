@@ -346,6 +346,49 @@ fn main() { exported(); }";
 }
 
 #[test]
+fn compile_time_constants_resolve_forward_references_and_local_names() {
+    let source = "\
+namespace ns;
+use std.time;
+const TWO = 2;
+const ROOT = LATE + TWO;
+const LATE = SECOND;
+fn main() {
+    const LOCAL = 5;
+    await wait(ROOT + LOCAL);
+}";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    assert!(matches!(
+        &analyzed.main_function().statements[0],
+        AnalyzedStmt::Wait { ticks: 27, .. }
+    ));
+}
+
+#[test]
+fn compile_time_constant_errors_are_reported() {
+    assert!(
+        diagnostic_codes("namespace ns; const A = 1; const A = 2; fn main() {}")
+            .contains(&codes::DUPLICATE_CONSTANT)
+    );
+    assert!(
+        diagnostic_codes("namespace ns; const A = 1; fn main() { const A = 2; }")
+            .contains(&codes::DUPLICATE_CONSTANT)
+    );
+    assert!(
+        diagnostic_codes(
+            "namespace ns; const A = B; const B = A; fn main() { await std.time.wait(A); }"
+        )
+        .contains(&codes::CONSTANT_CYCLE)
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() { await std.time.wait(NOPE); }"),
+        vec![codes::UNKNOWN_NAME]
+    );
+}
+
+#[test]
 fn parser_recovers_at_statement_boundaries() {
     let lexed = lex("namespace ns; use std.exe; fn main() { ; raw(\"say hi\"); } garbage");
     let parsed = parse(&lexed.tokens);

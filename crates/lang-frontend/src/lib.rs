@@ -16,8 +16,8 @@ pub mod semantic;
 pub mod span;
 
 pub use ast::{
-    AwaitStmt, Block, CallArg, CallArgValue, CallStmt, FnDecl, IntExpr, IntOp, Name, Path, Program,
-    Stmt, UseDecl,
+    AwaitStmt, Block, CallArg, CallArgValue, CallStmt, ConstDecl, FnDecl, IntExpr, IntOp, Name,
+    Path, Program, Stmt, UseDecl,
 };
 pub use diagnostic::{Diagnostic, Severity, codes};
 pub use lexer::{Keyword, LexOutput, Token, TokenKind, lex};

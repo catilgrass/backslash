@@ -33,6 +33,12 @@ pub mod codes {
     pub const DUPLICATE_FUNCTION: &str = "BSL3009";
     /// User functions form a call cycle.
     pub const RECURSION: &str = "BSL3010";
+    /// A compile-time constant collides with another declaration.
+    pub const DUPLICATE_CONSTANT: &str = "BSL3011";
+    /// A constant name cannot be used as an identifier.
+    pub const INVALID_CONSTANT_NAME: &str = "BSL3012";
+    /// A compile-time constant depends on itself.
+    pub const CONSTANT_CYCLE: &str = "BSL3013";
     /// A name cannot be resolved.
     pub const UNKNOWN_NAME: &str = "BSL3005";
     /// A call names no known command function.
