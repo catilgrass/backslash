@@ -321,3 +321,74 @@ fn main() {
         "scoreboard players remove #main.__local.1 bs.loops.vars 1\nfunction loops:__bs/blocks/main/1\n"
     ));
 }
+
+#[test]
+fn typed_functions_use_static_parameter_and_result_slots() {
+    let source = "\
+namespace abi;
+fn add(a: Int, b: Int) -> Int {
+    return a + b;
+}
+fn main() {
+    let x = add(1, 2);
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/abi/functions/__bs/internal/add.mcfunction"),
+        "scoreboard players operation #add.__tmp.0 bs.abi.vars = #add.__local.0 bs.abi.vars\n\
+scoreboard players operation #add.__tmp.0 bs.abi.vars += #add.__local.1 bs.abi.vars\n\
+scoreboard players operation #add.__result bs.abi.vars = #add.__tmp.0 bs.abi.vars\n"
+    );
+    assert_eq!(
+        contents("data/abi/functions/main.mcfunction"),
+        "scoreboard players set #add.__local.0 bs.abi.vars 1\n\
+scoreboard players set #add.__local.1 bs.abi.vars 2\n\
+function abi:__bs/internal/add\n\
+scoreboard players operation #main.__tmp.0 bs.abi.vars = #add.__result bs.abi.vars\n\
+scoreboard players operation #main.__local.0 bs.abi.vars = #main.__tmp.0 bs.abi.vars\n"
+    );
+    assert_eq!(
+        contents("data/abi/functions/__bs/init.mcfunction"),
+        "scoreboard objectives add bs.abi.vars dummy\n"
+    );
+}
+
+#[test]
+fn typed_call_results_are_copied_before_the_next_call() {
+    let source = "\
+namespace abi2;
+fn twice(v: Int) -> Int {
+    return v + v;
+}
+fn main() {
+    let total = twice(1) + twice(2);
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/abi2/functions/main.mcfunction")
+        .map_or_else(|| unreachable!(), |file| file.contents.as_str());
+    let first_copy = main
+        .find("scoreboard players operation #main.__tmp.0 bs.abi2.vars = #twice.__result bs.abi2.vars\n")
+        .unwrap_or_else(|| unreachable!());
+    let second_call = main
+        .rfind("function abi2:__bs/internal/twice\n")
+        .unwrap_or_else(|| unreachable!());
+    assert!(first_copy < second_call, "{main}");
+    assert!(main.contains(
+        "scoreboard players operation #main.__tmp.1 bs.abi2.vars = #twice.__result bs.abi2.vars\n"
+    ));
+}

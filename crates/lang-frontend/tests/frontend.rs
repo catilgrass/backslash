@@ -180,12 +180,104 @@ fn main() {
 
 #[test]
 fn unsupported_constructs_are_explicit_errors() {
-    let source = "namespace ns; fn main() { return; }";
+    let source = "namespace ns; fn main() { execute as @a; }";
     let result = analyze_source(source);
     assert!(result.analyzed.is_none());
     assert_eq!(result.diagnostics[0].code, codes::UNSUPPORTED);
     assert_eq!(result.diagnostics[0].severity, Severity::Error);
     assert!(result.diagnostics[0].message.contains("not supported"));
+}
+
+#[test]
+fn typed_pure_functions_and_procedures_use_parameter_and_result_slots() {
+    let source = "\
+namespace ns;
+use std.exe;
+fn add(a: Int, b: Int) -> Int {
+    let sum = a + b;
+    return sum;
+}
+fn report(value: Int) -> Void {
+    raw(\"say hi\");
+    let copy = value;
+}
+fn main() {
+    let result = add(1, 2);
+    report(result);
+}";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    let add = analyzed
+        .functions
+        .iter()
+        .find(|function| function.name == "add")
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(add.parameter_count, 2);
+    assert_eq!(add.local_count, 3);
+    assert!(add.returns_int);
+    assert!(matches!(
+        &add.statements[1],
+        AnalyzedStmt::Return {
+            value: AnalyzedIntExpr::Local(2),
+            ..
+        }
+    ));
+    let report = analyzed
+        .functions
+        .iter()
+        .find(|function| function.name == "report")
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(report.parameter_count, 1);
+    assert!(!report.returns_int);
+    let main = analyzed.main_function();
+    assert_eq!(main.parameter_count, 0);
+    let AnalyzedStmt::Let { value, .. } = &main.statements[0] else {
+        unreachable!();
+    };
+    assert!(matches!(
+        value,
+        AnalyzedIntExpr::Call { function, arguments, .. }
+            if function == "add" && arguments.len() == 2
+    ));
+    let AnalyzedStmt::Call {
+        function,
+        arguments,
+        ..
+    } = &main.statements[1]
+    else {
+        unreachable!();
+    };
+    assert_eq!(function, "report");
+    assert_eq!(arguments, &[AnalyzedIntExpr::Local(0)]);
+}
+
+#[test]
+fn typed_function_type_errors_are_reported() {
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; fn add(a: Int) -> Int { return a; } fn main() { let x = add(); }"
+        ),
+        vec![codes::INVALID_CALL]
+    );
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn bad() -> Int { raw(\"say hi\"); return 1; } fn main() {}"
+        ),
+        vec![codes::PURITY_VIOLATION]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn f() -> Int { let x = 1; } fn main() {}"),
+        vec![codes::MISSING_RETURN]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn p() { return; } fn main() {}"),
+        vec![codes::INVALID_RETURN]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn f(x: Int) -> Int { return f(x); } fn main() {}"),
+        vec![codes::RECURSION]
+    );
 }
 
 #[test]

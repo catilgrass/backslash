@@ -92,7 +92,7 @@ impl Program {
                         exit_block,
                         ..
                     } => vec![*body_block, *exit_block],
-                    Terminator::Return => Vec::new(),
+                    Terminator::Return | Terminator::ReturnValue { .. } => Vec::new(),
                 };
                 for target in targets {
                     if target >= function.blocks.len() {
@@ -106,7 +106,9 @@ impl Program {
                     }
                 }
                 for operation in &block.operations {
-                    if let Operation::Call { function: callee } = operation
+                    if let Operation::Call {
+                        function: callee, ..
+                    } = operation
                         && !self
                             .functions
                             .iter()
@@ -164,6 +166,10 @@ pub struct Function {
     pub public: bool,
     /// Number of runtime local slots allocated for this function.
     pub local_count: u32,
+    /// Number of leading local slots that hold parameters.
+    pub parameter_count: u32,
+    /// Whether this is a pure Int function with a result slot.
+    pub returns_int: bool,
     /// Basic blocks in allocation order. Block zero is the entry block.
     pub blocks: Vec<Block>,
 }
@@ -222,6 +228,8 @@ pub enum Operation {
     Call {
         /// Callee name in the same namespace.
         function: String,
+        /// Checked arguments in source order.
+        arguments: Vec<AnalyzedIntExpr>,
     },
     /// Declare and initialize a runtime integer local.
     Let {
@@ -286,6 +294,11 @@ pub enum Terminator {
         /// Slot holding the remaining-iteration count.
         remaining_slot: u32,
     },
+    /// Return an Int value from a pure function.
+    ReturnValue {
+        /// Value written to the function result slot.
+        value: AnalyzedIntExpr,
+    },
     /// Finish the program.
     #[default]
     Return,
@@ -320,12 +333,16 @@ pub fn lower(analyzed: &AnalyzedProgram) -> Program {
 fn lower_function(analyzed: &AnalyzedFunction) -> Function {
     let mut builder = BlockBuilder::new(analyzed.local_count);
     let current = builder.lower_statements(&analyzed.statements, 0);
-    builder.blocks[current].terminator = Terminator::Return;
+    if !builder.returned {
+        builder.blocks[current].terminator = Terminator::Return;
+    }
     let local_count = builder.next_slot;
     Function {
         name: analyzed.name.clone(),
         public: analyzed.public,
         local_count,
+        parameter_count: analyzed.parameter_count,
+        returns_int: analyzed.returns_int,
         blocks: builder.blocks,
     }
 }
@@ -333,6 +350,7 @@ fn lower_function(analyzed: &AnalyzedFunction) -> Function {
 struct BlockBuilder {
     blocks: Vec<Block>,
     next_slot: u32,
+    returned: bool,
 }
 
 impl BlockBuilder {
@@ -340,6 +358,7 @@ impl BlockBuilder {
         Self {
             blocks: vec![Block::default()],
             next_slot,
+            returned: false,
         }
     }
 
@@ -363,9 +382,14 @@ impl BlockBuilder {
                         command: command.clone(),
                     });
                 }
-                AnalyzedStmt::Call { function, .. } => {
+                AnalyzedStmt::Call {
+                    function,
+                    arguments,
+                    ..
+                } => {
                     self.blocks[current].operations.push(Operation::Call {
                         function: function.clone(),
+                        arguments: arguments.clone(),
                     });
                 }
                 AnalyzedStmt::Let { slot, value, .. } => {
@@ -393,59 +417,81 @@ impl BlockBuilder {
                     then_branch,
                     else_branch,
                     ..
-                } => {
-                    let then_block = self.new_block();
-                    let else_block = self.new_block();
-                    let merge_block = self.new_block();
-                    self.blocks[current].terminator = Terminator::Branch {
-                        condition: condition.clone(),
-                        then_block,
-                        else_block,
-                    };
-                    let then_end = self.lower_statements(then_branch, then_block);
-                    self.blocks[then_end].terminator = Terminator::Jump {
-                        target: merge_block,
-                    };
-                    let else_end = self.lower_statements(else_branch, else_block);
-                    self.blocks[else_end].terminator = Terminator::Jump {
-                        target: merge_block,
-                    };
-                    current = merge_block;
-                }
+                } => current = self.lower_if(condition, then_branch, else_branch, current),
                 AnalyzedStmt::While {
                     condition, body, ..
-                } => {
-                    let slot = self.next_slot;
-                    self.next_slot += 1;
-                    let condition_block = self.new_block();
-                    let body_block = self.new_block();
-                    let exit_block = self.new_block();
-                    self.blocks[current]
-                        .operations
-                        .push(Operation::ResetLoopCounter {
-                            slot,
-                            limit: DEFAULT_WHILE_LIMIT,
-                        });
-                    self.blocks[current].terminator = Terminator::Jump {
-                        target: condition_block,
+                } => current = self.lower_while(condition, body, current),
+                AnalyzedStmt::Return { value, .. } => {
+                    self.blocks[current].terminator = Terminator::ReturnValue {
+                        value: value.clone(),
                     };
-                    self.blocks[condition_block].terminator = Terminator::LoopBranch {
-                        condition: condition.clone(),
-                        body_block,
-                        exit_block,
-                        remaining_slot: slot,
-                    };
-                    let body_end = self.lower_statements(body, body_block);
-                    self.blocks[body_end]
-                        .operations
-                        .push(Operation::DecrementLoopCounter { slot });
-                    self.blocks[body_end].terminator = Terminator::Jump {
-                        target: condition_block,
-                    };
-                    current = exit_block;
+                    self.returned = true;
+                    break;
                 }
             }
         }
         current
+    }
+
+    fn lower_if(
+        &mut self,
+        condition: &AnalyzedCondition,
+        then_branch: &[AnalyzedStmt],
+        else_branch: &[AnalyzedStmt],
+        current: usize,
+    ) -> usize {
+        let then_block = self.new_block();
+        let else_block = self.new_block();
+        let merge_block = self.new_block();
+        self.blocks[current].terminator = Terminator::Branch {
+            condition: condition.clone(),
+            then_block,
+            else_block,
+        };
+        let then_end = self.lower_statements(then_branch, then_block);
+        self.blocks[then_end].terminator = Terminator::Jump {
+            target: merge_block,
+        };
+        let else_end = self.lower_statements(else_branch, else_block);
+        self.blocks[else_end].terminator = Terminator::Jump {
+            target: merge_block,
+        };
+        merge_block
+    }
+
+    fn lower_while(
+        &mut self,
+        condition: &AnalyzedCondition,
+        body: &[AnalyzedStmt],
+        current: usize,
+    ) -> usize {
+        let slot = self.next_slot;
+        self.next_slot += 1;
+        let condition_block = self.new_block();
+        let body_block = self.new_block();
+        let exit_block = self.new_block();
+        self.blocks[current]
+            .operations
+            .push(Operation::ResetLoopCounter {
+                slot,
+                limit: DEFAULT_WHILE_LIMIT,
+            });
+        self.blocks[current].terminator = Terminator::Jump {
+            target: condition_block,
+        };
+        self.blocks[condition_block].terminator = Terminator::LoopBranch {
+            condition: condition.clone(),
+            body_block,
+            exit_block,
+            remaining_slot: slot,
+        };
+        let body_end = self.lower_statements(body, body_block);
+        self.blocks[body_end]
+            .operations
+            .push(Operation::DecrementLoopCounter { slot });
+        self.blocks[body_end].terminator = Terminator::Jump {
+            target: condition_block,
+        };
+        exit_block
     }
 }

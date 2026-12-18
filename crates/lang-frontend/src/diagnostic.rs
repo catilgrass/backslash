@@ -45,6 +45,12 @@ pub mod codes {
     pub const UNKNOWN_VARIABLE: &str = "BSL3015";
     /// A runtime local name is not a valid identifier.
     pub const INVALID_VARIABLE_NAME: &str = "BSL3016";
+    /// A return statement does not match the function return type or context.
+    pub const INVALID_RETURN: &str = "BSL3017";
+    /// A pure Int function can finish without returning a value.
+    pub const MISSING_RETURN: &str = "BSL3018";
+    /// A pure Int function contains a command, await, or procedure call.
+    pub const PURITY_VIOLATION: &str = "BSL3019";
     /// A name cannot be resolved.
     pub const UNKNOWN_NAME: &str = "BSL3005";
     /// A call names no known command function.

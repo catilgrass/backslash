@@ -63,6 +63,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/14-m2-runtime-let.md` | Current runtime integer `let`/assignment lowering, scoreboard slots, zero-divisor guards, and remaining checks |
 | `docs/15-m2-if-else.md` | Current synchronous `if`/`else` CFG lowering, generated block functions, comparison guards, and coroutine restriction |
 | `docs/16-m2-bounded-while.md` | Current synchronous bounded `while`, hidden iteration budget, LoopBranch lowering, and remaining limits |
+| `docs/17-m2-function-abi.md` | Current typed pure Int functions and Void procedures, static parameter/result slots, return lowering, and purity limits |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 

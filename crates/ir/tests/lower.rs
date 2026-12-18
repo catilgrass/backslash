@@ -170,3 +170,39 @@ fn main() {
         Terminator::Return
     );
 }
+
+#[test]
+fn lowers_typed_calls_and_return_value_terminators() {
+    let analyzed = analyze(
+        "\
+namespace abi;
+fn add(a: Int, b: Int) -> Int {
+    return a + b;
+}
+fn main() {
+    let x = add(1, 2);
+}",
+    );
+    let program = lower(&analyzed);
+    assert!(program.validate().is_ok());
+    let add = program
+        .functions
+        .iter()
+        .find(|function| function.name == "add")
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(add.parameter_count, 2);
+    assert_eq!(add.local_count, 2);
+    assert!(add.returns_int);
+    assert!(matches!(
+        &add.entry().terminator,
+        Terminator::ReturnValue { .. }
+    ));
+    let main = program.main_function();
+    assert!(matches!(
+        &main.entry().operations[0],
+        Operation::Let {
+            value: lang_frontend::AnalyzedIntExpr::Call { function, arguments, .. },
+            ..
+        } if function == "add" && arguments.len() == 2
+    ));
+}

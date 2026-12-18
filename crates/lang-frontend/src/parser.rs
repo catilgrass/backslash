@@ -2,7 +2,8 @@
 
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    FnDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Path, Program, Stmt, UseDecl, WhileStmt,
+    FnDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Param, Path, Program, ReturnStmt, Stmt, UseDecl,
+    ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -249,22 +250,53 @@ impl<'tokens> Parser<'tokens> {
         self.bump();
         let name = self.expect_name("a function name after `fn`")?;
         self.expect_kind(&TokenKind::LParen, "`(` after the function name");
+        let mut params = Vec::new();
         if !self.check_kind(&TokenKind::RParen) {
-            let span = self.current().span;
-            self.error(
-                codes::UNSUPPORTED,
-                span,
-                "v0.1 functions take no parameters",
-            );
-            self.skip_to_closing_paren();
+            loop {
+                let Some(parameter_name) = self.expect_name("a parameter name") else {
+                    self.skip_to_closing_paren();
+                    break;
+                };
+                if !self.expect_kind(&TokenKind::Colon, "`:` after the parameter name") {
+                    self.skip_to_closing_paren();
+                    break;
+                }
+                let Some((ty, ty_span)) = self.parse_type("a parameter type") else {
+                    self.skip_to_closing_paren();
+                    break;
+                };
+                params.push(Param {
+                    span: parameter_name.span.join(ty_span),
+                    name: parameter_name,
+                    ty,
+                });
+                if self.eat_kind(&TokenKind::Comma) {
+                    if self.check_kind(&TokenKind::RParen) {
+                        let span = self.current().span;
+                        self.error(codes::SYNTAX, span, "expected a parameter after `,`");
+                        break;
+                    }
+                    continue;
+                }
+                break;
+            }
         }
         self.expect_kind(&TokenKind::RParen, "`)` after the parameter list");
+        let return_type = if self.eat_kind(&TokenKind::Arrow) {
+            let Some((ty, _)) = self.parse_type("a return type after `->`") else {
+                self.synchronize_to_block_or_item();
+                return None;
+            };
+            ty
+        } else {
+            ValueType::Void
+        };
         if !self.check_kind(&TokenKind::LBrace) {
             let span = self.current().span;
             self.error(
-                codes::UNSUPPORTED,
+                codes::SYNTAX,
                 span,
-                "v0.1 functions have no return type annotation and must start a block",
+                "expected `{` to start the function body",
             );
             self.synchronize_to_block_or_item();
             if !self.check_kind(&TokenKind::LBrace) {
@@ -276,9 +308,28 @@ impl<'tokens> Parser<'tokens> {
         Some(FnDecl {
             public,
             name,
+            params,
+            return_type,
             body,
             span: start.join(end),
         })
+    }
+
+    fn parse_type(&mut self, role: &str) -> Option<(ValueType, Span)> {
+        let name = self.expect_name(role)?;
+        let ty = match name.text.as_str() {
+            "Int" => ValueType::Int,
+            "Void" => ValueType::Void,
+            _ => {
+                self.error(
+                    codes::SYNTAX,
+                    name.span,
+                    format!("unknown type `{}`; expected `Int` or `Void`", name.text),
+                );
+                return None;
+            }
+        };
+        Some((ty, name.span))
     }
 
     fn parse_block(&mut self) -> Block {
@@ -338,6 +389,12 @@ impl<'tokens> Parser<'tokens> {
                 }
                 continue;
             }
+            if self.check_keyword(Keyword::Return) {
+                if let Some(statement) = self.parse_return() {
+                    statements.push(Stmt::Return(statement));
+                }
+                continue;
+            }
             if self.is_assignment_start() {
                 if let Some(statement) = self.parse_assignment() {
                     statements.push(Stmt::Assign(statement));
@@ -368,7 +425,7 @@ impl<'tokens> Parser<'tokens> {
     fn check_unsupported_statement(&self) -> bool {
         matches!(
             self.current().kind,
-            TokenKind::Keyword(Keyword::Else | Keyword::Return | Keyword::Execute)
+            TokenKind::Keyword(Keyword::Else | Keyword::Execute)
         ) || self.check_kind(&TokenKind::LBrace)
     }
 
@@ -470,6 +527,27 @@ impl<'tokens> Parser<'tokens> {
             condition,
             body,
             span,
+        })
+    }
+
+    fn parse_return(&mut self) -> Option<ReturnStmt> {
+        let start = self.current().span;
+        self.bump();
+        if self.eat_kind(&TokenKind::Semicolon) {
+            return Some(ReturnStmt {
+                value: None,
+                span: start.join(self.previous_span()),
+            });
+        }
+        let Some(value) = self.parse_int_expr() else {
+            self.skip_to_statement_end();
+            return None;
+        };
+        let before_semicolon = self.previous_span();
+        self.expect_semicolon("after the return value");
+        Some(ReturnStmt {
+            value: Some(value),
+            span: start.join(before_semicolon),
         })
     }
 
@@ -577,13 +655,11 @@ impl<'tokens> Parser<'tokens> {
                     value
                 }
                 _ => {
-                    self.error(
-                        codes::SYNTAX,
-                        arg_span,
-                        "expected a selector or string literal argument",
-                    );
-                    self.skip_to_statement_end();
-                    return None;
+                    let Some(expression) = self.parse_int_expr() else {
+                        self.skip_to_statement_end();
+                        return None;
+                    };
+                    CallArgValue::Int(expression)
                 }
             };
             args.push(CallArg {
@@ -693,7 +769,28 @@ impl<'tokens> Parser<'tokens> {
                     span,
                 })
             }
-            TokenKind::Identifier(_) => self.parse_path("a constant name").map(IntExpr::Constant),
+            TokenKind::Identifier(_) => {
+                let callee = self.parse_path("a constant or function name")?;
+                if !self.eat_kind(&TokenKind::LParen) {
+                    return Some(IntExpr::Constant(callee));
+                }
+                let mut args = Vec::new();
+                if !self.check_kind(&TokenKind::RParen) {
+                    loop {
+                        let argument = self.parse_int_expr()?;
+                        args.push(argument);
+                        if self.eat_kind(&TokenKind::Comma) {
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                if !self.expect_kind(&TokenKind::RParen, "`)` after the call arguments") {
+                    return None;
+                }
+                let span = callee.span.join(self.previous_span());
+                Some(IntExpr::Call { callee, args, span })
+            }
             TokenKind::Eof => {
                 self.error(codes::SYNTAX, token.span, "expected an integer expression");
                 None

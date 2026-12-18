@@ -72,9 +72,33 @@ pub struct FnDecl {
     pub public: bool,
     /// Function name.
     pub name: Name,
+    /// Function parameters in declaration order.
+    pub params: Vec<Param>,
+    /// Return type; omitted means `Void`.
+    pub return_type: ValueType,
     /// Function body.
     pub body: Block,
     /// Span of the whole declaration.
+    pub span: Span,
+}
+
+/// Surface value types supported in function signatures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ValueType {
+    /// Runtime 32-bit integer.
+    Int,
+    /// No returned value.
+    Void,
+}
+
+/// One function parameter declaration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Param {
+    /// Parameter name, usable as a local variable in the body.
+    pub name: Name,
+    /// Parameter type.
+    pub ty: ValueType,
+    /// Span of the whole parameter.
     pub span: Span,
 }
 
@@ -104,6 +128,8 @@ pub enum Stmt {
     If(IfStmt),
     /// A bounded conditional loop.
     While(WhileStmt),
+    /// A function return statement.
+    Return(ReturnStmt),
 }
 
 impl Stmt {
@@ -118,8 +144,18 @@ impl Stmt {
             Self::Assign(statement) => statement.span,
             Self::If(statement) => statement.span,
             Self::While(statement) => statement.span,
+            Self::Return(statement) => statement.span,
         }
     }
+}
+
+/// A function return statement.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReturnStmt {
+    /// Returned integer expression, absent for `return;`.
+    pub value: Option<IntExpr>,
+    /// Span of the statement.
+    pub span: Span,
 }
 
 /// A `while condition { ... }` loop.
@@ -256,6 +292,8 @@ pub enum CallArgValue {
     Selector(String),
     /// A string literal.
     Text(String),
+    /// A runtime integer expression.
+    Int(IntExpr),
 }
 
 /// Binary integer operators supported in compile-time expressions.
@@ -285,6 +323,15 @@ pub enum IntExpr {
     },
     /// A reference to an imported or qualified constant.
     Constant(Path),
+    /// A call to a pure user function.
+    Call {
+        /// Called function path.
+        callee: Path,
+        /// Integer arguments in source order.
+        args: Vec<Self>,
+        /// Span of the call expression.
+        span: Span,
+    },
     /// Unary minus.
     Neg {
         /// Operand.
@@ -320,7 +367,8 @@ impl IntExpr {
             Self::Literal { span, .. }
             | Self::Neg { span, .. }
             | Self::Binary { span, .. }
-            | Self::Group { span, .. } => *span,
+            | Self::Group { span, .. }
+            | Self::Call { span, .. } => *span,
             Self::Constant(path) => path.span,
         }
     }

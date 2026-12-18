@@ -144,7 +144,7 @@ impl NamespaceEmitter<'_> {
             .program
             .functions
             .iter()
-            .any(|function| function.local_count > 0);
+            .any(|function| function.local_count > 0 || function.returns_int);
         let functions = self.program.functions.clone();
         for function in &functions {
             let is_main = function.name == "main";
@@ -172,6 +172,12 @@ impl NamespaceEmitter<'_> {
     ) {
         let namespace = self.namespace;
         let mut next_temp = 0_u32;
+        let context = BlockContext {
+            program: self.program,
+            function,
+            namespace,
+            vars_objective,
+        };
         let mut main_lines = vec![
             format!("execute unless score #main.state {objective} matches 0 run return 0"),
             format!("scoreboard players set #main.state {objective} -1"),
@@ -188,9 +194,7 @@ impl NamespaceEmitter<'_> {
             &mut main_lines,
             function.entry(),
             Some(objective),
-            function,
-            namespace,
-            vars_objective,
+            &context,
             &mut next_temp,
         );
         self.files.push(file(
@@ -215,15 +219,7 @@ impl NamespaceEmitter<'_> {
                 &mut next_temp,
                 &block.operations,
             );
-            append_terminator(
-                &mut lines,
-                block,
-                Some(objective),
-                function,
-                namespace,
-                vars_objective,
-                &mut next_temp,
-            );
+            append_terminator(&mut lines, block, Some(objective), &context, &mut next_temp);
             self.files.push(file(
                 &format!("data/{namespace}/functions/__bs/state/main/{index}.mcfunction"),
                 lines_to_text(&lines),
@@ -236,6 +232,12 @@ impl NamespaceEmitter<'_> {
     fn emit_sync_function(&mut self, function: &Function, vars_objective: &str) {
         let namespace = self.namespace;
         let mut next_temp = 0_u32;
+        let context = BlockContext {
+            program: self.program,
+            function,
+            namespace,
+            vars_objective,
+        };
         let mut lines = Vec::new();
         append_operations(
             &mut lines,
@@ -245,15 +247,7 @@ impl NamespaceEmitter<'_> {
             &mut next_temp,
             &function.entry().operations,
         );
-        append_terminator(
-            &mut lines,
-            function.entry(),
-            None,
-            function,
-            namespace,
-            vars_objective,
-            &mut next_temp,
-        );
+        append_terminator(&mut lines, function.entry(), None, &context, &mut next_temp);
         self.files.push(file(
             &function_path(namespace, function),
             lines_to_text(&lines),
@@ -268,15 +262,7 @@ impl NamespaceEmitter<'_> {
                 &mut next_temp,
                 &block.operations,
             );
-            append_terminator(
-                &mut lines,
-                block,
-                None,
-                function,
-                namespace,
-                vars_objective,
-                &mut next_temp,
-            );
+            append_terminator(&mut lines, block, None, &context, &mut next_temp);
             self.files.push(file(
                 &block_path(namespace, &function.name, index),
                 lines_to_text(&lines),
@@ -377,12 +363,29 @@ fn append_operations(
                 ));
             }
             Operation::Raw { command } => lines.push(command.clone()),
-            Operation::Call { function } => {
+            Operation::Call {
+                function: callee,
+                arguments,
+            } => {
                 if let Some(target) = program
                     .functions
                     .iter()
-                    .find(|candidate| &candidate.name == function)
+                    .find(|candidate| &candidate.name == callee)
                 {
+                    let operands = arguments
+                        .iter()
+                        .map(|argument| {
+                            emit_int_expression(
+                                lines,
+                                program,
+                                argument,
+                                &function.name,
+                                vars_objective,
+                                next_temp,
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    assign_call_arguments(lines, &target.name, operands, vars_objective);
                     lines.push(format!(
                         "function {}",
                         function_id(&program.namespace, target)
@@ -390,8 +393,14 @@ fn append_operations(
                 }
             }
             Operation::Let { slot, value } | Operation::Assign { slot, value } => {
-                let operand =
-                    emit_int_expression(lines, value, &function.name, vars_objective, next_temp);
+                let operand = emit_int_expression(
+                    lines,
+                    program,
+                    value,
+                    &function.name,
+                    vars_objective,
+                    next_temp,
+                );
                 assign_local(lines, &function.name, *slot, operand, vars_objective);
             }
             Operation::ResetLoopCounter { slot, limit } => {
@@ -420,6 +429,7 @@ enum Operand {
 
 fn emit_int_expression(
     lines: &mut Vec<String>,
+    program: &Program,
     expression: &AnalyzedIntExpr,
     function: &str,
     objective: &str,
@@ -429,7 +439,7 @@ fn emit_int_expression(
         AnalyzedIntExpr::Literal(value) => Operand::Literal(*value),
         AnalyzedIntExpr::Local(slot) => Operand::Holder(local_holder(function, *slot)),
         AnalyzedIntExpr::Neg(inner) => {
-            let inner = emit_int_expression(lines, inner, function, objective, next_temp);
+            let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
             let destination = allocate_temp(next_temp, function);
             lines.push(format!(
@@ -441,8 +451,8 @@ fn emit_int_expression(
             Operand::Holder(destination)
         }
         AnalyzedIntExpr::Binary { op, left, right } => {
-            let left = emit_int_expression(lines, left, function, objective, next_temp);
-            let right = emit_int_expression(lines, right, function, objective, next_temp);
+            let left = emit_int_expression(lines, program, left, function, objective, next_temp);
+            let right = emit_int_expression(lines, program, right, function, objective, next_temp);
             let left = materialize(lines, left, function, objective, next_temp);
             let right = materialize(lines, right, function, objective, next_temp);
             let destination = allocate_temp(next_temp, function);
@@ -469,6 +479,36 @@ fn emit_int_expression(
                     ));
                 }
             }
+            Operand::Holder(destination)
+        }
+        AnalyzedIntExpr::Call {
+            function: callee,
+            arguments,
+            ..
+        } => {
+            let Some(target) = program
+                .functions
+                .iter()
+                .find(|candidate| &candidate.name == callee)
+            else {
+                return Operand::Literal(0);
+            };
+            let operands = arguments
+                .iter()
+                .map(|argument| {
+                    emit_int_expression(lines, program, argument, function, objective, next_temp)
+                })
+                .collect::<Vec<_>>();
+            assign_call_arguments(lines, &target.name, operands, objective);
+            lines.push(format!(
+                "function {}",
+                function_id(&program.namespace, target)
+            ));
+            let result = result_holder(&target.name);
+            let destination = allocate_temp(next_temp, function);
+            lines.push(format!(
+                "scoreboard players operation {destination} {objective} = {result} {objective}"
+            ));
             Operand::Holder(destination)
         }
     }
@@ -500,7 +540,22 @@ fn assign_local(
     operand: Operand,
     objective: &str,
 ) {
-    let target = local_holder(function, slot);
+    assign_holder(lines, &local_holder(function, slot), operand, objective);
+}
+
+fn assign_call_arguments(
+    lines: &mut Vec<String>,
+    function: &str,
+    operands: Vec<Operand>,
+    objective: &str,
+) {
+    for (index, operand) in operands.into_iter().enumerate() {
+        let slot = u32::try_from(index).unwrap_or(u32::MAX);
+        assign_holder(lines, &local_holder(function, slot), operand, objective);
+    }
+}
+
+fn assign_holder(lines: &mut Vec<String>, target: &str, operand: Operand, objective: &str) {
     match operand {
         Operand::Literal(value) => {
             lines.push(format!(
@@ -519,6 +574,10 @@ fn local_holder(function: &str, slot: u32) -> String {
     format!("#{function}.__local.{slot}")
 }
 
+fn result_holder(function: &str) -> String {
+    format!("#{function}.__result")
+}
+
 fn allocate_temp(next_temp: &mut u32, function: &str) -> String {
     let holder = format!("#{function}.__tmp.{}", *next_temp);
     *next_temp += 1;
@@ -529,11 +588,10 @@ fn append_terminator(
     lines: &mut Vec<String>,
     block: &Block,
     objective: Option<&str>,
-    function: &Function,
-    namespace: &str,
-    vars_objective: &str,
+    context: &BlockContext<'_>,
     next_temp: &mut u32,
 ) {
+    let function = context.function;
     match &block.terminator {
         Terminator::Return => {
             if let Some(objective) = objective {
@@ -549,51 +607,54 @@ fn append_terminator(
         Terminator::Jump { target } => {
             lines.push(format!(
                 "function {}",
-                block_target_id(namespace, function, *target)
+                block_target_id(context.namespace, function, *target)
             ));
         }
         Terminator::Branch {
             condition,
             then_block,
             else_block,
-        } => {
-            let context = BlockContext {
-                function,
-                namespace,
-                vars_objective,
-            };
-            append_branch(
-                lines,
-                condition,
-                (*then_block, *else_block),
-                &context,
-                next_temp,
-            );
-        }
+        } => append_branch(
+            lines,
+            condition,
+            (*then_block, *else_block),
+            context,
+            next_temp,
+        ),
         Terminator::LoopBranch {
             condition,
             body_block,
             exit_block,
             remaining_slot,
-        } => {
-            let context = BlockContext {
-                function,
-                namespace,
-                vars_objective,
-            };
-            append_loop_branch(
+        } => append_loop_branch(
+            lines,
+            condition,
+            (*body_block, *exit_block),
+            *remaining_slot,
+            context,
+            next_temp,
+        ),
+        Terminator::ReturnValue { value } => {
+            let operand = emit_int_expression(
                 lines,
-                condition,
-                (*body_block, *exit_block),
-                *remaining_slot,
-                &context,
+                context.program,
+                value,
+                &function.name,
+                context.vars_objective,
                 next_temp,
+            );
+            assign_holder(
+                lines,
+                &result_holder(&function.name),
+                operand,
+                context.vars_objective,
             );
         }
     }
 }
 
 struct BlockContext<'a> {
+    program: &'a Program,
     function: &'a Function,
     namespace: &'a str,
     vars_objective: &'a str,
@@ -615,8 +676,22 @@ fn append_branch(
         AnalyzedCondition::Bool(true) => lines.push(format!("function {then_id}")),
         AnalyzedCondition::Bool(false) => lines.push(format!("function {else_id}")),
         AnalyzedCondition::Compare { op, left, right } => {
-            let left = emit_int_expression(lines, left, &function.name, objective, next_temp);
-            let right = emit_int_expression(lines, right, &function.name, objective, next_temp);
+            let left = emit_int_expression(
+                lines,
+                context.program,
+                left,
+                &function.name,
+                objective,
+                next_temp,
+            );
+            let right = emit_int_expression(
+                lines,
+                context.program,
+                right,
+                &function.name,
+                objective,
+                next_temp,
+            );
             let left = materialize(lines, left, &function.name, objective, next_temp);
             let right = materialize(lines, right, &function.name, objective, next_temp);
             if *op == CompareOp::Ne {
@@ -673,8 +748,22 @@ fn append_loop_branch(
             ));
         }
         AnalyzedCondition::Compare { op, left, right } => {
-            let left = emit_int_expression(lines, left, &function.name, objective, next_temp);
-            let right = emit_int_expression(lines, right, &function.name, objective, next_temp);
+            let left = emit_int_expression(
+                lines,
+                context.program,
+                left,
+                &function.name,
+                objective,
+                next_temp,
+            );
+            let right = emit_int_expression(
+                lines,
+                context.program,
+                right,
+                &function.name,
+                objective,
+                next_temp,
+            );
             let left = materialize(lines, left, &function.name, objective, next_temp);
             let right = materialize(lines, right, &function.name, objective, next_temp);
             let (body_test, exit_test, symbol) = if *op == CompareOp::Ne {

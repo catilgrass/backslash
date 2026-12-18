@@ -99,6 +99,10 @@ pub enum TokenKind {
     Dot,
     /// `=`
     Equal,
+    /// `:`
+    Colon,
+    /// `->`
+    Arrow,
     /// `<`
     Lt,
     /// `<=`
@@ -200,6 +204,12 @@ impl<'source> Lexer<'source> {
             }
             if character.is_ascii_digit() {
                 self.lex_integer();
+                continue;
+            }
+            if rest.starts_with("->") {
+                let start = self.position;
+                self.position += 2;
+                self.push(TokenKind::Arrow, Span::new(start, self.position));
                 continue;
             }
             if let Some((kind, length)) = comparison(rest) {
@@ -409,6 +419,7 @@ const fn punctuation(character: char) -> Option<TokenKind> {
         ';' => TokenKind::Semicolon,
         '.' => TokenKind::Dot,
         '=' => TokenKind::Equal,
+        ':' => TokenKind::Colon,
         '<' => TokenKind::Lt,
         '>' => TokenKind::Gt,
         '+' => TokenKind::Plus,
