@@ -4,7 +4,7 @@ Act as a developer of the backslash compiler (`bsc`).
 
 `bsc` compiles the backslash language to vanilla Minecraft Java Edition 1.20.1 data packs. Compile-time values are fixed by the compiler; runtime behavior lowers to ordinary commands, generated functions, and a small generated runtime layer. The compiler is a Rust workspace. A thin VS Code extension is the first planned editor client. The GPUI desktop editor is deferred.
 
-Implementation has started at the user's request. The current active slice is the v0.1 compiler CLI and Minecraft 1.20.1 data-pack backend, plus the first M1.5 VS Code extension source under `vscode/`. The fixed workflow entrypoints, read-only `ci-agent`, and exact gametime tick-boundary probe are in place. It is not a finished M1/M1.5 gate: the full raw-command parser, remaining command leaves, and real VS Code Extension Host / VSIX-install acceptance are still missing.
+Implementation has started at the user's request. The current active slice is the v0.1 compiler CLI and Minecraft 1.20.1 data-pack backend, plus the first M1.5 VS Code extension source under `vscode/`. The fixed workflow entrypoints, read-only `ci-agent`, and exact gametime tick-boundary probe are in place. It is not a finished M1/M1.5 gate: the full raw-command parser and remaining command leaves are still missing; real Extension Host acceptance (source extension and installed exported VSIX) passes in VS Code 1.151.0 as recorded in `docs/76-linker-lnk1104-temp-isolation-and-host-acceptance.md`.
 
 # Language
 
@@ -114,7 +114,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/65-lsp-formatting.md` | Conservative brace-depth indentation formatter, LSP documentFormatting and VS Code formatting provider |
 | `docs/66-lsp-workspace-symbols.md` | Open-document workspace symbol search, LSP workspace/symbol responses and VS Code WorkspaceSymbolProvider |
 | `docs/67-hook-event-completion.md` | Backend-capability-driven hook event completion, member suffixes for hook namespaces, and event enumeration tests |
-| `docs/68-host-verification-runner.md` | Extension Host launch wiring for `extension-check --host`, expanded provider checks, and current spawn EPERM boundary |
+| `docs/68-host-verification-runner.md` | Extension Host launch wiring for `extension-check --host` and expanded provider checks; see docs/76 for the later passing host run |
 | `docs/69-lsp-workspace-disk-symbols.md` | Workspace root `.bsl` disk scanning for workspace symbols, file URI conversion, open-document deduplication and scan limits |
 | `docs/70-vscode-completion-text-edit.md` | Client-side parsing and application of LSP completion textEdit ranges and insertion text |
 | `docs/71-lsp-selection-ranges.md` | Analyzer selection spans and LSP/VS Code selectionRange nested parent chains |
@@ -172,7 +172,7 @@ No cycles. Do not reintroduce the earlier working names (`bsl-*`, `bsc-cli`, `ed
 
 # Toolchain and mechanics
 
-The compiler workspace, vendored launchers, Python task shims, the independent `dev/` task workspace, and the first `vscode/` extension source are in place. `extension-check --unit` runs the pure pnpm tests; `--host` builds fresh debug `bsc` and `bsc-lsp`, resolves VS Code from `VSCODE_EXECUTABLE` or standard paths, and runs `vscode/test/host/runner.ts` through `@vscode/test-electron`. It exits `UNVERIFIED_ENV` when no VS Code executable is found; in this sandbox the attempt currently fails with Node `spawn EPERM`, so real host acceptance is still pending. The rules below remain the contract for those entrypoints.
+The compiler workspace, vendored launchers, Python task shims, the independent `dev/` task workspace, and the first `vscode/` extension source are in place. `extension-check --unit` runs the pure pnpm tests; `--host` builds fresh debug `bsc` and `bsc-lsp`, resolves VS Code from `VSCODE_EXECUTABLE` or standard paths, and runs `vscode/test/host/runner.ts` through `@vscode/test-electron`. It exits `UNVERIFIED_ENV` when no VS Code executable is found. With full permissions the runner passed in VS Code 1.151.0 against both source and an installed exported VSIX; set `VSCODE_EXTENSION_ROOT` to test an installed/extracted package. Dev tasks also isolate `TEMP/TMP/TMPDIR` per run under `.cache/backslash/tmp/<run-id>/process-temp` to avoid shared-system-temp MSVC linker failures. The rules below remain the contract for those entrypoints.
 
 - Human entrypoints: `run.ps1` on Windows, `run.sh` on POSIX, `run.cmd` as the Windows cmd shim. Stable tasks are `fmt`, `fmt-check`, `check`, `test`, `compile`, `golden-check`, `golden-update`, `extension-check`, and `ci-agent`.
 - `export` is an explicit distribution task requested by the user, outside the original nine and never part of `ci-agent`. Following rola's export shape, it clears only the ignored root `build/` tree, builds release `bsc` and `bsc-lsp` into `build/bin/bsc(.exe)` and `build/bin/bsc-lsp(.exe)`, packages `vscode/` into `build/vscode/backslash.vsix`, and copies `README.md` and `LICENSE` to the build root. It does not publish or install anything; do not add it to read-only gates.

@@ -14,6 +14,7 @@ interface HostResult {
   references?: number;
   completionLabels?: string[];
   dirty?: boolean;
+  formattedText?: string;
 }
 
 function sleep(milliseconds: number): Promise<void> {
@@ -41,6 +42,27 @@ function positionOf(text: string, needle: string): vscode.Position {
   assert.notEqual(offset, -1, `missing ${needle}`);
   const before = text.slice(0, offset).split(/\r?\n/);
   return new vscode.Position(before.length - 1, before[before.length - 1].length);
+}
+
+function applyTextEdits(text: string, edits: readonly vscode.TextEdit[]): string {
+  const lineStarts = [0];
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === "\n") {
+      lineStarts.push(index + 1);
+    }
+  }
+  const offsetOf = (position: vscode.Position): number =>
+    (lineStarts[position.line] ?? text.length) + position.character;
+  const ordered = [...edits].sort(
+    (left, right) => offsetOf(right.range.start) - offsetOf(left.range.start),
+  );
+  let result = text;
+  for (const edit of ordered) {
+    const start = offsetOf(edit.range.start);
+    const end = offsetOf(edit.range.end);
+    result = result.slice(0, start) + edit.newText + result.slice(end);
+  }
+  return result;
 }
 
 export async function run(): Promise<void> {
@@ -155,13 +177,23 @@ export async function run(): Promise<void> {
 
     const highlights = await waitFor("document highlights", async () => {
       const found = await vscode.commands.executeCommand<vscode.DocumentHighlight[]>(
-        "vscode.executeDocumentHighlightProvider",
+        "vscode.executeDocumentHighlights",
         uri,
         helperPosition,
       );
       return found.length >= 2 ? found : undefined;
     });
     assert.ok(highlights.length >= 2);
+
+    const selections = await waitFor("selection ranges", async () => {
+      const found = await vscode.commands.executeCommand<vscode.SelectionRange[]>(
+        "vscode.executeSelectionRangeProvider",
+        uri,
+        [helperPosition],
+      );
+      return found.length > 0 ? found : undefined;
+    });
+    assert.ok(selections[0].parent !== undefined);
 
     const signaturePosition = new vscode.Position(
       helperPosition.line,
@@ -196,7 +228,8 @@ export async function run(): Promise<void> {
       );
       return edits !== undefined && edits.length > 0 ? edits : undefined;
     });
-    assert.ok(formatting.some((edit) => edit.newText.includes("  let b = a + LIMIT;")));
+    result.formattedText = applyTextEdits(valid, formatting);
+    assert.ok(result.formattedText.includes("  let b = a + LIMIT;"));
 
     const workspaceSymbols = await waitFor("workspace symbols", async () => {
       const found = await vscode.commands.executeCommand<vscode.SymbolInformation[]>(
@@ -239,6 +272,7 @@ export async function run(): Promise<void> {
       "references >= 2",
       "contextual completion",
       "document highlights",
+      "selection ranges",
       "signature help",
       "folding ranges",
       "format document",

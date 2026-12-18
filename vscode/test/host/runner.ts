@@ -35,7 +35,9 @@ async function main(): Promise<void> {
     return;
   }
   const root = path.resolve(__dirname, "../../../..");
-  const extensionDevelopmentPath = path.join(root, "vscode");
+  const extensionOverride = process.env.VSCODE_EXTENSION_ROOT?.trim() ?? "";
+  const extensionDevelopmentPath =
+    extensionOverride === "" ? path.join(root, "vscode") : path.resolve(extensionOverride);
   const extensionTestsPath = path.join(__dirname, "runTest.js");
   // The DSH host may export ELECTRON_RUN_AS_NODE; VS Code must start as Electron.
   delete process.env.ELECTRON_RUN_AS_NODE;

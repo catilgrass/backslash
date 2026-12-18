@@ -89,10 +89,18 @@ impl Session {
 
     fn run(&mut self, name: &str, program: &OsStr, args: &[String]) -> i32 {
         let command = format_command(program, args);
-        let result = Command::new(program)
-            .args(args)
-            .current_dir(&self.root)
-            .output();
+        // A shared system TEMP can reject MSVC link.exe's lnk{GUID}.tmp file
+        // even when ordinary writes succeed; isolate it per task run instead.
+        let temp_dir = self.tmp_dir().join("process-temp");
+        let result = fs::create_dir_all(&temp_dir).and_then(|()| {
+            Command::new(program)
+                .args(args)
+                .current_dir(&self.root)
+                .env("TEMP", &temp_dir)
+                .env("TMP", &temp_dir)
+                .env("TMPDIR", &temp_dir)
+                .output()
+        });
         let (exit_code, stdout, stderr) = match result {
             Ok(output) => (
                 output.status.code().unwrap_or(1),
@@ -550,6 +558,7 @@ fn copy_export(source: &Path, destination: &Path) -> Result<(), String> {
     })
 }
 
+#[allow(clippy::too_many_lines)]
 fn export_task(session: &mut Session) -> i32 {
     let root = session.root.clone();
     let build = root.join("build");

@@ -30,7 +30,8 @@ or `backslash.bscPath` recreates running servers and resynchronizes open files. 
 as a clean document. Completion is a visible-symbol/keyword list in code, is
 suppressed in strings and line comments, offers std/anchor/use members and hook
 events, and applies the server's textEdit range/newText;
-cross-file queries and real Extension Host acceptance remain pending.
+cross-file queries remain pending; real Extension Host acceptance passes as
+recorded in bsc-docs/docs/76-linker-lnk1104-temp-isolation-and-host-acceptance.md.
 
 ## Development
 
@@ -40,12 +41,12 @@ runs the pure function tests. `pnpm run package` creates an installable VSIX
 in `build/vsix/`.
 `pnpm run test:host` compiles and runs `test/host/runner.ts` against a real VS
 Code Extension Host. Set `VSCODE_EXECUTABLE` to `Code.exe` (or rely on a
-standard installation path). The DSH sandbox currently fails when Node tries to
-spawn Electron (`spawn EPERM`), so this path is wired and type checked but not
-yet accepted in a live host.
+standard installation path). The runner passed in VS Code 1.151.0 against both
+the source extension and an installed exported VSIX. Set `VSCODE_EXTENSION_ROOT`
+to test an installed or extracted package instead of `vscode/`.
 
 The extension has no runtime package dependencies. It never ships or downloads `bsc`.
 
-The completed LSP phase status snapshot lives in bsc-docs/docs/72-lsp-phase-status-snapshot.md; real Extension Host acceptance is still pending because this sandbox fails Node spawning Electron with `spawn EPERM`.
+The LSP phase status snapshot is in bsc-docs/docs/72-lsp-phase-status-snapshot.md; the current host acceptance and linker temp-isolation record is in bsc-docs/docs/76-linker-lnk1104-temp-isolation-and-host-acceptance.md.
 
 `run.ps1 export` builds release `bsc` and `bsc-lsp` into `build/bin/` and packages the extension as `build/vscode/backslash.vsix` (8 files) with the extension bundle included.
