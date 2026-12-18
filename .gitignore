@@ -1,7 +1,9 @@
 /target/
+/dev/target/
 /.cache/
 /build/
 *.vsix
 node_modules/
 dist/
 out/
+__pycache__/

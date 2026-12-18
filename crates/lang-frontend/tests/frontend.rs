@@ -226,6 +226,49 @@ fn main() {
 }
 
 #[test]
+fn raw_guard_respects_quotes_brackets_and_nested_execute_roots() {
+    let valid = r#"namespace ns;
+use std.exe;
+fn main() {
+    raw("say run function");
+    raw("execute as @a run say run function");
+    raw("say \"run return\"");
+    raw("say @a[tag=run,scores={x=1..2}]");
+    raw("execute as @a run scoreboard players get #main.state bs.ns.state");
+}"#;
+    let result = analyze_source(valid);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    assert_eq!(
+        result
+            .analyzed
+            .unwrap_or_else(|| unreachable!())
+            .statements
+            .len(),
+        5
+    );
+
+    let invalid = r#"namespace ns;
+use std.exe;
+fn main() {
+    raw("return 1");
+    raw("execute as @a run function ns:foo");
+    raw("execute as @a run execute as @b run return 1");
+    raw("say \"unterminated");
+    raw("say [bad");
+    raw("execute as @a");
+}"#;
+    let invalid_codes = diagnostic_codes(invalid);
+    assert_eq!(
+        invalid_codes
+            .iter()
+            .filter(|code| **code == codes::INVALID_RAW)
+            .count(),
+        6,
+        "{invalid_codes:?}"
+    );
+}
+
+#[test]
 fn bad_call_shapes_are_type_errors() {
     let cases = [
         (

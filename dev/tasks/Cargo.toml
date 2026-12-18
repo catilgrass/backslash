@@ -1,0 +1,18 @@
+[package]
+name = "bsc-dev"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "bsc-dev"
+path = "src/main.rs"
+
+[lints.rust]
+missing_docs = "deny"
+warnings = "deny"
+rust_2018_idioms = "deny"
+
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }

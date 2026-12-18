@@ -508,18 +508,125 @@ fn validate_raw_command(command: &str) -> Result<String, String> {
     if trimmed.starts_with('#') {
         return Err("raw command must not be a comment".to_owned());
     }
-    let words: Vec<&str> = trimmed.split_whitespace().collect();
-    let forbidden_at_start = matches!(words.first().copied(), Some("return" | "function"));
-    let forbidden_after_run = words
-        .windows(2)
-        .any(|pair| pair[0] == "run" && matches!(pair[1], "return" | "function"));
-    if forbidden_at_start || forbidden_after_run {
+    if trimmed
+        .chars()
+        .any(|character| character.is_control() && character != '\t')
+    {
+        return Err("raw command must not contain control characters".to_owned());
+    }
+    let words = command_words(trimmed)?;
+    let Some(root) = words.first().map(String::as_str) else {
+        return Err("raw command must contain one command".to_owned());
+    };
+    if matches!(root, "return" | "function") {
         return Err(
             "`return` and `function` calls are not allowed in raw command literals in v0.1"
                 .to_owned(),
         );
     }
+    if root == "execute" {
+        validate_execute_chain(&words)?;
+    }
     Ok(trimmed.to_owned())
+}
+
+/// Splits top-level command words while treating quoted text and bracketed
+/// JSON/NBT/selector payloads as parts of one word. This is deliberately a
+/// word scanner, not a full Brigadier command parser.
+fn command_words(command: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut closing: Vec<char> = Vec::new();
+    let mut characters = command.chars();
+    while let Some(character) = characters.next() {
+        if let Some(open) = quote {
+            current.push(character);
+            if character == '\\' {
+                if let Some(escaped) = characters.next() {
+                    current.push(escaped);
+                }
+            } else if character == open {
+                quote = None;
+            }
+            continue;
+        }
+        match character {
+            '"' | '\'' => {
+                quote = Some(character);
+                current.push(character);
+            }
+            '(' => {
+                closing.push(')');
+                current.push(character);
+            }
+            '[' => {
+                closing.push(']');
+                current.push(character);
+            }
+            '{' => {
+                closing.push('}');
+                current.push(character);
+            }
+            ')' | ']' | '}' => {
+                if closing.last() != Some(&character) {
+                    return Err(format!("raw command has an unmatched `{character}`"));
+                }
+                closing.pop();
+                current.push(character);
+            }
+            other if other.is_whitespace() => {
+                if !current.is_empty() {
+                    words.push(std::mem::take(&mut current));
+                }
+            }
+            other => current.push(other),
+        }
+    }
+    if quote.is_some() {
+        return Err("raw command has an unterminated quoted string".to_owned());
+    }
+    if !closing.is_empty() {
+        return Err("raw command has an unclosed bracket or brace".to_owned());
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    Ok(words)
+}
+
+/// Checks top-level command roots reached through `execute ... run`.
+///
+/// Only `execute` continues into another command. Once `run` reaches any
+/// other command, its remaining words are arguments and may legitimately
+/// contain the text `run`, `function`, or `return` (for example in `say`).
+fn validate_execute_chain(words: &[String]) -> Result<(), String> {
+    let mut search_from = 1;
+    let mut reachable_command = true;
+    while reachable_command {
+        let Some(offset) = words[search_from..].iter().position(|word| word == "run") else {
+            if search_from == 1 {
+                return Err("raw command has `execute` without `run`".to_owned());
+            }
+            break;
+        };
+        let run_index = search_from + offset;
+        let Some(next) = words.get(run_index + 1).map(String::as_str) else {
+            return Err("raw command has `execute ... run` without a command".to_owned());
+        };
+        if matches!(next, "return" | "function") {
+            return Err(
+                "`return` and `function` calls are not allowed in raw command literals in v0.1"
+                    .to_owned(),
+            );
+        }
+        if next == "execute" {
+            search_from = run_index + 2;
+        } else {
+            reachable_command = false;
+        }
+    }
+    Ok(())
 }
 
 fn floor_division(left: i32, right: i32) -> i32 {

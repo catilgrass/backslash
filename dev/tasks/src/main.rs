@@ -1,0 +1,647 @@
+#![doc = include_str!("../README.md")]
+#![deny(missing_docs)]
+#![deny(warnings)]
+#![deny(rust_2018_idioms)]
+#![deny(clippy::pedantic)]
+#![deny(clippy::nursery)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const TASKS: [&str; 9] = [
+    "fmt",
+    "fmt-check",
+    "check",
+    "test",
+    "compile",
+    "golden-check",
+    "golden-update",
+    "extension-check",
+    "ci-agent",
+];
+
+struct Step {
+    name: String,
+    command: String,
+    exit_code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+struct Session {
+    root: PathBuf,
+    task: String,
+    args: Vec<String>,
+    run_id: String,
+    started_unix_ms: u128,
+    steps: Vec<Step>,
+    writes: Vec<String>,
+}
+
+impl Session {
+    fn new(task: &str, args: &[String]) -> Self {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .map_or_else(
+                || env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                Path::to_path_buf,
+            );
+        let now = now_ms();
+        let mut run_id = format!("{task}-{now}-{}", std::process::id());
+        let reports = root.join(".cache").join("backslash").join("reports");
+        if reports.join(&run_id).exists() {
+            run_id.push_str("-retry");
+        }
+        Self {
+            root,
+            task: task.to_owned(),
+            args: args.to_vec(),
+            run_id,
+            started_unix_ms: now,
+            steps: Vec::new(),
+            writes: Vec::new(),
+        }
+    }
+
+    fn tmp_dir(&self) -> PathBuf {
+        self.root
+            .join(".cache")
+            .join("backslash")
+            .join("tmp")
+            .join(&self.run_id)
+    }
+
+    fn report_dir(&self) -> PathBuf {
+        self.root
+            .join(".cache")
+            .join("backslash")
+            .join("reports")
+            .join(&self.run_id)
+    }
+
+    fn run(&mut self, name: &str, program: &OsStr, args: &[String]) -> i32 {
+        let command = format_command(program, args);
+        let result = Command::new(program)
+            .args(args)
+            .current_dir(&self.root)
+            .output();
+        let (exit_code, stdout, stderr) = match result {
+            Ok(output) => (
+                output.status.code().unwrap_or(1),
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            ),
+            Err(error) => (
+                2,
+                String::new(),
+                format!("cannot start `{command}`: {error}\n"),
+            ),
+        };
+        print!("{stdout}");
+        eprint!("{stderr}");
+        self.steps.push(Step {
+            name: name.to_owned(),
+            command,
+            exit_code,
+            stdout,
+            stderr,
+        });
+        exit_code
+    }
+
+    fn cargo(&mut self, name: &str, args: &[&str]) -> i32 {
+        let program = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+        let owned: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        self.run(name, &program, &owned)
+    }
+
+    fn bsc_binary(&self) -> PathBuf {
+        self.root
+            .join("target")
+            .join("debug")
+            .join(format!("bsc{}", env::consts::EXE_SUFFIX))
+    }
+
+    fn build_bsc(&mut self) -> i32 {
+        self.cargo(
+            "build bsc",
+            &["build", "-p", "bsc", "--bin", "bsc", "--offline"],
+        )
+    }
+
+    fn write_report(&self, exit_code: i32) -> Result<PathBuf, String> {
+        let directory = self.report_dir();
+        fs::create_dir_all(&directory)
+            .map_err(|error| format!("cannot create report directory: {error}"))?;
+        let mut text = String::new();
+        writeln!(text, "task: {}", self.task).expect("writing to String cannot fail");
+        writeln!(text, "args: {:?}", self.args).expect("writing to String cannot fail");
+        writeln!(text, "cwd: {}", self.root.display()).expect("writing to String cannot fail");
+        writeln!(text, "run_id: {}", self.run_id).expect("writing to String cannot fail");
+        writeln!(text, "started_unix_ms: {}", self.started_unix_ms)
+            .expect("writing to String cannot fail");
+        writeln!(text, "finished_unix_ms: {}", now_ms()).expect("writing to String cannot fail");
+        writeln!(text, "exit_code: {exit_code}").expect("writing to String cannot fail");
+        for path in &self.writes {
+            writeln!(text, "write: {path}").expect("writing to String cannot fail");
+        }
+        for step in &self.steps {
+            writeln!(text, "\n=== step: {} ===", step.name).expect("writing to String cannot fail");
+            writeln!(text, "command: {}", step.command).expect("writing to String cannot fail");
+            writeln!(text, "exit_code: {}", step.exit_code).expect("writing to String cannot fail");
+            writeln!(text, "--- stdout ---\n{}", step.stdout)
+                .expect("writing to String cannot fail");
+            writeln!(text, "--- stderr ---\n{}", step.stderr)
+                .expect("writing to String cannot fail");
+        }
+        let path = directory.join("report.txt");
+        fs::write(&path, text).map_err(|error| format!("cannot write report: {error}"))?;
+        Ok(path)
+    }
+}
+
+fn main() {
+    let arguments: Vec<String> = env::args().skip(1).collect();
+    let Some((task, rest)) = arguments.split_first() else {
+        print_help();
+        return;
+    };
+    if matches!(task.as_str(), "-h" | "--help") {
+        print_help();
+        return;
+    }
+    if !TASKS.contains(&task.as_str()) {
+        eprintln!("error: unknown task `{task}`");
+        print_help();
+        std::process::exit(2);
+    }
+    if rest
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "-h" | "--help"))
+    {
+        print_task_help(task);
+        return;
+    }
+    let mut session = Session::new(task, rest);
+    let code = dispatch(&mut session, rest);
+    let report = session.write_report(code);
+    let code = match report {
+        Ok(path) => {
+            println!("report: {}", path.display());
+            code
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            if code == 0 { 2 } else { code }
+        }
+    };
+    std::process::exit(code);
+}
+
+fn dispatch(session: &mut Session, args: &[String]) -> i32 {
+    match session.task.as_str() {
+        "fmt" => no_args(session, args, |session| {
+            session.cargo("cargo fmt", &["fmt", "--all"])
+        }),
+        "fmt-check" => no_args(session, args, |session| {
+            session.cargo("cargo fmt --check", &["fmt", "--all", "--", "--check"])
+        }),
+        "check" => no_args(session, args, |session| {
+            session.cargo(
+                "cargo clippy",
+                &[
+                    "clippy",
+                    "--workspace",
+                    "--all-targets",
+                    "--offline",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
+            )
+        }),
+        "test" => no_args(session, args, |session| {
+            session.cargo("cargo test", &["test", "--workspace", "--offline"])
+        }),
+        "compile" => compile_task(session, args),
+        "golden-check" => no_args(session, args, |session| golden_task(session, false)),
+        "golden-update" => no_args(session, args, |session| golden_task(session, true)),
+        "extension-check" => extension_check(args),
+        "ci-agent" => no_args(session, args, ci_agent),
+        _ => 2,
+    }
+}
+
+fn no_args(session: &mut Session, args: &[String], task: fn(&mut Session) -> i32) -> i32 {
+    if !args.is_empty() {
+        eprintln!(
+            "error: task `{}` takes no arguments; run `bsc-dev {} --help`",
+            session.task, session.task
+        );
+        return 2;
+    }
+    task(session)
+}
+
+fn compile_task(session: &mut Session, args: &[String]) -> i32 {
+    let mut source: Option<String> = None;
+    let mut output: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--out" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    eprintln!("error: `--out` requires a value");
+                    return 2;
+                };
+                output = Some(value.clone());
+            }
+            value if value.starts_with('-') => {
+                eprintln!("error: unknown compile option `{value}`");
+                return 2;
+            }
+            value if source.is_none() => source = Some(value.to_owned()),
+            value => {
+                eprintln!("error: unexpected extra source argument `{value}`");
+                return 2;
+            }
+        }
+        index += 1;
+    }
+    let code = session.build_bsc();
+    if code != 0 {
+        return code;
+    }
+    let source = source.unwrap_or_else(|| "examples/hello.bsl".to_owned());
+    let output = output.unwrap_or_else(|| {
+        session
+            .tmp_dir()
+            .join("pack")
+            .to_string_lossy()
+            .into_owned()
+    });
+    let bsc = session.bsc_binary();
+    let code = session.run(
+        "bsc build",
+        bsc.as_os_str(),
+        &[
+            "build".to_owned(),
+            source,
+            "--out".to_owned(),
+            output.clone(),
+            "--message-format=json".to_owned(),
+        ],
+    );
+    if code == 0 {
+        session.writes.push(output);
+    }
+    code
+}
+
+fn golden_task(session: &mut Session, update: bool) -> i32 {
+    let code = session.build_bsc();
+    if code != 0 {
+        return code;
+    }
+    let source = session.root.join("examples").join("hello.bsl");
+    let expected = session
+        .root
+        .join("crates")
+        .join("bsc-analyzer")
+        .join("tests")
+        .join("golden")
+        .join("hello");
+    if update {
+        let pack = session.tmp_dir().join("pack");
+        let code = build_pack(session, &source, &pack);
+        if code != 0 {
+            return code;
+        }
+        return match update_golden(&expected, &pack, &session.root, &session.run_id) {
+            Ok(write) => {
+                session.writes.push(write.display().to_string());
+                println!("updated golden directory: {}", write.display());
+                0
+            }
+            Err(error) => {
+                eprintln!("error: could not update golden: {error}");
+                2
+            }
+        };
+    }
+    let first = session.tmp_dir().join("golden-a");
+    let second = session.tmp_dir().join("golden-b");
+    let code = build_pack(session, &source, &first);
+    if code != 0 {
+        return code;
+    }
+    let code = build_pack(session, &source, &second);
+    if code != 0 {
+        return code;
+    }
+    for (label, actual) in [("golden", &first), ("determinism", &second)] {
+        if let Err(error) = compare_directories(&expected, actual) {
+            eprintln!("error: {label} mismatch: {error}");
+            return 1;
+        }
+    }
+    println!("golden-check: 7 files match and two builds are byte-identical");
+    0
+}
+
+fn build_pack(session: &mut Session, source: &Path, output: &Path) -> i32 {
+    let bsc = session.bsc_binary();
+    session.run(
+        "bsc build",
+        bsc.as_os_str(),
+        &[
+            "build".to_owned(),
+            source.to_string_lossy().into_owned(),
+            "--out".to_owned(),
+            output.to_string_lossy().into_owned(),
+            "--message-format=json".to_owned(),
+        ],
+    )
+}
+
+fn update_golden(
+    expected: &Path,
+    pack: &Path,
+    root: &Path,
+    run_id: &str,
+) -> Result<PathBuf, String> {
+    let parent = expected
+        .parent()
+        .ok_or_else(|| "golden directory has no parent".to_owned())?;
+    let staging = parent.join(format!(".hello-staging-{run_id}"));
+    let backup = parent.join(format!(".hello-backup-{run_id}"));
+    if staging.exists() || backup.exists() {
+        return Err("golden staging or backup path already exists".to_owned());
+    }
+    fs::create_dir_all(&staging)
+        .map_err(|error| format!("cannot create golden staging: {error}"))?;
+    copy_pack_files(pack, &staging).inspect_err(|_error| {
+        let _ = fs::remove_dir_all(&staging);
+    })?;
+    if expected.exists() {
+        fs::rename(expected, &backup).map_err(|error| {
+            let _ = fs::remove_dir_all(&staging);
+            format!("cannot move old golden aside: {error}")
+        })?;
+    }
+    if let Err(error) = fs::rename(&staging, expected) {
+        if backup.exists() {
+            let _ = fs::rename(&backup, expected);
+        }
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!("cannot install new golden: {error}"));
+    }
+    if backup.exists() {
+        let _ = fs::remove_dir_all(&backup);
+    }
+    Ok(root.join("crates/bsc-analyzer/tests/golden/hello"))
+}
+
+fn copy_pack_files(pack: &Path, target: &Path) -> Result<(), String> {
+    for relative in files_under(pack, true)? {
+        let destination = target.join(&relative);
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+        }
+        fs::copy(pack.join(&relative), &destination)
+            .map_err(|error| format!("cannot copy {}: {error}", relative.to_string_lossy()))?;
+    }
+    Ok(())
+}
+
+fn compare_directories(expected: &Path, actual: &Path) -> Result<(), String> {
+    let expected_files = files_under(expected, false)?;
+    let actual_files = files_under(actual, true)?;
+    if expected_files != actual_files {
+        let missing: Vec<_> = expected_files.difference(&actual_files).collect();
+        let extra: Vec<_> = actual_files.difference(&expected_files).collect();
+        return Err(format!(
+            "path sets differ; missing={missing:?} extra={extra:?}"
+        ));
+    }
+    for relative in expected_files {
+        let left = fs::read(expected.join(&relative)).map_err(|error| {
+            format!(
+                "cannot read expected {}: {error}",
+                relative.to_string_lossy()
+            )
+        })?;
+        let right = fs::read(actual.join(&relative)).map_err(|error| {
+            format!("cannot read actual {}: {error}", relative.to_string_lossy())
+        })?;
+        if left != right {
+            return Err(format!("content differs at {}", relative.to_string_lossy()));
+        }
+    }
+    Ok(())
+}
+
+fn files_under(root: &Path, skip_manifest: bool) -> Result<BTreeSet<PathBuf>, String> {
+    let mut files = BTreeSet::new();
+    collect_files(root, root, skip_manifest, &mut files)?;
+    Ok(files)
+}
+
+fn collect_files(
+    root: &Path,
+    directory: &Path,
+    skip_manifest: bool,
+    files: &mut BTreeSet<PathBuf>,
+) -> Result<(), String> {
+    let entries = fs::read_dir(directory)
+        .map_err(|error| format!("cannot read directory {}: {error}", directory.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("cannot read directory entry: {error}"))?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files(root, &path, skip_manifest, files)?;
+        } else if !(skip_manifest && entry.file_name() == OsStr::new(".bsc-pack.json")) {
+            files.insert(
+                path.strip_prefix(root)
+                    .map_or_else(|_| path.clone(), Path::to_path_buf),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn extension_check(args: &[String]) -> i32 {
+    if args.iter().any(|arg| arg != "--unit" && arg != "--host") || args.len() > 1 {
+        eprintln!("error: extension-check accepts only `--unit` or `--host`");
+        return 2;
+    }
+    eprintln!("UNVERIFIED_ENV: `vscode/` is not implemented yet; extension-check cannot pass.");
+    2
+}
+
+type Check = (&'static str, fn(&mut Session) -> i32);
+
+fn ci_agent(session: &mut Session) -> i32 {
+    let before = match snapshot(&session.root) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            eprintln!("error: cannot snapshot working tree: {error}");
+            return 2;
+        }
+    };
+    let checks: [Check; 4] = [
+        ("fmt-check", |session| {
+            session.cargo("cargo fmt --check", &["fmt", "--all", "--", "--check"])
+        }),
+        ("check", |session| {
+            session.cargo(
+                "cargo clippy",
+                &[
+                    "clippy",
+                    "--workspace",
+                    "--all-targets",
+                    "--offline",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
+            )
+        }),
+        ("test", |session| {
+            session.cargo("cargo test", &["test", "--workspace", "--offline"])
+        }),
+        ("golden-check", |session| golden_task(session, false)),
+    ];
+    let mut failed = None;
+    for (name, check) in checks {
+        let code = check(session);
+        if code != 0 && failed.is_none() {
+            failed = Some(code);
+            eprintln!("ci-agent: first failing step: {name} (exit {code})");
+            break;
+        }
+    }
+    if let Some(code) = failed {
+        return code;
+    }
+    if session.root.join("vscode").is_dir() {
+        let code = extension_check(&["--unit".to_owned()]);
+        if code != 0 {
+            eprintln!("ci-agent: first failing step: extension-check --unit (exit {code})");
+            return code;
+        }
+    }
+    let after = match snapshot(&session.root) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            eprintln!("error: cannot snapshot working tree after checks: {error}");
+            return 2;
+        }
+    };
+    if before != after {
+        let mut changed: BTreeSet<PathBuf> = BTreeSet::new();
+        for (path, value) in &before {
+            if after.get(path) != Some(value) {
+                changed.insert(path.clone());
+            }
+        }
+        for path in after.keys() {
+            if !before.contains_key(path) {
+                changed.insert(path.clone());
+            }
+        }
+        eprintln!("error: read-only gate observed working-tree changes:");
+        for path in changed {
+            eprintln!("  {}", path.display());
+        }
+        return 1;
+    }
+    println!("ci-agent: fmt-check, check, test, golden-check passed; working tree unchanged");
+    0
+}
+
+fn snapshot(root: &Path) -> Result<BTreeMap<PathBuf, (u64, u64)>, String> {
+    let mut files = BTreeMap::new();
+    snapshot_directory(root, root, &mut files)?;
+    Ok(files)
+}
+
+fn snapshot_directory(
+    root: &Path,
+    directory: &Path,
+    files: &mut BTreeMap<PathBuf, (u64, u64)>,
+) -> Result<(), String> {
+    let entries = fs::read_dir(directory)
+        .map_err(|error| format!("cannot read {}: {error}", directory.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("cannot read directory entry: {error}"))?;
+        let path = entry.path();
+        let name = entry.file_name();
+        if path.is_dir() {
+            if matches!(
+                name.to_str(),
+                Some(".git" | ".cache" | "target" | "node_modules" | "dist" | "out")
+            ) {
+                continue;
+            }
+            snapshot_directory(root, &path, files)?;
+        } else {
+            let bytes = fs::read(&path)
+                .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+            let relative = path
+                .strip_prefix(root)
+                .map_or_else(|_| path.clone(), Path::to_path_buf);
+            files.insert(relative, (bytes.len() as u64, hash_bytes(&bytes)));
+        }
+    }
+    Ok(())
+}
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis())
+}
+
+fn format_command(program: &OsStr, args: &[String]) -> String {
+    std::iter::once(program.to_string_lossy().into_owned())
+        .chain(args.iter().cloned())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn print_help() {
+    println!(
+        "Usage: cargo dev <task> [arguments]\n\nTasks:\n  fmt              Format Rust sources in place\n  fmt-check        Check Rust formatting without writing\n  check            Run workspace Clippy with warnings denied\n  test             Run workspace unit and integration tests\n  compile          Build bsc and compile a source to an isolated pack\n  golden-check     Compare fixed input against committed goldens and determinism\n  golden-update    Owner-only: regenerate the committed golden directory\n  extension-check  Report UNVERIFIED_ENV until vscode/ exists\n  ci-agent         Read-only gate: fmt-check, check, test, golden-check"
+    );
+}
+
+fn print_task_help(task: &str) {
+    match task {
+        "compile" => println!(
+            "Usage: cargo dev compile [source] [--out <dir>]\nDefaults: examples/hello.bsl and an isolated .cache/backslash/tmp/<run-id>/pack directory."
+        ),
+        "extension-check" => println!(
+            "Usage: cargo dev extension-check [--unit|--host]\nNo VS Code extension exists yet; both modes report UNVERIFIED_ENV and exit 2."
+        ),
+        _ => println!("Usage: cargo dev {task}\nThis task takes no arguments."),
+    }
+}

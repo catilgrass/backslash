@@ -10,6 +10,8 @@ The design baseline, language decisions, Minecraft 1.20.1 lowering rules, VS Cod
 
 The active workspace contains `crates/lang-frontend`, `crates/ir`, `crates/lang-backend`, `crates/bsc-analyzer`, and the `crates/bsc` CLI. The supported v0.1 source form is `namespace`, `use std.time` / `use std.exe` or fully qualified names, `fn main()`, literal `tellraw`, raw commands, compile-time integer expressions, and linear `await wait(n)`. `cargo build` builds `target/debug/bsc.exe`; `bsc check <source>` and `bsc build <source> [--out <dir>]` are the public commands. `--message-format` accepts `human` (the default) or `json`; stdin is selected with `-` and the required logical path `--stdin-filename`.
 
+Repository tasks are reached through `run.ps1`, `run.sh`, `run.cmd`, or `cargo dev <task>`. The independent `dev/` workspace implements `fmt`, `fmt-check`, `check`, `test`, `compile`, `golden-check`, `golden-update`, `extension-check`, and the read-only `ci-agent`. `extension-check` currently reports `UNVERIFIED_ENV` because the VS Code extension does not exist yet. Task reports are written under the ignored `.cache/backslash/reports/<run-id>/` directory.
+
 ## Boundary
 
 `bsc` does not aim to be a general-purpose programming language, an interpreter, a cross-version compatibility layer, or a hidden abstraction over Minecraft commands. It does not include a GUI editor in the current plan. Unsupported or unprovable constructs must fail with diagnostics rather than silently degrade.

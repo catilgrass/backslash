@@ -8,6 +8,7 @@ import argparse
 import json
 import pathlib
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -25,7 +26,16 @@ def require_count(lines: list[str], needle: str, expected: int) -> None:
         raise AssertionError(f"expected {expected} occurrences of {needle!r}, found {actual}")
 
 
-def validate_probe(lines: list[str]) -> None:
+def player_values(lines: list[str], player: str) -> list[int]:
+    pattern = re.compile(rf"#{re.escape(player)} has (\d+) \[bs\.probe\.state\]")
+    return [
+        int(match.group(1))
+        for line in lines
+        if (match := pattern.search(line)) is not None
+    ]
+
+
+def validate_probe(lines: list[str]) -> list[dict[str, int]]:
     """Checks the console observations from the fixed probe script."""
     require_count(lines, "Found new data pack file/bsc-probe", 1)
     require_count(lines, "from function 'probe:main'", 3)
@@ -42,6 +52,42 @@ def validate_probe(lines: list[str]) -> None:
     for line in lines:
         if any(marker in line for marker in ("Failed to load", "Failed to parse", "Unknown or incomplete command")):
             raise AssertionError(f"server reported a pack/command failure: {line.rstrip()}")
+    starts = player_values(lines, "start_tick")
+    dues = player_values(lines, "main.due")
+    resumed_ticks = player_values(lines, "resumed_tick")
+    due_at_resume = player_values(lines, "due_at_resume")
+    if not (len(starts) == len(dues) == len(resumed_ticks) == len(due_at_resume) == 3):
+        raise AssertionError(
+            "expected three sampled wait cycles, got "
+            f"{len(starts)} starts, {len(dues)} due, {len(resumed_ticks)} resumed, "
+            f"{len(due_at_resume)} dueAtResume"
+        )
+    cycles: list[dict[str, int]] = []
+    for index, (start, due, resumed, due_at_resume_value) in enumerate(
+        zip(starts, dues, resumed_ticks, due_at_resume)
+    ):
+        if due - start != 40:
+            raise AssertionError(
+                f"cycle {index + 1}: due ({due}) minus start ({start}) is {due - start}, expected 40"
+            )
+        if resumed != due:
+            raise AssertionError(
+                f"cycle {index + 1}: resumed at {resumed}, expected first eligible tick {due}"
+            )
+        if due_at_resume_value != due:
+            raise AssertionError(
+                f"cycle {index + 1}: due captured at resume was {due_at_resume_value}, expected {due}"
+            )
+        cycles.append(
+            {
+                "startTick": start,
+                "due": due,
+                "resumedTick": resumed,
+                "dueAtResume": due_at_resume_value,
+                "elapsed": resumed - start,
+            }
+        )
+    return cycles
 
 
 def free_port() -> int:
@@ -187,6 +233,8 @@ def main() -> int:
         query("#main.state")
         query("#started")
         server.command("function probe:main", 0.3)
+        query("#main.due")
+        query("#start_tick")
         query("#main.state")
         query("#started")
         query("#resumed")
@@ -196,24 +244,34 @@ def main() -> int:
         time.sleep(3.0)
         query("#main.state")
         query("#resumed")
+        query("#resumed_tick")
+        query("#due_at_resume")
         server.command("function probe:main", 0.3)
+        query("#main.due")
+        query("#start_tick")
         query("#started")
         time.sleep(3.0)
         query("#main.state")
+        query("#resumed_tick")
+        query("#due_at_resume")
         server.command("reload", 2.0)
         query("#main.state")
         server.command("function probe:main", 0.3)
+        query("#main.due")
+        query("#start_tick")
         query("#started")
         time.sleep(3.0)
         query("#main.state")
         query("#resumed")
+        query("#resumed_tick")
+        query("#due_at_resume")
         exit_code = server.close()
     except Exception:
         server.close()
         raise
 
     try:
-        validate_probe(server.lines)
+        cycles = validate_probe(server.lines)
     except AssertionError as error:
         print(f"probe validation failed: {error}")
         return 1
@@ -237,7 +295,16 @@ def main() -> int:
         )
     ]
     print("\n".join(interesting))
-    print(json.dumps({"exit_code": exit_code, "log": str(log_path), "lines": len(server.lines)}))
+    print(
+        json.dumps(
+            {
+                "exit_code": exit_code,
+                "log": str(log_path),
+                "lines": len(server.lines),
+                "cycles": cycles,
+            }
+        )
+    )
     return 0 if exit_code == 0 else 1
 
 

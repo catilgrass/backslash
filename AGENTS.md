@@ -4,7 +4,7 @@ Act as a developer of the backslash compiler (`bsc`).
 
 `bsc` compiles the backslash language to vanilla Minecraft Java Edition 1.20.1 data packs. Compile-time values are fixed by the compiler; runtime behavior lowers to ordinary commands, generated functions, and a small generated runtime layer. The compiler is a Rust workspace. A thin VS Code extension is the first planned editor client. The GPUI desktop editor is deferred.
 
-Implementation has started at the user's request. The current active slice is the v0.1 compiler CLI and Minecraft 1.20.1 data-pack backend. It is not a finished M1 gate: workflow entrypoints, `ci-agent`, the remaining command leaves, and the VS Code extension are not present yet.
+Implementation has started at the user's request. The current active slice is the v0.1 compiler CLI and Minecraft 1.20.1 data-pack backend. The fixed workflow entrypoints, read-only `ci-agent`, and exact gametime tick-boundary probe are in place. It is not a finished M1 gate: the full raw-command parser, the remaining command leaves, and the VS Code extension are still missing.
 
 # Language
 
@@ -106,7 +106,7 @@ No cycles. Do not reintroduce the earlier working names (`bsl-*`, `bsc-cli`, `ed
 
 # Toolchain and mechanics
 
-The compiler workspace is in place; the human task entrypoints and the development-tool workspace are not wired yet. The rules below describe the target mechanics and remain in force when those entrypoints are created.
+The compiler workspace, vendored launchers, Python task shims, and the independent `dev/` task workspace are in place. `extension-check` is still an explicit `UNVERIFIED_ENV` placeholder until `vscode/` exists. The rules below remain the contract for those entrypoints.
 
 - Human entrypoints: `run.ps1` on Windows, `run.sh` on POSIX, `run.cmd` as the Windows cmd shim. Stable tasks are `fmt`, `fmt-check`, `check`, `test`, `compile`, `golden-check`, `golden-update`, `extension-check`, and `ci-agent`.
 - Fixed `cargo dev <task>` implementations live in `dev/tasks`. Same-name Python shims under `dev/run/src/bin` only forward arguments and preserve the working directory and exit code. The run launchers vendor a reviewed `catilgrass/run` and must retain the local fixes for build-failure propagation.
