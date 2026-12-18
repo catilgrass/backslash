@@ -45,3 +45,5 @@ spawn Electron (`spawn EPERM`), so this path is wired and type checked but not
 yet accepted in a live host.
 
 The extension has no runtime package dependencies. It never ships or downloads `bsc`.
+
+The completed LSP phase status snapshot lives in bsc-docs/docs/72-lsp-phase-status-snapshot.md; real Extension Host acceptance is still pending because this sandbox fails Node spawning Electron with `spawn EPERM`.
