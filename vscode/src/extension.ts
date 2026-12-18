@@ -598,6 +598,84 @@ async function provideLspCompletion(
   return new vscode.CompletionList(items, list?.isIncomplete === true);
 }
 
+async function provideLspRename(
+  document: vscode.TextDocument,
+  position: vscode.Position,
+  newName: string,
+): Promise<vscode.WorkspaceEdit | undefined> {
+  const result = await lspDocumentRequest(document, "textDocument/rename", {
+    position: { line: position.line, character: position.character },
+    newName,
+  });
+  const changes = asRecord(asRecord(result)?.changes);
+  if (changes === undefined) {
+    return undefined;
+  }
+  const edit = new vscode.WorkspaceEdit();
+  for (const [uri, entries] of Object.entries(changes)) {
+    if (!Array.isArray(entries)) {
+      continue;
+    }
+    const edits: vscode.TextEdit[] = [];
+    for (const entry of entries) {
+      const record = asRecord(entry);
+      const range = lspRange(record?.range);
+      const newText = record?.newText;
+      if (range === undefined || typeof newText !== "string") {
+        continue;
+      }
+      edits.push(vscode.TextEdit.replace(range, newText));
+    }
+    edit.set(vscode.Uri.parse(uri), edits);
+  }
+  return edit;
+}
+
+async function provideLspPrepareRename(
+  document: vscode.TextDocument,
+  position: vscode.Position,
+): Promise<{ range: vscode.Range; placeholder: string } | undefined> {
+  const result = await lspDocumentRequest(document, "textDocument/prepareRename", {
+    position: { line: position.line, character: position.character },
+  });
+  const record = asRecord(result);
+  const range = lspRange(record?.range);
+  const placeholder = record?.placeholder;
+  if (range === undefined || typeof placeholder !== "string") {
+    return undefined;
+  }
+  return { range, placeholder };
+}
+
+async function provideLspDocumentHighlights(
+  document: vscode.TextDocument,
+  position: vscode.Position,
+): Promise<vscode.DocumentHighlight[]> {
+  const result = await lspDocumentRequest(document, "textDocument/documentHighlight", {
+    position: { line: position.line, character: position.character },
+  });
+  if (!Array.isArray(result)) {
+    return [];
+  }
+  const highlights: vscode.DocumentHighlight[] = [];
+  for (const entry of result) {
+    const record = asRecord(entry);
+    const range = lspRange(record?.range);
+    const kind = asNumber(record?.kind);
+    if (range === undefined) {
+      continue;
+    }
+    const highlightKind =
+      kind === 3
+        ? vscode.DocumentHighlightKind.Write
+        : kind === 2
+          ? vscode.DocumentHighlightKind.Read
+          : vscode.DocumentHighlightKind.Text;
+    highlights.push(new vscode.DocumentHighlight(range, highlightKind));
+  }
+  return highlights;
+}
+
 function runProcess(
   executable: string,
   args: string[],
@@ -933,6 +1011,15 @@ export function activate(context: vscode.ExtensionContext): void {
       ".",
       "@",
     ),
+    vscode.languages.registerRenameProvider("backslash", {
+      provideRenameEdits: (document, position, newName) =>
+        provideLspRename(document, position, newName),
+      prepareRename: (document, position) => provideLspPrepareRename(document, position),
+    }),
+    vscode.languages.registerDocumentHighlightProvider("backslash", {
+      provideDocumentHighlights: (document, position) =>
+        provideLspDocumentHighlights(document, position),
+    }),
   );
   context.subscriptions.push(
     vscode.workspace.onDidOpenTextDocument((document) => {

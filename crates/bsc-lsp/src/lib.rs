@@ -8,7 +8,8 @@
 //! Protocol adapter and in-memory document store over the compiler driver.
 
 use bsc_analyzer::{
-    Diagnostic, DocumentSymbol, DocumentSymbolKind, Severity, Span, analyze_document,
+    Diagnostic, DocumentDefinition, DocumentSymbol, DocumentSymbolKind, Severity, Span,
+    analyze_document,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,6 +41,7 @@ impl Server {
     /// Notifications produce publishDiagnostics or no output. Requests always
     /// produce either a result or a JSON-RPC error response.
     #[must_use]
+    #[allow(clippy::too_many_lines)]
     pub fn handle(&mut self, message: &Value) -> Vec<Value> {
         let Some(method) = message.get("method").and_then(Value::as_str) else {
             return Vec::new();
@@ -134,6 +136,33 @@ impl Server {
                     id,
                     &json!({"isIncomplete": true, "items": result}),
                 )]
+            }
+            "textDocument/prepareRename" => {
+                let Some(id) = request_id else {
+                    return Vec::new();
+                };
+                let result = self.document_at(&params).map_or(Value::Null, |document| {
+                    prepare_rename_result(&document.text, &params)
+                });
+                vec![response(id, &result)]
+            }
+            "textDocument/rename" => {
+                let Some(id) = request_id else {
+                    return Vec::new();
+                };
+                let result = self.document_at(&params).map_or(Value::Null, |document| {
+                    rename_result(&document.text, &params)
+                });
+                vec![response(id, &result)]
+            }
+            "textDocument/documentHighlight" => {
+                let Some(id) = request_id else {
+                    return Vec::new();
+                };
+                let result = self.document_at(&params).map_or_else(Vec::new, |document| {
+                    document_highlight_result(&document.text, &params)
+                });
+                vec![response(id, &Value::Array(result))]
             }
             _ => request_id.map_or_else(Vec::new, |id| {
                 vec![error_response(id, -32601, "method not found")]
@@ -237,6 +266,8 @@ fn initialize_result() -> Value {
                 "resolveProvider": false,
                 "triggerCharacters": [".", "@"],
             },
+            "renameProvider": {"prepareProvider": true},
+            "documentHighlightProvider": true,
         },
         "serverInfo": {
             "name": "bsc-lsp",
@@ -523,6 +554,138 @@ fn completion_result(source: &str, params: &Value) -> Vec<Value> {
     items
 }
 
+fn renameable_target(
+    analysis: &bsc_analyzer::DocumentAnalysis,
+    offset: usize,
+) -> Option<&DocumentDefinition> {
+    let target = analysis.target_at(offset)?;
+    if target.detail.starts_with("selector binder ") {
+        return None;
+    }
+    if let Some(occurrence) = analysis.occurrence_at(offset)
+        && occurrence.name != target.name
+    {
+        return None;
+    }
+    Some(target)
+}
+
+fn prepare_rename_result(source: &str, params: &Value) -> Value {
+    let Some(offset) = cursor_offset(source, params) else {
+        return Value::Null;
+    };
+    let analysis = analyze_document(source);
+    let Some(target) = renameable_target(&analysis, offset) else {
+        return Value::Null;
+    };
+    json!({
+        "range": range_to_lsp(source, target.range),
+        "placeholder": target.name,
+    })
+}
+
+fn valid_rename(name: &str) -> bool {
+    let mut characters = name.chars();
+    let Some(first) = characters.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_')
+        || !characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
+    {
+        return false;
+    }
+    !matches!(
+        name,
+        "namespace"
+            | "use"
+            | "const"
+            | "fn"
+            | "let"
+            | "if"
+            | "else"
+            | "while"
+            | "return"
+            | "await"
+            | "hook"
+            | "tick"
+            | "before"
+            | "state"
+            | "self"
+            | "true"
+            | "false"
+            | "tellraw"
+            | "raw"
+            | "wait"
+    )
+}
+
+fn rename_result(source: &str, params: &Value) -> Value {
+    let Some(offset) = cursor_offset(source, params) else {
+        return Value::Null;
+    };
+    let Some(new_name) = params.get("newName").and_then(Value::as_str) else {
+        return Value::Null;
+    };
+    if !valid_rename(new_name) {
+        return Value::Null;
+    }
+    let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
+        return Value::Null;
+    };
+    let analysis = analyze_document(source);
+    let Some(target) = renameable_target(&analysis, offset) else {
+        return Value::Null;
+    };
+    let mut spans = analysis
+        .occurrences
+        .iter()
+        .filter(|occurrence| {
+            occurrence.target == Some(target.range) && occurrence.name == target.name
+        })
+        .map(|occurrence| occurrence.span)
+        .collect::<Vec<_>>();
+    spans.push(target.range);
+    spans.sort_by_key(|span| (span.start, span.end));
+    spans.dedup();
+    let edits = spans
+        .into_iter()
+        .map(|span| {
+            json!({
+                "range": range_to_lsp(source, span),
+                "newText": new_name,
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut changes = serde_json::Map::new();
+    changes.insert(uri.to_owned(), Value::Array(edits));
+    json!({"changes": Value::Object(changes)})
+}
+
+fn document_highlight_result(source: &str, params: &Value) -> Vec<Value> {
+    let Some(offset) = cursor_offset(source, params) else {
+        return Vec::new();
+    };
+    let analysis = analyze_document(source);
+    let Some(target) = analysis.target_at(offset) else {
+        return Vec::new();
+    };
+    let mut spans = analysis
+        .occurrences
+        .iter()
+        .filter(|occurrence| {
+            occurrence.target == Some(target.range) && occurrence.name == target.name
+        })
+        .map(|occurrence| occurrence.span)
+        .collect::<Vec<_>>();
+    spans.push(target.range);
+    spans.sort_by_key(|span| (span.start, span.end));
+    spans.dedup();
+    spans
+        .into_iter()
+        .map(|span| json!({"range": range_to_lsp(source, span), "kind": 1}))
+        .collect()
+}
+
 /// Reads one Content-Length framed JSON-RPC message.
 ///
 /// # Errors
@@ -780,6 +943,95 @@ mod tests {
         assert!(labels.contains(&"let"));
         assert!(!labels.contains(&"b"));
         assert!(!labels.contains(&"y"));
+    }
+
+    #[test]
+    fn rename_and_highlight_are_semantic_and_skip_self_alias_spelling() {
+        let mut server = Server::new();
+        let uri = "file:///rename.bsl";
+        let source = "namespace live;\nuse std.exe;\nfn helper(a: Int) -> Int {\n    let b = a;\n    return b;\n}\nfn main() { let x = helper(1); let y = x + 1; }\nhook player.hurt(player, _) {\n    tellraw(player, \"a\");\n    tellraw(self, \"b\");\n}\n";
+        let _ = server.handle(&open(uri, source, 1));
+        let position_at = |offset: usize| {
+            let before = &source[..offset];
+            let line = before.matches('\n').count();
+            let character = before.rsplit('\n').next().unwrap().len();
+            json!({"line": line, "character": character})
+        };
+        let helper_offset = source.find("helper(1)").unwrap();
+        let prepare = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "textDocument/prepareRename",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_at(helper_offset),
+            },
+        }));
+        assert_eq!(prepare[0]["result"]["placeholder"], "helper");
+        let rename = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "textDocument/rename",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_at(helper_offset),
+                "newName": "renamed",
+            },
+        }));
+        let edits = rename[0]["result"]["changes"][uri].as_array().unwrap();
+        assert_eq!(edits.len(), 2);
+        assert!(edits.iter().all(|edit| edit["newText"] == "renamed"));
+        let highlight = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "textDocument/documentHighlight",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_at(helper_offset),
+            },
+        }));
+        assert_eq!(highlight[0]["result"].as_array().unwrap().len(), 2);
+
+        let self_offset = source.find("tellraw(self").unwrap() + 8;
+        let prepare_self = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 23,
+            "method": "textDocument/prepareRename",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_at(self_offset),
+            },
+        }));
+        assert_eq!(prepare_self[0]["result"], Value::Null);
+
+        let binding_offset = source.find("hook player.hurt(player").unwrap() + 17;
+        let binding_rename = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 24,
+            "method": "textDocument/rename",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_at(binding_offset),
+                "newName": "actor",
+            },
+        }));
+        let binding_edits = binding_rename[0]["result"]["changes"][uri]
+            .as_array()
+            .unwrap();
+        assert_eq!(binding_edits.len(), 2);
+        assert!(binding_edits.iter().all(|edit| edit["newText"] == "actor"));
+        assert_eq!(binding_edits[0]["range"]["start"]["line"], 7);
+        let invalid = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 25,
+            "method": "textDocument/rename",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_at(helper_offset),
+                "newName": "let",
+            },
+        }));
+        assert_eq!(invalid[0]["result"], Value::Null);
     }
 
     #[test]
