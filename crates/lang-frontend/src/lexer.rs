@@ -16,6 +16,8 @@ pub enum Keyword {
     Hook,
     /// `state`
     State,
+    /// `before`
+    Before,
     /// `pub`
     Pub,
     /// `await`
@@ -56,6 +58,7 @@ impl Keyword {
             "fn" => Self::Fn,
             "hook" => Self::Hook,
             "state" => Self::State,
+            "before" => Self::Before,
             "pub" => Self::Pub,
             "await" => Self::Await,
             "const" => Self::Const,

@@ -240,6 +240,8 @@ pub enum PredicateExpr {
 pub struct ReturnStmt {
     /// Returned integer expression, absent for `return;`.
     pub value: Option<IntExpr>,
+    /// Returned boolean literal for future interception hooks.
+    pub bool_value: Option<bool>,
     /// Span of the statement.
     pub span: Span,
 }
@@ -467,6 +469,8 @@ impl IntExpr {
 /// A `hook tick` / `hook event(bindings)` declaration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HookDecl {
+    /// Whether this is a `hook before ... -> Bool` interception declaration.
+    pub before: bool,
     /// Event path (`tick`, `player.hurt`, ...).
     pub event: Path,
     /// Event payload bindings; `_` is represented by `None`.

@@ -323,6 +323,12 @@ impl<'tokens> Parser<'tokens> {
     fn parse_hook(&mut self) -> Option<HookDecl> {
         let start = self.current().span;
         self.bump();
+        let before = if self.check_keyword(Keyword::Before) {
+            self.bump();
+            true
+        } else {
+            false
+        };
         let event = self.parse_path("a hook event after `hook`")?;
         let mut bindings = Vec::new();
         let mut period = None;
@@ -384,15 +390,49 @@ impl<'tokens> Parser<'tokens> {
                 self.expect_kind(&TokenKind::RParen, "`)` after the hook bindings");
             }
         }
+        self.parse_hook_return_type(before)?;
         let body = self.parse_block();
         let end = self.previous_span();
         Some(HookDecl {
+            before,
             event,
             bindings,
             period,
             body,
             span: start.join(end),
         })
+    }
+
+    fn parse_hook_return_type(&mut self, before: bool) -> Option<()> {
+        if before {
+            self.expect_kind(
+                &TokenKind::Arrow,
+                "`-> Bool` after a `hook before` signature",
+            );
+            let Some(return_type) = self.expect_name("`Bool` after `->` in a before hook") else {
+                self.synchronize_to_block_or_item();
+                return None;
+            };
+            if return_type.text != "Bool" {
+                self.error(
+                    codes::SYNTAX,
+                    return_type.span,
+                    "a `hook before` declaration must return `Bool`",
+                );
+                return None;
+            }
+            Some(())
+        } else if self.check_kind(&TokenKind::Arrow) {
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "only `hook before` declarations return `Bool`",
+            );
+            None
+        } else {
+            Some(())
+        }
     }
 
     fn parse_state_declaration(&mut self) -> Option<StateDecl> {
@@ -650,7 +690,26 @@ impl<'tokens> Parser<'tokens> {
         if self.eat_kind(&TokenKind::Semicolon) {
             return Some(ReturnStmt {
                 value: None,
+                bool_value: None,
                 span: start.join(self.previous_span()),
+            });
+        }
+        let bool_value = if self.check_keyword(Keyword::True) {
+            self.bump();
+            Some(true)
+        } else if self.check_keyword(Keyword::False) {
+            self.bump();
+            Some(false)
+        } else {
+            None
+        };
+        if let Some(bool_value) = bool_value {
+            let before_semicolon = self.previous_span();
+            self.expect_semicolon("after the return value");
+            return Some(ReturnStmt {
+                value: None,
+                bool_value: Some(bool_value),
+                span: start.join(before_semicolon),
             });
         }
         let Some(value) = self.parse_int_expr() else {
@@ -661,6 +720,7 @@ impl<'tokens> Parser<'tokens> {
         self.expect_semicolon("after the return value");
         Some(ReturnStmt {
             value: Some(value),
+            bool_value: None,
             span: start.join(before_semicolon),
         })
     }

@@ -1012,3 +1012,21 @@ hook player.hurt(victim, amount) {
     assert_eq!(analyzed.hooks[0].event, "player.hurt");
     assert_eq!(analyzed.hooks[0].period, 1);
 }
+
+#[test]
+fn before_hooks_parse_and_require_native_interception_capability() {
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; fn main() {} hook before player.hurt(victim, amount) -> Bool { return false; }"
+        ),
+        vec![codes::HOOK_UNSUPPORTED]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() {} hook before tick -> Bool { return true; }"),
+        vec![codes::HOOK_UNSUPPORTED]
+    );
+    let non_before_return =
+        diagnostic_codes("namespace ns; fn main() {} hook player.hurt(victim, amount) -> Bool {}");
+    assert!(!non_before_return.is_empty());
+    assert!(non_before_return.iter().all(|code| *code == codes::SYNTAX));
+}

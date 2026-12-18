@@ -899,6 +899,15 @@ impl Analyzer {
     }
 
     fn validate_hook_declaration(&mut self, hook: &HookDecl) -> Option<u32> {
+        if hook.before {
+            self.error(
+                codes::HOOK_UNSUPPORTED,
+                "type",
+                hook.span,
+                "`hook before` interception requires a backend with native pre-event support; the current backend only provides post-event observation hooks",
+            );
+            return None;
+        }
         let event = hook.event.joined();
         let Some(expected_bindings) = hook_binding_count(&event) else {
             self.error(
