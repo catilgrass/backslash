@@ -16,6 +16,6 @@ Repository tasks are reached through `run.ps1`, `run.sh`, `run.cmd`, or `cargo d
 
 ## Boundary
 
-`bsc` does not aim to be a general-purpose programming language, an interpreter, a cross-version compatibility layer, or a hidden abstraction over Minecraft commands. It does not include a GUI editor in the current plan. Unsupported or unprovable constructs must fail with diagnostics rather than silently degrade.
+`bsc` does not aim to be a general-purpose programming language, an interpreter, a cross-version compatibility layer, or a hidden abstraction over Minecraft commands. It does not include a GUI editor in the current plan. Unsupported or unprovable constructs must fail with diagnostics rather than silently degrade. Runtime position variables and run-time anchors are designed so that the target backend chooses their carrier (for example a marker or an armor stand); that design is not implemented yet and `execute at` remains rejected.
 
 The `bsc-docs` repository is authoritative for language semantics, command lowering, client protocols, and acceptance criteria. The `ref-impl` directory is a read-only reference skeleton for package names, layout, toolchain, and crate conventions. `ref-impl` itself is never modified. Agents working in this repository must read [AGENTS.md](AGENTS.md) before making changes.
