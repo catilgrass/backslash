@@ -1056,3 +1056,27 @@ fn current_backend_rejects_unavailable_payloads_events_and_interception() {
         assert_eq!(output.diagnostics[0].code, "BSL3022", "{hook}");
     }
 }
+
+#[test]
+fn current_backend_rejects_second_payloads_for_new_observers_and_remaining_events() {
+    let hooks = [
+        "hook block.interact(player, position) {}",
+        "hook entity.interact(player, target) {}",
+        "hook item.consume(player, item) {}",
+        "hook player.using_item(player, item) {}",
+        "hook entity.death(entity) {}",
+        "hook player.leave(player) {}",
+    ];
+    for hook in hooks {
+        let source = format!("namespace ns; use std.exe; fn main() {{}} {hook}");
+        let output = compile(&source);
+        assert!(output.pack.is_none(), "{hook}");
+        assert_eq!(
+            output.diagnostics.len(),
+            1,
+            "{hook}: {:?}",
+            output.diagnostics
+        );
+        assert_eq!(output.diagnostics[0].code, "BSL3022", "{hook}");
+    }
+}
