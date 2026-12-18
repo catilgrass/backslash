@@ -39,6 +39,10 @@ pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
     capabilities.insert_with_payloads("player.item_damaged", &[0]);
     capabilities.insert_with_payloads("player.used_totem", &[0]);
     capabilities.insert_with_payloads("player.filled_bucket", &[0]);
+    capabilities.insert_with_payloads("player.effects_changed", &[0]);
+    capabilities.insert_with_payloads("player.used_ender_eye", &[0]);
+    capabilities.insert_with_payloads("block.bee_nest_destroyed", &[0]);
+    capabilities.insert_with_payloads("player.fall_from_height", &[0]);
     capabilities
 }
 
@@ -383,6 +387,10 @@ impl NamespaceEmitter<'_> {
             "player.item_damaged" => Some(("minecraft:item_durability_changed", false)),
             "player.used_totem" => Some(("minecraft:used_totem", false)),
             "player.filled_bucket" => Some(("minecraft:filled_bucket", false)),
+            "player.effects_changed" => Some(("minecraft:effects_changed", false)),
+            "player.used_ender_eye" => Some(("minecraft:used_ender_eye", false)),
+            "block.bee_nest_destroyed" => Some(("minecraft:bee_nest_destroyed", false)),
+            "player.fall_from_height" => Some(("minecraft:fall_from_height", false)),
             _ => None,
         }) else {
             return;

@@ -282,8 +282,12 @@ fn supported_hook_events_match_the_backend_capability_set() {
     assert!(events.contains(&"player.hurt".to_owned()));
     assert!(events.contains(&"player.filled_bucket".to_owned()));
     assert!(events.contains(&"block.place".to_owned()));
+    assert!(events.contains(&"player.effects_changed".to_owned()));
+    assert!(events.contains(&"player.used_ender_eye".to_owned()));
+    assert!(events.contains(&"block.bee_nest_destroyed".to_owned()));
+    assert!(events.contains(&"player.fall_from_height".to_owned()));
     assert!(!events.contains(&"block.break".to_owned()));
-    assert_eq!(events.len(), 17);
+    assert_eq!(events.len(), 21);
 }
 
 #[test]
