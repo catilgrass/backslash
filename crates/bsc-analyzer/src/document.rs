@@ -2,9 +2,11 @@
 
 use crate::{CompileOutput, compile};
 use lang_frontend::{
-    Block, ConstDecl, Diagnostic, FnDecl, HookDecl, Program, Span, StateDecl, Stmt, ValueType, lex,
-    parse,
+    Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, Diagnostic, ExecuteStmt, FnDecl,
+    HookDecl, IntExpr, Path, PredicateExpr, Program, SelectExpr, SelectorValue, Span, StateDecl,
+    Stmt, ValueType, WhileStmt, lex, parse,
 };
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A declaration shown in an editor outline.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -44,6 +46,36 @@ pub enum DocumentSymbolKind {
     Variable,
 }
 
+/// A named declaration with the byte range where its name is visible.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DocumentDefinition {
+    /// Spelling used for lookup, completion, and hover.
+    pub name: String,
+    /// Declaration category.
+    pub kind: DocumentSymbolKind,
+    /// Byte span of the defining identifier.
+    pub range: Span,
+    /// Byte range in which references can resolve to this declaration.
+    pub scope: Span,
+    /// First byte from which a reference can see this declaration.
+    pub visible_from: usize,
+    /// Short human-readable signature or declaration description.
+    pub detail: String,
+}
+
+/// One identifier occurrence that can be queried by an editor.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DocumentOccurrence {
+    /// Identifier spelling at the occurrence.
+    pub name: String,
+    /// Byte span of the identifier occurrence.
+    pub span: Span,
+    /// Definition range (`DocumentDefinition::range`) when resolved.
+    pub target: Option<Span>,
+    /// Known builtin or pseudo-binding description when there is no local target.
+    pub detail: Option<String>,
+}
+
 /// Diagnostics plus the syntax-level outline for one source snapshot.
 #[derive(Clone, Debug, Default)]
 pub struct DocumentAnalysis {
@@ -51,6 +83,10 @@ pub struct DocumentAnalysis {
     pub diagnostics: Vec<Diagnostic>,
     /// Recovered document symbols in source order.
     pub symbols: Vec<DocumentSymbol>,
+    /// Named declarations used for hover, definition, and completion.
+    pub definitions: Vec<DocumentDefinition>,
+    /// Resolved identifier occurrences in the source.
+    pub occurrences: Vec<DocumentOccurrence>,
     /// Complete compile output when the snapshot is valid.
     pub compile: CompileOutput,
 }
@@ -67,11 +103,68 @@ pub fn analyze_document(source: &str) -> DocumentAnalysis {
     let parsed = parse(&lexed.tokens);
     let mut symbols = collect_program(&parsed.program);
     symbols.sort_by_key(|symbol| (symbol.range.start, symbol.range.end));
+    let (definitions, occurrences) = resolve_document(&parsed.program, source);
     DocumentAnalysis {
         diagnostics: compile.diagnostics.clone(),
         symbols,
+        definitions,
+        occurrences,
         compile,
     }
+}
+
+impl DocumentAnalysis {
+    /// Returns the declaration whose identifier contains `offset`.
+    #[must_use]
+    pub fn definition_at(&self, offset: usize) -> Option<&DocumentDefinition> {
+        self.definitions
+            .iter()
+            .find(|definition| span_contains(definition.range, offset))
+    }
+
+    /// Returns the occurrence whose identifier contains `offset`.
+    #[must_use]
+    pub fn occurrence_at(&self, offset: usize) -> Option<&DocumentOccurrence> {
+        self.occurrences
+            .iter()
+            .find(|occurrence| span_contains(occurrence.span, offset))
+    }
+
+    /// Resolves offset to a declaration, following an occurrence target if needed.
+    #[must_use]
+    pub fn target_at(&self, offset: usize) -> Option<&DocumentDefinition> {
+        if let Some(definition) = self.definition_at(offset) {
+            return Some(definition);
+        }
+        let target = self.occurrence_at(offset)?.target?;
+        self.definitions
+            .iter()
+            .find(|definition| definition.range == target)
+    }
+
+    /// Returns declarations visible at `offset`, with nearer local names winning.
+    #[must_use]
+    pub fn visible_definitions(&self, offset: usize) -> Vec<&DocumentDefinition> {
+        let mut visible: BTreeMap<&str, &DocumentDefinition> = BTreeMap::new();
+        for definition in &self.definitions {
+            if definition.scope.start <= offset
+                && offset <= definition.scope.end
+                && definition.visible_from <= offset
+            {
+                let replace = visible
+                    .get(definition.name.as_str())
+                    .is_none_or(|current| current.visible_from <= definition.visible_from);
+                if replace {
+                    visible.insert(definition.name.as_str(), definition);
+                }
+            }
+        }
+        visible.into_values().collect()
+    }
+}
+
+const fn span_contains(span: Span, offset: usize) -> bool {
+    span.start <= offset && offset <= span.end
 }
 
 fn collect_program(program: &Program) -> Vec<DocumentSymbol> {
@@ -223,6 +316,571 @@ fn collect_block(block: &Block, symbols: &mut Vec<DocumentSymbol>) {
             Stmt::While(statement) => collect_block(&statement.body, symbols),
             Stmt::Execute(statement) => collect_block(&statement.body, symbols),
             Stmt::Await(_) | Stmt::Call(_) | Stmt::Assign(_) | Stmt::Return(_) => {}
+        }
+    }
+}
+
+#[derive(Default)]
+struct Scope {
+    values: BTreeMap<String, Span>,
+    constants: BTreeMap<String, Span>,
+    anchors: BTreeMap<String, Span>,
+}
+
+#[derive(Clone, Copy)]
+enum ValueBucket {
+    Value,
+    State,
+    Constant,
+    Anchor,
+}
+
+struct Resolver<'a> {
+    source: &'a str,
+    imports: BTreeSet<String>,
+    definitions: Vec<DocumentDefinition>,
+    occurrences: Vec<DocumentOccurrence>,
+    functions: BTreeMap<String, Span>,
+    top_constants: BTreeMap<String, Span>,
+    scopes: Vec<Scope>,
+    hook_bindings: BTreeMap<String, Span>,
+    hook_primary: Option<Span>,
+    execute_depth: usize,
+}
+
+fn resolve_document(
+    program: &Program,
+    source: &str,
+) -> (Vec<DocumentDefinition>, Vec<DocumentOccurrence>) {
+    let mut resolver = Resolver::new(program, source);
+    resolver.collect_top_level(program);
+    for function in &program.functions {
+        resolver.walk_function(function);
+    }
+    for hook in &program.hooks {
+        resolver.walk_hook(hook);
+    }
+    (resolver.definitions, resolver.occurrences)
+}
+
+impl<'a> Resolver<'a> {
+    fn new(program: &Program, source: &'a str) -> Self {
+        let imports = program
+            .uses
+            .iter()
+            .map(|usage| usage.path.joined())
+            .collect();
+        Self {
+            source,
+            imports,
+            definitions: Vec::new(),
+            occurrences: Vec::new(),
+            functions: BTreeMap::new(),
+            top_constants: BTreeMap::new(),
+            scopes: Vec::new(),
+            hook_bindings: BTreeMap::new(),
+            hook_primary: None,
+            execute_depth: 0,
+        }
+    }
+
+    fn snippet(&self, span: Span) -> String {
+        self.source
+            .get(span.start..span.end)
+            .unwrap_or("")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn collect_top_level(&mut self, program: &Program) {
+        let file_scope = Span::new(0, self.source.len());
+        for declaration in &program.constants {
+            let detail = format!(
+                "const {} = {}",
+                declaration.name.text,
+                self.snippet(declaration.value.span())
+            );
+            let range = declaration.name.span;
+            self.definitions.push(DocumentDefinition {
+                name: declaration.name.text.clone(),
+                kind: DocumentSymbolKind::Constant,
+                range,
+                scope: file_scope,
+                visible_from: 0,
+                detail,
+            });
+            self.top_constants
+                .insert(declaration.name.text.clone(), range);
+        }
+        for function in &program.functions {
+            let detail = Self::function_detail(function);
+            let range = function.name.span;
+            self.definitions.push(DocumentDefinition {
+                name: function.name.text.clone(),
+                kind: DocumentSymbolKind::Function,
+                range,
+                scope: file_scope,
+                visible_from: 0,
+                detail,
+            });
+            self.functions.insert(function.name.text.clone(), range);
+        }
+    }
+
+    fn function_detail(function: &FnDecl) -> String {
+        let parameters = function
+            .params
+            .iter()
+            .map(|parameter| format!("{}: {}", parameter.name.text, type_name(parameter.ty)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "fn {}({parameters}) -> {}",
+            function.name.text,
+            type_name(function.return_type)
+        )
+    }
+
+    fn walk_function(&mut self, function: &FnDecl) {
+        self.scopes.clear();
+        self.hook_bindings.clear();
+        self.hook_primary = None;
+        self.execute_depth = 0;
+        self.scopes.push(Scope::default());
+        for parameter in &function.params {
+            let range = parameter.name.span;
+            self.definitions.push(DocumentDefinition {
+                name: parameter.name.text.clone(),
+                kind: DocumentSymbolKind::Parameter,
+                range,
+                scope: function.body.span,
+                visible_from: function.body.span.start,
+                detail: format!("param {}: {}", parameter.name.text, type_name(parameter.ty)),
+            });
+            if let Some(scope) = self.scopes.last_mut() {
+                scope.values.insert(parameter.name.text.clone(), range);
+            }
+        }
+        self.walk_statements(&function.body.statements, function.body.span);
+        self.scopes.pop();
+    }
+
+    fn walk_hook(&mut self, hook: &HookDecl) {
+        self.scopes.clear();
+        self.hook_bindings.clear();
+        self.hook_primary = None;
+        self.execute_depth = 0;
+        self.scopes.push(Scope::default());
+        if let Some(binding) = hook.bindings.first()
+            && let Some(name) = &binding.name
+        {
+            let range = name.span;
+            self.definitions.push(DocumentDefinition {
+                name: name.text.clone(),
+                kind: DocumentSymbolKind::Parameter,
+                range,
+                scope: hook.body.span,
+                visible_from: hook.body.span.start,
+                detail: format!("hook binding {}: Entity", name.text),
+            });
+            self.hook_bindings.insert(name.text.clone(), range);
+            self.hook_primary = Some(range);
+        }
+        if let Some(period) = &hook.period {
+            self.walk_int_expr(period);
+        }
+        self.walk_statements(&hook.body.statements, hook.body.span);
+        self.scopes.pop();
+    }
+
+    fn walk_statements(&mut self, statements: &[Stmt], scope_span: Span) {
+        for statement in statements {
+            match statement {
+                Stmt::Const(declaration) => {
+                    self.walk_int_expr(&declaration.value);
+                    let detail = format!(
+                        "const {} = {}",
+                        declaration.name.text,
+                        self.snippet(declaration.value.span())
+                    );
+                    self.define_value(
+                        &declaration.name.text,
+                        declaration.name.span,
+                        scope_span,
+                        declaration.span.end,
+                        detail,
+                        ValueBucket::Constant,
+                    );
+                }
+                Stmt::Let(declaration) => {
+                    if let Some(arguments) = Self::anchor_spawn_args(&declaration.value) {
+                        for argument in arguments {
+                            self.walk_int_expr(argument);
+                        }
+                        self.define_value(
+                            &declaration.name.text,
+                            declaration.name.span,
+                            scope_span,
+                            declaration.span.end,
+                            format!("anchor {}", declaration.name.text),
+                            ValueBucket::Anchor,
+                        );
+                    } else {
+                        self.walk_int_expr(&declaration.value);
+                        self.define_value(
+                            &declaration.name.text,
+                            declaration.name.span,
+                            scope_span,
+                            declaration.span.end,
+                            format!("let {}: Int", declaration.name.text),
+                            ValueBucket::Value,
+                        );
+                    }
+                }
+                Stmt::Assign(statement) => {
+                    self.reference_value(&statement.name.text, statement.name.span);
+                    self.walk_int_expr(&statement.value);
+                }
+                Stmt::State(declaration) => {
+                    self.walk_int_expr(&declaration.value);
+                    let detail = format!(
+                        "state {} = {}",
+                        declaration.name.text,
+                        self.snippet(declaration.value.span())
+                    );
+                    self.define_value(
+                        &declaration.name.text,
+                        declaration.name.span,
+                        scope_span,
+                        declaration.span.end,
+                        detail,
+                        ValueBucket::State,
+                    );
+                }
+                Stmt::Await(statement) => self.walk_int_expr(&statement.ticks),
+                Stmt::Call(statement) => self.walk_call(statement),
+                Stmt::If(statement) => {
+                    self.walk_condition(&statement.condition);
+                    self.walk_block(&statement.then_branch);
+                    if let Some(branch) = &statement.else_branch {
+                        self.walk_block(branch);
+                    }
+                }
+                Stmt::While(statement) => self.walk_while(statement),
+                Stmt::Return(statement) => {
+                    if let Some(value) = &statement.value {
+                        self.walk_int_expr(value);
+                    }
+                }
+                Stmt::Execute(statement) => self.walk_execute(statement),
+            }
+        }
+    }
+
+    fn walk_block(&mut self, block: &Block) {
+        self.scopes.push(Scope::default());
+        self.walk_statements(&block.statements, block.span);
+        self.scopes.pop();
+    }
+
+    fn walk_while(&mut self, statement: &WhileStmt) {
+        self.walk_condition(&statement.condition);
+        self.walk_block(&statement.body);
+    }
+
+    fn walk_execute(&mut self, statement: &ExecuteStmt) {
+        if let Some(selector) = &statement.selector {
+            self.walk_selector(selector);
+        }
+        if let Some(position) = &statement.position {
+            for coordinate in position {
+                self.walk_int_expr(coordinate);
+            }
+        }
+        if let Some(anchor) = &statement.at {
+            self.reference_anchor(&anchor.text, anchor.span);
+        }
+        self.execute_depth += 1;
+        self.walk_block(&statement.body);
+        self.execute_depth -= 1;
+    }
+
+    fn define_value(
+        &mut self,
+        name: &str,
+        range: Span,
+        scope: Span,
+        visible_from: usize,
+        detail: String,
+        bucket: ValueBucket,
+    ) {
+        let kind = match bucket {
+            ValueBucket::Constant => DocumentSymbolKind::Constant,
+            ValueBucket::State => DocumentSymbolKind::State,
+            ValueBucket::Value | ValueBucket::Anchor => DocumentSymbolKind::Variable,
+        };
+        self.definitions.push(DocumentDefinition {
+            name: name.to_owned(),
+            kind,
+            range,
+            scope,
+            visible_from,
+            detail,
+        });
+        if let Some(current) = self.scopes.last_mut() {
+            match bucket {
+                ValueBucket::Constant => {
+                    current.constants.insert(name.to_owned(), range);
+                }
+                ValueBucket::Anchor => {
+                    current.anchors.insert(name.to_owned(), range);
+                }
+                ValueBucket::Value | ValueBucket::State => {
+                    current.values.insert(name.to_owned(), range);
+                }
+            }
+        }
+    }
+
+    fn lookup_value(&self, name: &str) -> Option<Span> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.values.get(name).copied())
+    }
+
+    fn lookup_constant(&self, name: &str) -> Option<Span> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.constants.get(name).copied())
+            .or_else(|| self.top_constants.get(name).copied())
+    }
+
+    fn lookup_anchor(&self, name: &str) -> Option<Span> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.anchors.get(name).copied())
+    }
+
+    fn reference_value(&mut self, name: &str, span: Span) {
+        self.add_occurrence(name, span, self.lookup_value(name), None);
+    }
+
+    fn reference_anchor(&mut self, name: &str, span: Span) {
+        self.add_occurrence(name, span, self.lookup_anchor(name), None);
+    }
+
+    fn add_occurrence(
+        &mut self,
+        name: &str,
+        span: Span,
+        target: Option<Span>,
+        detail: Option<String>,
+    ) {
+        self.occurrences.push(DocumentOccurrence {
+            name: name.to_owned(),
+            span,
+            target,
+            detail,
+        });
+    }
+
+    fn reference_constant(&mut self, path: &Path) {
+        if path.segments.len() == 1 {
+            let segment = &path.segments[0];
+            if let Some(target) = self.lookup_value(&segment.text) {
+                self.add_occurrence(&segment.text, path.span, Some(target), None);
+                return;
+            }
+            if let Some(target) = self.lookup_constant(&segment.text) {
+                self.add_occurrence(&segment.text, path.span, Some(target), None);
+                return;
+            }
+        }
+        let detail = match path.joined().as_str() {
+            "std.time.TICK" | "TICK" => Some("builtin constant std.time.TICK = 1".to_owned()),
+            "std.time.SECOND" | "SECOND" => {
+                Some("builtin constant std.time.SECOND = 20".to_owned())
+            }
+            _ => None,
+        };
+        self.add_occurrence(&path.joined(), path.span, None, detail);
+    }
+
+    fn walk_int_expr(&mut self, expression: &IntExpr) {
+        match expression {
+            IntExpr::Literal { .. } => {}
+            IntExpr::Constant(path) => self.reference_constant(path),
+            IntExpr::Call { callee, args, .. } => {
+                self.reference_callee(callee);
+                for argument in args {
+                    self.walk_int_expr(argument);
+                }
+            }
+            IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
+                self.walk_int_expr(operand);
+            }
+            IntExpr::Binary { left, right, .. } => {
+                self.walk_int_expr(left);
+                self.walk_int_expr(right);
+            }
+        }
+    }
+
+    fn reference_callee(&mut self, callee: &Path) {
+        if callee.segments.len() == 1
+            && let Some(target) = self.functions.get(&callee.segments[0].text).copied()
+        {
+            self.add_occurrence(&callee.segments[0].text, callee.span, Some(target), None);
+            return;
+        }
+        if let Some(detail) = self.builtin_detail(callee) {
+            self.add_occurrence(&callee.joined(), callee.span, None, Some(detail.to_owned()));
+        }
+    }
+
+    fn builtin_detail(&self, path: &Path) -> Option<&'static str> {
+        match path.joined().as_str() {
+            "tellraw" if self.imports.contains("std.exe") => {
+                Some("builtin tellraw(selector, text)")
+            }
+            "raw" if self.imports.contains("std.exe") => Some("builtin raw(command)"),
+            "wait" if self.imports.contains("std.time") => Some("builtin wait(ticks)"),
+            "std.exe.tellraw" => Some("builtin tellraw(selector, text)"),
+            "std.exe.raw" => Some("builtin raw(command)"),
+            "std.time.wait" => Some("builtin wait(ticks)"),
+            "anchor.spawn" if self.imports.contains("std.anchor") => {
+                Some("builtin anchor.spawn(x, y, z)")
+            }
+            "anchor.destroy" if self.imports.contains("std.anchor") => {
+                Some("builtin anchor.destroy(anchor)")
+            }
+            "std.anchor.spawn" => Some("builtin anchor.spawn(x, y, z)"),
+            "std.anchor.destroy" => Some("builtin anchor.destroy(anchor)"),
+            _ => None,
+        }
+    }
+
+    fn anchor_spawn_args(expression: &IntExpr) -> Option<&[IntExpr]> {
+        let IntExpr::Call { callee, args, .. } = expression else {
+            return None;
+        };
+        matches!(
+            callee.joined().as_str(),
+            "anchor.spawn" | "std.anchor.spawn"
+        )
+        .then_some(args.as_slice())
+    }
+
+    fn walk_call(&mut self, statement: &CallStmt) {
+        let callee = statement.callee.joined();
+        let is_anchor_destroy = matches!(callee.as_str(), "anchor.destroy" | "std.anchor.destroy")
+            && (callee.starts_with("std.") || self.imports.contains("std.anchor"));
+        if is_anchor_destroy {
+            self.add_occurrence(
+                &statement.callee.joined(),
+                statement.callee.span,
+                None,
+                Some("builtin anchor.destroy(anchor)".to_owned()),
+            );
+        } else {
+            self.reference_callee(&statement.callee);
+        }
+        let is_tellraw = matches!(callee.as_str(), "tellraw" | "std.exe.tellraw")
+            && (callee.starts_with("std.") || self.imports.contains("std.exe"));
+        for (index, argument) in statement.args.iter().enumerate() {
+            if is_anchor_destroy
+                && index == 0
+                && let CallArgValue::Int(IntExpr::Constant(path)) = &argument.value
+                && path.segments.len() == 1
+            {
+                self.reference_anchor(&path.segments[0].text, path.span);
+                continue;
+            }
+            self.walk_call_arg(argument, is_tellraw && index == 0);
+        }
+    }
+
+    fn walk_call_arg(&mut self, argument: &CallArg, selector_position: bool) {
+        match &argument.value {
+            CallArgValue::Selector(_) | CallArgValue::Text(_) => {}
+            CallArgValue::SelfValue => {
+                if self.execute_depth > 0 {
+                    self.add_occurrence(
+                        "self",
+                        argument.span,
+                        None,
+                        Some("execution entity selector @s".to_owned()),
+                    );
+                } else {
+                    let detail = if self.hook_primary.is_some() {
+                        "primary entity binding (alias of @s)".to_owned()
+                    } else {
+                        "primary entity selector @s".to_owned()
+                    };
+                    self.add_occurrence("self", argument.span, self.hook_primary, Some(detail));
+                }
+            }
+            CallArgValue::Select(select) => self.walk_select(select),
+            CallArgValue::Int(expression) => {
+                if selector_position
+                    && let IntExpr::Constant(path) = expression
+                    && path.segments.len() == 1
+                    && let Some(target) = self.hook_bindings.get(&path.segments[0].text).copied()
+                {
+                    self.add_occurrence(&path.segments[0].text, path.span, Some(target), None);
+                } else {
+                    self.walk_int_expr(expression);
+                }
+            }
+        }
+    }
+
+    fn walk_selector(&mut self, value: &SelectorValue) {
+        match value {
+            SelectorValue::Literal(_) => {}
+            SelectorValue::Binding(name) => {
+                let target = self.hook_bindings.get(&name.text).copied();
+                self.add_occurrence(&name.text, name.span, target, None);
+            }
+            SelectorValue::Select(select) => self.walk_select(select),
+        }
+    }
+
+    fn walk_select(&mut self, select: &SelectExpr) {
+        let range = select.binder.span;
+        self.definitions.push(DocumentDefinition {
+            name: select.binder.text.clone(),
+            kind: DocumentSymbolKind::Parameter,
+            range,
+            scope: select.span,
+            visible_from: select.binder.span.end,
+            detail: format!("selector binder {}", select.binder.text),
+        });
+        self.walk_predicate(&select.predicate);
+    }
+
+    fn walk_predicate(&mut self, predicate: &PredicateExpr) {
+        match predicate {
+            PredicateExpr::TypeEq { .. }
+            | PredicateExpr::TypeNe { .. }
+            | PredicateExpr::TagEq { .. }
+            | PredicateExpr::TagNe { .. } => {}
+            PredicateExpr::Score { value, .. } => self.walk_int_expr(value),
+            PredicateExpr::And { left, right, .. } => {
+                self.walk_predicate(left);
+                self.walk_predicate(right);
+            }
+        }
+    }
+
+    fn walk_condition(&mut self, condition: &Condition) {
+        if let Condition::Compare { left, right, .. } = condition {
+            self.walk_int_expr(left);
+            self.walk_int_expr(right);
         }
     }
 }

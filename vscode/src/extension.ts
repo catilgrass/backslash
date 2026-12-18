@@ -485,6 +485,119 @@ async function provideLspDocumentSymbols(
   }
 }
 
+async function lspDocumentRequest(
+  document: vscode.TextDocument,
+  method: string,
+  params: Record<string, unknown>,
+): Promise<unknown> {
+  const handle = await syncLspDocument(document);
+  if (handle === undefined) {
+    return undefined;
+  }
+  try {
+    return await handle.session.request(method, {
+      textDocument: { uri: document.uri.toString() },
+      ...params,
+    });
+  } catch (error) {
+    reportLspIssue(`${method}:${handle.key}`, errorMessage(error));
+    return undefined;
+  }
+}
+
+function lspLocations(value: unknown): vscode.Location[] {
+  const raw = Array.isArray(value) ? value : value === null || value === undefined ? [] : [value];
+  const locations: vscode.Location[] = [];
+  for (const item of raw) {
+    const record = asRecord(item);
+    const uri = record?.uri;
+    const range = lspRange(record?.range);
+    if (typeof uri !== "string" || range === undefined) {
+      continue;
+    }
+    locations.push(new vscode.Location(vscode.Uri.parse(uri), range));
+  }
+  return locations;
+}
+
+function lspCompletionKind(kind: number): vscode.CompletionItemKind {
+  return kind >= 1 && kind <= 25 ? (kind - 1) : vscode.CompletionItemKind.Text;
+}
+
+async function provideLspHover(
+  document: vscode.TextDocument,
+  position: vscode.Position,
+): Promise<vscode.Hover | undefined> {
+  const result = await lspDocumentRequest(document, "textDocument/hover", {
+    position: { line: position.line, character: position.character },
+  });
+  const record = asRecord(result);
+  const contents = asRecord(record?.contents);
+  if (typeof contents?.value !== "string") {
+    return undefined;
+  }
+  const range = lspRange(record?.range);
+  const markdown = new vscode.MarkdownString(contents.value);
+  return range === undefined ? new vscode.Hover(markdown) : new vscode.Hover(markdown, range);
+}
+
+async function provideLspDefinition(
+  document: vscode.TextDocument,
+  position: vscode.Position,
+): Promise<vscode.Location[]> {
+  const result = await lspDocumentRequest(document, "textDocument/definition", {
+    position: { line: position.line, character: position.character },
+  });
+  return lspLocations(result);
+}
+
+async function provideLspReferences(
+  document: vscode.TextDocument,
+  position: vscode.Position,
+  context: vscode.ReferenceContext,
+): Promise<vscode.Location[]> {
+  const result = await lspDocumentRequest(document, "textDocument/references", {
+    position: { line: position.line, character: position.character },
+    context: { includeDeclaration: context.includeDeclaration },
+  });
+  return lspLocations(result);
+}
+
+async function provideLspCompletion(
+  document: vscode.TextDocument,
+  position: vscode.Position,
+): Promise<vscode.CompletionList> {
+  const result = await lspDocumentRequest(document, "textDocument/completion", {
+    position: { line: position.line, character: position.character },
+  });
+  const list = asRecord(result);
+  const raw = Array.isArray(list?.items) ? list.items : [];
+  const items: vscode.CompletionItem[] = [];
+  for (const entry of raw) {
+    const item = asRecord(entry);
+    if (item === undefined) {
+      continue;
+    }
+    const label = item.label;
+    if (typeof label !== "string") {
+      continue;
+    }
+    const kind = asNumber(item.kind);
+    const completion = new vscode.CompletionItem(
+      label,
+      kind === undefined ? vscode.CompletionItemKind.Text : lspCompletionKind(kind),
+    );
+    if (typeof item.detail === "string") {
+      completion.detail = item.detail;
+    }
+    if (typeof item.sortText === "string") {
+      completion.sortText = item.sortText;
+    }
+    items.push(completion);
+  }
+  return new vscode.CompletionList(items, list?.isIncomplete === true);
+}
+
 function runProcess(
   executable: string,
   args: string[],
@@ -802,6 +915,24 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.languages.registerDocumentSymbolProvider("backslash", {
       provideDocumentSymbols: (document) => provideLspDocumentSymbols(document),
     }),
+    vscode.languages.registerHoverProvider("backslash", {
+      provideHover: (document, position) => provideLspHover(document, position),
+    }),
+    vscode.languages.registerDefinitionProvider("backslash", {
+      provideDefinition: (document, position) => provideLspDefinition(document, position),
+    }),
+    vscode.languages.registerReferenceProvider("backslash", {
+      provideReferences: (document, position, context) =>
+        provideLspReferences(document, position, context),
+    }),
+    vscode.languages.registerCompletionItemProvider(
+      "backslash",
+      {
+        provideCompletionItems: (document, position) => provideLspCompletion(document, position),
+      },
+      ".",
+      "@",
+    ),
   );
   context.subscriptions.push(
     vscode.workspace.onDidOpenTextDocument((document) => {

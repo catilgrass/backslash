@@ -16,7 +16,10 @@ pub use lang_frontend::{Diagnostic, Severity, Span};
 
 mod document;
 
-pub use document::{DocumentAnalysis, DocumentSymbol, DocumentSymbolKind, analyze_document};
+pub use document::{
+    DocumentAnalysis, DocumentDefinition, DocumentOccurrence, DocumentSymbol, DocumentSymbolKind,
+    analyze_document,
+};
 
 /// Result of compiling one source snapshot.
 #[derive(Clone, Debug, Default)]

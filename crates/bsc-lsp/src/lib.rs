@@ -11,7 +11,7 @@ use bsc_analyzer::{
     Diagnostic, DocumentSymbol, DocumentSymbolKind, Severity, Span, analyze_document,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 
 #[derive(Clone, Debug)]
@@ -96,6 +96,45 @@ impl Server {
                     });
                 vec![response(id, &Value::Array(result))]
             }
+            "textDocument/hover" => {
+                let Some(id) = request_id else {
+                    return Vec::new();
+                };
+                let result = self.document_at(&params).map_or(Value::Null, |document| {
+                    hover_result(&document.text, &params)
+                });
+                vec![response(id, &result)]
+            }
+            "textDocument/definition" => {
+                let Some(id) = request_id else {
+                    return Vec::new();
+                };
+                let result = self.document_at(&params).map_or_else(Vec::new, |document| {
+                    definition_result(&document.text, &params)
+                });
+                vec![response(id, &Value::Array(result))]
+            }
+            "textDocument/references" => {
+                let Some(id) = request_id else {
+                    return Vec::new();
+                };
+                let result = self.document_at(&params).map_or_else(Vec::new, |document| {
+                    references_result(&document.text, &params)
+                });
+                vec![response(id, &Value::Array(result))]
+            }
+            "textDocument/completion" => {
+                let Some(id) = request_id else {
+                    return Vec::new();
+                };
+                let result = self.document_at(&params).map_or_else(Vec::new, |document| {
+                    completion_result(&document.text, &params)
+                });
+                vec![response(
+                    id,
+                    &json!({"isIncomplete": true, "items": result}),
+                )]
+            }
             _ => request_id.map_or_else(Vec::new, |id| {
                 vec![error_response(id, -32601, "method not found")]
             }),
@@ -144,6 +183,13 @@ impl Server {
         vec![self.publish_diagnostics(uri)]
     }
 
+    fn document_at(&self, params: &Value) -> Option<&OpenDocument> {
+        params
+            .pointer("/textDocument/uri")
+            .and_then(Value::as_str)
+            .and_then(|uri| self.documents.get(uri))
+    }
+
     fn publish_diagnostics(&self, uri: &str) -> Value {
         let Some(document) = self.documents.get(uri) else {
             return publish_empty(uri);
@@ -184,6 +230,13 @@ fn initialize_result() -> Value {
                 "change": 1,
             },
             "documentSymbolProvider": true,
+            "hoverProvider": true,
+            "definitionProvider": true,
+            "referencesProvider": true,
+            "completionProvider": {
+                "resolveProvider": false,
+                "triggerCharacters": [".", "@"],
+            },
         },
         "serverInfo": {
             "name": "bsc-lsp",
@@ -284,6 +337,190 @@ fn symbol_to_lsp(source: &str, symbol: &DocumentSymbol) -> Value {
         value["detail"] = Value::String(detail.clone());
     }
     value
+}
+
+fn cursor_offset(source: &str, params: &Value) -> Option<usize> {
+    let position = params.get("position")?;
+    let line = u32::try_from(position.get("line")?.as_u64()?).ok()?;
+    let character = u32::try_from(position.get("character")?.as_u64()?).ok()?;
+    offset_from_lsp(source, line, character)
+}
+
+fn offset_from_lsp(source: &str, line: u32, character: u32) -> Option<usize> {
+    let mut current_line = 0_u32;
+    let mut line_start = 0_usize;
+    while current_line < line {
+        let newline = source[line_start..].find('\n')?;
+        line_start += newline + 1;
+        current_line += 1;
+    }
+    let line_end = source[line_start..]
+        .find('\n')
+        .map_or(source.len(), |newline| line_start + newline);
+    let mut units = 0_u32;
+    for (offset, ch) in source[line_start..line_end].char_indices() {
+        if units == character {
+            return Some(line_start + offset);
+        }
+        let width = u32::try_from(ch.len_utf16()).ok()?;
+        if units + width > character {
+            return None;
+        }
+        units += width;
+    }
+    (units == character).then_some(line_end)
+}
+
+fn hover_result(source: &str, params: &Value) -> Value {
+    let Some(offset) = cursor_offset(source, params) else {
+        return Value::Null;
+    };
+    let analysis = analyze_document(source);
+    if let Some(target) = analysis.target_at(offset) {
+        return json!({
+            "contents": {
+                "kind": "markdown",
+                "value": format!("```bsl\n{}\n```", target.detail),
+            },
+            "range": range_to_lsp(source, target.range),
+        });
+    }
+    if let Some(occurrence) = analysis.occurrence_at(offset)
+        && let Some(detail) = &occurrence.detail
+    {
+        return json!({
+            "contents": {
+                "kind": "markdown",
+                "value": format!("```bsl\n{detail}\n```"),
+            },
+            "range": range_to_lsp(source, occurrence.span),
+        });
+    }
+    Value::Null
+}
+
+fn location(uri: &str, source: &str, span: Span) -> Value {
+    json!({"uri": uri, "range": range_to_lsp(source, span)})
+}
+
+fn definition_result(source: &str, params: &Value) -> Vec<Value> {
+    let Some(offset) = cursor_offset(source, params) else {
+        return Vec::new();
+    };
+    let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    let analysis = analyze_document(source);
+    analysis
+        .target_at(offset)
+        .map_or_else(Vec::new, |target| vec![location(uri, source, target.range)])
+}
+
+fn references_result(source: &str, params: &Value) -> Vec<Value> {
+    let Some(offset) = cursor_offset(source, params) else {
+        return Vec::new();
+    };
+    let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    let include_declaration = params
+        .pointer("/context/includeDeclaration")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let analysis = analyze_document(source);
+    let Some(target) = analysis.target_at(offset) else {
+        return Vec::new();
+    };
+    let mut spans = analysis
+        .occurrences
+        .iter()
+        .filter(|occurrence| occurrence.target == Some(target.range))
+        .map(|occurrence| occurrence.span)
+        .collect::<Vec<_>>();
+    if include_declaration {
+        spans.push(target.range);
+    }
+    spans.sort_by_key(|span| (span.start, span.end));
+    spans.dedup();
+    spans
+        .into_iter()
+        .map(|span| location(uri, source, span))
+        .collect()
+}
+
+const KEYWORD_COMPLETIONS: &[(&str, u32, &str)] = &[
+    ("namespace", 14, "namespace declaration"),
+    ("use", 14, "module import"),
+    ("const", 14, "compile-time constant"),
+    ("fn", 14, "function declaration"),
+    ("let", 14, "runtime local"),
+    ("if", 14, "conditional branch"),
+    ("else", 14, "conditional branch"),
+    ("while", 14, "bounded loop"),
+    ("return", 14, "return an Int value"),
+    ("await", 14, "suspend the main coroutine"),
+    ("hook", 14, "hook declaration"),
+    ("tick", 14, "tick hook"),
+    ("before", 14, "interception hook syntax"),
+    ("state", 14, "hook-persistent state"),
+    ("self", 14, "current entity selector"),
+    ("true", 14, "boolean literal"),
+    ("false", 14, "boolean literal"),
+];
+
+const STDLIB_COMPLETIONS: &[(&str, u32, &str)] = &[
+    ("std.time", 9, "standard time module"),
+    ("std.exe", 9, "standard command module"),
+    ("std.anchor", 9, "runtime anchor module"),
+    ("tellraw", 3, "tellraw(selector, text)"),
+    ("raw", 3, "raw(command)"),
+    ("wait", 3, "wait(ticks)"),
+    ("anchor.spawn", 3, "anchor.spawn(x, y, z)"),
+    ("anchor.destroy", 3, "anchor.destroy(anchor)"),
+];
+
+const fn completion_kind(kind: DocumentSymbolKind) -> u32 {
+    match kind {
+        DocumentSymbolKind::Function => 3,
+        DocumentSymbolKind::Constant => 21,
+        DocumentSymbolKind::Namespace | DocumentSymbolKind::Use => 9,
+        DocumentSymbolKind::Hook => 23,
+        DocumentSymbolKind::Parameter
+        | DocumentSymbolKind::State
+        | DocumentSymbolKind::Variable => 6,
+    }
+}
+
+fn completion_result(source: &str, params: &Value) -> Vec<Value> {
+    let Some(offset) = cursor_offset(source, params) else {
+        return Vec::new();
+    };
+    let analysis = analyze_document(source);
+    let mut seen = BTreeSet::new();
+    let mut items = Vec::new();
+    for definition in analysis.visible_definitions(offset) {
+        if !seen.insert(definition.name.clone()) {
+            continue;
+        }
+        items.push(json!({
+            "label": definition.name,
+            "kind": completion_kind(definition.kind),
+            "detail": definition.detail,
+            "sortText": format!("0_{}", definition.name),
+        }));
+    }
+    for (label, kind, detail) in KEYWORD_COMPLETIONS.iter().chain(STDLIB_COMPLETIONS.iter()) {
+        if !seen.insert((*label).to_owned()) {
+            continue;
+        }
+        items.push(json!({
+            "label": label,
+            "kind": kind,
+            "detail": detail,
+            "sortText": format!("9_{label}"),
+        }));
+    }
+    items
 }
 
 /// Reads one Content-Length framed JSON-RPC message.
@@ -465,6 +702,87 @@ mod tests {
     }
 
     #[test]
+    fn hover_definition_references_and_completion_use_analyzer_scopes() {
+        let mut server = Server::new();
+        let uri = "file:///queries.bsl";
+        let source = "namespace live;\nuse std.exe;\nconst LIMIT = 2;\nfn helper(a: Int) -> Int {\n    let b = a + LIMIT;\n    return b;\n}\nfn main() {\n    let x = helper(LIMIT);\n    let y = x + 1;\n    tellraw(@a, \"ok\");\n}\n";
+        let _ = server.handle(&open(uri, source, 1));
+        let position_at = |needle: &str| {
+            let offset = source.find(needle).unwrap();
+            let before = &source[..offset];
+            let line = before.matches('\n').count();
+            let character = before.rsplit('\n').next().unwrap().len();
+            json!({"line": line, "character": character})
+        };
+        let hover = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_at("helper(LIMIT)"),
+            },
+        }));
+        assert!(
+            hover[0]["result"]["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("fn helper(a: Int) -> Int")
+        );
+        let definition = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "textDocument/definition",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_at("helper(LIMIT)"),
+            },
+        }));
+        let locations = definition[0]["result"].as_array().unwrap();
+        assert_eq!(locations.len(), 1);
+        assert_eq!(locations[0]["uri"], uri);
+        assert_eq!(locations[0]["range"]["start"]["line"], 3);
+        let references = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "textDocument/references",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_at("helper(LIMIT)"),
+                "context": {"includeDeclaration": true},
+            },
+        }));
+        assert_eq!(references[0]["result"].as_array().unwrap().len(), 2);
+        let completion_offset = source.find("let y").unwrap();
+        let before = &source[..completion_offset];
+        let completion_position = json!({
+            "line": before.matches('\n').count(),
+            "character": before.rsplit('\n').next().unwrap().len(),
+        });
+        let completion = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "textDocument/completion",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": completion_position,
+            },
+        }));
+        let labels = completion[0]["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["label"].as_str())
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"x"));
+        assert!(labels.contains(&"helper"));
+        assert!(labels.contains(&"LIMIT"));
+        assert!(labels.contains(&"let"));
+        assert!(!labels.contains(&"b"));
+        assert!(!labels.contains(&"y"));
+    }
+
+    #[test]
     fn unknown_requests_are_errors_and_exit_requires_shutdown() {
         let mut server = Server::new();
         let out = server.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}));
@@ -472,6 +790,7 @@ mod tests {
             out[0]["result"]["capabilities"]["documentSymbolProvider"],
             true
         );
+        assert_eq!(out[0]["result"]["capabilities"]["hoverProvider"], true);
         let out = server.handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "unknown/method"}));
         assert_eq!(out[0]["error"]["code"], -32601);
         let _ = server.handle(&json!({"jsonrpc": "2.0", "method": "exit"}));

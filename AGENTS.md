@@ -103,6 +103,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/54-hook-filled-bucket-provider.md` | Current `player.filled_bucket` filled_bucket provider, primary player binding, two-session water source bucket probe and no-item-fluid-location-payload boundary |
 | `docs/55-lsp-analyzer-first-slice.md` | Current LSP/analyzer phase plan, stdio bsc-lsp diagnostics/document symbols, analyzer document query surface, and pending VS Code client/hover/definition/completion work |
 | `docs/56-vscode-lsp-client-wiring.md` | Current VS Code client wiring for bsc-lsp live diagnostics/document symbols, lspPath discovery and settings, extension pure-test evidence and host-verification boundary |
+| `docs/57-lsp-semantic-queries.md` | Analyzer symbol resolution and LSP hover/definition/references/completion with VS Code providers and host-verification status |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 
