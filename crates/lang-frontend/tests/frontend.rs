@@ -951,6 +951,28 @@ fn main() {
 }
 
 #[test]
+fn restricted_select_rejects_non_constant_score_bound_expressions() {
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn main() { tellraw(select(@a, p => p.scores.x > foo()), \"hi\"); }"
+        ),
+        vec![codes::INVALID_ARGUMENT]
+    );
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn main() { tellraw(select(@a, p => p.scores.x > MISSING + 1), \"hi\"); }"
+        ),
+        vec![codes::UNKNOWN_NAME]
+    );
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn main() { let x = 1; tellraw(select(@a, p => p.scores.x > (x + 1) * 2), \"hi\"); }"
+        ),
+        vec![codes::SELECT_UNSUPPORTED]
+    );
+}
+
+#[test]
 fn restricted_select_rejects_unsupported_predicates() {
     assert_eq!(
         diagnostic_codes(
