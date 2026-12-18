@@ -1836,6 +1836,41 @@ fn string_concat_folds_for_tellraw_and_let_text_bindings() {
 }
 
 #[test]
+fn string_const_in_function_reports_a_diagnostic_without_a_parse_loop() {
+    let source = "namespace ok; use std.exe; fn main () { let a = 1; let b = 2 + a; const msg = \"message: \" + b; tellraw(@a, msg); }";
+    let output = compile(source);
+    assert!(output.pack.is_none());
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "BSL2002"
+                && diagnostic
+                    .message
+                    .contains("string constants are not supported")),
+        "{:?}",
+        output.diagnostics
+    );
+    assert!(output.diagnostics.len() < 20, "{:?}", output.diagnostics);
+}
+
+#[test]
+fn block_parser_progresses_after_an_unparseable_statement() {
+    let source = "namespace ns; use std.exe; fn main() { \"orphan\"; raw(\"say ok\"); }";
+    let output = compile(source);
+    assert!(output.pack.is_none());
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "BSL2001"),
+        "{:?}",
+        output.diagnostics
+    );
+    assert!(output.diagnostics.len() < 20, "{:?}", output.diagnostics);
+}
+
+#[test]
 fn string_concat_rejects_runtime_locals_with_a_clear_diagnostic() {
     let source = "namespace strcheck; use std.exe; fn main() { let value = 14; tellraw(@a, \"value: \" + value); let msg = \"value: \" + value; }";
     let output = compile(source);

@@ -205,7 +205,20 @@ impl<'tokens> Parser<'tokens> {
             self.skip_to_statement_end();
             return None;
         }
-        let value = self.parse_int_expr()?;
+        if matches!(self.current().kind, TokenKind::Text(_)) {
+            let span = self.current().span;
+            self.error(
+                codes::UNSUPPORTED,
+                span,
+                "string constants are not supported; use `let msg = ...;` with a compile-time value for a compile-time string binding",
+            );
+            self.skip_to_statement_end();
+            return None;
+        }
+        let Some(value) = self.parse_int_expr() else {
+            self.skip_to_statement_end();
+            return None;
+        };
         let before_semicolon = self.previous_span();
         self.expect_semicolon("after the constant declaration");
         Some(ConstDecl {
@@ -503,61 +516,44 @@ impl<'tokens> Parser<'tokens> {
             if self.eat_kind(&TokenKind::Semicolon) {
                 continue;
             }
+            let statement_start = self.position;
             if self.check_keyword(Keyword::Const) {
                 if let Some(declaration) = self.parse_const_declaration() {
                     statements.push(Stmt::Const(declaration));
                 }
-                continue;
-            }
-            if self.check_keyword(Keyword::Await) {
+            } else if self.check_keyword(Keyword::Await) {
                 if let Some(statement) = self.parse_await() {
                     statements.push(Stmt::Await(statement));
                 }
-                continue;
-            }
-            if self.check_keyword(Keyword::Let) {
+            } else if self.check_keyword(Keyword::Let) {
                 if let Some(statement) = self.parse_let() {
                     statements.push(statement);
                 }
-                continue;
-            }
-            if self.check_keyword(Keyword::If) {
+            } else if self.check_keyword(Keyword::If) {
                 if let Some(statement) = self.parse_if() {
                     statements.push(Stmt::If(statement));
                 }
-                continue;
-            }
-            if self.check_keyword(Keyword::While) {
+            } else if self.check_keyword(Keyword::While) {
                 if let Some(statement) = self.parse_while() {
                     statements.push(Stmt::While(statement));
                 }
-                continue;
-            }
-            if self.check_keyword(Keyword::Return) {
+            } else if self.check_keyword(Keyword::Return) {
                 if let Some(statement) = self.parse_return() {
                     statements.push(Stmt::Return(statement));
                 }
-                continue;
-            }
-            if self.check_keyword(Keyword::Execute) {
+            } else if self.check_keyword(Keyword::Execute) {
                 if let Some(statement) = self.parse_execute() {
                     statements.push(Stmt::Execute(Box::new(statement)));
                 }
-                continue;
-            }
-            if self.check_keyword(Keyword::State) {
+            } else if self.check_keyword(Keyword::State) {
                 if let Some(declaration) = self.parse_state_declaration() {
                     statements.push(Stmt::State(declaration));
                 }
-                continue;
-            }
-            if self.is_assignment_start() {
+            } else if self.is_assignment_start() {
                 if let Some(statement) = self.parse_assignment() {
                     statements.push(Stmt::Assign(statement));
                 }
-                continue;
-            }
-            if self.check_unsupported_statement() {
+            } else if self.check_unsupported_statement() {
                 let span = self.current().span;
                 self.error(
                     codes::UNSUPPORTED,
@@ -565,10 +561,16 @@ impl<'tokens> Parser<'tokens> {
                     "this construct is not supported in v0.1",
                 );
                 self.skip_statement();
-                continue;
-            }
-            if let Some(statement) = self.parse_call_statement() {
+            } else if let Some(statement) = self.parse_call_statement() {
                 statements.push(Stmt::Call(statement));
+            }
+            if self.position == statement_start {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "could not parse statement");
+                self.skip_statement();
+                if self.position == statement_start {
+                    self.bump();
+                }
             }
         }
         let end = self.current().span;
@@ -1192,7 +1194,10 @@ impl<'tokens> Parser<'tokens> {
 
     fn parse_call_statement(&mut self) -> Option<CallStmt> {
         let start = self.current().span;
-        let callee = self.parse_path("a function name")?;
+        let Some(callee) = self.parse_path("a function name") else {
+            self.skip_to_statement_end();
+            return None;
+        };
         if !self.expect_kind(&TokenKind::LParen, "`(` after the function name") {
             self.skip_statement();
             return None;
