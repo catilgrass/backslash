@@ -834,6 +834,29 @@ async function provideLspSemanticTokens(
   return new vscode.SemanticTokens(Uint32Array.from(numbers as number[]));
 }
 
+async function provideLspFormatting(
+  document: vscode.TextDocument,
+  options: vscode.FormattingOptions,
+): Promise<vscode.TextEdit[]> {
+  const result = await lspDocumentRequest(document, "textDocument/formatting", {
+    options: { tabSize: options.tabSize, insertSpaces: options.insertSpaces },
+  });
+  if (!Array.isArray(result)) {
+    return [];
+  }
+  const edits: vscode.TextEdit[] = [];
+  for (const entry of result) {
+    const record = asRecord(entry);
+    const range = lspRange(record?.range);
+    const newText = record?.newText;
+    if (range === undefined || typeof newText !== "string") {
+      continue;
+    }
+    edits.push(vscode.TextEdit.replace(range, newText));
+  }
+  return edits;
+}
+
 function runProcess(
   executable: string,
   args: string[],
@@ -1205,6 +1228,10 @@ export function activate(context: vscode.ExtensionContext): void {
       },
       new vscode.SemanticTokensLegend(SEMANTIC_TOKEN_TYPES, SEMANTIC_TOKEN_MODIFIERS),
     ),
+    vscode.languages.registerDocumentFormattingEditProvider("backslash", {
+      provideDocumentFormattingEdits: (document, options) =>
+        provideLspFormatting(document, options),
+    }),
   );
   context.subscriptions.push(
     vscode.workspace.onDidOpenTextDocument((document) => {

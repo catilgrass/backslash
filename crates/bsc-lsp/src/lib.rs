@@ -9,8 +9,8 @@
 
 use bsc_analyzer::{
     CompletionContext, Diagnostic, DocumentDefinition, DocumentSymbol, DocumentSymbolKind,
-    Severity, Span, analyze_document, completion_context, folding_spans, semantic_tokens,
-    signature_help,
+    Severity, Span, analyze_document, completion_context, folding_spans, format_indentation,
+    semantic_tokens, signature_help,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -202,6 +202,15 @@ impl Server {
                 );
                 vec![response(id, &result)]
             }
+            "textDocument/formatting" => {
+                let Some(id) = request_id else {
+                    return Vec::new();
+                };
+                let result = self.document_at(&params).map_or_else(Vec::new, |document| {
+                    formatting_result(&document.text, &params)
+                });
+                vec![response(id, &Value::Array(result))]
+            }
             _ => request_id.map_or_else(Vec::new, |id| {
                 vec![error_response(id, -32601, "method not found")]
             }),
@@ -321,6 +330,7 @@ fn initialize_result() -> Value {
                 },
                 "full": true,
             },
+            "documentFormattingProvider": true,
         },
         "serverInfo": {
             "name": "bsc-lsp",
@@ -907,6 +917,28 @@ fn semantic_tokens_result(source: &str) -> Value {
         previous_character = character;
     }
     json!({"data": data})
+}
+
+fn formatting_result(source: &str, params: &Value) -> Vec<Value> {
+    let options = params.get("options");
+    let tab_size = options
+        .and_then(|value| value.get("tabSize"))
+        .and_then(Value::as_u64)
+        .and_then(|value| usize::try_from(value).ok())
+        .unwrap_or(4)
+        .clamp(1, 32);
+    let insert_spaces = options
+        .and_then(|value| value.get("insertSpaces"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let formatted = format_indentation(source, tab_size, insert_spaces);
+    if formatted == source {
+        return Vec::new();
+    }
+    vec![json!({
+        "range": range_to_lsp(source, Span::new(0, source.len())),
+        "newText": formatted,
+    })]
 }
 
 fn import_from_note(note: &str) -> Option<&str> {
@@ -1510,6 +1542,43 @@ mod tests {
         assert!(kinds.contains(&2));
         assert!(kinds.contains(&5));
         assert!(kinds.contains(&7));
+    }
+
+    #[test]
+    fn formatting_returns_one_edit_with_requested_indentation() {
+        let mut server = Server::new();
+        let uri = "file:///format.bsl";
+        let source =
+            "namespace live;\nfn main() {\nlet x = 1;\nif x > 0 {\ntellraw(@a, \"ok\");\n}\n}\n";
+        let _ = server.handle(&open(uri, source, 1));
+        let out = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 80,
+            "method": "textDocument/formatting",
+            "params": {
+                "textDocument": {"uri": uri},
+                "options": {"tabSize": 2, "insertSpaces": true},
+            },
+        }));
+        let edits = out[0]["result"].as_array().unwrap();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(
+            edits[0]["newText"],
+            "namespace live;\nfn main() {\n  let x = 1;\n  if x > 0 {\n    tellraw(@a, \"ok\");\n  }\n}\n"
+        );
+        let formatted_uri = "file:///formatted.bsl";
+        let formatted = "namespace live;\nfn main() {\n  let x = 1;\n  if x > 0 {\n    tellraw(@a, \"ok\");\n  }\n}\n";
+        let _ = server.handle(&open(formatted_uri, formatted, 1));
+        let already = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 81,
+            "method": "textDocument/formatting",
+            "params": {
+                "textDocument": {"uri": formatted_uri},
+                "options": {"tabSize": 2, "insertSpaces": true},
+            },
+        }));
+        assert_eq!(already[0]["result"], json!([]));
     }
 
     #[test]

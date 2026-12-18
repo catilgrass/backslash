@@ -4,7 +4,7 @@
 
 use bsc_analyzer::{
     CompletionContext, DocumentSymbolKind, SemanticTokenKind, analyze_document, completion_context,
-    folding_spans, semantic_tokens, signature_help,
+    folding_spans, format_indentation, semantic_tokens, signature_help,
 };
 
 fn nth_offset(source: &str, needle: &str, occurrence: usize) -> usize {
@@ -253,5 +253,22 @@ fn semantic_tokens_classify_resolved_names_keywords_and_literals() {
         tokens
             .windows(2)
             .all(|pair| pair[0].span.end <= pair[1].span.start)
+    );
+}
+
+#[test]
+fn formatting_reindents_braces_but_preserves_content_comments_and_blank_lines() {
+    let source = "namespace demo;\n\nfn main() {\nlet x = 1;\n  // keep this comment\nif x > 0 {\ntellraw(@a, \"{text}\");\n} else {\nlet y = 2;\n}\n}\n";
+    let formatted = format_indentation(source, 4, true);
+    assert_eq!(
+        formatted,
+        "namespace demo;\n\nfn main() {\n    let x = 1;\n  // keep this comment\n    if x > 0 {\n        tellraw(@a, \"{text}\");\n    } else {\n        let y = 2;\n    }\n}\n"
+    );
+    assert!(format_indentation(source, 4, false).contains("\n\tlet x = 1;"));
+    assert_eq!(
+        format_indentation(source, 4, true)
+            .matches("// keep this comment")
+            .count(),
+        1
     );
 }
