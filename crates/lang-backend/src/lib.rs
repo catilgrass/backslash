@@ -43,6 +43,8 @@ pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
     capabilities.insert_with_payloads("player.used_ender_eye", &[0]);
     capabilities.insert_with_payloads("block.bee_nest_destroyed", &[0]);
     capabilities.insert_with_payloads("player.fall_from_height", &[0]);
+    capabilities.insert_with_payloads("player.bred_animals", &[0]);
+    capabilities.insert_with_payloads("player.slept_in_bed", &[0]);
     capabilities
 }
 
@@ -391,6 +393,8 @@ impl NamespaceEmitter<'_> {
             "player.used_ender_eye" => Some(("minecraft:used_ender_eye", false)),
             "block.bee_nest_destroyed" => Some(("minecraft:bee_nest_destroyed", false)),
             "player.fall_from_height" => Some(("minecraft:fall_from_height", false)),
+            "player.bred_animals" => Some(("minecraft:bred_animals", false)),
+            "player.slept_in_bed" => Some(("minecraft:slept_in_bed", false)),
             _ => None,
         }) else {
             return;

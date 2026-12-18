@@ -1514,6 +1514,8 @@ fn current_backend_rejects_second_payloads_for_new_observers_and_remaining_event
         "hook player.used_ender_eye(player, target) {}",
         "hook block.bee_nest_destroyed(player, position) {}",
         "hook player.fall_from_height(player, distance) {}",
+        "hook player.bred_animals(player, child) {}",
+        "hook player.slept_in_bed(player, bed) {}",
         "hook entity.death(entity) {}",
         "hook player.leave(player) {}",
     ];
@@ -1554,6 +1556,8 @@ fn all_supported_observer_providers_compile_in_one_pack() {
         ("player.used_ender_eye", "used_ender_eye"),
         ("block.bee_nest_destroyed", "bee_nest_destroyed"),
         ("player.fall_from_height", "fall_from_height"),
+        ("player.bred_animals", "bred_animals"),
+        ("player.slept_in_bed", "slept_in_bed"),
     ];
     let mut source = String::from("namespace allhooks; use std.exe; fn main() {}\n");
     for (event, _) in providers {

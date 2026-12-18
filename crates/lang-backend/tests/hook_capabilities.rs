@@ -25,6 +25,8 @@ fn hook_capabilities_match_the_verified_observer_set() {
         "player.used_ender_eye",
         "block.bee_nest_destroyed",
         "player.fall_from_height",
+        "player.bred_animals",
+        "player.slept_in_bed",
     ];
     assert!(capabilities.supports("tick"));
     assert!(!capabilities.supports_payload("tick", 0));
@@ -41,6 +43,8 @@ fn hook_capabilities_match_the_verified_observer_set() {
         "player.leave",
         "item.use",
         "player.recipe_crafted",
+        "player.enter_block",
+        "player.fishing_rod_hooked",
         "player.tamed_animal",
         "unknown.event",
     ] {
