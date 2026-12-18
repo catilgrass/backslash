@@ -309,6 +309,7 @@ fn main() {
     let main = contents("data/loops/functions/main.mcfunction");
     assert!(main.contains("scoreboard players set #main.__local.0 bs.loops.vars 0\n"));
     assert!(main.contains("scoreboard players set #main.__local.1 bs.loops.vars 1000\n"));
+    assert!(main.contains("scoreboard players set #main.__local.2 bs.loops.vars 0\n"));
     assert!(main.ends_with("function loops:__bs/blocks/main/1\n"));
     let condition = contents("data/loops/functions/__bs/blocks/main/1.mcfunction");
     assert!(condition.contains(
@@ -328,6 +329,11 @@ fn main() {
     assert!(body.ends_with(
         "scoreboard players remove #main.__local.1 bs.loops.vars 1\nfunction loops:__bs/blocks/main/1\n"
     ));
+    assert_eq!(
+        contents("data/loops/functions/__bs/blocks/main/3.mcfunction"),
+        "execute if score #main.__local.2 bs.loops.vars matches 1 run return 0\n\
+scoreboard players set #main.__local.2 bs.loops.vars 1\n"
+    );
 }
 
 #[test]

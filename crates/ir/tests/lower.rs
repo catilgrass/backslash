@@ -138,7 +138,7 @@ fn main() {
     let program = lower(&analyzed);
     assert!(program.validate().is_ok());
     let main = program.main_function();
-    assert_eq!(main.local_count, 2);
+    assert_eq!(main.local_count, 3);
     assert_eq!(main.blocks.len(), 4);
     assert!(matches!(
         &main.entry().terminator,
@@ -157,9 +157,17 @@ fn main() {
             body_block: 2,
             exit_block: 3,
             remaining_slot: 1,
+            exit_slot: 2,
             ..
         }
     ));
+    assert!(main.entry().operations.iter().any(|operation| matches!(
+        operation,
+        Operation::Let {
+            slot: 2,
+            value: lang_frontend::AnalyzedIntExpr::Literal(0)
+        }
+    )));
     let body = main.block(2).unwrap_or_else(|| unreachable!());
     assert!(matches!(
         body.operations.last(),

@@ -144,16 +144,23 @@ impl Program {
                 });
             }
         }
-        if let Terminator::LoopBranch { remaining_slot, .. } = terminator
-            && *remaining_slot >= function.local_count
+        if let Terminator::LoopBranch {
+            remaining_slot,
+            exit_slot,
+            ..
+        } = terminator
         {
-            return Err(ValidationError {
-                block: block_index,
-                message: format!(
-                    "loop slot {remaining_slot} in `{}` is outside its {} slots",
-                    function.name, function.local_count
-                ),
-            });
+            for slot in [*remaining_slot, *exit_slot] {
+                if slot >= function.local_count {
+                    return Err(ValidationError {
+                        block: block_index,
+                        message: format!(
+                            "loop slot {slot} in `{}` is outside its {} slots",
+                            function.name, function.local_count
+                        ),
+                    });
+                }
+            }
         }
         Ok(())
     }
@@ -398,6 +405,8 @@ pub enum Terminator {
         exit_block: usize,
         /// Slot holding the remaining-iteration count.
         remaining_slot: u32,
+        /// Hidden slot recording that the loop exit block has already run.
+        exit_slot: u32,
     },
     /// Return an Int value from a pure function.
     ReturnValue {
@@ -633,6 +642,8 @@ impl BlockBuilder {
     ) -> usize {
         let slot = self.next_slot;
         self.next_slot += 1;
+        let exit_slot = self.next_slot;
+        self.next_slot += 1;
         let condition_block = self.new_block();
         let body_block = self.new_block();
         let exit_block = self.new_block();
@@ -642,6 +653,10 @@ impl BlockBuilder {
                 slot,
                 limit: DEFAULT_WHILE_LIMIT,
             });
+        self.blocks[current].operations.push(Operation::Let {
+            slot: exit_slot,
+            value: AnalyzedIntExpr::Literal(0),
+        });
         self.blocks[current].terminator = Terminator::Jump {
             target: condition_block,
         };
@@ -650,6 +665,7 @@ impl BlockBuilder {
             body_block,
             exit_block,
             remaining_slot: slot,
+            exit_slot,
         };
         let body_end = self.lower_statements(body, body_block);
         self.blocks[body_end]

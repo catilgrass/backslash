@@ -78,6 +78,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/29-hook-primary-entity-binding.md` | Current named primary entity bindings (`victim`/`player`/`attacker`) alias `self`/`@s` in the three event hooks |
 | `docs/30-hook-kill-entity-provider.md` | Current `player.kill_entity` killer-primary advancement provider, primary binding alias, no second payload bindings, and live probe evidence |
 | `docs/31-hook-plan-status.md` | Current hook plan status matrix: implemented subset and live evidence versus remaining final-contract work |
+| `docs/32-while-exit-once-runtime-probe.md` | Runtime probe and fix for while exit-block duplication; hidden exit claim slot and coexist with await/tick hooks |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 

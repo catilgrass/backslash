@@ -292,6 +292,7 @@ impl NamespaceEmitter<'_> {
         ));
         for (index, block) in function.blocks.iter().enumerate().skip(1) {
             let mut lines = Vec::new();
+            append_loop_exit_guard(&mut lines, function, index, vars_objective);
             append_operations(
                 &mut lines,
                 self.program,
@@ -335,6 +336,7 @@ impl NamespaceEmitter<'_> {
         ));
         for (index, block) in function.blocks.iter().enumerate().skip(1) {
             let mut lines = Vec::new();
+            append_loop_exit_guard(&mut lines, function, index, vars_objective);
             append_operations(
                 &mut lines,
                 self.program,
@@ -862,6 +864,7 @@ fn append_terminator(
             body_block,
             exit_block,
             remaining_slot,
+            ..
         } => append_loop_branch(
             lines,
             condition,
@@ -1050,6 +1053,37 @@ fn append_loop_branch(
 
 fn block_path(namespace: &str, function: &str, index: usize) -> String {
     format!("data/{namespace}/functions/__bs/blocks/{function}/{index}.mcfunction")
+}
+
+fn append_loop_exit_guard(
+    lines: &mut Vec<String>,
+    function: &Function,
+    block_index: usize,
+    vars_objective: &str,
+) {
+    let exit_slot = function.blocks.iter().find_map(|block| {
+        if let Terminator::LoopBranch {
+            exit_block,
+            exit_slot,
+            ..
+        } = &block.terminator
+            && *exit_block == block_index
+        {
+            Some(*exit_slot)
+        } else {
+            None
+        }
+    });
+    let Some(slot) = exit_slot else {
+        return;
+    };
+    let holder = local_holder(&function.name, slot);
+    lines.push(format!(
+        "execute if score {holder} {vars_objective} matches 1 run return 0"
+    ));
+    lines.push(format!(
+        "scoreboard players set {holder} {vars_objective} 1"
+    ));
 }
 
 fn block_target_id(
