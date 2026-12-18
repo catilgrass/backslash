@@ -181,6 +181,47 @@ fn main() {
 }
 
 #[test]
+fn nested_whiles_use_distinct_budget_and_exit_claim_slots() {
+    let analyzed = analyze(
+        "\
+namespace nested;
+fn main() {
+    let a = 0;
+    while a < 2 {
+        let b = 0;
+        while b < 2 {
+            b = b + 1;
+        }
+        a = a + 1;
+    }
+}",
+    );
+    let program = lower(&analyzed);
+    assert!(program.validate().is_ok());
+    let main = program.main_function();
+    let mut slots = Vec::new();
+    for block in &main.blocks {
+        if let Terminator::LoopBranch {
+            remaining_slot,
+            exit_slot,
+            ..
+        } = &block.terminator
+        {
+            slots.push((*remaining_slot, *exit_slot));
+        }
+    }
+    assert_eq!(slots.len(), 2);
+    let mut all_slots: Vec<u32> = slots
+        .iter()
+        .flat_map(|(remaining, exit)| [*remaining, *exit])
+        .collect();
+    all_slots.sort_unstable();
+    all_slots.dedup();
+    assert_eq!(all_slots.len(), 4);
+    assert_eq!(main.local_count, 6);
+}
+
+#[test]
 fn lowers_typed_calls_and_return_value_terminators() {
     let analyzed = analyze(
         "\
