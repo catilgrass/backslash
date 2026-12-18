@@ -487,18 +487,38 @@ fn extension_check(session: &mut Session, args: &[String]) -> i32 {
         return 2;
     }
     let host_mode = args.iter().any(|arg| arg == "--host");
-    if host_mode {
-        eprintln!(
-            "UNVERIFIED_ENV: Extension Host acceptance is not available in this environment; no VS Code installation or host test configuration was found."
-        );
-        return 2;
-    }
     let extension = session.root.join("vscode");
     if !extension.join("package.json").is_file() || !extension.join("node_modules").is_dir() {
         eprintln!(
             "UNVERIFIED_ENV: vscode/package.json or vscode/node_modules is missing; run `pnpm install --frozen-lockfile` in vscode/ first."
         );
         return 2;
+    }
+    if host_mode {
+        let code = session.cargo(
+            "cargo build bsc",
+            &["build", "--offline", "-p", "bsc", "--bin", "bsc"],
+        );
+        if code != 0 {
+            return code;
+        }
+        let code = session.cargo(
+            "cargo build bsc-lsp",
+            &["build", "--offline", "-p", "bsc-lsp", "--bin", "bsc-lsp"],
+        );
+        if code != 0 {
+            return code;
+        }
+        return session.run(
+            "pnpm run test:host",
+            &pnpm_program(),
+            &[
+                "--dir".to_owned(),
+                "vscode".to_owned(),
+                "run".to_owned(),
+                "test:host".to_owned(),
+            ],
+        );
     }
     session.run(
         "pnpm run test:unit",
@@ -583,7 +603,9 @@ fn export_task(session: &mut Session) -> i32 {
             eprintln!("error: {error}");
             return 2;
         }
-        session.writes.push(binary_destination.display().to_string());
+        session
+            .writes
+            .push(binary_destination.display().to_string());
     }
 
     let vsix_source_dir = root.join("vscode").join("build").join("vsix");

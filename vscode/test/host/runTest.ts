@@ -152,6 +152,84 @@ export async function run(): Promise<void> {
     assert.ok(result.completionLabels.includes("x"));
     assert.ok(result.completionLabels.includes("helper"));
     assert.ok(result.completionLabels.includes("LIMIT"));
+
+    const highlights = await waitFor("document highlights", async () => {
+      const found = await vscode.commands.executeCommand<vscode.DocumentHighlight[]>(
+        "vscode.executeDocumentHighlightProvider",
+        uri,
+        helperPosition,
+      );
+      return found.length >= 2 ? found : undefined;
+    });
+    assert.ok(highlights.length >= 2);
+
+    const signaturePosition = new vscode.Position(
+      helperPosition.line,
+      helperPosition.character + "helper(".length,
+    );
+    const signature = await waitFor("signature help", async () => {
+      const help = await vscode.commands.executeCommand<vscode.SignatureHelp | undefined>(
+        "vscode.executeSignatureHelpProvider",
+        uri,
+        signaturePosition,
+        ",",
+      );
+      return help !== undefined && help.signatures.length > 0 ? help : undefined;
+    });
+    assert.ok(signature.signatures[0].label.includes("helper(a: Int)"));
+    assert.equal(signature.signatures[0].parameters?.length, 1);
+
+    const folding = await waitFor("folding ranges", async () => {
+      const found = await vscode.commands.executeCommand<vscode.FoldingRange[]>(
+        "vscode.executeFoldingRangeProvider",
+        uri,
+      );
+      return found.length > 0 ? found : undefined;
+    });
+    assert.ok(folding.length > 0);
+
+    const formatting = await waitFor("formatting edits", async () => {
+      const edits = await vscode.commands.executeCommand<vscode.TextEdit[] | undefined>(
+        "vscode.executeFormatDocumentProvider",
+        uri,
+        { tabSize: 2, insertSpaces: true },
+      );
+      return edits !== undefined && edits.length > 0 ? edits : undefined;
+    });
+    assert.ok(formatting.some((edit) => edit.newText.includes("  let b = a + LIMIT;")));
+
+    const workspaceSymbols = await waitFor("workspace symbols", async () => {
+      const found = await vscode.commands.executeCommand<vscode.SymbolInformation[]>(
+        "vscode.executeWorkspaceSymbolProvider",
+        "helper",
+      );
+      return found.length > 0 ? found : undefined;
+    });
+    assert.ok(workspaceSymbols.some((symbol) => symbol.name === "helper"));
+
+    const quickFile = path.join(directory, "quick.bsl");
+    const quickUri = vscode.Uri.file(quickFile);
+    fs.writeFileSync(quickFile, 'namespace quick;\nfn main() {\n    raw("/bad");\n}\n', "utf8");
+    const quickDocument = await vscode.workspace.openTextDocument(quickUri);
+    await vscode.window.showTextDocument(quickDocument);
+    const quickDiagnostic = await waitFor("missing import diagnostic", () => {
+      const diagnostic = vscode.languages
+        .getDiagnostics(quickUri)
+        .find((entry) => entry.code === "BSL3006");
+      return diagnostic;
+    });
+    const quickFixes = await waitFor("quick fix action", async () => {
+      const found = await vscode.commands.executeCommand<vscode.CodeAction[]>(
+        "vscode.executeCodeActionProvider",
+        quickUri,
+        quickDiagnostic.range,
+        vscode.CodeActionKind.QuickFix.value,
+      );
+      return found.some((action) => action.title === "Add `use std.exe`") ? found : undefined;
+    });
+    const quickFix = quickFixes.find((action) => action.title === "Add `use std.exe`");
+    assert.ok(quickFix?.edit !== undefined && (quickFix.edit.entries().length ?? 0) > 0);
+
     result.checks = [
       "didOpen live diagnostic BSL3104",
       "unsaved didChange clears diagnostics",
@@ -160,6 +238,12 @@ export async function run(): Promise<void> {
       "definition to helper line",
       "references >= 2",
       "contextual completion",
+      "document highlights",
+      "signature help",
+      "folding ranges",
+      "format document",
+      "workspace symbols",
+      "missing-import quick fix",
     ];
     result.ok = true;
     await vscode.commands.executeCommand("workbench.action.closeAllEditors");

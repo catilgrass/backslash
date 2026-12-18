@@ -114,6 +114,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/65-lsp-formatting.md` | Conservative brace-depth indentation formatter, LSP documentFormatting and VS Code formatting provider |
 | `docs/66-lsp-workspace-symbols.md` | Open-document workspace symbol search, LSP workspace/symbol responses and VS Code WorkspaceSymbolProvider |
 | `docs/67-hook-event-completion.md` | Backend-capability-driven hook event completion, member suffixes for hook namespaces, and event enumeration tests |
+| `docs/68-host-verification-runner.md` | Extension Host launch wiring for `extension-check --host`, expanded provider checks, and current spawn EPERM boundary |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 
@@ -164,10 +165,10 @@ No cycles. Do not reintroduce the earlier working names (`bsl-*`, `bsc-cli`, `ed
 
 # Toolchain and mechanics
 
-The compiler workspace, vendored launchers, Python task shims, the independent `dev/` task workspace, and the first `vscode/` extension source are in place. `extension-check --unit` runs the pure pnpm tests; `--host` remains an explicit `UNVERIFIED_ENV` placeholder until a real VS Code Extension Host is available. The rules below remain the contract for those entrypoints.
+The compiler workspace, vendored launchers, Python task shims, the independent `dev/` task workspace, and the first `vscode/` extension source are in place. `extension-check --unit` runs the pure pnpm tests; `--host` builds fresh debug `bsc` and `bsc-lsp`, resolves VS Code from `VSCODE_EXECUTABLE` or standard paths, and runs `vscode/test/host/runner.ts` through `@vscode/test-electron`. It exits `UNVERIFIED_ENV` when no VS Code executable is found; in this sandbox the attempt currently fails with Node `spawn EPERM`, so real host acceptance is still pending. The rules below remain the contract for those entrypoints.
 
 - Human entrypoints: `run.ps1` on Windows, `run.sh` on POSIX, `run.cmd` as the Windows cmd shim. Stable tasks are `fmt`, `fmt-check`, `check`, `test`, `compile`, `golden-check`, `golden-update`, `extension-check`, and `ci-agent`.
-- `export` is an explicit distribution task requested by the user, outside the original nine and never part of `ci-agent`. Following rola's export shape, it clears only the ignored root `build/` tree, builds release `bsc` into `build/bin/bsc(.exe)`, packages `vscode/` into `build/vscode/backslash.vsix`, and copies `README.md` and `LICENSE` to the build root. It does not publish or install anything; do not add it to read-only gates.
+- `export` is an explicit distribution task requested by the user, outside the original nine and never part of `ci-agent`. Following rola's export shape, it clears only the ignored root `build/` tree, builds release `bsc` and `bsc-lsp` into `build/bin/bsc(.exe)` and `build/bin/bsc-lsp(.exe)`, packages `vscode/` into `build/vscode/backslash.vsix`, and copies `README.md` and `LICENSE` to the build root. It does not publish or install anything; do not add it to read-only gates.
 - Fixed `cargo dev <task>` implementations live in `dev/tasks`. Same-name Python shims under `dev/run/src/bin` only forward arguments and preserve the working directory and exit code. The run launchers vendor a reviewed `catilgrass/run` and must retain the local fixes for build-failure propagation.
 - During iteration, run only the checks relevant to the change. Before handing off, run `run.ps1 ci-agent` on a cleanly described tree and report its exit code. `ci-agent` is read-only: it never formats, updates goldens, installs dependencies, starts the Extension Host, packages, commits, or pushes.
 - `golden-update` is an explicit owner-only action. Never hand-edit golden files to make a test pass; fix the generator and review the diff. Generated goldens, bundles, `.vsix` files, and reports are never edited by hand.

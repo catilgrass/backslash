@@ -36,5 +36,10 @@ Run `pnpm install --frozen-lockfile` first. `pnpm run build` runs TypeScript
 type checking and produces `dist/extension.js` with esbuild. `pnpm test`
 runs the pure function tests. `pnpm run package` creates an installable VSIX
 in `build/vsix/`.
+`pnpm run test:host` compiles and runs `test/host/runner.ts` against a real VS
+Code Extension Host. Set `VSCODE_EXECUTABLE` to `Code.exe` (or rely on a
+standard installation path). The DSH sandbox currently fails when Node tries to
+spawn Electron (`spawn EPERM`), so this path is wired and type checked but not
+yet accepted in a live host.
 
 The extension has no runtime package dependencies. It never ships or downloads `bsc`.
