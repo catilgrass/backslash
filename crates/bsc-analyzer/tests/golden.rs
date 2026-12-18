@@ -1526,6 +1526,14 @@ fn current_backend_rejects_second_payloads_for_new_observers_and_remaining_event
         "hook player.ride_entity_in_lava(player, lava) {}",
         "hook player.lightning_strike(player, lightning) {}",
         "hook player.mined_stone(player, stone) {}",
+        "hook player.mined_cobblestone(player, block) {}",
+        "hook player.mined_deepslate(player, block) {}",
+        "hook player.mined_dirt(player, block) {}",
+        "hook player.mined_grass_block(player, block) {}",
+        "hook player.mined_sand(player, block) {}",
+        "hook player.mined_gravel(player, block) {}",
+        "hook player.mined_oak_log(player, block) {}",
+        "hook player.mined_iron_ore(player, block) {}",
         "hook entity.death(entity) {}",
         "hook player.leave(player) {}",
     ];
@@ -1668,6 +1676,55 @@ fn player_mined_stone_uses_scoreboard_stat_tick_check_without_advancement() {
         .find(|file| file.path == "data/mined/functions/__bs/internal/__bs_hook_0.mcfunction")
         .unwrap_or_else(|| unreachable!("missing handler"));
     assert_eq!(handler.contents, "tellraw @s {\"text\":\"stone\"}\n");
+}
+
+#[test]
+fn mined_stat_events_map_to_their_vanilla_block_objectives() {
+    let blocks = [
+        ("player.mined_cobblestone", "minecraft.cobblestone"),
+        ("player.mined_deepslate", "minecraft.deepslate"),
+        ("player.mined_dirt", "minecraft.dirt"),
+        ("player.mined_grass_block", "minecraft.grass_block"),
+        ("player.mined_sand", "minecraft.sand"),
+        ("player.mined_gravel", "minecraft.gravel"),
+        ("player.mined_oak_log", "minecraft.oak_log"),
+        ("player.mined_iron_ore", "minecraft.iron_ore"),
+    ];
+    let mut source = String::from("namespace minedblocks; use std.exe; fn main() {}\n");
+    for (event, _) in blocks {
+        let _ = writeln!(source, "hook {event}(player, _) {{}}");
+    }
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|file| file.path.contains("/advancements/"))
+    );
+    let init = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/minedblocks/functions/__bs/init.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing init"));
+    for (index, (_, block)) in blocks.iter().enumerate() {
+        assert!(init.contents.contains(&format!(
+            "scoreboard objectives add bs.minedblocks.mine.{index} minecraft.mined:{block}"
+        )));
+        assert!(init.contents.contains(&format!(
+            "scoreboard objectives add bs.minedblocks.mprev.{index} dummy"
+        )));
+    }
+    let tick = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/minedblocks/functions/__bs/tick.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing tick"));
+    assert!(
+        tick.contents
+            .contains("execute as @a run function minedblocks:__bs/hooks/7_tick")
+    );
 }
 
 #[test]

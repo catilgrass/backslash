@@ -298,8 +298,16 @@ fn supported_hook_events_match_the_backend_capability_set() {
     assert!(events.contains(&"player.ride_entity_in_lava".to_owned()));
     assert!(events.contains(&"player.lightning_strike".to_owned()));
     assert!(events.contains(&"player.mined_stone".to_owned()));
+    assert!(events.contains(&"player.mined_cobblestone".to_owned()));
+    assert!(events.contains(&"player.mined_deepslate".to_owned()));
+    assert!(events.contains(&"player.mined_dirt".to_owned()));
+    assert!(events.contains(&"player.mined_grass_block".to_owned()));
+    assert!(events.contains(&"player.mined_sand".to_owned()));
+    assert!(events.contains(&"player.mined_gravel".to_owned()));
+    assert!(events.contains(&"player.mined_oak_log".to_owned()));
+    assert!(events.contains(&"player.mined_iron_ore".to_owned()));
     assert!(!events.contains(&"block.break".to_owned()));
-    assert_eq!(events.len(), 33);
+    assert_eq!(events.len(), 41);
 }
 
 #[test]

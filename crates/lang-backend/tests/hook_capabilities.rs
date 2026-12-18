@@ -37,6 +37,14 @@ fn hook_capabilities_match_the_verified_observer_set() {
         "player.ride_entity_in_lava",
         "player.lightning_strike",
         "player.mined_stone",
+        "player.mined_cobblestone",
+        "player.mined_deepslate",
+        "player.mined_dirt",
+        "player.mined_grass_block",
+        "player.mined_sand",
+        "player.mined_gravel",
+        "player.mined_oak_log",
+        "player.mined_iron_ore",
     ];
     assert!(capabilities.supports("tick"));
     assert!(!capabilities.supports_payload("tick", 0));

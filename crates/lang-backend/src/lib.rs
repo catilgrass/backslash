@@ -55,7 +55,30 @@ pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
     capabilities.insert_with_payloads("player.ride_entity_in_lava", &[0]);
     capabilities.insert_with_payloads("player.lightning_strike", &[0]);
     capabilities.insert_with_payloads("player.mined_stone", &[0]);
+    capabilities.insert_with_payloads("player.mined_cobblestone", &[0]);
+    capabilities.insert_with_payloads("player.mined_deepslate", &[0]);
+    capabilities.insert_with_payloads("player.mined_dirt", &[0]);
+    capabilities.insert_with_payloads("player.mined_grass_block", &[0]);
+    capabilities.insert_with_payloads("player.mined_sand", &[0]);
+    capabilities.insert_with_payloads("player.mined_gravel", &[0]);
+    capabilities.insert_with_payloads("player.mined_oak_log", &[0]);
+    capabilities.insert_with_payloads("player.mined_iron_ore", &[0]);
     capabilities
+}
+
+fn mined_stat_block(event: &str) -> Option<&'static str> {
+    match event {
+        "player.mined_stone" => Some("minecraft.stone"),
+        "player.mined_cobblestone" => Some("minecraft.cobblestone"),
+        "player.mined_deepslate" => Some("minecraft.deepslate"),
+        "player.mined_dirt" => Some("minecraft.dirt"),
+        "player.mined_grass_block" => Some("minecraft.grass_block"),
+        "player.mined_sand" => Some("minecraft.sand"),
+        "player.mined_gravel" => Some("minecraft.gravel"),
+        "player.mined_oak_log" => Some("minecraft.oak_log"),
+        "player.mined_iron_ore" => Some("minecraft.iron_ore"),
+        _ => None,
+    }
 }
 
 /// One generated file, keyed by a slash-separated path relative to the pack root.
@@ -181,15 +204,15 @@ impl NamespaceEmitter<'_> {
         let main = self.program.main_function();
         let coroutine = main.is_coroutine();
         let has_tick_hooks = self.program.hooks.iter().any(|hook| hook.event == "tick");
-        let has_mined_stone_hooks = self
+        let has_mined_stat_hooks = self
             .program
             .hooks
             .iter()
-            .any(|hook| hook.event == "player.mined_stone");
-        let has_tick_dispatch = has_tick_hooks || has_mined_stone_hooks;
+            .any(|hook| mined_stat_block(&hook.event).is_some());
+        let has_tick_dispatch = has_tick_hooks || has_mined_stat_hooks;
         let has_hook_vars = self.program.hooks.iter().any(|hook| {
             hook.event == "tick"
-                || hook.event == "player.mined_stone"
+                || mined_stat_block(&hook.event).is_some()
                 || hook.function.local_count > 0
                 || hook.function.returns_int
         });
@@ -251,7 +274,7 @@ impl NamespaceEmitter<'_> {
                     hook.period
                 ));
             }
-            self.append_mined_stone_checks(&mut lines, namespace);
+            self.append_mined_stat_checks(&mut lines, namespace);
             self.files.push(file(
                 &format!("data/{namespace}/functions/__bs/tick.mcfunction"),
                 lines_to_text(&lines),
@@ -275,9 +298,9 @@ impl NamespaceEmitter<'_> {
         }
     }
 
-    fn append_mined_stone_checks(&mut self, lines: &mut Vec<String>, namespace: &str) {
+    fn append_mined_stat_checks(&mut self, lines: &mut Vec<String>, namespace: &str) {
         for (index, hook) in self.program.hooks.iter().enumerate() {
-            if hook.event != "player.mined_stone" {
+            if mined_stat_block(&hook.event).is_none() {
                 continue;
             }
             let stat_objective = format!("bs.{namespace}.mine.{index}");
@@ -611,9 +634,9 @@ fn hook_init_lines(program: &Program, namespace: &str, vars_objective: &str) -> 
                 hook_timer_holder(index)
             ));
         }
-        if hook.event == "player.mined_stone" {
+        if let Some(block) = mined_stat_block(&hook.event) {
             lines.push(format!(
-                "scoreboard objectives add bs.{namespace}.mine.{index} minecraft.mined:minecraft.stone"
+                "scoreboard objectives add bs.{namespace}.mine.{index} minecraft.mined:{block}"
             ));
             lines.push(format!(
                 "scoreboard objectives add bs.{namespace}.mprev.{index} dummy"
