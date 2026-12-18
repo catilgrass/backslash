@@ -23,7 +23,8 @@ diagnostics collection.
 `backslash.lspPath` can name the server directly; otherwise it is discovered
 beside the resolved `bsc`, then under the workspace `target/debug`,
 `target/release`, and `PATH`. Start failures are logged once and never reported
-as a clean document. Completion is currently a broad visible-symbol/keyword list;
+as a clean document. Completion is a visible-symbol/keyword list in code, is
+suppressed in strings and line comments, and offers std/anchor/use members;
 cross-file queries and real Extension Host acceptance remain pending.
 
 ## Development

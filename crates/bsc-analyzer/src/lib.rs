@@ -17,8 +17,8 @@ pub use lang_frontend::{Diagnostic, Severity, Span};
 mod document;
 
 pub use document::{
-    DocumentAnalysis, DocumentDefinition, DocumentOccurrence, DocumentSymbol, DocumentSymbolKind,
-    analyze_document,
+    CompletionContext, DocumentAnalysis, DocumentDefinition, DocumentOccurrence, DocumentSymbol,
+    DocumentSymbolKind, analyze_document, completion_context,
 };
 
 /// Result of compiling one source snapshot.

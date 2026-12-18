@@ -4,7 +4,7 @@ use crate::{CompileOutput, compile};
 use lang_frontend::{
     Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, Diagnostic, ExecuteStmt, FnDecl,
     HookDecl, IntExpr, Path, PredicateExpr, Program, SelectExpr, SelectorValue, Span, StateDecl,
-    Stmt, ValueType, WhileStmt, lex, parse,
+    Stmt, TokenKind, ValueType, WhileStmt, codes, lex, parse,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -89,6 +89,52 @@ pub struct DocumentAnalysis {
     pub occurrences: Vec<DocumentOccurrence>,
     /// Complete compile output when the snapshot is valid.
     pub compile: CompileOutput,
+}
+
+/// Lexical context at a byte offset, used to keep completion out of inert text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CompletionContext {
+    /// Ordinary source where declarations, keywords and builtins may complete.
+    Code,
+    /// Inside a string literal or an unterminated string.
+    String,
+    /// Inside a `//` line comment.
+    Comment,
+}
+
+/// Classifies the lexical context at `offset` without parsing an incomplete file.
+#[must_use]
+pub fn completion_context(source: &str, offset: usize) -> CompletionContext {
+    let offset = offset.min(source.len());
+    let lexed = lex(source);
+    for token in &lexed.tokens {
+        if matches!(token.kind, TokenKind::Text(_) | TokenKind::Selector(_))
+            && token.span.start < offset
+            && offset < token.span.end
+        {
+            return CompletionContext::String;
+        }
+    }
+    for diagnostic in &lexed.diagnostics {
+        if diagnostic.code == codes::UNTERMINATED_STRING
+            && diagnostic.span.start < offset
+            && offset <= diagnostic.span.end
+        {
+            return CompletionContext::String;
+        }
+    }
+    let line_start = source[..offset].rfind('\n').map_or(0, |index| index + 1);
+    for (index, _) in source[line_start..offset].match_indices("//") {
+        let candidate = line_start + index;
+        if !lexed
+            .tokens
+            .iter()
+            .any(|token| token.span.start <= candidate && candidate < token.span.end)
+        {
+            return CompletionContext::Comment;
+        }
+    }
+    CompletionContext::Code
 }
 
 /// Compiles one source snapshot and provides syntax-level editor query data.

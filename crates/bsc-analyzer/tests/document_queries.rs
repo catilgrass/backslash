@@ -2,7 +2,7 @@
 
 #![allow(clippy::too_many_lines)]
 
-use bsc_analyzer::{DocumentSymbolKind, analyze_document};
+use bsc_analyzer::{CompletionContext, DocumentSymbolKind, analyze_document, completion_context};
 
 fn nth_offset(source: &str, needle: &str, occurrence: usize) -> usize {
     source
@@ -126,4 +126,28 @@ hook player.hurt(player, _) {
     assert!(!visible.contains(&"hits"));
     assert!(!visible.contains(&"player"));
     assert!(!visible.contains(&"p"));
+}
+
+#[test]
+fn completion_context_suppresses_strings_selectors_and_line_comments() {
+    let source = "namespace demo;\nuse std.exe;\nfn main() {\n    let x = 1;\n    tellraw(@a, \"hello\");\n    // comment text\n    let y = x;\n}\n";
+    let code = source.find("let x").unwrap();
+    assert_eq!(completion_context(source, code), CompletionContext::Code);
+    assert_eq!(
+        completion_context(source, source.find("hello").unwrap()),
+        CompletionContext::String
+    );
+    assert_eq!(
+        completion_context(source, source.find("@a").unwrap() + 1),
+        CompletionContext::String
+    );
+    assert_eq!(
+        completion_context(source, source.find("comment").unwrap()),
+        CompletionContext::Comment
+    );
+    let unterminated = "namespace demo;\nfn main() { raw(\"abc";
+    assert_eq!(
+        completion_context(unterminated, unterminated.len()),
+        CompletionContext::String
+    );
 }

@@ -8,8 +8,8 @@
 //! Protocol adapter and in-memory document store over the compiler driver.
 
 use bsc_analyzer::{
-    Diagnostic, DocumentDefinition, DocumentSymbol, DocumentSymbolKind, Severity, Span,
-    analyze_document,
+    CompletionContext, Diagnostic, DocumentDefinition, DocumentSymbol, DocumentSymbolKind,
+    Severity, Span, analyze_document, completion_context,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -522,34 +522,105 @@ const fn completion_kind(kind: DocumentSymbolKind) -> u32 {
     }
 }
 
+const STD_MEMBER_COMPLETIONS: &[(&str, u32, &str)] = &[
+    ("time", 9, "std.time module"),
+    ("exe", 9, "std.exe module"),
+    ("anchor", 9, "std.anchor module"),
+];
+
+const ANCHOR_MEMBER_COMPLETIONS: &[(&str, u32, &str)] = &[
+    ("spawn", 3, "anchor.spawn(x, y, z)"),
+    ("destroy", 3, "anchor.destroy(anchor)"),
+];
+
+fn completion_word_start(source: &str, offset: usize) -> usize {
+    let bytes = source.as_bytes();
+    let mut start = offset.min(source.len());
+    while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        start -= 1;
+    }
+    start
+}
+
+fn completion_item(
+    label: &str,
+    kind: u32,
+    detail: &str,
+    sort_text: &str,
+    edit_range: &Value,
+) -> Value {
+    json!({
+        "label": label,
+        "kind": kind,
+        "detail": detail,
+        "sortText": sort_text,
+        "textEdit": {"range": edit_range, "newText": label},
+    })
+}
+
 fn completion_result(source: &str, params: &Value) -> Vec<Value> {
     let Some(offset) = cursor_offset(source, params) else {
         return Vec::new();
     };
+    if completion_context(source, offset) != CompletionContext::Code {
+        return Vec::new();
+    }
     let analysis = analyze_document(source);
+    let word_start = completion_word_start(source, offset);
+    let edit_range = range_to_lsp(source, Span::new(word_start, offset));
+    let before_word = source[..word_start].trim_end();
+    if before_word.ends_with("anchor.") {
+        return ANCHOR_MEMBER_COMPLETIONS
+            .iter()
+            .map(|(label, kind, detail)| {
+                completion_item(label, *kind, detail, &format!("0_{label}"), &edit_range)
+            })
+            .collect();
+    }
+    if before_word.ends_with("std.") {
+        return STD_MEMBER_COMPLETIONS
+            .iter()
+            .map(|(label, kind, detail)| {
+                completion_item(label, *kind, detail, &format!("0_{label}"), &edit_range)
+            })
+            .collect();
+    }
+    let line_start = source[..offset].rfind('\n').map_or(0, |index| index + 1);
+    let line = source[line_start..offset].trim_start();
+    if line == "use" || line.starts_with("use ") {
+        return STDLIB_COMPLETIONS
+            .iter()
+            .take(3)
+            .map(|(label, kind, detail)| {
+                completion_item(label, *kind, detail, &format!("0_{label}"), &edit_range)
+            })
+            .collect();
+    }
     let mut seen = BTreeSet::new();
     let mut items = Vec::new();
     for definition in analysis.visible_definitions(offset) {
         if !seen.insert(definition.name.clone()) {
             continue;
         }
-        items.push(json!({
-            "label": definition.name,
-            "kind": completion_kind(definition.kind),
-            "detail": definition.detail,
-            "sortText": format!("0_{}", definition.name),
-        }));
+        items.push(completion_item(
+            &definition.name,
+            completion_kind(definition.kind),
+            &definition.detail,
+            &format!("0_{}", definition.name),
+            &edit_range,
+        ));
     }
     for (label, kind, detail) in KEYWORD_COMPLETIONS.iter().chain(STDLIB_COMPLETIONS.iter()) {
         if !seen.insert((*label).to_owned()) {
             continue;
         }
-        items.push(json!({
-            "label": label,
-            "kind": kind,
-            "detail": detail,
-            "sortText": format!("9_{label}"),
-        }));
+        items.push(completion_item(
+            label,
+            *kind,
+            detail,
+            &format!("9_{label}"),
+            &edit_range,
+        ));
     }
     items
 }
@@ -1032,6 +1103,45 @@ mod tests {
             },
         }));
         assert_eq!(invalid[0]["result"], Value::Null);
+    }
+
+    #[test]
+    fn completion_respects_lexical_context_and_std_member_suffixes() {
+        let mut server = Server::new();
+        let uri = "file:///context.bsl";
+        let source = "namespace live;\nuse std.exe;\nfn main() {\n    tellraw(@a, \"hello\");\n    // comment\n    let x = std.\n}\n";
+        let _ = server.handle(&open(uri, source, 1));
+        let completion_id = |id: u32, offset: usize| {
+            let before = &source[..offset];
+            let line = before.matches('\n').count();
+            let character = before.rsplit('\n').next().unwrap().len();
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "textDocument/completion",
+                "params": {
+                    "textDocument": {"uri": uri},
+                    "position": {"line": line, "character": character},
+                },
+            })
+        };
+        let string = server.handle(&completion_id(30, source.find("hello").unwrap() + 2));
+        assert_eq!(string[0]["result"]["items"], json!([]));
+        let comment = server.handle(&completion_id(31, source.find("comment").unwrap() + 2));
+        assert_eq!(comment[0]["result"]["items"], json!([]));
+        let dot = source.find("std.\n").unwrap() + 4;
+        let members = server.handle(&completion_id(32, dot));
+        let items = members[0]["result"]["items"].as_array().unwrap();
+        let labels = items
+            .iter()
+            .filter_map(|item| item["label"].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["time", "exe", "anchor"]);
+        assert_eq!(items[0]["textEdit"]["newText"], "time");
+        assert_eq!(
+            items[0]["textEdit"]["range"]["start"],
+            items[0]["textEdit"]["range"]["end"]
+        );
     }
 
     #[test]
