@@ -75,7 +75,8 @@ fn parser_handles_bom_crlf_and_source_spans() {
     let result = analyze_source(source);
     assert!(result.diagnostics.is_empty());
     let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
-    let AnalyzedStmt::Raw { command, span } = &analyzed.statements[0] else {
+    let main = analyzed.main_function();
+    let AnalyzedStmt::Raw { command, span } = &main.statements[0] else {
         unreachable!();
     };
     assert_eq!(command, "say hi");
@@ -90,21 +91,22 @@ fn analyzes_the_v01_vertical_slice() {
     assert!(result.diagnostics.is_empty());
     let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
     assert_eq!(analyzed.namespace, "say-some");
-    assert_eq!(analyzed.statements.len(), 3);
+    let statements = &analyzed.main_function().statements;
+    assert_eq!(statements.len(), 3);
     assert_eq!(
-        analyzed.statements[0],
+        statements[0],
         AnalyzedStmt::Tellraw {
             selector: "@a".to_owned(),
             text: "hi".to_owned(),
-            span: analyzed.statements[0].span(),
+            span: statements[0].span(),
         }
     );
     assert!(matches!(
-        analyzed.statements[1],
+        statements[1],
         AnalyzedStmt::Wait { ticks: 40, .. }
     ));
     assert!(matches!(
-        &analyzed.statements[2],
+        &statements[2],
         AnalyzedStmt::Tellraw { text, .. } if text == "bye"
     ));
 }
@@ -129,6 +131,7 @@ fn main() {
     let ticks: Vec<u32> = result
         .analyzed
         .unwrap_or_else(|| unreachable!())
+        .main_function()
         .statements
         .iter()
         .filter_map(|statement| match statement {
@@ -212,15 +215,13 @@ fn main() {
 }";
     let result = analyze_source(valid);
     assert!(result.diagnostics.is_empty());
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    let main = analyzed.main_function();
     assert_eq!(
-        result.analyzed.unwrap_or_else(|| unreachable!()).statements[0],
+        main.statements[0],
         AnalyzedStmt::Raw {
             command: "data get entity @s Health".to_owned(),
-            span: analyze_source(valid)
-                .analyzed
-                .unwrap_or_else(|| unreachable!())
-                .statements[0]
-                .span(),
+            span: main.statements[0].span(),
         }
     );
 }
@@ -242,6 +243,7 @@ fn main() {
         result
             .analyzed
             .unwrap_or_else(|| unreachable!())
+            .main_function()
             .statements
             .len(),
         5
@@ -294,14 +296,53 @@ fn bad_call_shapes_are_type_errors() {
 }
 
 #[test]
-fn invalid_namespace_and_non_main_functions_are_rejected() {
+fn invalid_namespaces_and_function_shapes_are_rejected() {
     assert_eq!(
         diagnostic_codes("namespace Bad; fn main() {}"),
         vec![codes::INVALID_NAMESPACE]
     );
-    let duplicate = diagnostic_codes("namespace ns; fn foo() {} fn main() {} fn main() {}");
-    assert!(!duplicate.is_empty());
-    assert!(duplicate.iter().all(|code| *code == codes::ONLY_MAIN));
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() {} fn main() {}"),
+        vec![codes::ONLY_MAIN]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn Bad() {} fn main() {}"),
+        vec![codes::INVALID_FUNCTION_NAME]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn helper() {} fn helper() {} fn main() {}"),
+        vec![codes::DUPLICATE_FUNCTION]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn a() { b(); } fn b() { a(); } fn main() { a(); }"),
+        vec![codes::RECURSION]
+    );
+}
+
+#[test]
+fn public_functions_and_user_calls_are_analyzed() {
+    let source = "\
+namespace ns;
+use std.exe;
+fn helper() { raw(\"say internal\"); }
+pub fn exported() { helper(); }
+fn main() { exported(); }";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    let names: Vec<(&str, bool)> = analyzed
+        .functions
+        .iter()
+        .map(|function| (function.name.as_str(), function.public))
+        .collect();
+    assert_eq!(
+        names,
+        vec![("helper", false), ("exported", true), ("main", false)]
+    );
+    assert!(matches!(
+        &analyzed.main_function().statements[0],
+        AnalyzedStmt::Call { function, .. } if function == "exported"
+    ));
 }
 
 #[test]

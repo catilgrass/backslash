@@ -12,10 +12,10 @@ use mingling::{
 
 use crate::Next;
 use crate::args::{
-    ARG_MESSAGE_FORMAT, ARG_OUT, ARG_SOURCE, ARG_STDIN_FILENAME, STDIN_SENTINEL,
-    parse_message_format, protect_stdin_marker,
+    ARG_INCLUDE, ARG_LEVEL, ARG_MESSAGE_FORMAT, ARG_OUT, ARG_SOURCE, ARG_STDIN_FILENAME,
+    STDIN_SENTINEL, parse_message_format, protect_stdin_marker,
 };
-use crate::runner::{run_build, usage_error};
+use crate::runner::{BuildOptions, run_build, usage_error};
 use crate::usage;
 
 /// Raw arguments passed after `bsc build`.
@@ -28,16 +28,21 @@ pub fn build(args: EntryBuild, cwd: &ResCurrentDir) -> Next {
         .pick_or_default(ARG_STDIN_FILENAME)
         .pick_or_default(ARG_MESSAGE_FORMAT)
         .pick_or_default(ARG_OUT)
+        .pick_or_default(ARG_INCLUDE)
+        .pick_or_default(ARG_LEVEL)
         .pick(&UNMATCHED)
         .to_result();
-    let (source, stdin_filename, message_format, output, unmatched) = match picked {
+    let (source, stdin_filename, message_format, output, includes, level, unmatched) = match picked
+    {
         Ok(picked) => picked,
         Err(next) => return next,
     };
     let source = if source == STDIN_SENTINEL {
-        "-".to_owned()
+        Some("-".to_owned())
+    } else if source.is_empty() {
+        None
     } else {
-        source
+        Some(source)
     };
     if !unmatched.is_empty() {
         let unexpected = unmatched
@@ -55,6 +60,8 @@ pub fn build(args: EntryBuild, cwd: &ResCurrentDir) -> Next {
         source,
         stdin_filename,
         output,
+        includes,
+        level,
         json_output,
         current_dir: cwd.to_path_buf(),
     }
@@ -82,15 +89,19 @@ pub fn help_build(_prev: EntryBuild) -> RenderResult {
 /// Checked arguments forwarded to the compile-session and publication runner.
 #[derive(Grouped)]
 pub struct StateBuild {
-    /// Source path or `-`.
-    source: String,
+    /// Source path or `-`; absent uses `backslash.json` or `src/main.bsl`/`src/lib.bsl`.
+    source: Option<String>,
     /// Logical filename for standard-input diagnostics.
     stdin_filename: Option<String>,
     /// Explicit output directory, if any.
     output: Option<String>,
+    /// Additional BSL files included in the pack.
+    includes: Vec<String>,
+    /// Save directory or `level.dat` path to install into.
+    level: Option<String>,
     /// Whether to emit JSON Lines.
     json_output: bool,
-    /// Directory used for the default `dist/<namespace>/` output.
+    /// Directory used for relative paths and default output.
     current_dir: std::path::PathBuf,
 }
 
@@ -101,15 +112,19 @@ pub fn handle_build(state: StateBuild) -> Next {
         source,
         stdin_filename,
         output,
+        includes,
+        level,
         json_output,
         current_dir,
     } = state;
-    run_build(
-        &source,
-        stdin_filename.as_deref(),
+    run_build(BuildOptions {
+        source: source.as_deref(),
+        stdin_filename: stdin_filename.as_deref(),
+        output: output.as_deref(),
+        includes: &includes,
+        level: level.as_deref(),
         json_output,
-        output.as_deref(),
-        &current_dir,
-    )
+        current_dir: &current_dir,
+    })
     .into()
 }

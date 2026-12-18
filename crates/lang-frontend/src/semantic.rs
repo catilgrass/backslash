@@ -5,15 +5,45 @@ use crate::ast::{
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::span::Span;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A fully checked v0.1 program.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AnalyzedProgram {
     /// Validated data-pack namespace.
     pub namespace: String,
-    /// Main function statements in source order.
+    /// Functions in declaration order.
+    pub functions: Vec<AnalyzedFunction>,
+}
+
+impl AnalyzedProgram {
+    /// Returns the required entry function.
+    ///
+    /// # Panics
+    ///
+    /// Panics only if called on an analyzed program without `fn main`, which
+    /// semantic analysis rejects.
+    #[must_use]
+    pub fn main_function(&self) -> &AnalyzedFunction {
+        // UNWRAP: semantic analysis rejects a program without fn main.
+        self.functions
+            .iter()
+            .find(|function| function.name == "main")
+            .expect("an analyzed program always has fn main")
+    }
+}
+
+/// One checked function and its compile-time choices.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnalyzedFunction {
+    /// Function name, without the namespace prefix.
+    pub name: String,
+    /// Whether the function is exported at `namespace:name`.
+    pub public: bool,
+    /// Statements in source order.
     pub statements: Vec<AnalyzedStmt>,
+    /// Span of the declaration.
+    pub span: Span,
 }
 
 /// A checked statement with compile-time choices resolved.
@@ -42,6 +72,13 @@ pub enum AnalyzedStmt {
         /// Source span.
         span: Span,
     },
+    /// Call another function in the same namespace.
+    Call {
+        /// Callee function name.
+        function: String,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl AnalyzedStmt {
@@ -49,7 +86,10 @@ impl AnalyzedStmt {
     #[must_use]
     pub const fn span(&self) -> Span {
         match self {
-            Self::Tellraw { span, .. } | Self::Raw { span, .. } | Self::Wait { span, .. } => *span,
+            Self::Tellraw { span, .. }
+            | Self::Raw { span, .. }
+            | Self::Wait { span, .. }
+            | Self::Call { span, .. } => *span,
         }
     }
 }
@@ -97,28 +137,47 @@ impl Analyzer {
     fn run(&mut self, program: &Program) -> AnalyzeOutput {
         let namespace = self.check_namespace(program.namespace.as_ref());
         self.collect_imports(program);
-        let main = self.find_main(&program.functions, program.namespace.as_ref());
-        let mut statements = Vec::new();
-        if let Some(main) = main {
-            for statement in &main.body.statements {
+        let declared = self.collect_functions(&program.functions, program.namespace.as_ref());
+        let mut functions = Vec::new();
+        for function in &program.functions {
+            let mut statements = Vec::new();
+            for statement in &function.body.statements {
                 match statement {
                     Stmt::Await(await_statement) => {
+                        if function.name.text != "main" {
+                            self.error(
+                                codes::INVALID_AWAIT,
+                                "type",
+                                await_statement.span,
+                                "`await` is only allowed in `fn main()` in v0.1",
+                            );
+                        }
                         if let Some(checked) = self.check_await(await_statement) {
                             statements.push(checked);
                         }
                     }
                     Stmt::Call(call) => {
-                        if let Some(checked) = self.check_call(call) {
+                        if let Some(checked) = self.check_call(call, &function.name.text, &declared)
+                        {
                             statements.push(checked);
                         }
                     }
                 }
             }
+            functions.push(AnalyzedFunction {
+                name: function.name.text.clone(),
+                public: function.public,
+                statements,
+                span: function.span,
+            });
         }
+        // Rebuild call edges after statements hold their resolved targets.
+        let calls = collect_call_edges(&functions);
+        self.check_recursion(&calls);
         let analyzed = if self.diagnostics.is_empty() {
             namespace.map(|namespace| AnalyzedProgram {
                 namespace,
-                statements,
+                functions,
             })
         } else {
             None
@@ -190,15 +249,29 @@ impl Analyzer {
         }
     }
 
-    fn find_main<'program>(
+    fn collect_functions(
         &mut self,
-        functions: &'program [FnDecl],
+        functions: &[FnDecl],
         namespace: Option<&Name>,
-    ) -> Option<&'program FnDecl> {
-        let mut main = None;
+    ) -> BTreeMap<String, bool> {
+        let mut declared = BTreeMap::new();
+        let mut has_main = false;
         for function in functions {
+            let valid_name = self.validate_function_name(&function.name);
+            if declared.contains_key(&function.name.text) {
+                if function.name.text != "main" {
+                    self.error(
+                        codes::DUPLICATE_FUNCTION,
+                        "name",
+                        function.name.span,
+                        format!("duplicate function `{}`", function.name.text),
+                    );
+                }
+            } else if valid_name {
+                declared.insert(function.name.text.clone(), function.public);
+            }
             if function.name.text == "main" {
-                if main.is_some() {
+                if has_main {
                     self.error(
                         codes::ONLY_MAIN,
                         "name",
@@ -206,21 +279,11 @@ impl Analyzer {
                         "only one `fn main()` is allowed",
                     );
                 } else {
-                    main = Some(function);
+                    has_main = true;
                 }
-            } else {
-                self.error(
-                    codes::ONLY_MAIN,
-                    "name",
-                    function.name.span,
-                    format!(
-                        "only `fn main()` is supported in v0.1; found `{}`",
-                        function.name.text
-                    ),
-                );
             }
         }
-        if main.is_none() {
+        if !has_main {
             let span = namespace.map_or_else(Span::default, |name| name.span);
             self.error(
                 codes::ONLY_MAIN,
@@ -229,11 +292,41 @@ impl Analyzer {
                 "missing `fn main()` entry function",
             );
         }
-        main
+        declared
+    }
+
+    fn validate_function_name(&mut self, name: &Name) -> bool {
+        let text = &name.text;
+        let mut characters = text.chars();
+        let valid_start = characters
+            .next()
+            .is_some_and(|character| character.is_ascii_lowercase() || character == '_');
+        let valid_rest = characters.all(|character| {
+            character.is_ascii_lowercase()
+                || character.is_ascii_digit()
+                || character == '_'
+                || character == '-'
+        });
+        let reserved =
+            matches!(text.as_str(), "std" | "minecraft" | "bs") || text.starts_with("__bs");
+        if valid_start && valid_rest && !reserved {
+            return true;
+        }
+        let message = if reserved {
+            format!("function name `{text}` is reserved")
+        } else {
+            format!("invalid function name `{text}`")
+        };
+        self.diagnostics.push(
+            Diagnostic::error(codes::INVALID_FUNCTION_NAME, "name", name.span, message).with_note(
+                "use lowercase ASCII letters, digits, `_`, or `-`; start with a lowercase letter or `_`",
+            ),
+        );
+        false
     }
 
     fn check_await(&mut self, statement: &AwaitStmt) -> Option<AnalyzedStmt> {
-        match self.resolve_builtin(&statement.callee) {
+        match self.lookup_builtin(&statement.callee) {
             Some(Builtin::Wait) => {}
             Some(Builtin::Tellraw | Builtin::Raw) => {
                 self.error(
@@ -244,7 +337,10 @@ impl Analyzer {
                 );
                 return None;
             }
-            None => return None,
+            None => {
+                self.report_unresolved_call(&statement.callee);
+                return None;
+            }
         }
         let value = self.evaluate(&statement.ticks)?;
         if !(1..=1_000_000).contains(&value) {
@@ -262,21 +358,56 @@ impl Analyzer {
         })
     }
 
-    fn check_call(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
-        let builtin = self.resolve_builtin(&statement.callee)?;
-        match builtin {
-            Builtin::Wait => {
-                self.error(
-                    codes::INVALID_CALL,
-                    "type",
-                    statement.callee.span,
-                    "`wait` must be used as `await wait(...)`",
-                );
-                None
-            }
-            Builtin::Tellraw => self.check_tellraw(statement),
-            Builtin::Raw => self.check_raw(statement),
+    fn check_call(
+        &mut self,
+        statement: &CallStmt,
+        caller: &str,
+        declared: &BTreeMap<String, bool>,
+    ) -> Option<AnalyzedStmt> {
+        if let Some(builtin) = self.lookup_builtin(&statement.callee) {
+            return match builtin {
+                Builtin::Wait => {
+                    self.error(
+                        codes::INVALID_CALL,
+                        "type",
+                        statement.callee.span,
+                        "`wait` must be used as `await wait(...)`",
+                    );
+                    None
+                }
+                Builtin::Tellraw => self.check_tellraw(statement),
+                Builtin::Raw => self.check_raw(statement),
+            };
         }
+        if statement.callee.segments.len() == 1 {
+            let target = &statement.callee.segments[0];
+            if declared.contains_key(&target.text) {
+                if !statement.args.is_empty() {
+                    self.error(
+                        codes::INVALID_CALL,
+                        "type",
+                        statement.span,
+                        "user functions take no parameters in v0.1",
+                    );
+                    return None;
+                }
+                if target.text == "main" && caller != "main" {
+                    self.error(
+                        codes::INVALID_CALL,
+                        "type",
+                        statement.callee.span,
+                        "`main` cannot be called from another function",
+                    );
+                    return None;
+                }
+                return Some(AnalyzedStmt::Call {
+                    function: target.text.clone(),
+                    span: statement.span,
+                });
+            }
+        }
+        self.report_unresolved_call(&statement.callee);
+        None
     }
 
     fn check_tellraw(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
@@ -351,13 +482,13 @@ impl Analyzer {
         }
     }
 
-    fn resolve_builtin(&mut self, path: &Path) -> Option<Builtin> {
+    fn lookup_builtin(&self, path: &Path) -> Option<Builtin> {
         let segments: Vec<&str> = path
             .segments
             .iter()
             .map(|name| name.text.as_str())
             .collect();
-        let resolved = match segments.as_slice() {
+        match segments.as_slice() {
             ["tellraw"] if self.imports.contains("std.exe") => Some(Builtin::Tellraw),
             ["raw"] if self.imports.contains("std.exe") => Some(Builtin::Raw),
             ["wait"] if self.imports.contains("std.time") => Some(Builtin::Wait),
@@ -365,10 +496,15 @@ impl Analyzer {
             ["std", "exe", "raw"] => Some(Builtin::Raw),
             ["std", "time", "wait"] => Some(Builtin::Wait),
             _ => None,
-        };
-        if resolved.is_some() {
-            return resolved;
         }
+    }
+
+    fn report_unresolved_call(&mut self, path: &Path) {
+        let segments: Vec<&str> = path
+            .segments
+            .iter()
+            .map(|name| name.text.as_str())
+            .collect();
         let joined = path.joined();
         if Self::builtin_is_known(path) {
             let module = match segments.as_slice() {
@@ -392,11 +528,9 @@ impl Analyzer {
                 "name",
                 path.span,
                 format!("unknown command function `{joined}`"),
-            )
-            .with_note("v0.1 provides `std.exe.tellraw`, `std.exe.raw`, and `std.time.wait`");
+            );
             self.diagnostics.push(diagnostic);
         }
-        None
     }
 
     fn builtin_is_known(path: &Path) -> bool {
@@ -411,6 +545,30 @@ impl Analyzer {
                 | ["std", "exe", "tellraw" | "raw"]
                 | ["std", "time", "wait"]
         )
+    }
+
+    fn check_recursion(&mut self, calls: &[CallEdge]) {
+        let mut adjacency: BTreeMap<String, Vec<(String, Span)>> = BTreeMap::new();
+        for edge in calls {
+            adjacency
+                .entry(edge.caller.clone())
+                .or_default()
+                .push((edge.callee.clone(), edge.span));
+        }
+        let mut states: BTreeMap<String, u8> = BTreeMap::new();
+        let mut cycles: BTreeMap<(usize, usize), Span> = BTreeMap::new();
+        let names: Vec<String> = adjacency.keys().cloned().collect();
+        for name in names {
+            visit_call_graph(&name, &adjacency, &mut states, &mut cycles);
+        }
+        for span in cycles.values() {
+            self.error(
+                codes::RECURSION,
+                "type",
+                *span,
+                "recursive function calls are not allowed",
+            );
+        }
     }
 
     fn evaluate(&mut self, expression: &IntExpr) -> Option<i32> {
@@ -495,6 +653,57 @@ enum Builtin {
     Tellraw,
     Raw,
     Wait,
+}
+
+struct CallEdge {
+    caller: String,
+    callee: String,
+    span: Span,
+}
+
+fn collect_call_edges(functions: &[AnalyzedFunction]) -> Vec<CallEdge> {
+    let mut calls = Vec::new();
+    for function in functions {
+        for statement in &function.statements {
+            if let AnalyzedStmt::Call {
+                function: callee,
+                span,
+            } = statement
+            {
+                calls.push(CallEdge {
+                    caller: function.name.clone(),
+                    callee: callee.clone(),
+                    span: *span,
+                });
+            }
+        }
+    }
+    calls
+}
+
+fn visit_call_graph(
+    function: &str,
+    adjacency: &BTreeMap<String, Vec<(String, Span)>>,
+    states: &mut BTreeMap<String, u8>,
+    cycles: &mut BTreeMap<(usize, usize), Span>,
+) {
+    match states.get(function).copied().unwrap_or(0) {
+        1 | 2 => return,
+        _ => {}
+    }
+    states.insert(function.to_owned(), 1);
+    if let Some(neighbors) = adjacency.get(function) {
+        for (target, span) in neighbors {
+            match states.get(target).copied().unwrap_or(0) {
+                1 => {
+                    cycles.insert((span.start, span.end), *span);
+                }
+                0 => visit_call_graph(target, adjacency, states, cycles),
+                _ => {}
+            }
+        }
+    }
+    states.insert(function.to_owned(), 2);
 }
 
 fn validate_raw_command(command: &str) -> Result<String, String> {

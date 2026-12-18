@@ -11,9 +11,12 @@ name = "bsc"
 path = "src/main.rs"
 
 [dependencies]
+annotate-snippets.workspace = true
 bsc-analyzer.workspace = true
 colored.workspace = true
+env_logger.workspace = true
 lang-frontend.workspace = true
+log.workspace = true
 mingling.workspace = true
 serde.workspace = true
 serde_json.workspace = true

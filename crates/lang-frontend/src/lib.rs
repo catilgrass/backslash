@@ -22,7 +22,7 @@ pub use ast::{
 pub use diagnostic::{Diagnostic, Severity, codes};
 pub use lexer::{Keyword, LexOutput, Token, TokenKind, lex};
 pub use parser::{ParseOutput, parse};
-pub use semantic::{AnalyzeOutput, AnalyzedProgram, AnalyzedStmt, analyze};
+pub use semantic::{AnalyzeOutput, AnalyzedFunction, AnalyzedProgram, AnalyzedStmt, analyze};
 pub use span::Span;
 
 /// Result of lexing, parsing, and checking one source snapshot.

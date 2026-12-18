@@ -13,32 +13,48 @@
 mod args;
 mod cmd_build;
 mod cmd_check;
+mod cmd_compile;
+mod diagnostics;
 mod exit_codes;
 mod external;
 mod publish;
 mod report;
 mod runner;
+mod setups;
 mod usage;
 
 use mingling::{
     hook::ProgramHook,
     macros::{buffer, help, r_eprintln, r_println, renderer},
-    picker::parselib::{ParserStyle, UNIX_STYLE},
+    picker::{
+        PickerArg,
+        parselib::{ParserStyle, UNIX_STYLE},
+        value::Flag,
+    },
     prelude::*,
     res::ResExitCode,
-    setup::{ExitCodeSetup, picker::BasicProgramSetup},
+    setup::{
+        ExitCodeSetup,
+        picker::{HelpFlagSetup, VersionSetup},
+    },
 };
 use std::io::Write as _;
+
+const VERSION_FLAG_ARG: PickerArg<'static, Flag> = PickerArg::new(&["version"], Some('V'), false);
 
 fn main() {
     usage::prepare_terminal();
     ParserStyle::set_global_style(&UNIX_STYLE);
     let mut program = ThisProgram::new();
-    program.with_setup(BasicProgramSetup);
+    program.with_setup(HelpFlagSetup::default());
+    program.with_setup(VersionSetup::new(&VERSION_FLAG_ARG));
+    program.with_setup(setups::BackendChooseSetup);
+    program.with_setup(setups::LogSetup);
     program.with_setup(ExitCodeSetup);
     program.with_hook(ProgramHook::<ThisProgram>::empty().on_version(|info| {
         let _ = writeln!(info.result, "bsc {}", env!("CARGO_PKG_VERSION"));
     }));
+    program.with_hook(external::direct_file_hook());
     program.with_hook(external::hook());
     program.exec_and_exit();
 }

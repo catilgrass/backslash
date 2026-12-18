@@ -19,19 +19,20 @@ fn lowers_a_wait_into_two_basic_blocks() {
     assert!(program.validate().is_ok());
     assert!(program.is_coroutine());
     assert_eq!(program.namespace, "say-some");
-    assert_eq!(program.blocks.len(), 2);
+    let main = program.main_function();
+    assert_eq!(main.blocks.len(), 2);
     assert_eq!(
-        program.entry().operations,
+        main.entry().operations,
         vec![Operation::Tellraw {
             selector: "@a".to_owned(),
             text: "hi".to_owned(),
         }]
     );
     assert_eq!(
-        program.entry().terminator,
+        main.entry().terminator,
         Terminator::Suspend { ticks: 40, next: 1 }
     );
-    let resume = program.block(1).unwrap_or_else(|| unreachable!());
+    let resume = main.block(1).unwrap_or_else(|| unreachable!());
     assert_eq!(
         resume.operations,
         vec![Operation::Tellraw {
@@ -55,10 +56,11 @@ fn main() {
     let program = lower(&analyzed);
     assert!(program.validate().is_ok());
     assert!(!program.is_coroutine());
-    assert_eq!(program.blocks.len(), 1);
-    assert_eq!(program.entry().terminator, Terminator::Return);
+    let main = program.main_function();
+    assert_eq!(main.blocks.len(), 1);
+    assert_eq!(main.entry().terminator, Terminator::Return);
     assert_eq!(
-        program.entry().operations,
+        main.entry().operations,
         vec![Operation::Raw {
             command: "say hi".to_owned(),
         }]
@@ -69,7 +71,7 @@ fn main() {
 fn validation_rejects_a_missing_entry_block() {
     let program = ir::Program {
         namespace: "ns".to_owned(),
-        blocks: Vec::new(),
+        functions: Vec::new(),
     };
     assert!(program.validate().is_err());
 }

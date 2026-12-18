@@ -4,7 +4,7 @@
 // lists; `is_empty` is clearer in these test assertions.
 #![allow(clippy::assert_is_empty)]
 
-use bsc_analyzer::compile;
+use bsc_analyzer::{SourceFile, compile, compile_files};
 use std::fs;
 use std::path::PathBuf;
 
@@ -85,4 +85,104 @@ fn main() {
     );
     let main = &pack.files[1].contents;
     assert_eq!(main, "tellraw @a {\"text\":\"hi\"}\n");
+}
+
+#[test]
+fn included_files_merge_namespaces_and_visibility_controls_function_paths() {
+    let main = SourceFile {
+        path: "main.bsl".to_owned(),
+        source: "\
+namespace app;
+use std.exe;
+fn helper() { raw(\"say internal\"); }
+pub fn exported() { helper(); }
+fn main() { exported(); }
+"
+        .to_owned(),
+    };
+    let library = SourceFile {
+        path: "lib.bsl".to_owned(),
+        source: "\
+namespace lib;
+use std.exe;
+pub fn greet() { raw(\"say lib\"); }
+fn main() { greet(); }
+"
+        .to_owned(),
+    };
+    let output = compile_files(&[main, library]);
+    assert!(output.diagnostics.is_empty());
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    assert_eq!(pack.namespace, "app");
+    assert_eq!(pack.namespaces, ["app", "lib"]);
+    assert_eq!(pack.entry, "data/app/functions/main.mcfunction");
+    let paths: Vec<&str> = pack.files.iter().map(|file| file.path.as_str()).collect();
+    assert!(paths.contains(&"data/app/functions/exported.mcfunction"));
+    assert!(paths.contains(&"data/app/functions/__bs/internal/helper.mcfunction"));
+    assert!(paths.contains(&"data/lib/functions/greet.mcfunction"));
+    assert!(paths.contains(&"data/lib/functions/main.mcfunction"));
+    let main_text = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/app/functions/main.mcfunction")
+        .map_or_else(|| unreachable!(), |file| file.contents.as_str());
+    assert_eq!(main_text, "function app:exported\n");
+    let helper_text = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/app/functions/__bs/internal/helper.mcfunction")
+        .map_or_else(|| unreachable!(), |file| file.contents.as_str());
+    assert_eq!(helper_text, "say internal\n");
+}
+
+#[test]
+fn duplicate_namespace_across_sources_is_rejected_with_a_located_diagnostic() {
+    let first = SourceFile {
+        path: "one.bsl".to_owned(),
+        source: "namespace same;\nfn main() {}\n".to_owned(),
+    };
+    let second = SourceFile {
+        path: "two.bsl".to_owned(),
+        source: "namespace same;\nfn main() {}\n".to_owned(),
+    };
+    let output = compile_files(&[first, second]);
+    assert!(output.pack.is_none());
+    assert_eq!(output.diagnostics.len(), 1);
+    assert_eq!(output.diagnostics[0].path, "two.bsl");
+    assert_eq!(output.diagnostics[0].diagnostic.code, "BSL3007");
+}
+
+#[test]
+fn coroutine_mains_from_multiple_namespaces_share_tag_files() {
+    let first = SourceFile {
+        path: "first.bsl".to_owned(),
+        source: "\
+namespace first;
+use std.time;
+fn main() { await wait(20); }
+"
+        .to_owned(),
+    };
+    let second = SourceFile {
+        path: "second.bsl".to_owned(),
+        source: "\
+namespace second;
+use std.time;
+fn main() { await wait(20); }
+"
+        .to_owned(),
+    };
+    let output = compile_files(&[first, second]);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    for tag in ["load", "tick"] {
+        let path = format!("data/minecraft/tags/functions/{tag}.json");
+        let contents = pack
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str());
+        assert!(contents.contains("first:__bs/"), "{contents}");
+        assert!(contents.contains("second:__bs/"), "{contents}");
+    }
 }

@@ -6,21 +6,122 @@
 #![deny(clippy::nursery)]
 
 //! The IR keeps effects explicit and models `await` as a terminator that leaves
-//! one basic block and resumes at another. v0.1 only needs a linear graph, but
-//! later conditionals and loops use the same block shape and labels.
+//! one basic block and resumes at another. Every analyzed function lowers to
+//! its own block list; only `main` may suspend in v0.1.
 
-use lang_frontend::{AnalyzedProgram, AnalyzedStmt};
+use lang_frontend::{AnalyzedFunction, AnalyzedProgram, AnalyzedStmt};
 
 /// Target-independent program ready for backend lowering.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Program {
     /// Validated data-pack namespace.
     pub namespace: String,
+    /// Functions in declaration order. One is always named `main`.
+    pub functions: Vec<Function>,
+}
+
+impl Program {
+    /// Returns the required entry function.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on an invalid program without `fn main`.
+    #[must_use]
+    pub fn main_function(&self) -> &Function {
+        // UNWRAP: lowering and validation require exactly one fn main.
+        self.functions
+            .iter()
+            .find(|function| function.name == "main")
+            .expect("an IR program always has fn main")
+    }
+
+    /// Returns whether the main function suspends at an `await`.
+    #[must_use]
+    pub fn is_coroutine(&self) -> bool {
+        self.main_function().is_coroutine()
+    }
+
+    /// Checks structural invariants that every backend is allowed to rely on.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first broken invariant.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if self.functions.is_empty() {
+            return Err(ValidationError {
+                block: 0,
+                message: "a program must have a main function".to_owned(),
+            });
+        }
+        let main_count = self
+            .functions
+            .iter()
+            .filter(|function| function.name == "main")
+            .count();
+        if main_count != 1 {
+            return Err(ValidationError {
+                block: 0,
+                message: format!(
+                    "a program must have exactly one main function, found {main_count}"
+                ),
+            });
+        }
+        for (function_index, function) in self.functions.iter().enumerate() {
+            if function.blocks.is_empty() {
+                return Err(ValidationError {
+                    block: function_index,
+                    message: format!("function `{}` has no entry block", function.name),
+                });
+            }
+            for (block_index, block) in function.blocks.iter().enumerate() {
+                if let Terminator::Suspend { next, .. } = block.terminator
+                    && next >= function.blocks.len()
+                {
+                    return Err(ValidationError {
+                        block: block_index,
+                        message: format!(
+                            "suspend target {next} in `{}` is outside the function",
+                            function.name
+                        ),
+                    });
+                }
+                for operation in &block.operations {
+                    if let Operation::Call { function: callee } = operation
+                        && !self
+                            .functions
+                            .iter()
+                            .any(|candidate| &candidate.name == callee)
+                    {
+                        return Err(ValidationError {
+                            block: block_index,
+                            message: format!(
+                                "function `{}` calls unknown function `{callee}`",
+                                function.name
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One lowered function and its visibility.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Function {
+    /// Name within the namespace.
+    pub name: String,
+    /// Whether the backend exports the function at `namespace:name`.
+    ///
+    /// `main` is always exported as the namespace entry even when written
+    /// without `pub`.
+    pub public: bool,
     /// Basic blocks in allocation order. Block zero is the entry block.
     pub blocks: Vec<Block>,
 }
 
-impl Program {
+impl Function {
     /// Returns whether any block suspends at an `await`.
     #[must_use]
     pub fn is_coroutine(&self) -> bool {
@@ -30,6 +131,10 @@ impl Program {
     }
 
     /// Returns the entry block.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on an invalid function with no blocks.
     #[must_use]
     pub fn entry(&self) -> &Block {
         &self.blocks[0]
@@ -39,31 +144,6 @@ impl Program {
     #[must_use]
     pub fn block(&self, index: usize) -> Option<&Block> {
         self.blocks.get(index)
-    }
-
-    /// Checks structural invariants that every backend is allowed to rely on.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first broken invariant.
-    pub fn validate(&self) -> Result<(), ValidationError> {
-        if self.blocks.is_empty() {
-            return Err(ValidationError {
-                block: 0,
-                message: "a program must have an entry block".to_owned(),
-            });
-        }
-        for (index, block) in self.blocks.iter().enumerate() {
-            if let Terminator::Suspend { next, .. } = block.terminator
-                && next >= self.blocks.len()
-            {
-                return Err(ValidationError {
-                    block: index,
-                    message: format!("suspend target {next} is outside the program"),
-                });
-            }
-        }
-        Ok(())
     }
 }
 
@@ -90,6 +170,11 @@ pub enum Operation {
     Raw {
         /// Single command line without leading slash or newlines.
         command: String,
+    },
+    /// Call another function in the same namespace.
+    Call {
+        /// Callee name in the same namespace.
+        function: String,
     },
 }
 
@@ -125,9 +210,16 @@ impl std::fmt::Display for ValidationError {
 
 impl std::error::Error for ValidationError {}
 
-/// Lowers an analyzed v0.1 program into basic blocks.
+/// Lowers an analyzed program into one block graph per function.
 #[must_use]
 pub fn lower(analyzed: &AnalyzedProgram) -> Program {
+    Program {
+        namespace: analyzed.namespace.clone(),
+        functions: analyzed.functions.iter().map(lower_function).collect(),
+    }
+}
+
+fn lower_function(analyzed: &AnalyzedFunction) -> Function {
     let mut blocks = vec![Block::default()];
     let mut current = 0_usize;
     for statement in &analyzed.statements {
@@ -141,6 +233,11 @@ pub fn lower(analyzed: &AnalyzedProgram) -> Program {
             AnalyzedStmt::Raw { command, .. } => blocks[current].operations.push(Operation::Raw {
                 command: command.clone(),
             }),
+            AnalyzedStmt::Call { function, .. } => {
+                blocks[current].operations.push(Operation::Call {
+                    function: function.clone(),
+                });
+            }
             AnalyzedStmt::Wait { ticks, .. } => {
                 let next = blocks.len();
                 blocks[current].terminator = Terminator::Suspend {
@@ -153,8 +250,9 @@ pub fn lower(analyzed: &AnalyzedProgram) -> Program {
         }
     }
     blocks[current].terminator = Terminator::Return;
-    Program {
-        namespace: analyzed.namespace.clone(),
+    Function {
+        name: analyzed.name.clone(),
+        public: analyzed.public,
         blocks,
     }
 }

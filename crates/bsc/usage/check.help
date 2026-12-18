@@ -3,6 +3,10 @@
 :FLAGS
 (--stdin-filename <path>) "Logical source path used for diagnostics when <source> is `-`"
 (--message-format <format>) "Output format: `human` (default) or `json`"
+(--backend <version>) "Minecraft backend version; only `1.20.1` is implemented"
+(--no-log) "Disable runtime logs on stderr"
+(-v|--verbose) "Raise runtime logs to debug and trace"
+(-V|--version) "Print the bsc version"
 :
 "Use `-` as <source> to read UTF-8 bytes from standard input; `--stdin-filename` is required then."
 "JSON mode writes JSON Lines to stdout: diagnostics first, then one summary. stderr is reserved for logs."

@@ -55,6 +55,8 @@ pub struct UseDecl {
 /// One function declaration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FnDecl {
+    /// Whether the function is exported as `namespace:name`.
+    pub public: bool,
     /// Function name.
     pub name: Name,
     /// Function body.

@@ -8,7 +8,8 @@
 //! The analyzer is the pure compiler-session boundary. It intentionally has no
 //! filesystem or terminal dependencies so the CLI and future clients can share it.
 
-use lang_frontend::{Diagnostic, Span, analyze_source as analyze_frontend};
+use lang_frontend::{Diagnostic, Span, analyze_source as analyze_frontend, codes};
+use std::collections::BTreeMap;
 
 pub use lang_backend::{Artifact, Pack};
 
@@ -21,41 +22,120 @@ pub struct CompileOutput {
     pub pack: Option<Pack>,
 }
 
+/// One named source snapshot.
+#[derive(Clone, Debug)]
+pub struct SourceFile {
+    /// Display path used in diagnostics and machine output.
+    pub path: String,
+    /// Complete UTF-8 source text.
+    pub source: String,
+}
+
+/// One diagnostic together with the source file it belongs to.
+#[derive(Clone, Debug)]
+pub struct SourceDiagnostic {
+    /// Display path of the source file.
+    pub path: String,
+    /// The compiler diagnostic.
+    pub diagnostic: Diagnostic,
+}
+
+/// Result of compiling one or more source snapshots into a single pack.
+#[derive(Clone, Debug, Default)]
+pub struct CompileFilesOutput {
+    /// Diagnostics with their source file paths, in input order.
+    pub diagnostics: Vec<SourceDiagnostic>,
+    /// Complete pack, present only when every source compiled without errors.
+    pub pack: Option<Pack>,
+}
+
 /// Compiles a complete UTF-8 source snapshot without touching the filesystem.
 #[must_use]
 pub fn compile(source: &str) -> CompileOutput {
-    let frontend = analyze_frontend(source);
-    if !frontend.diagnostics.is_empty() {
-        return CompileOutput {
-            diagnostics: frontend.diagnostics,
-            pack: None,
-        };
-    }
-    let Some(analyzed) = frontend.analyzed else {
-        return CompileOutput {
-            diagnostics: vec![Diagnostic::error(
-                "BSL9001",
-                "internal",
-                Span::point(0),
-                "internal compiler error: frontend produced no program and no diagnostics",
-            )],
-            pack: None,
-        };
-    };
-    let program = ir::lower(&analyzed);
-    if let Err(error) = program.validate() {
-        return CompileOutput {
-            diagnostics: vec![Diagnostic::error(
-                "BSL9001",
-                "internal",
-                Span::point(0),
-                format!("internal IR validation failed: {error}"),
-            )],
-            pack: None,
-        };
-    }
+    let output = compile_files(&[SourceFile {
+        path: "<memory>".to_owned(),
+        source: source.to_owned(),
+    }]);
     CompileOutput {
-        diagnostics: Vec::new(),
-        pack: Some(lang_backend::emit(&program)),
+        diagnostics: output
+            .diagnostics
+            .into_iter()
+            .map(|diagnostic| diagnostic.diagnostic)
+            .collect(),
+        pack: output.pack,
     }
+}
+
+/// Compiles all source snapshots and merges their namespaces into one pack.
+///
+/// Every source snapshot must contain its own `namespace`, one `fn main()`,
+/// and any number of uniquely named helper functions. Namespace collisions
+/// across snapshots are rejected before backend emission.
+#[must_use]
+pub fn compile_files(files: &[SourceFile]) -> CompileFilesOutput {
+    let mut diagnostics = Vec::new();
+    let mut programs = Vec::new();
+    let mut namespaces: BTreeMap<String, String> = BTreeMap::new();
+
+    for file in files {
+        let frontend = analyze_frontend(&file.source);
+        if !frontend.diagnostics.is_empty() {
+            diagnostics.extend(frontend.diagnostics.into_iter().map(|diagnostic| {
+                SourceDiagnostic {
+                    path: file.path.clone(),
+                    diagnostic,
+                }
+            }));
+            continue;
+        }
+        let Some(analyzed) = frontend.analyzed else {
+            diagnostics.push(SourceDiagnostic {
+                path: file.path.clone(),
+                diagnostic: Diagnostic::error(
+                    "BSL9001",
+                    "internal",
+                    Span::point(0),
+                    "internal compiler error: frontend produced no program and no diagnostics",
+                ),
+            });
+            continue;
+        };
+        if let Some(previous) = namespaces.get(&analyzed.namespace) {
+            diagnostics.push(SourceDiagnostic {
+                path: file.path.clone(),
+                diagnostic: Diagnostic::error(
+                    codes::DUPLICATE_NAMESPACE,
+                    "name",
+                    Span::point(0),
+                    format!(
+                        "namespace `{}` is already declared by `{previous}`",
+                        analyzed.namespace
+                    ),
+                ),
+            });
+            continue;
+        }
+        namespaces.insert(analyzed.namespace.clone(), file.path.clone());
+        let program = ir::lower(&analyzed);
+        if let Err(error) = program.validate() {
+            diagnostics.push(SourceDiagnostic {
+                path: file.path.clone(),
+                diagnostic: Diagnostic::error(
+                    "BSL9001",
+                    "internal",
+                    Span::point(0),
+                    format!("internal IR validation failed: {error}"),
+                ),
+            });
+            continue;
+        }
+        programs.push(program);
+    }
+
+    let pack = if diagnostics.is_empty() {
+        Some(lang_backend::emit_many(&programs))
+    } else {
+        None
+    };
+    CompileFilesOutput { diagnostics, pack }
 }

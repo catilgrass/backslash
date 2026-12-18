@@ -148,7 +148,7 @@ impl<'tokens> Parser<'tokens> {
                 program.uses.push(declaration);
             }
         }
-        while self.check_keyword(Keyword::Fn) {
+        while self.check_keyword(Keyword::Pub) || self.check_keyword(Keyword::Fn) {
             if let Some(declaration) = self.parse_function() {
                 program.functions.push(declaration);
             }
@@ -158,7 +158,7 @@ impl<'tokens> Parser<'tokens> {
             self.error(
                 codes::SYNTAX,
                 span,
-                "unexpected token at top level; v0.1 accepts `namespace`, `use`, and `fn main()`",
+                "unexpected token at top level; v0.1 accepts `namespace`, `use`, `fn`, and `pub fn`",
             );
         }
         program
@@ -206,6 +206,20 @@ impl<'tokens> Parser<'tokens> {
 
     fn parse_function(&mut self) -> Option<FnDecl> {
         let start = self.current().span;
+        let public = if self.check_keyword(Keyword::Pub) {
+            self.bump();
+            if !self.check_keyword(Keyword::Fn) {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "expected `fn` after `pub`");
+                self.synchronize_to_block_or_item();
+            }
+            true
+        } else {
+            false
+        };
+        if !self.check_keyword(Keyword::Fn) {
+            return None;
+        }
         self.bump();
         let name = self.expect_name("a function name after `fn`")?;
         self.expect_kind(&TokenKind::LParen, "`(` after the function name");
@@ -234,6 +248,7 @@ impl<'tokens> Parser<'tokens> {
         let body = self.parse_block();
         let end = self.previous_span();
         Some(FnDecl {
+            public,
             name,
             body,
             span: start.join(end),

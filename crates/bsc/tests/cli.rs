@@ -100,11 +100,16 @@ fn check_supports_human_and_json_summaries() {
     let human = run_bsc(None, &["check", &argument(&source)], None);
     assert!(human.status.success(), "{}", text(&human.stderr));
     assert!(text(&human.stdout).contains("Checked"));
-    assert!(human.stderr.is_empty());
+    assert!(text(&human.stderr).contains("[INFO] checking"));
 
     let machine = run_bsc(
         None,
-        &["check", &argument(&source), "--message-format=json"],
+        &[
+            "check",
+            &argument(&source),
+            "--message-format=json",
+            "--no-log",
+        ],
         None,
     );
     assert!(machine.status.success(), "{}", text(&machine.stderr));
@@ -126,7 +131,11 @@ fn diagnostics_use_byte_spans_and_precede_the_summary() {
     let source = "namespace ns;\nfn main() {\n    tellraw(@a, \"hi\");\n}\n";
     fs::write(&source_path, source).unwrap();
     let path = argument(&source_path);
-    let machine = run_bsc(None, &["check", &path, "--message-format", "json"], None);
+    let machine = run_bsc(
+        None,
+        &["check", &path, "--message-format", "json", "--no-log"],
+        None,
+    );
     assert_eq!(machine.status.code(), Some(1));
     assert!(machine.stderr.is_empty());
     let lines = json_lines(&machine.stdout);
@@ -221,6 +230,7 @@ fn build_writes_owned_pack_files_and_summary() {
             "--out",
             &out_text,
             "--message-format=json",
+            "--no-log",
         ],
         None,
     );
@@ -448,4 +458,230 @@ fn sibling_bsc_programs_receive_arguments_help_and_exit_codes() {
     assert_eq!(json_lines(&failure.stdout)[0]["code"], "BSL3104");
 
     let _ = fs::remove_file(&sibling);
+}
+
+#[test]
+fn direct_file_compilation_uses_hidden_compile_visibility_and_includes() {
+    let temp = TempDir::new("direct");
+    let main = "\
+namespace smoke;
+use std.exe;
+fn helper() { raw(\"say internal\"); }
+pub fn exported() { raw(\"say public\"); }
+fn main() { helper(); exported(); }
+";
+    let library = "\
+namespace libns;
+use std.exe;
+pub fn greet() { raw(\"say lib\"); }
+fn main() { greet(); }
+";
+    fs::write(temp.path().join("func.bsl"), main).unwrap();
+    fs::write(temp.path().join("lib.bsl"), library).unwrap();
+
+    let built = run_bsc(Some(temp.path()), &["func.bsl", "--no-log"], None);
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    assert!(text(&built.stdout).contains("Built data pack for `smoke`"));
+    let default_root = temp.path().join("dist").join("smoke");
+    assert!(default_root.join("pack.mcmeta").is_file());
+    assert!(
+        default_root
+            .join("data/smoke/functions/__bs/internal/helper.mcfunction")
+            .is_file()
+    );
+    assert!(
+        default_root
+            .join("data/smoke/functions/exported.mcfunction")
+            .is_file()
+    );
+    let main_function =
+        fs::read_to_string(default_root.join("data/smoke/functions/main.mcfunction")).unwrap();
+    assert!(main_function.contains("function smoke:__bs/internal/helper\n"));
+    assert!(main_function.contains("function smoke:exported\n"));
+
+    let custom = run_bsc(
+        Some(temp.path()),
+        &[
+            "func.bsl",
+            "--output",
+            "myout",
+            "--include",
+            "lib.bsl",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(custom.status.success(), "{}", text(&custom.stderr));
+    let custom_root = temp.path().join("myout");
+    assert!(custom_root.join("pack.mcmeta").is_file());
+    assert!(
+        custom_root
+            .join("data/libns/functions/greet.mcfunction")
+            .is_file()
+    );
+    assert!(
+        custom_root
+            .join("data/libns/functions/main.mcfunction")
+            .is_file()
+    );
+    assert!(!custom_root.join("data/smoke/pack.mcmeta").exists());
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(custom_root.join(".bsc-pack.json")).unwrap()).unwrap();
+    assert_eq!(manifest["namespace"], "smoke");
+}
+
+#[test]
+fn build_reads_backslash_json_and_installs_into_a_level() {
+    let temp = TempDir::new("build-config");
+    fs::create_dir_all(temp.path().join("src")).unwrap();
+    fs::write(
+        temp.path().join("src/main.bsl"),
+        "namespace app;\nuse std.exe;\npub fn hello() { raw(\"say hello\"); }\nfn main() { hello(); }\n",
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("src/shared.bsl"),
+        "namespace shared;\nuse std.exe;\nfn main() { raw(\"say shared\"); }\n",
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("backslash.json"),
+        "{\n  \"includes\": [\"src/shared.bsl\"],\n  \"output\": \"out\"\n}\n",
+    )
+    .unwrap();
+    let built = run_bsc(Some(temp.path()), &["build", "--no-log"], None);
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    let out = temp.path().join("out");
+    assert!(out.join("pack.mcmeta").is_file());
+    assert!(out.join("data/app/functions/hello.mcfunction").is_file());
+    assert!(out.join("data/shared/functions/main.mcfunction").is_file());
+
+    let world = temp.path().join("world");
+    fs::create_dir_all(&world).unwrap();
+    fs::write(world.join("level.dat"), b"test").unwrap();
+    let installed = run_bsc(
+        Some(temp.path()),
+        &["build", "--level", "world", "--no-log"],
+        None,
+    );
+    assert!(installed.status.success(), "{}", text(&installed.stderr));
+    let datapack = world.join("datapacks").join("app");
+    assert!(datapack.join("pack.mcmeta").is_file());
+    assert!(
+        datapack
+            .join("data/shared/functions/main.mcfunction")
+            .is_file()
+    );
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(datapack.join(".bsc-pack.json")).unwrap()).unwrap();
+    assert_eq!(manifest["namespace"], "app");
+
+    let via_level_dat = run_bsc(
+        Some(temp.path()),
+        &["build", "--level", "world/level.dat", "--no-log"],
+        None,
+    );
+    assert!(
+        via_level_dat.status.success(),
+        "{}",
+        text(&via_level_dat.stderr)
+    );
+}
+
+#[test]
+fn build_discovers_src_lib_bsl_when_no_config_exists() {
+    let temp = TempDir::new("build-lib");
+    fs::create_dir_all(temp.path().join("src")).unwrap();
+    fs::write(
+        temp.path().join("src/lib.bsl"),
+        "namespace libapp;\nfn main() {}\n",
+    )
+    .unwrap();
+    let built = run_bsc(Some(temp.path()), &["build", "--no-log"], None);
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    assert!(temp.path().join("dist/libapp/pack.mcmeta").is_file());
+}
+
+#[test]
+fn logging_flags_control_stderr_and_verbose_raises_levels() {
+    let source = repository_example();
+    let info = run_bsc(None, &["check", &argument(&source)], None);
+    assert!(info.status.success());
+    assert!(text(&info.stderr).contains("[INFO] checking"));
+
+    let verbose = run_bsc(None, &["check", &argument(&source), "-v"], None);
+    assert!(verbose.status.success());
+    let verbose_stderr = text(&verbose.stderr);
+    assert!(verbose_stderr.contains("[DEBUG] backend `1.20.1` selected"));
+    assert!(verbose_stderr.contains("[TRACE] check source argument"));
+
+    let quiet = run_bsc(None, &["check", &argument(&source), "--no-log"], None);
+    assert!(quiet.status.success());
+    assert!(quiet.stderr.is_empty());
+}
+
+#[test]
+fn backend_flag_accepts_only_1_20_1() {
+    let source = repository_example();
+    let accepted = run_bsc(
+        None,
+        &[
+            "check",
+            &argument(&source),
+            "--backend",
+            "1.20.1",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(accepted.status.success(), "{}", text(&accepted.stderr));
+
+    let rejected = run_bsc(
+        None,
+        &["check", &argument(&source), "--backend", "1.21", "--no-log"],
+        None,
+    );
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(text(&rejected.stderr).contains("unsupported Minecraft backend `1.21`"));
+
+    let build_rejected = run_bsc(
+        None,
+        &["build", &argument(&source), "--backend", "1.21", "--no-log"],
+        None,
+    );
+    assert_eq!(build_rejected.status.code(), Some(2));
+    assert!(text(&build_rejected.stderr).contains("unsupported Minecraft backend `1.21`"));
+}
+
+#[test]
+fn include_diagnostics_carry_the_included_file_path() {
+    let temp = TempDir::new("include-diagnostic");
+    fs::write(
+        temp.path().join("main.bsl"),
+        "namespace app;\nfn main() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("bad-lib.bsl"),
+        "namespace lib;\nfn main() { missing(); }\n",
+    )
+    .unwrap();
+    let result = run_bsc(
+        Some(temp.path()),
+        &["main.bsl", "--include", "bad-lib.bsl", "--no-log"],
+        None,
+    );
+    assert_eq!(result.status.code(), Some(1));
+    let stderr = text(&result.stderr);
+    assert!(stderr.contains("error[BSL3006]"));
+    assert!(stderr.contains("bad-lib.bsl"));
+    assert!(stderr.contains("missing();"));
+}
+
+#[test]
+fn a_missing_bsl_file_is_treated_as_a_direct_compile_error() {
+    let result = run_bsc(None, &["does-not-exist.bsl", "--no-log"], None);
+    assert_eq!(result.status.code(), Some(2));
+    assert!(text(&result.stderr).contains("failed to read"));
+    assert!(!text(&result.stderr).contains("unknown command"));
 }

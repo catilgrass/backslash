@@ -1,7 +1,7 @@
 ## Introduction
 
-`ir` lowers the analyzed backslash program into basic blocks with explicit effects,
-labels, and `await` transitions. It is the shared control-flow representation used
+`ir` lowers every analyzed backslash function into basic blocks with explicit
+effects and `await` transitions. It is the shared control-flow representation used
 by target backends.
 
 ## Boundary

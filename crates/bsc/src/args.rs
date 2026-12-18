@@ -15,7 +15,15 @@ pub const ARG_MESSAGE_FORMAT: PickerArg<'static, Option<String>> =
     arg![message_format: Option<String>];
 
 /// Output directory for a build, overriding `dist/<namespace>/`.
-pub const ARG_OUT: PickerArg<'static, Option<String>> = arg![out: Option<String>];
+pub const ARG_OUT: PickerArg<'static, Option<String>> =
+    PickerArg::new(&["out", "output"], Some('o'), false);
+
+/// Additional full BSL source files included in the same pack.
+pub const ARG_INCLUDE: PickerArg<'static, Vec<String>> =
+    PickerArg::new(&["include"], Some('i'), false);
+
+/// Saved world directory or `level.dat` path for direct installation.
+pub const ARG_LEVEL: PickerArg<'static, Option<String>> = PickerArg::new(&["level"], None, false);
 
 /// Internal placeholder for a source argument that was written as a lone `-`.
 ///
@@ -37,7 +45,15 @@ pub fn protect_stdin_marker(arguments: &mut [String]) {
         }
         let option_with_separate_value = matches!(
             argument.as_str(),
-            "--stdin-filename" | "--message-format" | "--out"
+            "--stdin-filename"
+                | "--message-format"
+                | "--out"
+                | "--output"
+                | "--include"
+                | "--level"
+                | "--backend"
+                | "-o"
+                | "-i"
         );
         if option_with_separate_value {
             previous_was_value_option = true;

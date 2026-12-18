@@ -1,8 +1,8 @@
 ## Introduction
 
-`bsc-analyzer` is the compiler driver. It takes an immutable source snapshot,
-runs the frontend, IR, and backend stages, and returns diagnostics plus an in-memory
-data-pack artifact set for the CLI and future clients.
+`bsc-analyzer` is the compiler driver. It takes one or more named immutable source
+snapshots, runs the frontend, IR, and backend stages, and returns located diagnostics
+plus an in-memory multi-namespace data-pack artifact set for the CLI and future clients.
 
 ## Boundary
 

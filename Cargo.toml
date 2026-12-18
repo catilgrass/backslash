@@ -15,8 +15,11 @@ license = "MIT"
 repository = "https://git.catilgrass.cn/backslash/bsc"
 
 [workspace.dependencies]
+annotate-snippets = "0.12.18"
 colored = "3.1.1"
+env_logger = "0.11.12"
 lang-frontend = { path = "crates/lang-frontend" }
+log = "0.4.35"
 ir = { path = "crates/ir" }
 lang-backend = { path = "crates/lang-backend" }
 bsc-analyzer = { path = "crates/bsc-analyzer" }

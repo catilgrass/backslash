@@ -40,6 +40,33 @@ pub fn hook() -> ProgramHook<ThisProgram> {
     })
 }
 
+/// Rewrites a direct `.bsl` file invocation to the hidden `__compile` command.
+///
+/// The first non-global argument is checked before built-in command names and
+/// before sibling `bsc-*` programs. A path ending in `.bsl` is compiled even
+/// when the file is missing, so the missing-file error comes from the compiler
+/// command instead of an unknown-command report.
+#[must_use]
+pub fn direct_file_hook() -> ProgramHook<ThisProgram> {
+    ProgramHook::empty().on_pre_dispatch(|info| {
+        if info
+            .arguments
+            .first()
+            .is_some_and(|word| is_bsl_argument(word))
+        {
+            info.arguments.insert(0, "__compile".to_owned());
+        }
+    })
+}
+
+fn is_bsl_argument(word: &str) -> bool {
+    !word.starts_with('-')
+        && Path::new(word)
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("bsl"))
+}
+
 /// Answers `bsc <word> --help` by asking a sibling program when one is named.
 ///
 /// Returns whether the sibling answered the question.
@@ -78,7 +105,7 @@ fn named(words: &[String]) -> Option<PathBuf> {
 }
 
 const fn is_builtin(word: &str) -> bool {
-    matches!(word.as_bytes(), b"check" | b"build")
+    matches!(word.as_bytes(), b"check" | b"build" | b"__compile")
 }
 
 fn program_name(word: &str) -> String {

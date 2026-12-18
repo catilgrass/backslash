@@ -25,6 +25,14 @@ pub mod codes {
     pub const DUPLICATE_IMPORT: &str = "BSL3003";
     /// Only `fn main()` is supported in v0.1.
     pub const ONLY_MAIN: &str = "BSL3004";
+    /// Two included source files declare the same namespace.
+    pub const DUPLICATE_NAMESPACE: &str = "BSL3007";
+    /// A function name cannot be used as a Minecraft resource path segment.
+    pub const INVALID_FUNCTION_NAME: &str = "BSL3008";
+    /// More than one function has the same name.
+    pub const DUPLICATE_FUNCTION: &str = "BSL3009";
+    /// User functions form a call cycle.
+    pub const RECURSION: &str = "BSL3010";
     /// A name cannot be resolved.
     pub const UNKNOWN_NAME: &str = "BSL3005";
     /// A call names no known command function.

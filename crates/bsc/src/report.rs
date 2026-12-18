@@ -57,14 +57,6 @@ pub fn render_run_report(report: RunReport, exit_code: &mut ResExitCode) {
     exit_code.exit_code = report.exit_code;
 }
 
-/// Returns `true` when any diagnostic is an error.
-#[must_use]
-pub fn has_errors(diagnostics: &[Diagnostic]) -> bool {
-    diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.severity == Severity::Error)
-}
-
 /// Converts one diagnostic into its schema-v1 JSON object.
 #[must_use]
 pub fn diagnostic_json(diagnostic: &Diagnostic, path: &str) -> Value {
@@ -113,24 +105,4 @@ pub fn summary_json(
         fields.insert("entry".to_owned(), json!(build.entry));
     }
     Value::Object(fields)
-}
-
-/// Computes a one-based line and scalar column for a byte offset.
-#[must_use]
-pub fn line_column(source: &str, offset: usize) -> (usize, usize) {
-    let mut limit = offset.min(source.len());
-    while limit > 0 && !source.is_char_boundary(limit) {
-        limit -= 1;
-    }
-    let mut line = 1_usize;
-    let mut column = 1_usize;
-    for character in source[..limit].chars() {
-        if character == '\n' {
-            line += 1;
-            column = 1;
-        } else if character != '\r' {
-            column += 1;
-        }
-    }
-    (line, column)
 }

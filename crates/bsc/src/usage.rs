@@ -35,11 +35,13 @@ pub fn prepare_terminal() {
 /// running binary anyway, the error is shown instead of panicking.
 #[must_use]
 pub fn render(command_prefix: &str, source: &str) -> String {
-    render_with_color(
-        command_prefix,
-        source,
-        colored::control::SHOULD_COLORIZE.should_colorize(),
-    )
+    render_with_color(command_prefix, source, color_enabled())
+}
+
+/// Reports whether terminal styling is enabled for this process.
+#[must_use]
+pub fn color_enabled() -> bool {
+    colored::control::SHOULD_COLORIZE.should_colorize()
 }
 
 fn render_with_color(command_prefix: &str, source: &str, color: bool) -> String {
@@ -333,10 +335,11 @@ fn section_heading(title: &str) -> String {
 mod tests {
     use super::render_with_color;
 
-    const HELP_DOCUMENTS: [(&str, &str, &str); 3] = [
+    const HELP_DOCUMENTS: [(&str, &str, &str); 4] = [
         ("bsc", "", include_str!("../usage/bsc.help")),
         ("check", "bsc", include_str!("../usage/check.help")),
         ("build", "bsc", include_str!("../usage/build.help")),
+        ("__compile", "bsc", include_str!("../usage/compile.help")),
     ];
 
     fn plain(prefix: &str, source: &str) -> String {
@@ -365,12 +368,19 @@ mod tests {
             text,
             concat!(
                 "Build and check backslash programs as Minecraft Java Edition 1.20.1 data packs\n\n",
-                "Usage: bsc <COMMAND> [ARGUMENTS]\n\n",
+                "Usage: bsc <COMMAND> [ARGUMENTS]\n",
+                "       bsc <FILE> [--output <DIR>] [--include <FILE>]\n\n",
                 "Commands:\n",
                 "  check <SOURCE> [OPTIONS]  Check a source snapshot without writing files\n",
-                "  build <SOURCE> [OPTIONS]  Build and publish a data pack\n\n",
+                "  build [SOURCE] [OPTIONS]  Build a data pack; without a source, uses backslash.json or src/main.bsl / src/lib.bsl\n\n",
+                "Options:\n",
+                "  --backend <VERSION>       Minecraft backend version; only `1.20.1` is implemented\n",
+                "  --no-log                  Disable runtime logs on stderr\n",
+                "  -v, --verbose             Raise runtime logs to debug and trace\n",
+                "  -V, --version             Print the bsc version\n\n",
                 "Run `bsc check --help` or `bsc build --help` for command options.\n",
-                "A command word that names no built-in command is handed to a sibling `bsc-<word>` executable when one exists beside this binary."
+                "A command word that names no built-in command is handed to a sibling `bsc-<word>` executable when one exists beside this binary.\n",
+                "`bsc file.bsl` is dispatched to the hidden `__compile` command before built-in and sibling command lookup."
             )
         );
     }
@@ -385,7 +395,11 @@ mod tests {
                 "Usage: bsc check <SOURCE> [--stdin-filename <PATH>] [--message-format <FORMAT>]\n\n",
                 "Flags:\n",
                 "  --stdin-filename <PATH>    Logical source path used for diagnostics when <source> is `-`\n",
-                "  --message-format <FORMAT>  Output format: `human` (default) or `json`\n\n",
+                "  --message-format <FORMAT>  Output format: `human` (default) or `json`\n",
+                "  --backend <VERSION>        Minecraft backend version; only `1.20.1` is implemented\n",
+                "  --no-log                   Disable runtime logs on stderr\n",
+                "  -v, --verbose              Raise runtime logs to debug and trace\n",
+                "  -V, --version              Print the bsc version\n\n",
                 "Use `-` as <source> to read UTF-8 bytes from standard input; `--stdin-filename` is required then.\n",
                 "JSON mode writes JSON Lines to stdout: diagnostics first, then one summary. stderr is reserved for logs."
             )

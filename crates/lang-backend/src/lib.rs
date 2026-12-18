@@ -5,11 +5,12 @@
 #![deny(clippy::pedantic)]
 #![deny(clippy::nursery)]
 
-//! v0.1 lowers a linear IR program into the smallest practical Minecraft Java
-//! Edition 1.20.1 data pack. All names are derived from the validated namespace;
-//! generated files never contain timestamps or environment-dependent text.
+//! v0.1 lowers linear IR functions into the smallest practical Minecraft Java
+//! Edition 1.20.1 data pack. All names are derived from validated namespaces
+//! and function names; generated files never contain timestamps or
+//! environment-dependent text.
 
-use ir::{Block, Operation, Program, Terminator};
+use ir::{Block, Function, Operation, Program, Terminator};
 use std::fmt::Write as _;
 
 const PACK_FORMAT: u32 = 15;
@@ -28,77 +29,76 @@ pub struct Artifact {
 /// In-memory data pack produced by the backend.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Pack {
-    /// Data-pack namespace.
+    /// Data-pack namespace of the root source file.
     pub namespace: String,
+    /// All namespaces included in this pack, in source order.
+    pub namespaces: Vec<String>,
     /// Generated files in deterministic order.
     pub files: Vec<Artifact>,
-    /// Pack-relative path of the main function file.
+    /// Pack-relative path of the root main function file.
     pub entry: String,
 }
 
-/// Lowers and renders a validated IR program.
+/// Lowers and renders one validated IR program.
 ///
 /// # Panics
 ///
 /// Panics only for structurally invalid IR that bypassed [`Program::validate`].
-/// v0.1 lowering always produces valid linear programs. Callers should call
-/// `validate` first; this function does not read files or external state.
+/// Callers should call `validate` first; this function does not read files or
+/// external state.
 #[must_use]
 pub fn emit(program: &Program) -> Pack {
-    let namespace = program.namespace.as_str();
-    let objective = format!("bs.{namespace}.state");
-    let main_path = format!("data/{namespace}/functions/main.mcfunction");
+    emit_many(std::slice::from_ref(program))
+}
+
+/// Lowers and renders all included namespace programs into one data pack.
+///
+/// `main` is always exported as the namespace entry. Other functions are
+/// exported at `namespace:name` only when marked `pub`; private functions live
+/// under `namespace:__bs/internal/name`. An empty program list yields an empty
+/// pack and is rejected earlier by the analyzer.
+#[must_use]
+pub fn emit_many(programs: &[Program]) -> Pack {
+    let Some(first) = programs.first() else {
+        return Pack {
+            namespace: String::new(),
+            namespaces: Vec::new(),
+            files: Vec::new(),
+            entry: String::new(),
+        };
+    };
     let mut files = vec![Artifact {
         path: "pack.mcmeta".to_owned(),
-        contents: pack_meta(namespace),
+        contents: pack_meta(&first.namespace),
     }];
-
-    if program.is_coroutine() {
-        let mut main_lines = vec![
-            format!("execute unless score #main.state {objective} matches 0 run return 0"),
-            format!("scoreboard players set #main.state {objective} -1"),
-        ];
-        let entry = program.entry();
-        append_operations(&mut main_lines, &entry.operations);
-        append_terminator(&mut main_lines, entry, &objective);
-        files.push(file(&main_path, lines_to_text(&main_lines)));
-        files.push(file(
-            &format!("data/{namespace}/functions/__bs/init.mcfunction"),
-            lines_to_text(&init_lines(&objective)),
-        ));
-        files.push(file(
-            &format!("data/{namespace}/functions/__bs/runtime.mcfunction"),
-            lines_to_text(&runtime_lines(program, &objective, namespace)),
-        ));
-        for (index, block) in program.blocks.iter().enumerate().skip(1) {
-            let mut lines = Vec::new();
-            append_operations(&mut lines, &block.operations);
-            append_terminator(&mut lines, block, &objective);
-            files.push(file(
-                &format!("data/{namespace}/functions/__bs/state/main/{index}.mcfunction"),
-                lines_to_text(&lines),
-            ));
+    let mut namespaces = Vec::new();
+    let mut load = Vec::new();
+    let mut tick = Vec::new();
+    let mut entry = String::new();
+    for program in programs {
+        namespaces.push(program.namespace.clone());
+        if program.namespace == first.namespace {
+            entry = function_path(&program.namespace, program.main_function());
         }
+        emit_namespace(program, &mut files, &mut load, &mut tick);
+    }
+    if !load.is_empty() {
         files.push(file(
             "data/minecraft/tags/functions/load.json",
-            tag_json(&format!("{namespace}:__bs/init")),
+            tag_json(&load),
         ));
+    }
+    if !tick.is_empty() {
         files.push(file(
             "data/minecraft/tags/functions/tick.json",
-            tag_json(&format!("{namespace}:__bs/runtime")),
+            tag_json(&tick),
         ));
-    } else {
-        let mut lines = Vec::new();
-        append_operations(&mut lines, &program.entry().operations);
-        // A non-coroutine program has only the entry block. Any other blocks in
-        // hand-written IR are unreachable and are not emitted.
-        files.push(file(&main_path, lines_to_text(&lines)));
     }
-
     Pack {
-        namespace: namespace.to_owned(),
+        namespace: first.namespace.clone(),
+        namespaces,
         files,
-        entry: main_path,
+        entry,
     }
 }
 
@@ -108,14 +108,87 @@ pub const fn is_valid_wait(ticks: u32) -> bool {
     ticks >= 1 && ticks <= MAX_TICKS
 }
 
+fn emit_namespace(
+    program: &Program,
+    files: &mut Vec<Artifact>,
+    load: &mut Vec<String>,
+    tick: &mut Vec<String>,
+) {
+    let namespace = program.namespace.as_str();
+    let objective = format!("bs.{namespace}.state");
+    let main = program.main_function();
+    let coroutine = main.is_coroutine();
+    for function in &program.functions {
+        let path = function_path(namespace, function);
+        let is_main = function.name == "main";
+        if is_main && coroutine {
+            let mut main_lines = vec![
+                format!("execute unless score #main.state {objective} matches 0 run return 0"),
+                format!("scoreboard players set #main.state {objective} -1"),
+            ];
+            append_operations(&mut main_lines, program, &function.entry().operations);
+            append_terminator(&mut main_lines, function.entry(), &objective);
+            files.push(file(&path, lines_to_text(&main_lines)));
+            files.push(file(
+                &format!("data/{namespace}/functions/__bs/init.mcfunction"),
+                lines_to_text(&init_lines(&objective)),
+            ));
+            files.push(file(
+                &format!("data/{namespace}/functions/__bs/runtime.mcfunction"),
+                lines_to_text(&runtime_lines(function, &objective, namespace)),
+            ));
+            for (index, block) in function.blocks.iter().enumerate().skip(1) {
+                let mut lines = Vec::new();
+                append_operations(&mut lines, program, &block.operations);
+                append_terminator(&mut lines, block, &objective);
+                files.push(file(
+                    &format!("data/{namespace}/functions/__bs/state/main/{index}.mcfunction"),
+                    lines_to_text(&lines),
+                ));
+            }
+            load.push(format!("{namespace}:__bs/init"));
+            tick.push(format!("{namespace}:__bs/runtime"));
+        } else {
+            let mut lines = Vec::new();
+            append_operations(&mut lines, program, &function.entry().operations);
+            files.push(file(&path, lines_to_text(&lines)));
+        }
+    }
+}
+
+/// Pack-relative path of a function file.
+fn function_path(namespace: &str, function: &Function) -> String {
+    let name = if function.name == "main" || function.public {
+        function.name.clone()
+    } else {
+        format!("__bs/internal/{}", function.name)
+    };
+    format!("data/{namespace}/functions/{name}.mcfunction")
+}
+
+/// Minecraft function id of a function.
+fn function_id(namespace: &str, function: &Function) -> String {
+    let name = if function.name == "main" || function.public {
+        function.name.clone()
+    } else {
+        format!("__bs/internal/{}", function.name)
+    };
+    format!("{namespace}:{name}")
+}
+
 fn pack_meta(namespace: &str) -> String {
     format!(
         "{{\n  \"pack\": {{\n    \"pack_format\": {PACK_FORMAT},\n    \"description\": \"{PACK_DESCRIPTION}: {namespace}\"\n  }}\n}}\n"
     )
 }
 
-fn tag_json(function_id: &str) -> String {
-    format!("{{\"values\":[\"{function_id}\"]}}\n")
+fn tag_json(values: &[String]) -> String {
+    let values = values
+        .iter()
+        .map(|value| format!("\"{value}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{\"values\":[{values}]}}\n")
 }
 
 fn file(path: &str, contents: String) -> Artifact {
@@ -142,11 +215,11 @@ fn init_lines(objective: &str) -> [String; 3] {
     ]
 }
 
-fn runtime_lines(program: &Program, objective: &str, namespace: &str) -> Vec<String> {
+fn runtime_lines(main: &Function, objective: &str, namespace: &str) -> Vec<String> {
     let mut lines = vec![format!(
         "execute store result score #bs.now {objective} run time query gametime"
     )];
-    for index in 1..program.blocks.len() {
+    for index in 1..main.blocks.len() {
         lines.push(format!(
             "execute if score #main.state {objective} matches {index} if score #main.due {objective} <= #bs.now {objective} run function {namespace}:__bs/state/main/{index}"
         ));
@@ -154,7 +227,7 @@ fn runtime_lines(program: &Program, objective: &str, namespace: &str) -> Vec<Str
     lines
 }
 
-fn append_operations(lines: &mut Vec<String>, operations: &[Operation]) {
+fn append_operations(lines: &mut Vec<String>, program: &Program, operations: &[Operation]) {
     for operation in operations {
         match operation {
             Operation::Tellraw { selector, text } => {
@@ -164,6 +237,18 @@ fn append_operations(lines: &mut Vec<String>, operations: &[Operation]) {
                 ));
             }
             Operation::Raw { command } => lines.push(command.clone()),
+            Operation::Call { function } => {
+                if let Some(target) = program
+                    .functions
+                    .iter()
+                    .find(|candidate| &candidate.name == function)
+                {
+                    lines.push(format!(
+                        "function {}",
+                        function_id(&program.namespace, target)
+                    ));
+                }
+            }
         }
     }
 }

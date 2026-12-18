@@ -1,8 +1,8 @@
 ## Introduction
 
-The `bsc` crate provides the command-line compiler executable. It reads a source
-file or standard-input snapshot, calls the analyzer, renders diagnostics, and writes
-data-pack artifacts when a build succeeds.
+The `bsc` crate provides the command-line compiler executable. It reads one or more
+source snapshots (or standard input), calls the analyzer, renders annotated
+diagnostics, and writes data-pack artifacts when a build succeeds.
 
 ## Boundary
 

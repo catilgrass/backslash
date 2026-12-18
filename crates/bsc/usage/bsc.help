@@ -1,8 +1,15 @@
 {bsc} <command> [arguments] "Build and check backslash programs as Minecraft Java Edition 1.20.1 data packs"
+{bsc} <file> [--output <dir>] [--include <file>] "Compile one backslash source file directly"
 ""
 :COMMANDS
 {check} <source> [options] "Check a source snapshot without writing files"
-{build} <source> [options] "Build and publish a data pack"
+{build} [source] [options] "Build a data pack; without a source, uses backslash.json or src/main.bsl / src/lib.bsl"
+:OPTIONS
+(--backend <version>) "Minecraft backend version; only `1.20.1` is implemented"
+(--no-log) "Disable runtime logs on stderr"
+(-v|--verbose) "Raise runtime logs to debug and trace"
+(-V|--version) "Print the bsc version"
 :
 "Run `bsc check --help` or `bsc build --help` for command options."
 "A command word that names no built-in command is handed to a sibling `bsc-<word>` executable when one exists beside this binary."
+"`bsc file.bsl` is dispatched to the hidden `__compile` command before built-in and sibling command lookup."

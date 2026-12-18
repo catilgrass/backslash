@@ -1,18 +1,60 @@
 //! File-system and session orchestration for one check or build invocation.
 
-use bsc_analyzer::compile;
-use lang_frontend::Diagnostic;
+use bsc_analyzer::{SourceDiagnostic, SourceFile, compile_files};
+use lang_frontend::{Diagnostic, Severity};
+use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use crate::exit_codes::{COMPILE_ERROR, HOST_ERROR, SUCCESS};
 use crate::publish::publish_pack;
-use crate::report::{BuildInfo, RunReport, diagnostic_json, has_errors, line_column, summary_json};
+use crate::report::{BuildInfo, RunReport, diagnostic_json, summary_json};
+use crate::setups;
 
 struct Input {
     path: String,
     source: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackslashConfig {
+    source: Option<String>,
+    #[serde(default, alias = "include")]
+    includes: Vec<String>,
+    #[serde(default, alias = "out")]
+    output: Option<String>,
+    level: Option<String>,
+    backend: Option<String>,
+}
+
+/// Options for one build-like invocation.
+#[derive(Clone, Copy)]
+pub struct BuildOptions<'a> {
+    /// Explicit source path, or `None` to discover the build source.
+    pub source: Option<&'a str>,
+    /// Logical filename used when the source is `-`.
+    pub stdin_filename: Option<&'a str>,
+    /// Explicit output directory.
+    pub output: Option<&'a str>,
+    /// Include files selected on the command line.
+    pub includes: &'a [String],
+    /// Save directory or `level.dat` path to install into.
+    pub level: Option<&'a str>,
+    /// Whether to emit JSON Lines.
+    pub json_output: bool,
+    /// Directory used for relative paths and default output.
+    pub current_dir: &'a Path,
+}
+
+struct ResolvedBuild {
+    source: String,
+    stdin_filename: Option<String>,
+    output: Option<String>,
+    includes: Vec<String>,
+    level: Option<String>,
 }
 
 /// Runs `check` against one source argument and produces its final report.
@@ -21,24 +63,29 @@ pub fn run_check(
     stdin_filename: Option<&str>,
     json_output: bool,
 ) -> RunReport {
+    if let Err(message) = setups::validate_backend() {
+        return usage_error("check", &message);
+    }
+    log::debug!("backend `{}` selected", setups::selected_backend());
+    log::trace!("check source argument `{source_argument}`");
     let input = match validate_and_read(source_argument, stdin_filename) {
         Ok(input) => input,
         Err(message) => return RunReport::host_error(message),
     };
-    let output = compile(&input.source);
+    log::info!("checking `{}`", input.path);
+    let files = vec![SourceFile {
+        path: input.path.clone(),
+        source: input.source.clone(),
+    }];
+    let output = compile_files(&files);
     let mut report = RunReport::default();
-    push_diagnostics(
-        &mut report,
-        &output.diagnostics,
-        &input.source,
-        &input.path,
-        json_output,
-    );
-    let ok = !has_errors(&output.diagnostics);
+    push_diagnostics(&mut report, &output.diagnostics, &files, json_output);
+    let ok = !any_error(&output.diagnostics);
     if json_output {
+        let diagnostics = diagnostics_for_summary(&output.diagnostics);
         report
             .stdout
-            .push(summary_json("check", ok, &output.diagnostics, None).to_string());
+            .push(summary_json("check", ok, &diagnostics, None).to_string());
     } else if ok {
         report
             .stdout
@@ -48,32 +95,75 @@ pub fn run_check(
     report
 }
 
-/// Runs `build` against one source argument and produces its final report.
-pub fn run_build(
-    source_argument: &str,
-    stdin_filename: Option<&str>,
-    json_output: bool,
-    output_argument: Option<&str>,
-    current_dir: &Path,
-) -> RunReport {
-    let input = match validate_and_read(source_argument, stdin_filename) {
+/// Runs `build` with defaults, `backslash.json`, and optional save installation.
+pub fn run_build(options: BuildOptions<'_>) -> RunReport {
+    run_build_like(&options, true, "build")
+}
+
+/// Runs the hidden direct-file compile command.
+pub fn run_compile(options: BuildOptions<'_>) -> RunReport {
+    if options.source.is_none_or(str::is_empty) {
+        return usage_error("__compile", "missing source path");
+    }
+    run_build_like(&options, false, "__compile")
+}
+
+fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) -> RunReport {
+    let config = if read_config {
+        match load_config(options.current_dir) {
+            Ok(config) => config,
+            Err(message) => return RunReport::host_error(message),
+        }
+    } else {
+        BackslashConfig::default()
+    };
+    if let Err(message) = validate_backend(&config) {
+        return usage_error(command, &message);
+    }
+    let resolved = match resolve_build(options, &config) {
+        Ok(resolved) => resolved,
+        Err(message) => return usage_error(command, &message),
+    };
+    log::debug!("backend `{}` selected", setups::selected_backend());
+    log::debug!(
+        "build source `{}`, output `{}`, {} include(s)",
+        resolved.source,
+        resolved.output.as_deref().unwrap_or("<default>"),
+        resolved.includes.len()
+    );
+    if resolved.includes.is_empty() {
+        log::trace!("no include files were requested");
+    }
+    let input = match validate_and_read(&resolved.source, resolved.stdin_filename.as_deref()) {
         Ok(input) => input,
         Err(message) => return RunReport::host_error(message),
     };
-    let output = compile(&input.source);
+    let files = match read_sources(input, &resolved.includes, options.current_dir) {
+        Ok(files) => files,
+        Err(message) => return RunReport::host_error(message),
+    };
+    log::info!(
+        "compiling `{}` with {} source file(s)",
+        files[0].path,
+        files.len()
+    );
+    if let Some(level) = &resolved.level {
+        log::debug!("requested level installation at `{level}`");
+    }
+    let output = compile_files(&files);
     let mut report = RunReport::default();
     push_diagnostics(
         &mut report,
         &output.diagnostics,
-        &input.source,
-        &input.path,
-        json_output,
+        &files,
+        options.json_output,
     );
-    if has_errors(&output.diagnostics) {
-        if json_output {
+    let diagnostics = diagnostics_for_summary(&output.diagnostics);
+    if any_error(&output.diagnostics) || output.pack.is_none() {
+        if options.json_output {
             report
                 .stdout
-                .push(summary_json("build", false, &output.diagnostics, None).to_string());
+                .push(summary_json("build", false, &diagnostics, None).to_string());
         }
         report.exit_code = COMPILE_ERROR;
         return report;
@@ -81,14 +171,38 @@ pub fn run_build(
     let Some(pack) = output.pack else {
         return RunReport::host_error("internal compiler error: no pack was produced");
     };
-    let target = output_argument.map_or_else(
-        || current_dir.join("dist").join(&pack.namespace),
-        PathBuf::from,
+    finish_build(options, &resolved, &pack, &diagnostics, report)
+}
+
+fn finish_build(
+    options: &BuildOptions<'_>,
+    resolved: &ResolvedBuild,
+    pack: &bsc_analyzer::Pack,
+    diagnostics: &[Diagnostic],
+    mut report: RunReport,
+) -> RunReport {
+    let target = resolved.output.as_deref().map_or_else(
+        || options.current_dir.join("dist").join(&pack.namespace),
+        |output| resolve_path(options.current_dir, output),
     );
     let output_root = match publish_pack(&target, &pack.namespace, &pack.files) {
         Ok(path) => path,
         Err(message) => return RunReport::host_error(message),
     };
+    log::info!(
+        "built data pack `{}` at {}",
+        pack.namespace,
+        output_root.display()
+    );
+
+    let installed = match &resolved.level {
+        Some(level) => match install_into_level(level, options.current_dir, pack) {
+            Ok(path) => Some(path),
+            Err(message) => return RunReport::host_error(message),
+        },
+        None => None,
+    };
+
     let info = BuildInfo {
         output_root: output_root.to_string_lossy().into_owned(),
         artifacts: pack
@@ -98,19 +212,121 @@ pub fn run_build(
             .collect(),
         entry: pack.entry.clone(),
     };
-    if json_output {
+    if options.json_output {
         report
             .stdout
-            .push(summary_json("build", true, &output.diagnostics, Some(&info)).to_string());
+            .push(summary_json("build", true, diagnostics, Some(&info)).to_string());
     } else {
         report.stdout.push(format!(
             "Built data pack for `{}` at {}",
             pack.namespace,
             output_root.display()
         ));
+        if let Some(installed) = &installed {
+            report
+                .stdout
+                .push(format!("Installed data pack into {}", installed.display()));
+        }
     }
     report.exit_code = SUCCESS;
     report
+}
+
+fn load_config(current_dir: &Path) -> Result<BackslashConfig, String> {
+    let path = current_dir.join("backslash.json");
+    if !path.exists() {
+        return Ok(BackslashConfig::default());
+    }
+    let bytes =
+        fs::read(&path).map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|error| format!("`{}` is not valid UTF-8: {error}", path.display()))?;
+    let config = serde_json::from_str(&text)
+        .map_err(|error| format!("cannot parse `{}`: {error}", path.display()))?;
+    log::debug!("loaded build options from `{}`", path.display());
+    Ok(config)
+}
+
+fn validate_backend(config: &BackslashConfig) -> Result<(), String> {
+    if setups::explicit_backend().is_none()
+        && let Some(backend) = config.backend.as_deref()
+    {
+        setups::validate_backend_value(backend)?;
+    }
+    setups::validate_backend()
+}
+
+fn resolve_build(
+    options: &BuildOptions<'_>,
+    config: &BackslashConfig,
+) -> Result<ResolvedBuild, String> {
+    let source = options
+        .source
+        .filter(|source| !source.is_empty())
+        .map(str::to_owned)
+        .or_else(|| config.source.clone().filter(|source| !source.is_empty()))
+        .or_else(|| discover_source(options.current_dir))
+        .ok_or_else(|| {
+            "no source specified and neither `src/main.bsl` nor `src/lib.bsl` exists".to_owned()
+        })?;
+    let stdin_filename = options.stdin_filename.map(str::to_owned);
+    if source != "-" && stdin_filename.is_some() {
+        return Err("`--stdin-filename` is only valid with source `-`".to_owned());
+    }
+    if source == "-" && stdin_filename.is_none() {
+        return Err("`--stdin-filename` is required when reading from stdin".to_owned());
+    }
+    let includes = if options.includes.is_empty() {
+        config.includes.clone()
+    } else {
+        options.includes.to_vec()
+    };
+    let output = options
+        .output
+        .filter(|output| !output.is_empty())
+        .map(str::to_owned)
+        .or_else(|| config.output.clone().filter(|output| !output.is_empty()));
+    let level = options
+        .level
+        .filter(|level| !level.is_empty())
+        .map(str::to_owned)
+        .or_else(|| config.level.clone().filter(|level| !level.is_empty()));
+    Ok(ResolvedBuild {
+        source,
+        stdin_filename,
+        output,
+        includes,
+        level,
+    })
+}
+
+fn discover_source(current_dir: &Path) -> Option<String> {
+    ["src/main.bsl", "src/lib.bsl"]
+        .into_iter()
+        .find(|candidate| current_dir.join(candidate).is_file())
+        .map(str::to_owned)
+}
+
+fn read_sources(
+    input: Input,
+    includes: &[String],
+    current_dir: &Path,
+) -> Result<Vec<SourceFile>, String> {
+    let mut files = vec![SourceFile {
+        path: input.path,
+        source: input.source,
+    }];
+    for include in includes {
+        let path = resolve_path(current_dir, include);
+        log::debug!("including `{include}` from `{}`", path.display());
+        log::trace!("include path resolved to `{}`", path.display());
+        let source = read_utf8(&path, include)?;
+        files.push(SourceFile {
+            path: include.clone(),
+            source,
+        });
+    }
+    Ok(files)
 }
 
 fn validate_and_read(source_argument: &str, stdin_filename: Option<&str>) -> Result<Input, String> {
@@ -133,10 +349,8 @@ fn validate_and_read(source_argument: &str, stdin_filename: Option<&str>) -> Res
         let path = stdin_filename.unwrap_or("<stdin>").to_owned();
         Ok(Input { path, source })
     } else {
-        let bytes = fs::read(source_argument)
-            .map_err(|error| format!("failed to read `{source_argument}`: {error}"))?;
-        let source = String::from_utf8(bytes)
-            .map_err(|error| format!("`{source_argument}` is not valid UTF-8: {error}"))?;
+        let path = Path::new(source_argument);
+        let source = read_utf8(path, source_argument)?;
         Ok(Input {
             path: source_argument.to_owned(),
             source,
@@ -144,32 +358,94 @@ fn validate_and_read(source_argument: &str, stdin_filename: Option<&str>) -> Res
     }
 }
 
+fn read_utf8(path: &Path, display: &str) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|error| format!("failed to read `{display}`: {error}"))?;
+    String::from_utf8(bytes).map_err(|error| format!("`{display}` is not valid UTF-8: {error}"))
+}
+
+fn resolve_path(current_dir: &Path, path: &str) -> PathBuf {
+    let path = Path::new(path);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        current_dir.join(path)
+    }
+}
+
+fn install_into_level(
+    level: &str,
+    current_dir: &Path,
+    pack: &bsc_analyzer::Pack,
+) -> Result<PathBuf, String> {
+    let path = resolve_path(current_dir, level);
+    let save = if path.is_file() {
+        if !path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|name| name.eq_ignore_ascii_case("level.dat"))
+        {
+            return Err(format!("`{}` is not a level.dat file", path.display()));
+        }
+        path.parent()
+            .ok_or_else(|| format!("`{}` has no parent directory", path.display()))?
+            .to_path_buf()
+    } else if path.is_dir() {
+        if !path.join("level.dat").is_file() {
+            return Err(format!(
+                "`{}` is not a saved world: level.dat is missing",
+                path.display()
+            ));
+        }
+        path
+    } else {
+        return Err(format!("world path `{}` does not exist", path.display()));
+    };
+    let target = save.join("datapacks").join(&pack.namespace);
+    let installed = publish_pack(&target, &pack.namespace, &pack.files)
+        .map_err(|error| format!("cannot install into the level: {error}"))?;
+    log::info!("installed data pack into {}", installed.display());
+    Ok(installed)
+}
+
+fn any_error(diagnostics: &[SourceDiagnostic]) -> bool {
+    diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.diagnostic.severity == Severity::Error)
+}
+
+fn diagnostics_for_summary(diagnostics: &[SourceDiagnostic]) -> Vec<Diagnostic> {
+    diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.diagnostic.clone())
+        .collect()
+}
+
 fn push_diagnostics(
     report: &mut RunReport,
-    diagnostics: &[Diagnostic],
-    source: &str,
-    path: &str,
+    diagnostics: &[SourceDiagnostic],
+    files: &[SourceFile],
     json_output: bool,
 ) {
     if json_output {
         for diagnostic in diagnostics {
             report
                 .stdout
-                .push(diagnostic_json(diagnostic, path).to_string());
+                .push(diagnostic_json(&diagnostic.diagnostic, &diagnostic.path).to_string());
         }
         return;
     }
+    let sources: BTreeMap<&str, &str> = files
+        .iter()
+        .map(|file| (file.path.as_str(), file.source.as_str()))
+        .collect();
     for diagnostic in diagnostics {
-        let (line, column) = line_column(source, diagnostic.span.start);
-        report.stderr.push(format!(
-            "{path}:{line}:{column}: {}[{}]: {}",
-            diagnostic.severity.as_str(),
-            diagnostic.code,
-            diagnostic.message
+        let source = sources.get(diagnostic.path.as_str()).copied().unwrap_or("");
+        report.stderr.push(crate::diagnostics::render(
+            &diagnostic.diagnostic,
+            &diagnostic.path,
+            source,
+            crate::usage::color_enabled(),
         ));
-        for note in &diagnostic.notes {
-            report.stderr.push(format!("  note: {note}"));
-        }
     }
 }
 

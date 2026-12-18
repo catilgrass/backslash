@@ -12,6 +12,8 @@ pub enum Keyword {
     Use,
     /// `fn`
     Fn,
+    /// `pub`
+    Pub,
     /// `await`
     Await,
     /// `const`
@@ -48,6 +50,7 @@ impl Keyword {
             "namespace" => Self::Namespace,
             "use" => Self::Use,
             "fn" => Self::Fn,
+            "pub" => Self::Pub,
             "await" => Self::Await,
             "const" => Self::Const,
             "let" => Self::Let,
