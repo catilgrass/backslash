@@ -28,7 +28,8 @@ beside the resolved `bsc`, then under the workspace `target/debug`,
 `target/release`, and `PATH`. Changing `backslash.lspPath`, `backslash.lsp.enabled`
 or `backslash.bscPath` recreates running servers and resynchronizes open files. Start failures are logged once and never reported
 as a clean document. Completion is a visible-symbol/keyword list in code, is
-suppressed in strings and line comments, and offers std/anchor/use members;
+suppressed in strings and line comments, offers std/anchor/use members and hook
+events, and applies the server's textEdit range/newText;
 cross-file queries and real Extension Host acceptance remain pending.
 
 ## Development

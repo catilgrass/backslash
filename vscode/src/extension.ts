@@ -10,6 +10,7 @@ import {
   LspSession,
   encodeLspMessage,
   lspConfigurationChanged,
+  lspCompletionTextEdit,
   type LspMessage,
 } from "./lsp";
 import { parseJsonLines, type DiagnosticRecord, type SummaryRecord } from "./protocol";
@@ -624,6 +625,18 @@ async function provideLspCompletion(
     }
     if (typeof item.sortText === "string") {
       completion.sortText = item.sortText;
+    }
+    const edit = lspCompletionTextEdit(item.textEdit);
+    if (edit !== undefined) {
+      completion.range = new vscode.Range(
+        edit.range.start.line,
+        edit.range.start.character,
+        edit.range.end.line,
+        edit.range.end.character,
+      );
+      if (edit.newText !== label) {
+        completion.insertText = edit.newText;
+      }
     }
     items.push(completion);
   }

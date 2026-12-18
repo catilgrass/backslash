@@ -18,6 +18,58 @@ export function lspConfigurationChanged(touched: readonly string[]): boolean {
   return LSP_CONFIGURATION_KEYS.some((key) => touched.includes(key));
 }
 
+export interface LspCompletionTextEdit {
+  range: {
+    start: { line: number; character: number };
+    end: { line: number; character: number };
+  };
+  newText: string;
+}
+
+function lspPosition(value: unknown): { line: number; character: number } | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  const line = record.line;
+  const character = record.character;
+  if (
+    typeof line !== "number" ||
+    typeof character !== "number" ||
+    !Number.isSafeInteger(line) ||
+    !Number.isSafeInteger(character) ||
+    line < 0 ||
+    character < 0
+  ) {
+    return undefined;
+  }
+  return { line, character };
+}
+
+export function lspCompletionTextEdit(value: unknown): LspCompletionTextEdit | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  const range = record.range;
+  if (range === null || typeof range !== "object" || Array.isArray(range)) {
+    return undefined;
+  }
+  const fields = range as Record<string, unknown>;
+  const start = lspPosition(fields.start);
+  const end = lspPosition(fields.end);
+  if (start === undefined || end === undefined || typeof record.newText !== "string") {
+    return undefined;
+  }
+  if (
+    end.line < start.line ||
+    (end.line === start.line && end.character < start.character)
+  ) {
+    return undefined;
+  }
+  return { range: { start, end }, newText: record.newText };
+}
+
 /** Incremental Content-Length frame decoder for one stdio stream. */
 export class LspMessageParser {
   private buffer = Buffer.alloc(0);

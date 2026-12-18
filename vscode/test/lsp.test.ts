@@ -4,6 +4,7 @@ import {
   LspSession,
   encodeLspMessage,
   lspConfigurationChanged,
+  lspCompletionTextEdit,
   type LspMessage,
 } from "../src/lsp";
 
@@ -66,5 +67,26 @@ describe("LSP framing and session state", () => {
     assert.equal(lspConfigurationChanged(["backslash.lsp.enabled"]), true);
     assert.equal(lspConfigurationChanged(["backslash.bscPath"]), true);
     assert.equal(lspConfigurationChanged(["editor.fontSize", "files.autoSave"]), false);
+  });
+
+  it("parses safe completion text edits and rejects malformed ranges", () => {
+    const edit = {
+      range: { start: { line: 4, character: 8 }, end: { line: 4, character: 11 } },
+      newText: "time",
+    };
+    assert.deepEqual(lspCompletionTextEdit(edit), edit);
+    assert.equal(
+      lspCompletionTextEdit({ range: { start: { line: 1 }, end: { line: 1, character: 0 } }, newText: "x" }),
+      undefined,
+    );
+    assert.equal(
+      lspCompletionTextEdit({
+        range: { start: { line: 2, character: 4 }, end: { line: 1, character: 4 } },
+        newText: "x",
+      }),
+      undefined,
+    );
+    assert.equal(lspCompletionTextEdit({ range: edit.range, newText: 7 }), undefined);
+    assert.equal(lspCompletionTextEdit(null), undefined);
   });
 });
