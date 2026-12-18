@@ -54,6 +54,7 @@ pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
     capabilities.insert_with_payloads("player.channeled_lightning", &[0]);
     capabilities.insert_with_payloads("player.ride_entity_in_lava", &[0]);
     capabilities.insert_with_payloads("player.lightning_strike", &[0]);
+    capabilities.insert_with_payloads("player.mined_stone", &[0]);
     capabilities
 }
 
@@ -180,8 +181,17 @@ impl NamespaceEmitter<'_> {
         let main = self.program.main_function();
         let coroutine = main.is_coroutine();
         let has_tick_hooks = self.program.hooks.iter().any(|hook| hook.event == "tick");
+        let has_mined_stone_hooks = self
+            .program
+            .hooks
+            .iter()
+            .any(|hook| hook.event == "player.mined_stone");
+        let has_tick_dispatch = has_tick_hooks || has_mined_stone_hooks;
         let has_hook_vars = self.program.hooks.iter().any(|hook| {
-            hook.event == "tick" || hook.function.local_count > 0 || hook.function.returns_int
+            hook.event == "tick"
+                || hook.event == "player.mined_stone"
+                || hook.function.local_count > 0
+                || hook.function.returns_int
         });
         let has_locals = self
             .program
@@ -219,7 +229,7 @@ impl NamespaceEmitter<'_> {
             self.emit_sync_function(&hook.function, &vars_objective);
             self.emit_event_hook(index, hook);
         }
-        if has_tick_hooks {
+        if has_tick_dispatch {
             let mut lines = Vec::new();
             if coroutine {
                 lines.push(format!("function {namespace}:__bs/runtime"));
@@ -241,6 +251,7 @@ impl NamespaceEmitter<'_> {
                     hook.period
                 ));
             }
+            self.append_mined_stone_checks(&mut lines, namespace);
             self.files.push(file(
                 &format!("data/{namespace}/functions/__bs/tick.mcfunction"),
                 lines_to_text(&lines),
@@ -255,12 +266,41 @@ impl NamespaceEmitter<'_> {
                 init_lines.push(format!("scoreboard objectives add {vars_objective} dummy"));
             }
             init_lines.extend(anchor_cleanup_lines(self.program, namespace));
-            init_lines.extend(hook_init_lines(self.program, &vars_objective));
+            init_lines.extend(hook_init_lines(self.program, namespace, &vars_objective));
             self.files.push(file(
                 &format!("data/{namespace}/functions/__bs/init.mcfunction"),
                 lines_to_text(&init_lines),
             ));
             self.load.push(format!("{namespace}:__bs/init"));
+        }
+    }
+
+    fn append_mined_stone_checks(&mut self, lines: &mut Vec<String>, namespace: &str) {
+        for (index, hook) in self.program.hooks.iter().enumerate() {
+            if hook.event != "player.mined_stone" {
+                continue;
+            }
+            let stat_objective = format!("bs.{namespace}.mine.{index}");
+            let prev_objective = format!("bs.{namespace}.mprev.{index}");
+            let check = format!("{namespace}:__bs/hooks/{index}_tick");
+            let check_lines = vec![
+                format!(
+                    "scoreboard players operation #delta {prev_objective} = @s {stat_objective}"
+                ),
+                format!(
+                    "scoreboard players operation #delta {prev_objective} -= @s {prev_objective}"
+                ),
+                format!(
+                    "execute if score #delta {prev_objective} matches 1.. run function {}",
+                    function_id(namespace, &hook.function)
+                ),
+                format!("scoreboard players operation @s {prev_objective} = @s {stat_objective}"),
+            ];
+            self.files.push(file(
+                &format!("data/{namespace}/functions/__bs/hooks/{index}_tick.mcfunction"),
+                lines_to_text(&check_lines),
+            ));
+            lines.push(format!("execute as @a run function {check}"));
         }
     }
 
@@ -308,7 +348,7 @@ impl NamespaceEmitter<'_> {
         if has_anchors {
             init.extend(anchor_cleanup_lines(self.program, namespace));
         }
-        init.extend(hook_init_lines(self.program, vars_objective));
+        init.extend(hook_init_lines(self.program, namespace, vars_objective));
         self.files.push(file(
             &format!("data/{namespace}/functions/__bs/init.mcfunction"),
             lines_to_text(&init),
@@ -555,7 +595,7 @@ fn hook_timer_holder(index: usize) -> String {
     format!("#__bs_hook_{index}.timer")
 }
 
-fn hook_init_lines(program: &Program, vars_objective: &str) -> Vec<String> {
+fn hook_init_lines(program: &Program, namespace: &str, vars_objective: &str) -> Vec<String> {
     let mut lines = Vec::new();
     for (index, hook) in program.hooks.iter().enumerate() {
         for state in &hook.states {
@@ -569,6 +609,14 @@ fn hook_init_lines(program: &Program, vars_objective: &str) -> Vec<String> {
             lines.push(format!(
                 "scoreboard players set {} {vars_objective} 0",
                 hook_timer_holder(index)
+            ));
+        }
+        if hook.event == "player.mined_stone" {
+            lines.push(format!(
+                "scoreboard objectives add bs.{namespace}.mine.{index} minecraft.mined:minecraft.stone"
+            ));
+            lines.push(format!(
+                "scoreboard objectives add bs.{namespace}.mprev.{index} dummy"
             ));
         }
     }

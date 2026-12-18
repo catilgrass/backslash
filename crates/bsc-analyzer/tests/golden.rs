@@ -1525,6 +1525,7 @@ fn current_backend_rejects_second_payloads_for_new_observers_and_remaining_event
         "hook player.channeled_lightning(player, victims) {}",
         "hook player.ride_entity_in_lava(player, lava) {}",
         "hook player.lightning_strike(player, lightning) {}",
+        "hook player.mined_stone(player, stone) {}",
         "hook entity.death(entity) {}",
         "hook player.leave(player) {}",
     ];
@@ -1609,6 +1610,64 @@ fn all_supported_observer_providers_compile_in_one_pack() {
             file.contents
         );
     }
+}
+
+#[test]
+fn player_mined_stone_uses_scoreboard_stat_tick_check_without_advancement() {
+    let source = "namespace mined; use std.exe; fn main() {} hook player.mined_stone(player, _) { tellraw(player, \"stone\"); }";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|file| file.path.contains("/advancements/"))
+    );
+    let init = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/mined/functions/__bs/init.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing init"));
+    assert!(
+        init.contents
+            .contains("scoreboard objectives add bs.mined.mine.0 minecraft.mined:minecraft.stone")
+    );
+    assert!(
+        init.contents
+            .contains("scoreboard objectives add bs.mined.mprev.0 dummy")
+    );
+    let tick = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/mined/functions/__bs/tick.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing tick"));
+    assert!(
+        tick.contents
+            .contains("execute as @a run function mined:__bs/hooks/0_tick")
+    );
+    let check = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/mined/functions/__bs/hooks/0_tick.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing stat check"));
+    assert!(
+        check
+            .contents
+            .contains("scoreboard players operation #delta bs.mined.mprev.0 = @s bs.mined.mine.0")
+    );
+    assert!(check.contents.contains("execute if score #delta bs.mined.mprev.0 matches 1.. run function mined:__bs/internal/__bs_hook_0"));
+    assert!(
+        check
+            .contents
+            .contains("scoreboard players operation @s bs.mined.mprev.0 = @s bs.mined.mine.0")
+    );
+    let handler = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/mined/functions/__bs/internal/__bs_hook_0.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing handler"));
+    assert_eq!(handler.contents, "tellraw @s {\"text\":\"stone\"}\n");
 }
 
 #[test]
