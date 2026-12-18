@@ -9,7 +9,9 @@
 //! one basic block and resumes at another. Every analyzed function lowers to
 //! its own block list; only `main` may suspend in v0.1.
 
-use lang_frontend::{AnalyzedFunction, AnalyzedIntExpr, AnalyzedProgram, AnalyzedStmt};
+use lang_frontend::{
+    AnalyzedCondition, AnalyzedFunction, AnalyzedIntExpr, AnalyzedProgram, AnalyzedStmt,
+};
 
 /// Target-independent program ready for backend lowering.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -74,16 +76,26 @@ impl Program {
                 });
             }
             for (block_index, block) in function.blocks.iter().enumerate() {
-                if let Terminator::Suspend { next, .. } = block.terminator
-                    && next >= function.blocks.len()
-                {
-                    return Err(ValidationError {
-                        block: block_index,
-                        message: format!(
-                            "suspend target {next} in `{}` is outside the function",
-                            function.name
-                        ),
-                    });
+                let targets: Vec<usize> = match &block.terminator {
+                    Terminator::Suspend { next, .. } => vec![*next],
+                    Terminator::Jump { target } => vec![*target],
+                    Terminator::Branch {
+                        then_block,
+                        else_block,
+                        ..
+                    } => vec![*then_block, *else_block],
+                    Terminator::Return => Vec::new(),
+                };
+                for target in targets {
+                    if target >= function.blocks.len() {
+                        return Err(ValidationError {
+                            block: block_index,
+                            message: format!(
+                                "target block {target} in `{}` is outside the function",
+                                function.name
+                            ),
+                        });
+                    }
                 }
                 for operation in &block.operations {
                     if let Operation::Call { function: callee } = operation
@@ -140,7 +152,7 @@ impl Function {
     pub fn is_coroutine(&self) -> bool {
         self.blocks
             .iter()
-            .any(|block| matches!(block.terminator, Terminator::Suspend { .. }))
+            .any(|block| matches!(&block.terminator, Terminator::Suspend { .. }))
     }
 
     /// Returns the entry block.
@@ -206,7 +218,7 @@ pub enum Operation {
 }
 
 /// How a basic block ends.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum Terminator {
     /// Suspend for `ticks` and resume at block `next`.
     Suspend {
@@ -214,6 +226,20 @@ pub enum Terminator {
         ticks: u32,
         /// Resume block index.
         next: usize,
+    },
+    /// Continue at another block in the same function.
+    Jump {
+        /// Target block index.
+        target: usize,
+    },
+    /// Choose one of two blocks using a runtime condition.
+    Branch {
+        /// Condition to test.
+        condition: AnalyzedCondition,
+        /// Target when the condition is true.
+        then_block: usize,
+        /// Target when the condition is false.
+        else_block: usize,
     },
     /// Finish the program.
     #[default]
@@ -247,52 +273,99 @@ pub fn lower(analyzed: &AnalyzedProgram) -> Program {
 }
 
 fn lower_function(analyzed: &AnalyzedFunction) -> Function {
-    let mut blocks = vec![Block::default()];
-    let mut current = 0_usize;
-    for statement in &analyzed.statements {
-        match statement {
-            AnalyzedStmt::Tellraw { selector, text, .. } => {
-                blocks[current].operations.push(Operation::Tellraw {
-                    selector: selector.clone(),
-                    text: text.clone(),
-                });
-            }
-            AnalyzedStmt::Raw { command, .. } => blocks[current].operations.push(Operation::Raw {
-                command: command.clone(),
-            }),
-            AnalyzedStmt::Call { function, .. } => {
-                blocks[current].operations.push(Operation::Call {
-                    function: function.clone(),
-                });
-            }
-            AnalyzedStmt::Let { slot, value, .. } => {
-                blocks[current].operations.push(Operation::Let {
-                    slot: *slot,
-                    value: value.clone(),
-                });
-            }
-            AnalyzedStmt::Assign { slot, value, .. } => {
-                blocks[current].operations.push(Operation::Assign {
-                    slot: *slot,
-                    value: value.clone(),
-                });
-            }
-            AnalyzedStmt::Wait { ticks, .. } => {
-                let next = blocks.len();
-                blocks[current].terminator = Terminator::Suspend {
-                    ticks: *ticks,
-                    next,
-                };
-                blocks.push(Block::default());
-                current = next;
-            }
-        }
-    }
-    blocks[current].terminator = Terminator::Return;
+    let mut builder = BlockBuilder::new();
+    let current = builder.lower_statements(&analyzed.statements, 0);
+    builder.blocks[current].terminator = Terminator::Return;
     Function {
         name: analyzed.name.clone(),
         public: analyzed.public,
         local_count: analyzed.local_count,
-        blocks,
+        blocks: builder.blocks,
+    }
+}
+
+struct BlockBuilder {
+    blocks: Vec<Block>,
+}
+
+impl BlockBuilder {
+    fn new() -> Self {
+        Self {
+            blocks: vec![Block::default()],
+        }
+    }
+
+    fn new_block(&mut self) -> usize {
+        let index = self.blocks.len();
+        self.blocks.push(Block::default());
+        index
+    }
+
+    fn lower_statements(&mut self, statements: &[AnalyzedStmt], mut current: usize) -> usize {
+        for statement in statements {
+            match statement {
+                AnalyzedStmt::Tellraw { selector, text, .. } => {
+                    self.blocks[current].operations.push(Operation::Tellraw {
+                        selector: selector.clone(),
+                        text: text.clone(),
+                    });
+                }
+                AnalyzedStmt::Raw { command, .. } => {
+                    self.blocks[current].operations.push(Operation::Raw {
+                        command: command.clone(),
+                    });
+                }
+                AnalyzedStmt::Call { function, .. } => {
+                    self.blocks[current].operations.push(Operation::Call {
+                        function: function.clone(),
+                    });
+                }
+                AnalyzedStmt::Let { slot, value, .. } => {
+                    self.blocks[current].operations.push(Operation::Let {
+                        slot: *slot,
+                        value: value.clone(),
+                    });
+                }
+                AnalyzedStmt::Assign { slot, value, .. } => {
+                    self.blocks[current].operations.push(Operation::Assign {
+                        slot: *slot,
+                        value: value.clone(),
+                    });
+                }
+                AnalyzedStmt::Wait { ticks, .. } => {
+                    let next = self.new_block();
+                    self.blocks[current].terminator = Terminator::Suspend {
+                        ticks: *ticks,
+                        next,
+                    };
+                    current = next;
+                }
+                AnalyzedStmt::If {
+                    condition,
+                    then_branch,
+                    else_branch,
+                    ..
+                } => {
+                    let then_block = self.new_block();
+                    let else_block = self.new_block();
+                    let merge_block = self.new_block();
+                    self.blocks[current].terminator = Terminator::Branch {
+                        condition: condition.clone(),
+                        then_block,
+                        else_block,
+                    };
+                    let then_end = self.lower_statements(then_branch, then_block);
+                    self.blocks[then_end].terminator = Terminator::Jump {
+                        target: merge_block,
+                    };
+                    let else_end = self.lower_statements(else_branch, else_block);
+                    self.blocks[else_end].terminator = Terminator::Jump {
+                        target: merge_block,
+                    };
+                    current = merge_block;
+                }
+            }
+        }
+        current
     }
 }

@@ -16,14 +16,15 @@ pub mod semantic;
 pub mod span;
 
 pub use ast::{
-    AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, ConstDecl, FnDecl, IntExpr,
-    IntOp, LetStmt, Name, Path, Program, Stmt, UseDecl,
+    AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
+    FnDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Path, Program, Stmt, UseDecl,
 };
 pub use diagnostic::{Diagnostic, Severity, codes};
 pub use lexer::{Keyword, LexOutput, Token, TokenKind, lex};
 pub use parser::{ParseOutput, parse};
 pub use semantic::{
-    AnalyzeOutput, AnalyzedFunction, AnalyzedIntExpr, AnalyzedProgram, AnalyzedStmt, analyze,
+    AnalyzeOutput, AnalyzedCondition, AnalyzedFunction, AnalyzedIntExpr, AnalyzedProgram,
+    AnalyzedStmt, analyze,
 };
 pub use span::Span;
 

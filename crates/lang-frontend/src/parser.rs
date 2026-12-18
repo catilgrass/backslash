@@ -1,8 +1,8 @@
 //! Recursive-descent parser for backslash v0.1.
 
 use crate::ast::{
-    AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, ConstDecl, FnDecl, IntExpr,
-    IntOp, LetStmt, Name, Path, Program, Stmt, UseDecl,
+    AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
+    FnDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Path, Program, Stmt, UseDecl,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -326,6 +326,12 @@ impl<'tokens> Parser<'tokens> {
                 }
                 continue;
             }
+            if self.check_keyword(Keyword::If) {
+                if let Some(statement) = self.parse_if() {
+                    statements.push(Stmt::If(statement));
+                }
+                continue;
+            }
             if self.is_assignment_start() {
                 if let Some(statement) = self.parse_assignment() {
                     statements.push(Stmt::Assign(statement));
@@ -356,9 +362,7 @@ impl<'tokens> Parser<'tokens> {
     fn check_unsupported_statement(&self) -> bool {
         matches!(
             self.current().kind,
-            TokenKind::Keyword(
-                Keyword::If | Keyword::Else | Keyword::While | Keyword::Return | Keyword::Execute
-            )
+            TokenKind::Keyword(Keyword::Else | Keyword::While | Keyword::Return | Keyword::Execute)
         ) || self.check_kind(&TokenKind::LBrace)
     }
 
@@ -411,6 +415,84 @@ impl<'tokens> Parser<'tokens> {
             name,
             value,
             span: start.join(before_semicolon),
+        })
+    }
+
+    fn parse_if(&mut self) -> Option<IfStmt> {
+        let start = self.current().span;
+        self.bump();
+        let Some(condition) = self.parse_condition() else {
+            self.skip_statement();
+            return None;
+        };
+        let then_branch = self.parse_block();
+        let mut else_branch = None;
+        if self.check_keyword(Keyword::Else) {
+            self.bump();
+            if self.check_keyword(Keyword::If) {
+                if let Some(inner) = self.parse_if() {
+                    else_branch = Some(Block {
+                        span: inner.span,
+                        statements: vec![Stmt::If(inner)],
+                    });
+                }
+            } else {
+                else_branch = Some(self.parse_block());
+            }
+        }
+        let end = else_branch
+            .as_ref()
+            .map_or(then_branch.span, |branch| branch.span);
+        Some(IfStmt {
+            condition,
+            then_branch,
+            else_branch,
+            span: start.join(end),
+        })
+    }
+
+    fn parse_condition(&mut self) -> Option<Condition> {
+        let start = self.current().span;
+        if self.check_keyword(Keyword::True) {
+            self.bump();
+            return Some(Condition::Bool {
+                value: true,
+                span: start,
+            });
+        }
+        if self.check_keyword(Keyword::False) {
+            self.bump();
+            return Some(Condition::Bool {
+                value: false,
+                span: start,
+            });
+        }
+        let left = self.parse_int_expr()?;
+        let op = match self.current().kind {
+            TokenKind::Lt => CompareOp::Lt,
+            TokenKind::Le => CompareOp::Le,
+            TokenKind::Gt => CompareOp::Gt,
+            TokenKind::Ge => CompareOp::Ge,
+            TokenKind::EqEq => CompareOp::Eq,
+            TokenKind::NotEq => CompareOp::Ne,
+            _ => {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "expected a comparison operator (`<`, `<=`, `>`, `>=`, `==`, or `!=`)",
+                );
+                return None;
+            }
+        };
+        self.bump();
+        let right = self.parse_int_expr()?;
+        let span = start.join(right.span());
+        Some(Condition::Compare {
+            left,
+            op,
+            right,
+            span,
         })
     }
 

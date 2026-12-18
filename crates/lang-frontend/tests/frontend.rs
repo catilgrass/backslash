@@ -180,7 +180,7 @@ fn main() {
 
 #[test]
 fn unsupported_constructs_are_explicit_errors() {
-    let source = "namespace ns; fn main() { if true { } }";
+    let source = "namespace ns; fn main() { while true { } }";
     let result = analyze_source(source);
     assert!(result.analyzed.is_none());
     assert_eq!(result.diagnostics[0].code, codes::UNSUPPORTED);
@@ -451,6 +451,81 @@ fn runtime_local_errors_are_reported() {
     assert_eq!(
         diagnostic_codes("namespace ns; fn main() { let x = 1; let y = x / 0; }"),
         vec![codes::DIVISION_BY_ZERO]
+    );
+}
+
+#[test]
+fn if_else_comparisons_and_branch_scopes_are_analyzed() {
+    let source = "\
+namespace ns;
+fn main() {
+    let x = 1;
+    if x < 2 {
+        let y = 3;
+        x = y;
+    } else {
+        x = 4;
+    }
+    if x != 0 {
+        x = 5;
+    } else if x == 9 {
+        x = 6;
+    }
+    if 1 >= 2 {
+        x = 7;
+    }
+}";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    let main = analyzed.main_function();
+    assert_eq!(main.local_count, 2);
+    assert_eq!(main.statements.len(), 4);
+    let AnalyzedStmt::If {
+        condition,
+        then_branch,
+        else_branch,
+        ..
+    } = &main.statements[1]
+    else {
+        unreachable!();
+    };
+    assert!(matches!(
+        condition,
+        lang_frontend::AnalyzedCondition::Compare {
+            op: lang_frontend::CompareOp::Lt,
+            ..
+        }
+    ));
+    assert_eq!(then_branch.len(), 2);
+    assert!(matches!(
+        &then_branch[1],
+        AnalyzedStmt::Assign { slot: 0, .. }
+    ));
+    assert_eq!(else_branch.len(), 1);
+    let AnalyzedStmt::If { else_branch, .. } = &main.statements[2] else {
+        unreachable!();
+    };
+    assert_eq!(else_branch.len(), 1);
+    assert!(matches!(&else_branch[0], AnalyzedStmt::If { .. }));
+    assert!(matches!(
+        &main.statements[3],
+        AnalyzedStmt::If {
+            condition: lang_frontend::AnalyzedCondition::Bool(false),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn control_flow_in_coroutines_and_branch_scope_leaks_are_rejected() {
+    assert_eq!(
+        diagnostic_codes("namespace ns; use std.time; fn main() { await wait(1); if true {} }"),
+        vec![codes::UNSUPPORTED]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() { if true { let y = 1; } y = 2; }"),
+        vec![codes::UNKNOWN_VARIABLE]
     );
 }
 

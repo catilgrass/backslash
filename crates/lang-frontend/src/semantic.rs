@@ -1,8 +1,8 @@
 //! Name resolution, type checks, and compile-time evaluation for v0.1.
 
 use crate::ast::{
-    AssignStmt, AwaitStmt, CallArgValue, CallStmt, ConstDecl, FnDecl, IntExpr, IntOp, LetStmt,
-    Name, Path, Program, Stmt,
+    AssignStmt, AwaitStmt, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl, FnDecl, IfStmt,
+    IntExpr, IntOp, LetStmt, Name, Path, Program, Stmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::span::Span;
@@ -100,6 +100,17 @@ pub enum AnalyzedStmt {
         /// Source span.
         span: Span,
     },
+    /// A conditional branch executed inside the current function.
+    If {
+        /// Checked condition.
+        condition: AnalyzedCondition,
+        /// Statements executed on the true path.
+        then_branch: Vec<Self>,
+        /// Statements executed on the false path.
+        else_branch: Vec<Self>,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl AnalyzedStmt {
@@ -112,9 +123,26 @@ impl AnalyzedStmt {
             | Self::Wait { span, .. }
             | Self::Call { span, .. }
             | Self::Let { span, .. }
-            | Self::Assign { span, .. } => *span,
+            | Self::Assign { span, .. }
+            | Self::If { span, .. } => *span,
         }
     }
+}
+
+/// A checked conditional expression.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AnalyzedCondition {
+    /// A compile-time constant condition.
+    Bool(bool),
+    /// A runtime integer comparison.
+    Compare {
+        /// Comparison operator.
+        op: CompareOp,
+        /// Left operand.
+        left: AnalyzedIntExpr,
+        /// Right operand.
+        right: AnalyzedIntExpr,
+    },
 }
 
 /// A checked runtime integer expression.
@@ -162,6 +190,8 @@ struct Analyzer {
     top_constant_state: BTreeMap<String, u8>,
     variables: BTreeMap<String, u32>,
     next_local: u32,
+    current_function: String,
+    forbid_control_flow: bool,
 }
 
 impl Analyzer {
@@ -175,6 +205,8 @@ impl Analyzer {
             top_constant_state: BTreeMap::new(),
             variables: BTreeMap::new(),
             next_local: 0,
+            current_function: String::new(),
+            forbid_control_flow: false,
         }
     }
 
@@ -199,43 +231,9 @@ impl Analyzer {
             self.local_constants.clear();
             self.variables.clear();
             self.next_local = 0;
-            let mut statements = Vec::new();
-            for statement in &function.body.statements {
-                match statement {
-                    Stmt::Const(declaration) => {
-                        self.check_local_constant(declaration, &declared);
-                    }
-                    Stmt::Let(statement) => {
-                        if let Some(checked) = self.check_let(statement, &declared) {
-                            statements.push(checked);
-                        }
-                    }
-                    Stmt::Assign(statement) => {
-                        if let Some(checked) = self.check_assign(statement) {
-                            statements.push(checked);
-                        }
-                    }
-                    Stmt::Await(await_statement) => {
-                        if function.name.text != "main" {
-                            self.error(
-                                codes::INVALID_AWAIT,
-                                "type",
-                                await_statement.span,
-                                "`await` is only allowed in `fn main()` in v0.1",
-                            );
-                        }
-                        if let Some(checked) = self.check_await(await_statement) {
-                            statements.push(checked);
-                        }
-                    }
-                    Stmt::Call(call) => {
-                        if let Some(checked) = self.check_call(call, &function.name.text, &declared)
-                        {
-                            statements.push(checked);
-                        }
-                    }
-                }
-            }
+            self.current_function.clone_from(&function.name.text);
+            self.forbid_control_flow = statements_contain_await(&function.body.statements);
+            let statements = self.check_statements(&function.body.statements, &declared);
             functions.push(AnalyzedFunction {
                 name: function.name.text.clone(),
                 public: function.public,
@@ -471,6 +469,121 @@ impl Analyzer {
         }
         if let Some(value) = self.evaluate(&declaration.value) {
             self.local_constants.insert(name, value);
+        }
+    }
+
+    fn check_statements(
+        &mut self,
+        statements: &[Stmt],
+        declared: &BTreeMap<String, bool>,
+    ) -> Vec<AnalyzedStmt> {
+        let mut checked = Vec::new();
+        for statement in statements {
+            match statement {
+                Stmt::Const(declaration) => self.check_local_constant(declaration, declared),
+                Stmt::Let(statement) => {
+                    if let Some(statement) = self.check_let(statement, declared) {
+                        checked.push(statement);
+                    }
+                }
+                Stmt::Assign(statement) => {
+                    if let Some(statement) = self.check_assign(statement) {
+                        checked.push(statement);
+                    }
+                }
+                Stmt::Await(await_statement) => {
+                    if self.current_function != "main" {
+                        self.error(
+                            codes::INVALID_AWAIT,
+                            "type",
+                            await_statement.span,
+                            "`await` is only allowed in `fn main()` in v0.1",
+                        );
+                    }
+                    if let Some(statement) = self.check_await(await_statement) {
+                        checked.push(statement);
+                    }
+                }
+                Stmt::Call(call) => {
+                    let caller = self.current_function.clone();
+                    if let Some(statement) = self.check_call(call, &caller, declared) {
+                        checked.push(statement);
+                    }
+                }
+                Stmt::If(statement) => {
+                    if let Some(statement) = self.check_if(statement, declared) {
+                        checked.push(statement);
+                    }
+                }
+            }
+        }
+        checked
+    }
+
+    fn check_if(
+        &mut self,
+        statement: &IfStmt,
+        declared: &BTreeMap<String, bool>,
+    ) -> Option<AnalyzedStmt> {
+        if self.forbid_control_flow {
+            self.error(
+                codes::UNSUPPORTED,
+                "semantic",
+                statement.span,
+                "control flow inside a function with `await` is not supported yet",
+            );
+            return None;
+        }
+        let condition = self.analyze_condition(&statement.condition)?;
+        let outer_variables = self.variables.clone();
+        let outer_constants = self.local_constants.clone();
+        let then_branch = self.check_statements(&statement.then_branch.statements, declared);
+        self.variables = outer_variables.clone();
+        self.local_constants = outer_constants.clone();
+        let else_branch = statement
+            .else_branch
+            .as_ref()
+            .map_or_else(Vec::new, |branch| {
+                self.check_statements(&branch.statements, declared)
+            });
+        self.variables = outer_variables;
+        self.local_constants = outer_constants;
+        Some(AnalyzedStmt::If {
+            condition,
+            then_branch,
+            else_branch,
+            span: statement.span,
+        })
+    }
+
+    fn analyze_condition(&mut self, condition: &Condition) -> Option<AnalyzedCondition> {
+        match condition {
+            Condition::Bool { value, .. } => Some(AnalyzedCondition::Bool(*value)),
+            Condition::Compare {
+                left,
+                op,
+                right,
+                span: _,
+            } => {
+                let left = self.analyze_runtime_expr(left)?;
+                let right = self.analyze_runtime_expr(right)?;
+                if let (
+                    AnalyzedIntExpr::Literal(left_literal),
+                    AnalyzedIntExpr::Literal(right_literal),
+                ) = (&left, &right)
+                {
+                    return Some(AnalyzedCondition::Bool(compare_ints(
+                        *op,
+                        *left_literal,
+                        *right_literal,
+                    )));
+                }
+                Some(AnalyzedCondition::Compare {
+                    op: *op,
+                    left,
+                    right,
+                })
+            }
         }
     }
 
@@ -981,6 +1094,31 @@ struct CallEdge {
     caller: String,
     callee: String,
     span: Span,
+}
+
+fn statements_contain_await(statements: &[Stmt]) -> bool {
+    statements.iter().any(|statement| match statement {
+        Stmt::Await(_) => true,
+        Stmt::If(statement) => {
+            statements_contain_await(&statement.then_branch.statements)
+                || statement
+                    .else_branch
+                    .as_ref()
+                    .is_some_and(|branch| statements_contain_await(&branch.statements))
+        }
+        Stmt::Const(_) | Stmt::Let(_) | Stmt::Assign(_) | Stmt::Call(_) => false,
+    })
+}
+
+const fn compare_ints(op: CompareOp, left: i32, right: i32) -> bool {
+    match op {
+        CompareOp::Lt => left < right,
+        CompareOp::Le => left <= right,
+        CompareOp::Gt => left > right,
+        CompareOp::Ge => left >= right,
+        CompareOp::Eq => left == right,
+        CompareOp::Ne => left != right,
+    }
 }
 
 fn collect_call_edges(functions: &[AnalyzedFunction]) -> Vec<CallEdge> {

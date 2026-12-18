@@ -11,7 +11,7 @@
 //! environment-dependent text.
 
 use ir::{Block, Function, Operation, Program, Terminator};
-use lang_frontend::{AnalyzedIntExpr, IntOp};
+use lang_frontend::{AnalyzedCondition, AnalyzedIntExpr, CompareOp, IntOp};
 use std::fmt::Write as _;
 
 const PACK_FORMAT: u32 = 15;
@@ -115,82 +115,173 @@ fn emit_namespace(
     load: &mut Vec<String>,
     tick: &mut Vec<String>,
 ) {
-    let namespace = program.namespace.as_str();
-    let objective = format!("bs.{namespace}.state");
-    let vars_objective = format!("bs.{namespace}.vars");
-    let main = program.main_function();
-    let coroutine = main.is_coroutine();
-    let has_locals = program
-        .functions
-        .iter()
-        .any(|function| function.local_count > 0);
-    for function in &program.functions {
-        let path = function_path(namespace, function);
-        let is_main = function.name == "main";
-        let mut next_temp = 0_u32;
-        if is_main && coroutine {
-            let mut main_lines = vec![
-                format!("execute unless score #main.state {objective} matches 0 run return 0"),
-                format!("scoreboard players set #main.state {objective} -1"),
-            ];
-            append_operations(
-                &mut main_lines,
-                program,
-                function,
-                &vars_objective,
-                &mut next_temp,
-                &function.entry().operations,
-            );
-            append_terminator(&mut main_lines, function.entry(), &objective);
-            files.push(file(&path, lines_to_text(&main_lines)));
-            files.push(file(
-                &format!("data/{namespace}/functions/__bs/init.mcfunction"),
-                lines_to_text(&init_lines(
-                    &objective,
-                    has_locals.then_some(vars_objective.as_str()),
-                )),
-            ));
-            files.push(file(
-                &format!("data/{namespace}/functions/__bs/runtime.mcfunction"),
-                lines_to_text(&runtime_lines(function, &objective, namespace)),
-            ));
-            for (index, block) in function.blocks.iter().enumerate().skip(1) {
-                let mut lines = Vec::new();
-                append_operations(
-                    &mut lines,
-                    program,
-                    function,
-                    &vars_objective,
-                    &mut next_temp,
-                    &block.operations,
-                );
-                append_terminator(&mut lines, block, &objective);
-                files.push(file(
-                    &format!("data/{namespace}/functions/__bs/state/main/{index}.mcfunction"),
-                    lines_to_text(&lines),
-                ));
+    NamespaceEmitter {
+        program,
+        namespace: program.namespace.as_str(),
+        files,
+        load,
+        tick,
+    }
+    .emit();
+}
+
+struct NamespaceEmitter<'a> {
+    program: &'a Program,
+    namespace: &'a str,
+    files: &'a mut Vec<Artifact>,
+    load: &'a mut Vec<String>,
+    tick: &'a mut Vec<String>,
+}
+
+impl NamespaceEmitter<'_> {
+    fn emit(&mut self) {
+        let namespace = self.namespace;
+        let objective = format!("bs.{namespace}.state");
+        let vars_objective = format!("bs.{namespace}.vars");
+        let main = self.program.main_function();
+        let coroutine = main.is_coroutine();
+        let has_locals = self
+            .program
+            .functions
+            .iter()
+            .any(|function| function.local_count > 0);
+        let functions = self.program.functions.clone();
+        for function in &functions {
+            let is_main = function.name == "main";
+            if is_main && coroutine {
+                self.emit_coroutine_main(function, &objective, &vars_objective, has_locals);
+            } else {
+                self.emit_sync_function(function, &vars_objective);
             }
-            load.push(format!("{namespace}:__bs/init"));
-            tick.push(format!("{namespace}:__bs/runtime"));
-        } else {
+        }
+        if has_locals && !coroutine {
+            self.files.push(file(
+                &format!("data/{namespace}/functions/__bs/init.mcfunction"),
+                lines_to_text(&[format!("scoreboard objectives add {vars_objective} dummy")]),
+            ));
+            self.load.push(format!("{namespace}:__bs/init"));
+        }
+    }
+
+    fn emit_coroutine_main(
+        &mut self,
+        function: &Function,
+        objective: &str,
+        vars_objective: &str,
+        has_locals: bool,
+    ) {
+        let namespace = self.namespace;
+        let mut next_temp = 0_u32;
+        let mut main_lines = vec![
+            format!("execute unless score #main.state {objective} matches 0 run return 0"),
+            format!("scoreboard players set #main.state {objective} -1"),
+        ];
+        append_operations(
+            &mut main_lines,
+            self.program,
+            function,
+            vars_objective,
+            &mut next_temp,
+            &function.entry().operations,
+        );
+        append_terminator(
+            &mut main_lines,
+            function.entry(),
+            Some(objective),
+            function,
+            namespace,
+            vars_objective,
+            &mut next_temp,
+        );
+        self.files.push(file(
+            &function_path(namespace, function),
+            lines_to_text(&main_lines),
+        ));
+        self.files.push(file(
+            &format!("data/{namespace}/functions/__bs/init.mcfunction"),
+            lines_to_text(&init_lines(objective, has_locals.then_some(vars_objective))),
+        ));
+        self.files.push(file(
+            &format!("data/{namespace}/functions/__bs/runtime.mcfunction"),
+            lines_to_text(&runtime_lines(function, objective, namespace)),
+        ));
+        for (index, block) in function.blocks.iter().enumerate().skip(1) {
             let mut lines = Vec::new();
             append_operations(
                 &mut lines,
-                program,
+                self.program,
                 function,
-                &vars_objective,
+                vars_objective,
                 &mut next_temp,
-                &function.entry().operations,
+                &block.operations,
             );
-            files.push(file(&path, lines_to_text(&lines)));
+            append_terminator(
+                &mut lines,
+                block,
+                Some(objective),
+                function,
+                namespace,
+                vars_objective,
+                &mut next_temp,
+            );
+            self.files.push(file(
+                &format!("data/{namespace}/functions/__bs/state/main/{index}.mcfunction"),
+                lines_to_text(&lines),
+            ));
         }
+        self.load.push(format!("{namespace}:__bs/init"));
+        self.tick.push(format!("{namespace}:__bs/runtime"));
     }
-    if has_locals && !coroutine {
-        files.push(file(
-            &format!("data/{namespace}/functions/__bs/init.mcfunction"),
-            lines_to_text(&[format!("scoreboard objectives add {vars_objective} dummy")]),
+
+    fn emit_sync_function(&mut self, function: &Function, vars_objective: &str) {
+        let namespace = self.namespace;
+        let mut next_temp = 0_u32;
+        let mut lines = Vec::new();
+        append_operations(
+            &mut lines,
+            self.program,
+            function,
+            vars_objective,
+            &mut next_temp,
+            &function.entry().operations,
+        );
+        append_terminator(
+            &mut lines,
+            function.entry(),
+            None,
+            function,
+            namespace,
+            vars_objective,
+            &mut next_temp,
+        );
+        self.files.push(file(
+            &function_path(namespace, function),
+            lines_to_text(&lines),
         ));
-        load.push(format!("{namespace}:__bs/init"));
+        for (index, block) in function.blocks.iter().enumerate().skip(1) {
+            let mut lines = Vec::new();
+            append_operations(
+                &mut lines,
+                self.program,
+                function,
+                vars_objective,
+                &mut next_temp,
+                &block.operations,
+            );
+            append_terminator(
+                &mut lines,
+                block,
+                None,
+                function,
+                namespace,
+                vars_objective,
+                &mut next_temp,
+            );
+            self.files.push(file(
+                &block_path(namespace, &function.name, index),
+                lines_to_text(&lines),
+            ));
+        }
     }
 }
 
@@ -419,15 +510,115 @@ fn allocate_temp(next_temp: &mut u32, function: &str) -> String {
     holder
 }
 
-fn append_terminator(lines: &mut Vec<String>, block: &Block, objective: &str) {
-    match block.terminator {
+fn append_terminator(
+    lines: &mut Vec<String>,
+    block: &Block,
+    objective: Option<&str>,
+    function: &Function,
+    namespace: &str,
+    vars_objective: &str,
+    next_temp: &mut u32,
+) {
+    match &block.terminator {
         Terminator::Return => {
-            lines.push(format!("scoreboard players set #main.state {objective} 0"));
-            lines.push(format!("scoreboard players set #main.due {objective} 0"));
+            if let Some(objective) = objective {
+                lines.push(format!("scoreboard players set #main.state {objective} 0"));
+                lines.push(format!("scoreboard players set #main.due {objective} 0"));
+            }
         }
         Terminator::Suspend { ticks, next } => {
-            append_suspend(lines, objective, ticks, next);
+            if let Some(objective) = objective {
+                append_suspend(lines, objective, *ticks, *next);
+            }
         }
+        Terminator::Jump { target } => {
+            lines.push(format!(
+                "function {}",
+                block_target_id(namespace, function, *target)
+            ));
+        }
+        Terminator::Branch {
+            condition,
+            then_block,
+            else_block,
+        } => {
+            let context = BlockContext {
+                function,
+                namespace,
+                vars_objective,
+            };
+            append_branch(
+                lines,
+                condition,
+                (*then_block, *else_block),
+                &context,
+                next_temp,
+            );
+        }
+    }
+}
+
+struct BlockContext<'a> {
+    function: &'a Function,
+    namespace: &'a str,
+    vars_objective: &'a str,
+}
+
+fn append_branch(
+    lines: &mut Vec<String>,
+    condition: &AnalyzedCondition,
+    targets: (usize, usize),
+    context: &BlockContext<'_>,
+    next_temp: &mut u32,
+) {
+    let (then_block, else_block) = targets;
+    let function = context.function;
+    let objective = context.vars_objective;
+    let then_id = block_target_id(context.namespace, function, then_block);
+    let else_id = block_target_id(context.namespace, function, else_block);
+    match condition {
+        AnalyzedCondition::Bool(true) => lines.push(format!("function {then_id}")),
+        AnalyzedCondition::Bool(false) => lines.push(format!("function {else_id}")),
+        AnalyzedCondition::Compare { op, left, right } => {
+            let left = emit_int_expression(lines, left, &function.name, objective, next_temp);
+            let right = emit_int_expression(lines, right, &function.name, objective, next_temp);
+            let left = materialize(lines, left, &function.name, objective, next_temp);
+            let right = materialize(lines, right, &function.name, objective, next_temp);
+            if *op == CompareOp::Ne {
+                lines.push(format!(
+                    "execute unless score {left} {objective} = {right} {objective} run function {then_id}"
+                ));
+                lines.push(format!(
+                    "execute if score {left} {objective} = {right} {objective} run function {else_id}"
+                ));
+            } else {
+                let symbol = match op {
+                    CompareOp::Lt => "<",
+                    CompareOp::Le => "<=",
+                    CompareOp::Gt => ">",
+                    CompareOp::Ge => ">=",
+                    CompareOp::Eq | CompareOp::Ne => "=",
+                };
+                lines.push(format!(
+                    "execute if score {left} {objective} {symbol} {right} {objective} run function {then_id}"
+                ));
+                lines.push(format!(
+                    "execute unless score {left} {objective} {symbol} {right} {objective} run function {else_id}"
+                ));
+            }
+        }
+    }
+}
+
+fn block_path(namespace: &str, function: &str, index: usize) -> String {
+    format!("data/{namespace}/functions/__bs/blocks/{function}/{index}.mcfunction")
+}
+
+fn block_target_id(namespace: &str, function: &Function, target: usize) -> String {
+    if target == 0 {
+        function_id(namespace, function)
+    } else {
+        format!("{namespace}:__bs/blocks/{}/{target}", function.name)
     }
 }
 

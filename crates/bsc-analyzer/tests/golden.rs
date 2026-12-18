@@ -228,3 +228,56 @@ fn main() {
         .map_or_else(|| unreachable!(), |file| file.contents.as_str());
     assert_eq!(load, "{\"values\":[\"calc:__bs/init\"]}\n");
 }
+
+#[test]
+fn if_else_generates_branch_blocks_and_condition_guards() {
+    let source = "\
+namespace branchy;
+use std.exe;
+fn main() {
+    let x = 1;
+    if x < 2 {
+        raw(\"say small\");
+    } else {
+        raw(\"say big\");
+    }
+    raw(\"say done\");
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let paths: Vec<&str> = pack.files.iter().map(|file| file.path.as_str()).collect();
+    for path in [
+        "data/branchy/functions/__bs/blocks/main/1.mcfunction",
+        "data/branchy/functions/__bs/blocks/main/2.mcfunction",
+        "data/branchy/functions/__bs/blocks/main/3.mcfunction",
+    ] {
+        assert!(paths.contains(&path), "{path}");
+    }
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    let main = contents("data/branchy/functions/main.mcfunction");
+    assert!(main.contains(
+        "execute if score #main.__local.0 bs.branchy.vars < #main.__tmp.0 bs.branchy.vars run function branchy:__bs/blocks/main/1\n"
+    ));
+    assert!(main.contains(
+        "execute unless score #main.__local.0 bs.branchy.vars < #main.__tmp.0 bs.branchy.vars run function branchy:__bs/blocks/main/2\n"
+    ));
+    assert_eq!(
+        contents("data/branchy/functions/__bs/blocks/main/1.mcfunction"),
+        "say small\nfunction branchy:__bs/blocks/main/3\n"
+    );
+    assert_eq!(
+        contents("data/branchy/functions/__bs/blocks/main/2.mcfunction"),
+        "say big\nfunction branchy:__bs/blocks/main/3\n"
+    );
+    assert_eq!(
+        contents("data/branchy/functions/__bs/blocks/main/3.mcfunction"),
+        "say done\n"
+    );
+}

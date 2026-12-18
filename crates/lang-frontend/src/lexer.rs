@@ -99,6 +99,18 @@ pub enum TokenKind {
     Dot,
     /// `=`
     Equal,
+    /// `<`
+    Lt,
+    /// `<=`
+    Le,
+    /// `>`
+    Gt,
+    /// `>=`
+    Ge,
+    /// `==`
+    EqEq,
+    /// `!=`
+    NotEq,
     /// `+`
     Plus,
     /// `-`
@@ -188,6 +200,12 @@ impl<'source> Lexer<'source> {
             }
             if character.is_ascii_digit() {
                 self.lex_integer();
+                continue;
+            }
+            if let Some((kind, length)) = comparison(rest) {
+                let start = self.position;
+                self.position += length;
+                self.push(kind, Span::new(start, self.position));
                 continue;
             }
             if let Some(kind) = punctuation(character) {
@@ -391,6 +409,8 @@ const fn punctuation(character: char) -> Option<TokenKind> {
         ';' => TokenKind::Semicolon,
         '.' => TokenKind::Dot,
         '=' => TokenKind::Equal,
+        '<' => TokenKind::Lt,
+        '>' => TokenKind::Gt,
         '+' => TokenKind::Plus,
         '-' => TokenKind::Minus,
         '*' => TokenKind::Star,
@@ -398,4 +418,18 @@ const fn punctuation(character: char) -> Option<TokenKind> {
         '%' => TokenKind::Percent,
         _ => return None,
     })
+}
+
+fn comparison(text: &str) -> Option<(TokenKind, usize)> {
+    for (spelling, kind) in [
+        ("<=", TokenKind::Le),
+        (">=", TokenKind::Ge),
+        ("==", TokenKind::EqEq),
+        ("!=", TokenKind::NotEq),
+    ] {
+        if text.starts_with(spelling) {
+            return Some((kind, spelling.len()));
+        }
+    }
+    None
 }

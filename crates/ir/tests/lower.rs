@@ -75,3 +75,49 @@ fn validation_rejects_a_missing_entry_block() {
     };
     assert!(program.validate().is_err());
 }
+
+#[test]
+fn lowers_if_else_to_branch_then_jump_and_merge_blocks() {
+    let analyzed = analyze(
+        "\
+namespace branchy;
+fn main() {
+    let x = 1;
+    if x < 2 {
+        x = 3;
+    } else {
+        x = 4;
+    }
+    x = 5;
+}",
+    );
+    let program = lower(&analyzed);
+    assert!(program.validate().is_ok());
+    let main = program.main_function();
+    assert_eq!(main.local_count, 1);
+    assert_eq!(main.blocks.len(), 4);
+    assert!(matches!(
+        &main.entry().terminator,
+        Terminator::Branch {
+            then_block: 1,
+            else_block: 2,
+            ..
+        }
+    ));
+    assert_eq!(
+        main.block(1).unwrap_or_else(|| unreachable!()).terminator,
+        Terminator::Jump { target: 3 }
+    );
+    assert_eq!(
+        main.block(2).unwrap_or_else(|| unreachable!()).terminator,
+        Terminator::Jump { target: 3 }
+    );
+    assert_eq!(
+        main.block(3).unwrap_or_else(|| unreachable!()).terminator,
+        Terminator::Return
+    );
+    assert!(matches!(
+        &main.block(3).unwrap_or_else(|| unreachable!()).operations[0],
+        Operation::Assign { slot: 0, .. }
+    ));
+}

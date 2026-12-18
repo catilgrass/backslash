@@ -100,6 +100,8 @@ pub enum Stmt {
     Let(LetStmt),
     /// An assignment to a declared runtime integer local.
     Assign(AssignStmt),
+    /// A conditional branch.
+    If(IfStmt),
 }
 
 impl Stmt {
@@ -112,8 +114,72 @@ impl Stmt {
             Self::Const(declaration) => declaration.span,
             Self::Let(statement) => statement.span,
             Self::Assign(statement) => statement.span,
+            Self::If(statement) => statement.span,
         }
     }
+}
+
+/// Comparison operators available in conditional expressions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CompareOp {
+    /// `<`
+    Lt,
+    /// `<=`
+    Le,
+    /// `>`
+    Gt,
+    /// `>=`
+    Ge,
+    /// `==`
+    Eq,
+    /// `!=`
+    Ne,
+}
+
+/// A compile-time or runtime conditional expression.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Condition {
+    /// A literal `true` or `false`.
+    Bool {
+        /// Literal value.
+        value: bool,
+        /// Source span.
+        span: Span,
+    },
+    /// An integer comparison.
+    Compare {
+        /// Left integer expression.
+        left: IntExpr,
+        /// Comparison operator.
+        op: CompareOp,
+        /// Right integer expression.
+        right: IntExpr,
+        /// Source span.
+        span: Span,
+    },
+}
+
+impl Condition {
+    /// Returns the source span of the condition.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Bool { span, .. } | Self::Compare { span, .. } => *span,
+        }
+    }
+}
+
+/// An `if`/`else` statement.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IfStmt {
+    /// Conditional expression.
+    pub condition: Condition,
+    /// Statements executed when the condition is true.
+    pub then_branch: Block,
+    /// Statements executed when the condition is false.
+    pub else_branch: Option<Block>,
+    /// Span of the whole statement.
+    pub span: Span,
 }
 
 /// A `let name = expression;` declaration.
