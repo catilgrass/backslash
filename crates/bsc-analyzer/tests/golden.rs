@@ -1534,6 +1534,14 @@ fn current_backend_rejects_second_payloads_for_new_observers_and_remaining_event
         "hook player.mined_gravel(player, block) {}",
         "hook player.mined_oak_log(player, block) {}",
         "hook player.mined_iron_ore(player, block) {}",
+        "hook player.mined_coal_ore(player, block) {}",
+        "hook player.mined_copper_ore(player, block) {}",
+        "hook player.mined_gold_ore(player, block) {}",
+        "hook player.mined_diamond_ore(player, block) {}",
+        "hook player.mined_redstone_ore(player, block) {}",
+        "hook player.mined_emerald_ore(player, block) {}",
+        "hook player.mined_lapis_ore(player, block) {}",
+        "hook player.mined_netherrack(player, block) {}",
         "hook entity.death(entity) {}",
         "hook player.leave(player) {}",
     ];
@@ -1689,6 +1697,14 @@ fn mined_stat_events_map_to_their_vanilla_block_objectives() {
         ("player.mined_gravel", "minecraft.gravel"),
         ("player.mined_oak_log", "minecraft.oak_log"),
         ("player.mined_iron_ore", "minecraft.iron_ore"),
+        ("player.mined_coal_ore", "minecraft.coal_ore"),
+        ("player.mined_copper_ore", "minecraft.copper_ore"),
+        ("player.mined_gold_ore", "minecraft.gold_ore"),
+        ("player.mined_diamond_ore", "minecraft.diamond_ore"),
+        ("player.mined_redstone_ore", "minecraft.redstone_ore"),
+        ("player.mined_emerald_ore", "minecraft.emerald_ore"),
+        ("player.mined_lapis_ore", "minecraft.lapis_ore"),
+        ("player.mined_netherrack", "minecraft.netherrack"),
     ];
     let mut source = String::from("namespace minedblocks; use std.exe; fn main() {}\n");
     for (event, _) in blocks {
@@ -1723,7 +1739,7 @@ fn mined_stat_events_map_to_their_vanilla_block_objectives() {
         .unwrap_or_else(|| unreachable!("missing tick"));
     assert!(
         tick.contents
-            .contains("execute as @a run function minedblocks:__bs/hooks/7_tick")
+            .contains("execute as @a run function minedblocks:__bs/hooks/15_tick")
     );
 }
 

@@ -63,6 +63,14 @@ pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
     capabilities.insert_with_payloads("player.mined_gravel", &[0]);
     capabilities.insert_with_payloads("player.mined_oak_log", &[0]);
     capabilities.insert_with_payloads("player.mined_iron_ore", &[0]);
+    capabilities.insert_with_payloads("player.mined_coal_ore", &[0]);
+    capabilities.insert_with_payloads("player.mined_copper_ore", &[0]);
+    capabilities.insert_with_payloads("player.mined_gold_ore", &[0]);
+    capabilities.insert_with_payloads("player.mined_diamond_ore", &[0]);
+    capabilities.insert_with_payloads("player.mined_redstone_ore", &[0]);
+    capabilities.insert_with_payloads("player.mined_emerald_ore", &[0]);
+    capabilities.insert_with_payloads("player.mined_lapis_ore", &[0]);
+    capabilities.insert_with_payloads("player.mined_netherrack", &[0]);
     capabilities
 }
 
@@ -77,6 +85,14 @@ fn mined_stat_block(event: &str) -> Option<&'static str> {
         "player.mined_gravel" => Some("minecraft.gravel"),
         "player.mined_oak_log" => Some("minecraft.oak_log"),
         "player.mined_iron_ore" => Some("minecraft.iron_ore"),
+        "player.mined_coal_ore" => Some("minecraft.coal_ore"),
+        "player.mined_copper_ore" => Some("minecraft.copper_ore"),
+        "player.mined_gold_ore" => Some("minecraft.gold_ore"),
+        "player.mined_diamond_ore" => Some("minecraft.diamond_ore"),
+        "player.mined_redstone_ore" => Some("minecraft.redstone_ore"),
+        "player.mined_emerald_ore" => Some("minecraft.emerald_ore"),
+        "player.mined_lapis_ore" => Some("minecraft.lapis_ore"),
+        "player.mined_netherrack" => Some("minecraft.netherrack"),
         _ => None,
     }
 }

@@ -306,8 +306,16 @@ fn supported_hook_events_match_the_backend_capability_set() {
     assert!(events.contains(&"player.mined_gravel".to_owned()));
     assert!(events.contains(&"player.mined_oak_log".to_owned()));
     assert!(events.contains(&"player.mined_iron_ore".to_owned()));
+    assert!(events.contains(&"player.mined_coal_ore".to_owned()));
+    assert!(events.contains(&"player.mined_copper_ore".to_owned()));
+    assert!(events.contains(&"player.mined_gold_ore".to_owned()));
+    assert!(events.contains(&"player.mined_diamond_ore".to_owned()));
+    assert!(events.contains(&"player.mined_redstone_ore".to_owned()));
+    assert!(events.contains(&"player.mined_emerald_ore".to_owned()));
+    assert!(events.contains(&"player.mined_lapis_ore".to_owned()));
+    assert!(events.contains(&"player.mined_netherrack".to_owned()));
     assert!(!events.contains(&"block.break".to_owned()));
-    assert_eq!(events.len(), 41);
+    assert_eq!(events.len(), 49);
 }
 
 #[test]
