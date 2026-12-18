@@ -418,6 +418,7 @@ fn hook_binding_count(event: &str) -> Option<usize> {
         | "player.using_item"
         | "player.tame_entity"
         | "player.start_riding"
+        | "player.shot_crossbow"
         | "entity.hurt"
         | "entity.interact"
         | "item.consume"

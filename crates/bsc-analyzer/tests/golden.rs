@@ -1144,6 +1144,46 @@ function ride:__bs/internal/__bs_hook_0\n"
 }
 
 #[test]
+fn player_shot_crossbow_advancement_provider_uses_the_primary_player_binding() {
+    let source = "\
+namespace shot;
+use std.exe;
+fn main() {}
+hook player.shot_crossbow(player, _) {
+    tellraw(player, \"shot\");
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/shot/advancements/__bs/hooks/0.json"),
+        "{\"criteria\":{\"event\":{\"trigger\":\"minecraft:shot_crossbow\"}},\"rewards\":{\"function\":\"shot:__bs/hooks/0\"}}\n"
+    );
+    assert_eq!(
+        contents("data/shot/functions/__bs/hooks/0.mcfunction"),
+        "advancement revoke @s only shot:__bs/hooks/0\n\
+function shot:__bs/internal/__bs_hook_0\n"
+    );
+    assert_eq!(
+        contents("data/shot/functions/__bs/internal/__bs_hook_0.mcfunction"),
+        "tellraw @s {\"text\":\"shot\"}\n"
+    );
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|file| file.path == "data/minecraft/tags/functions/tick.json")
+    );
+}
+
+#[test]
 fn current_backend_rejects_unavailable_payloads_events_and_interception() {
     let hooks = [
         "hook player.hurt(victim, amount) {}",
@@ -1178,6 +1218,7 @@ fn current_backend_rejects_second_payloads_for_new_observers_and_remaining_event
         "hook player.using_item(player, item) {}",
         "hook player.tame_entity(player, target) {}",
         "hook player.start_riding(player, vehicle) {}",
+        "hook player.shot_crossbow(player, item) {}",
         "hook entity.death(entity) {}",
         "hook player.leave(player) {}",
     ];
