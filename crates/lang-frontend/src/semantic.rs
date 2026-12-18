@@ -444,6 +444,7 @@ fn hook_binding_count(event: &str) -> Option<usize> {
         | "player.levitation"
         | "player.channeled_lightning"
         | "player.ride_entity_in_lava"
+        | "player.lightning_strike"
         | "entity.hurt"
         | "entity.interact"
         | "item.consume"

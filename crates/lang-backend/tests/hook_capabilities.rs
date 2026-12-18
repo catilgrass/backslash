@@ -35,6 +35,7 @@ fn hook_capabilities_match_the_verified_observer_set() {
         "player.levitation",
         "player.channeled_lightning",
         "player.ride_entity_in_lava",
+        "player.lightning_strike",
     ];
     assert!(capabilities.supports("tick"));
     assert!(!capabilities.supports_payload("tick", 0));

@@ -1524,6 +1524,7 @@ fn current_backend_rejects_second_payloads_for_new_observers_and_remaining_event
         "hook player.levitation(player, effect) {}",
         "hook player.channeled_lightning(player, victims) {}",
         "hook player.ride_entity_in_lava(player, lava) {}",
+        "hook player.lightning_strike(player, lightning) {}",
         "hook entity.death(entity) {}",
         "hook player.leave(player) {}",
     ];
@@ -1574,6 +1575,7 @@ fn all_supported_observer_providers_compile_in_one_pack() {
         ("player.levitation", "levitation"),
         ("player.channeled_lightning", "channeled_lightning"),
         ("player.ride_entity_in_lava", "ride_entity_in_lava"),
+        ("player.lightning_strike", "lightning_strike"),
     ];
     let mut source = String::from("namespace allhooks; use std.exe; fn main() {}\n");
     for (event, _) in providers {
