@@ -47,3 +47,5 @@ yet accepted in a live host.
 The extension has no runtime package dependencies. It never ships or downloads `bsc`.
 
 The completed LSP phase status snapshot lives in bsc-docs/docs/72-lsp-phase-status-snapshot.md; real Extension Host acceptance is still pending because this sandbox fails Node spawning Electron with `spawn EPERM`.
+
+`run.ps1 export` builds release `bsc` and `bsc-lsp` into `build/bin/` and packages the extension as `build/vscode/backslash.vsix` (8 files) with the extension bundle included.
