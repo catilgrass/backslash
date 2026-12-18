@@ -55,6 +55,10 @@ pub mod codes {
     pub const SELECT_UNSUPPORTED: &str = "BSL3020";
     /// A select predicate conjunction leaves no score interval.
     pub const SELECT_UNSATISFIABLE: &str = "BSL3021";
+    /// A hook event or hook form is not supported by the current backend.
+    pub const HOOK_UNSUPPORTED: &str = "BSL3022";
+    /// A hook declaration, binding, period, or state placement is invalid.
+    pub const INVALID_HOOK: &str = "BSL3023";
     /// A name cannot be resolved.
     pub const UNKNOWN_NAME: &str = "BSL3005";
     /// A call names no known command function.

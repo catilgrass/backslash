@@ -10,7 +10,8 @@
 //! its own block list; only `main` may suspend in v0.1.
 
 use lang_frontend::{
-    AnalyzedCondition, AnalyzedFunction, AnalyzedIntExpr, AnalyzedProgram, AnalyzedStmt,
+    AnalyzedCondition, AnalyzedFunction, AnalyzedHook, AnalyzedIntExpr, AnalyzedProgram,
+    AnalyzedStmt,
 };
 
 /// Iterations allowed by a generated `while` loop before it exits silently.
@@ -23,6 +24,37 @@ pub struct Program {
     pub namespace: String,
     /// Functions in declaration order. One is always named `main`.
     pub functions: Vec<Function>,
+    /// Tick and event hook declarations in source order.
+    pub hooks: Vec<Hook>,
+}
+
+/// One lowered hook declaration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Hook {
+    /// Event kind.
+    pub event: HookEvent,
+    /// Effective tick period.
+    pub period: u32,
+    /// Persistent state initializers.
+    pub states: Vec<HookState>,
+    /// Generated handler function.
+    pub function: Function,
+}
+
+/// Supported hook event kinds in the IR.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HookEvent {
+    /// Periodic game tick.
+    Tick,
+}
+
+/// One persistent hook state initializer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HookState {
+    /// Local slot in the hook function.
+    pub slot: u32,
+    /// Initial value written on load.
+    pub initial: i32,
 }
 
 impl Program {
@@ -407,6 +439,37 @@ pub fn lower(analyzed: &AnalyzedProgram) -> Program {
     Program {
         namespace: analyzed.namespace.clone(),
         functions: analyzed.functions.iter().map(lower_function).collect(),
+        hooks: analyzed.hooks.iter().map(lower_hook).collect(),
+    }
+}
+
+fn lower_hook(analyzed: &AnalyzedHook) -> Hook {
+    let mut builder = BlockBuilder::new(analyzed.local_count);
+    let current = builder.lower_statements(&analyzed.body, 0);
+    if !builder.returned {
+        builder.blocks[current].terminator = Terminator::Return;
+    }
+    let local_count = builder.next_slot;
+    Hook {
+        event: HookEvent::Tick,
+        period: analyzed.period,
+        states: analyzed
+            .states
+            .iter()
+            .map(|state| HookState {
+                slot: state.slot,
+                initial: state.initial,
+            })
+            .collect(),
+        function: Function {
+            name: analyzed.function_name.clone(),
+            public: false,
+            local_count,
+            parameter_count: 0,
+            anchor_count: analyzed.anchor_count,
+            returns_int: false,
+            blocks: builder.blocks,
+        },
     }
 }
 

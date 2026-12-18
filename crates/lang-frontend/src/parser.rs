@@ -2,8 +2,9 @@
 
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    ExecuteStmt, FnDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Param, Path, PredicateExpr,
-    Program, ReturnStmt, SelectExpr, SelectorValue, Stmt, UseDecl, ValueType, WhileStmt,
+    ExecuteStmt, FnDecl, HookBinding, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Param, Path,
+    PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, UseDecl,
+    ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -158,6 +159,10 @@ impl<'tokens> Parser<'tokens> {
                 if let Some(declaration) = self.parse_function() {
                     program.functions.push(declaration);
                 }
+            } else if self.check_keyword(Keyword::Hook) {
+                if let Some(declaration) = self.parse_hook() {
+                    program.hooks.push(declaration);
+                }
             } else {
                 break;
             }
@@ -167,7 +172,7 @@ impl<'tokens> Parser<'tokens> {
             self.error(
                 codes::SYNTAX,
                 span,
-                "unexpected token at top level; v0.1 accepts `namespace`, `use`, `const`, `fn`, and `pub fn`",
+                "unexpected token at top level; expected `namespace`, `use`, `const`, `fn`, `pub fn`, or `hook`",
             );
         }
         program
@@ -315,6 +320,105 @@ impl<'tokens> Parser<'tokens> {
         })
     }
 
+    fn parse_hook(&mut self) -> Option<HookDecl> {
+        let start = self.current().span;
+        self.bump();
+        let event = self.parse_path("a hook event after `hook`")?;
+        let mut bindings = Vec::new();
+        let mut period = None;
+        if self.eat_kind(&TokenKind::LParen) {
+            let period_start = matches!(
+                &self.current().kind,
+                TokenKind::Identifier(name) if name == "period"
+            ) && matches!(
+                self.tokens.get(self.position + 1),
+                Some(Token {
+                    kind: TokenKind::Equal,
+                    ..
+                })
+            );
+            if event.joined() == "tick" && period_start {
+                self.bump();
+                self.bump();
+                let Some(expression) = self.parse_int_expr() else {
+                    self.skip_to_closing_paren();
+                    return None;
+                };
+                period = Some(expression);
+                self.expect_kind(&TokenKind::RParen, "`)` after the tick period");
+            } else {
+                if !self.check_kind(&TokenKind::RParen) {
+                    loop {
+                        let span = self.current().span;
+                        if let TokenKind::Identifier(name) = &self.current().kind {
+                            let name = (name != "_").then(|| Name {
+                                text: name.clone(),
+                                span,
+                            });
+                            self.bump();
+                            bindings.push(HookBinding { name, span });
+                        } else {
+                            self.error(
+                                codes::SYNTAX,
+                                span,
+                                "expected a hook payload binding or `_`",
+                            );
+                            self.skip_to_closing_paren();
+                            return None;
+                        }
+                        if self.eat_kind(&TokenKind::Comma) {
+                            if self.check_kind(&TokenKind::RParen) {
+                                let span = self.current().span;
+                                self.error(
+                                    codes::SYNTAX,
+                                    span,
+                                    "expected a hook binding after `,`",
+                                );
+                                return None;
+                            }
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                self.expect_kind(&TokenKind::RParen, "`)` after the hook bindings");
+            }
+        }
+        let body = self.parse_block();
+        let end = self.previous_span();
+        Some(HookDecl {
+            event,
+            bindings,
+            period,
+            body,
+            span: start.join(end),
+        })
+    }
+
+    fn parse_state_declaration(&mut self) -> Option<StateDecl> {
+        let start = self.current().span;
+        self.bump();
+        let Some(name) = self.expect_name("a state name after `state`") else {
+            self.skip_statement();
+            return None;
+        };
+        if !self.expect_kind(&TokenKind::Equal, "`=` after the state name") {
+            self.skip_statement();
+            return None;
+        }
+        let Some(value) = self.parse_int_expr() else {
+            self.skip_statement();
+            return None;
+        };
+        let before_semicolon = self.previous_span();
+        self.expect_semicolon("after the state declaration");
+        Some(StateDecl {
+            name,
+            value,
+            span: start.join(before_semicolon),
+        })
+    }
+
     fn parse_type(&mut self, role: &str) -> Option<(ValueType, Span)> {
         let name = self.expect_name(role)?;
         let ty = match name.text.as_str() {
@@ -398,6 +502,12 @@ impl<'tokens> Parser<'tokens> {
             if self.check_keyword(Keyword::Execute) {
                 if let Some(statement) = self.parse_execute() {
                     statements.push(Stmt::Execute(Box::new(statement)));
+                }
+                continue;
+            }
+            if self.check_keyword(Keyword::State) {
+                if let Some(declaration) = self.parse_state_declaration() {
+                    statements.push(Stmt::State(declaration));
                 }
                 continue;
             }

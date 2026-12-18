@@ -43,6 +43,8 @@ pub struct Program {
     pub constants: Vec<ConstDecl>,
     /// All function declarations in source order.
     pub functions: Vec<FnDecl>,
+    /// Tick and event hook declarations in source order.
+    pub hooks: Vec<HookDecl>,
 }
 
 /// One `use` declaration.
@@ -130,6 +132,8 @@ pub enum Stmt {
     While(WhileStmt),
     /// A function return statement.
     Return(ReturnStmt),
+    /// A persistent hook state declaration.
+    State(StateDecl),
     /// An `execute ... { ... }` block.
     Execute(Box<ExecuteStmt>),
 }
@@ -147,6 +151,7 @@ impl Stmt {
             Self::If(statement) => statement.span,
             Self::While(statement) => statement.span,
             Self::Return(statement) => statement.span,
+            Self::State(declaration) => declaration.span,
             Self::Execute(statement) => statement.span,
         }
     }
@@ -457,4 +462,39 @@ impl IntExpr {
             Self::Constant(path) => path.span,
         }
     }
+}
+
+/// A `hook tick` / `hook event(bindings)` declaration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HookDecl {
+    /// Event path (`tick`, `player.hurt`, ...).
+    pub event: Path,
+    /// Event payload bindings; `_` is represented by `None`.
+    pub bindings: Vec<HookBinding>,
+    /// Optional compile-time `period = expr` for tick hooks.
+    pub period: Option<IntExpr>,
+    /// Hook body.
+    pub body: Block,
+    /// Span of the whole declaration.
+    pub span: Span,
+}
+
+/// One hook payload binding.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HookBinding {
+    /// Binding name, or `None` for an ignored `_` payload.
+    pub name: Option<Name>,
+    /// Span of the binding.
+    pub span: Span,
+}
+
+/// A hook-private persistent integer state declaration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StateDecl {
+    /// State name.
+    pub name: Name,
+    /// Compile-time integer initializer.
+    pub value: IntExpr,
+    /// Span of the whole declaration.
+    pub span: Span,
 }

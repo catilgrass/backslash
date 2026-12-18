@@ -570,3 +570,101 @@ kill @e[type=minecraft:marker,tag=bs.loc.main.a0,limit=1]\n"
         "{\"values\":[\"loc:__bs/init\"]}\n"
     );
 }
+
+#[test]
+fn tick_hooks_generate_periodic_dispatch_and_persistent_state_initialization() {
+    let source = "\
+namespace ticky;
+use std.exe;
+fn main() {}
+hook tick(period = 20) {
+    state count = 1;
+    count = count + 1;
+    if count >= 3 {
+        count = 0;
+        raw(\"say periodic\");
+    }
+}
+hook tick {
+    let local = 2;
+    if local > 1 {
+        raw(\"say every tick\");
+    }
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/ticky/functions/__bs/tick.mcfunction"),
+        "execute if score #__bs_hook_0.timer bs.ticky.vars matches 0 run function ticky:__bs/internal/__bs_hook_0\n\
+execute if score #__bs_hook_0.timer bs.ticky.vars matches 0 run scoreboard players set #__bs_hook_0.timer bs.ticky.vars 19\n\
+execute if score #__bs_hook_0.timer bs.ticky.vars matches 1.. run scoreboard players remove #__bs_hook_0.timer bs.ticky.vars 1\n\
+execute if score #__bs_hook_1.timer bs.ticky.vars matches 0 run function ticky:__bs/internal/__bs_hook_1\n\
+execute if score #__bs_hook_1.timer bs.ticky.vars matches 0 run scoreboard players set #__bs_hook_1.timer bs.ticky.vars 0\n\
+execute if score #__bs_hook_1.timer bs.ticky.vars matches 1.. run scoreboard players remove #__bs_hook_1.timer bs.ticky.vars 1\n"
+    );
+    assert_eq!(
+        contents("data/ticky/functions/__bs/init.mcfunction"),
+        "scoreboard objectives add bs.ticky.vars dummy\n\
+scoreboard players set #__bs_hook_0.__local.0 bs.ticky.vars 1\n\
+scoreboard players set #__bs_hook_0.timer bs.ticky.vars 0\n\
+scoreboard players set #__bs_hook_1.timer bs.ticky.vars 0\n"
+    );
+    assert_eq!(
+        contents("data/ticky/functions/__bs/blocks/__bs_hook_0/1.mcfunction"),
+        "scoreboard players set #__bs_hook_0.__local.0 bs.ticky.vars 0\n\
+say periodic\n\
+function ticky:__bs/blocks/__bs_hook_0/3\n"
+    );
+    assert_eq!(
+        contents("data/minecraft/tags/functions/tick.json"),
+        "{\"values\":[\"ticky:__bs/tick\"]}\n"
+    );
+    assert_eq!(
+        contents("data/minecraft/tags/functions/load.json"),
+        "{\"values\":[\"ticky:__bs/init\"]}\n"
+    );
+}
+
+#[test]
+fn tick_hooks_run_after_coroutine_runtime_in_one_namespace_dispatcher() {
+    let source = "\
+namespace tickcoro;
+use std.exe;
+use std.time;
+fn main() {
+    await wait(1);
+}
+hook tick {
+    raw(\"say hook\");
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert!(
+        contents("data/tickcoro/functions/__bs/tick.mcfunction")
+            .starts_with("function tickcoro:__bs/runtime\n")
+    );
+    assert_eq!(
+        contents("data/minecraft/tags/functions/tick.json"),
+        "{\"values\":[\"tickcoro:__bs/tick\"]}\n"
+    );
+    assert!(
+        contents("data/tickcoro/functions/__bs/init.mcfunction")
+            .contains("scoreboard players set #__bs_hook_0.timer bs.tickcoro.vars 0\n")
+    );
+}

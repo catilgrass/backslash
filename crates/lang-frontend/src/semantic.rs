@@ -2,8 +2,8 @@
 
 use crate::ast::{
     AssignStmt, AwaitStmt, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl, ExecuteStmt,
-    FnDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Path, PredicateExpr, Program, ReturnStmt,
-    SelectExpr, SelectorValue, Stmt, ValueType, WhileStmt,
+    FnDecl, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Path, PredicateExpr, Program,
+    ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::span::Span;
@@ -16,6 +16,8 @@ pub struct AnalyzedProgram {
     pub namespace: String,
     /// Functions in declaration order.
     pub functions: Vec<AnalyzedFunction>,
+    /// Tick and event hook declarations in source order.
+    pub hooks: Vec<AnalyzedHook>,
 }
 
 impl AnalyzedProgram {
@@ -33,6 +35,38 @@ impl AnalyzedProgram {
             .find(|function| function.name == "main")
             .expect("an analyzed program always has fn main")
     }
+}
+
+/// One checked event/tick hook.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnalyzedHook {
+    /// Generated backend function name.
+    pub function_name: String,
+    /// Canonical event name.
+    pub event: String,
+    /// Effective tick period.
+    pub period: u32,
+    /// Persistent hook state declarations.
+    pub states: Vec<AnalyzedState>,
+    /// Hook body statements.
+    pub body: Vec<AnalyzedStmt>,
+    /// Total local slots including state slots.
+    pub local_count: u32,
+    /// Runtime anchor slots allocated by this hook.
+    pub anchor_count: u32,
+    /// Source span.
+    pub span: Span,
+}
+
+/// One persistent hook state slot and its initial value.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnalyzedState {
+    /// Local slot index.
+    pub slot: u32,
+    /// Initial Int value written on load.
+    pub initial: i32,
+    /// Source span.
+    pub span: Span,
 }
 
 /// One checked function and its compile-time choices.
@@ -408,6 +442,12 @@ impl Analyzer {
                 span: function.span,
             });
         }
+        let mut hooks = Vec::new();
+        for (index, hook) in program.hooks.iter().enumerate() {
+            if let Some(checked) = self.check_hook(hook, index, &declared) {
+                hooks.push(checked);
+            }
+        }
         functions.extend(std::mem::take(&mut self.generated_functions));
         // Rebuild call edges after statements hold their resolved targets.
         let calls = collect_call_edges(&functions);
@@ -416,6 +456,7 @@ impl Analyzer {
             namespace.map(|namespace| AnalyzedProgram {
                 namespace,
                 functions,
+                hooks,
             })
         } else {
             None
@@ -733,9 +774,143 @@ impl Analyzer {
                         checked.push(statement);
                     }
                 }
+                Stmt::State(declaration) => {
+                    self.error(
+                        codes::INVALID_HOOK,
+                        "name",
+                        declaration.span,
+                        "`state` declarations must appear before executable statements at the start of a hook body",
+                    );
+                }
             }
         }
         checked
+    }
+
+    fn check_hook(
+        &mut self,
+        hook: &HookDecl,
+        index: usize,
+        declared: &BTreeMap<String, bool>,
+    ) -> Option<AnalyzedHook> {
+        let event = hook.event.joined();
+        if event != "tick" {
+            self.error(
+                codes::HOOK_UNSUPPORTED,
+                "type",
+                hook.span,
+                format!("hook event `{event}` is not supported by the current backend; only `tick` is available"),
+            );
+            return None;
+        }
+        if !hook.bindings.is_empty() {
+            self.error(
+                codes::INVALID_HOOK,
+                "type",
+                hook.span,
+                "`tick` hooks take no payload bindings",
+            );
+            return None;
+        }
+        let period = if let Some(expression) = &hook.period {
+            let value = self.evaluate(expression)?;
+            if !(1..=1_000_000).contains(&value) {
+                self.error(
+                    codes::INVALID_HOOK,
+                    "const",
+                    expression.span(),
+                    "tick period must be an integer from 1 through 1,000,000",
+                );
+                return None;
+            }
+            u32::try_from(value).unwrap_or(1)
+        } else {
+            1
+        };
+        let function_name = format!("__bs_hook_{index}");
+        let saved_variables = self.variables.clone();
+        let saved_constants = self.local_constants.clone();
+        let saved_anchors = self.anchors.clone();
+        let saved_next_local = self.next_local;
+        let saved_next_anchor = self.next_anchor;
+        let saved_current_function = self.current_function.clone();
+        let saved_returns_int = self.returns_int;
+        let saved_control_depth = self.control_depth;
+        let saved_in_execute_block = self.in_execute_block;
+        self.local_constants.clear();
+        self.variables.clear();
+        self.anchors.clear();
+        self.next_local = 0;
+        self.next_anchor = 0;
+        self.current_function.clone_from(&function_name);
+        self.returns_int = false;
+        self.control_depth = 0;
+        self.in_execute_block = false;
+        let mut states = Vec::new();
+        let mut first_body = 0_usize;
+        while let Some(Stmt::State(declaration)) = hook.body.statements.get(first_body) {
+            self.check_hook_state(declaration, declared, &mut states);
+            first_body += 1;
+        }
+        let body = self.check_statements(&hook.body.statements[first_body..], declared);
+        let local_count = self.next_local;
+        let anchor_count = self.next_anchor;
+        self.variables = saved_variables;
+        self.local_constants = saved_constants;
+        self.anchors = saved_anchors;
+        self.next_local = saved_next_local;
+        self.next_anchor = saved_next_anchor;
+        self.current_function = saved_current_function;
+        self.returns_int = saved_returns_int;
+        self.control_depth = saved_control_depth;
+        self.in_execute_block = saved_in_execute_block;
+        Some(AnalyzedHook {
+            function_name,
+            event,
+            period,
+            states,
+            body,
+            local_count,
+            anchor_count,
+            span: hook.span,
+        })
+    }
+
+    fn check_hook_state(
+        &mut self,
+        declaration: &StateDecl,
+        declared: &BTreeMap<String, bool>,
+        states: &mut Vec<AnalyzedState>,
+    ) {
+        let name = declaration.name.text.as_str();
+        if !self.validate_variable_name(&declaration.name) {
+            return;
+        }
+        if self.variables.contains_key(name)
+            || self.anchors.contains_key(name)
+            || self.local_constants.contains_key(name)
+            || self.top_constants.contains_key(name)
+            || declared.contains_key(name)
+        {
+            self.error(
+                codes::DUPLICATE_VARIABLE,
+                "name",
+                declaration.name.span,
+                format!("state `{name}` conflicts with an existing declaration"),
+            );
+            return;
+        }
+        let Some(initial) = self.evaluate(&declaration.value) else {
+            return;
+        };
+        let slot = self.next_local;
+        self.next_local += 1;
+        self.variables.insert(name.to_owned(), slot);
+        states.push(AnalyzedState {
+            slot,
+            initial,
+            span: declaration.span,
+        });
     }
 
     fn check_if(

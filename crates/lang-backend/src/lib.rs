@@ -10,7 +10,7 @@
 //! and function names; generated files never contain timestamps or
 //! environment-dependent text.
 
-use ir::{Block, Function, Operation, Program, Terminator};
+use ir::{Block, Function, HookEvent, Operation, Program, Terminator};
 use lang_frontend::{AnalyzedCondition, AnalyzedIntExpr, CompareOp, IntOp};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -141,16 +141,23 @@ impl NamespaceEmitter<'_> {
         let vars_objective = format!("bs.{namespace}.vars");
         let main = self.program.main_function();
         let coroutine = main.is_coroutine();
+        let has_hooks = !self.program.hooks.is_empty();
         let has_locals = self
             .program
             .functions
             .iter()
-            .any(|function| function.local_count > 0 || function.returns_int);
+            .any(|function| function.local_count > 0 || function.returns_int)
+            || has_hooks;
         let has_anchors = self
             .program
             .functions
             .iter()
-            .any(|function| function.anchor_count > 0);
+            .any(|function| function.anchor_count > 0)
+            || self
+                .program
+                .hooks
+                .iter()
+                .any(|hook| hook.function.anchor_count > 0);
         let functions = self.program.functions.clone();
         for function in &functions {
             let is_main = function.name == "main";
@@ -166,12 +173,47 @@ impl NamespaceEmitter<'_> {
                 self.emit_sync_function(function, &vars_objective);
             }
         }
+        let hooks = self.program.hooks.clone();
+        for hook in &hooks {
+            self.emit_sync_function(&hook.function, &vars_objective);
+        }
+        if has_hooks {
+            let mut lines = Vec::new();
+            if coroutine {
+                lines.push(format!("function {namespace}:__bs/runtime"));
+            }
+            for (index, hook) in self.program.hooks.iter().enumerate() {
+                if hook.event != HookEvent::Tick {
+                    continue;
+                }
+                let timer = hook_timer_holder(index);
+                let target = function_id(namespace, &hook.function);
+                lines.push(format!(
+                    "execute if score {timer} {vars_objective} matches 0 run function {target}"
+                ));
+                lines.push(format!(
+                    "execute if score {timer} {vars_objective} matches 0 run scoreboard players set {timer} {vars_objective} {}",
+                    hook.period.saturating_sub(1)
+                ));
+                lines.push(format!(
+                    "execute if score {timer} {vars_objective} matches 1.. run scoreboard players remove {timer} {vars_objective} 1"
+                ));
+            }
+            self.files.push(file(
+                &format!("data/{namespace}/functions/__bs/tick.mcfunction"),
+                lines_to_text(&lines),
+            ));
+            self.tick.push(format!("{namespace}:__bs/tick"));
+        } else if coroutine {
+            self.tick.push(format!("{namespace}:__bs/runtime"));
+        }
         if (has_locals || has_anchors) && !coroutine {
             let mut init_lines = Vec::new();
             if has_locals {
                 init_lines.push(format!("scoreboard objectives add {vars_objective} dummy"));
             }
             init_lines.extend(anchor_cleanup_lines(self.program, namespace));
+            init_lines.extend(hook_init_lines(self.program, &vars_objective));
             self.files.push(file(
                 &format!("data/{namespace}/functions/__bs/init.mcfunction"),
                 lines_to_text(&init_lines),
@@ -224,6 +266,7 @@ impl NamespaceEmitter<'_> {
         if has_anchors {
             init.extend(anchor_cleanup_lines(self.program, namespace));
         }
+        init.extend(hook_init_lines(self.program, vars_objective));
         self.files.push(file(
             &format!("data/{namespace}/functions/__bs/init.mcfunction"),
             lines_to_text(&init),
@@ -249,7 +292,6 @@ impl NamespaceEmitter<'_> {
             ));
         }
         self.load.push(format!("{namespace}:__bs/init"));
-        self.tick.push(format!("{namespace}:__bs/runtime"));
     }
 
     fn emit_sync_function(&mut self, function: &Function, vars_objective: &str) {
@@ -393,6 +435,34 @@ fn anchor_cleanup_lines(program: &Program, namespace: &str) -> Vec<String> {
             let tag = anchor_tag(namespace, &function.name, slot);
             lines.push(format!("kill {}", anchor_selector(&tag)));
         }
+    }
+    for hook in &program.hooks {
+        for slot in 0..hook.function.anchor_count {
+            let tag = anchor_tag(namespace, &hook.function.name, slot);
+            lines.push(format!("kill {}", anchor_selector(&tag)));
+        }
+    }
+    lines
+}
+
+fn hook_timer_holder(index: usize) -> String {
+    format!("#__bs_hook_{index}.timer")
+}
+
+fn hook_init_lines(program: &Program, vars_objective: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (index, hook) in program.hooks.iter().enumerate() {
+        for state in &hook.states {
+            lines.push(format!(
+                "scoreboard players set {} {vars_objective} {}",
+                local_holder(&hook.function.name, state.slot),
+                state.initial
+            ));
+        }
+        lines.push(format!(
+            "scoreboard players set {} {vars_objective} 0",
+            hook_timer_holder(index)
+        ));
     }
     lines
 }

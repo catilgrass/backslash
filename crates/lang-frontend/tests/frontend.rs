@@ -897,3 +897,84 @@ fn runtime_anchor_errors_are_reported() {
         vec![codes::UNKNOWN_VARIABLE]
     );
 }
+
+#[test]
+fn hook_tick_and_persistent_state_are_analyzed() {
+    let source = "\
+namespace ns;
+use std.exe;
+fn main() {}
+hook tick(period = 20) {
+    state count = 1;
+    count = count + 1;
+    if count >= 3 {
+        count = 0;
+        raw(\"say periodic\");
+    }
+}
+hook tick {
+    let local = 2;
+    if local > 1 {
+        raw(\"say every tick\");
+    }
+}";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    assert_eq!(analyzed.hooks.len(), 2);
+    let first = &analyzed.hooks[0];
+    assert_eq!(first.function_name, "__bs_hook_0");
+    assert_eq!(first.event, "tick");
+    assert_eq!(first.period, 20);
+    assert_eq!(first.local_count, 1);
+    assert_eq!(first.states.len(), 1);
+    assert_eq!(first.states[0].slot, 0);
+    assert_eq!(first.states[0].initial, 1);
+    assert_eq!(first.body.len(), 2);
+    assert!(matches!(
+        &first.body[0],
+        AnalyzedStmt::Assign {
+            slot: 0,
+            value: AnalyzedIntExpr::Binary {
+                op: lang_frontend::IntOp::Add,
+                ..
+            },
+            ..
+        }
+    ));
+    let second = &analyzed.hooks[1];
+    assert_eq!(second.period, 1);
+    assert_eq!(second.local_count, 1);
+    assert!(second.states.is_empty());
+    assert!(matches!(&second.body[0], AnalyzedStmt::Let { slot: 0, .. }));
+}
+
+#[test]
+fn hook_errors_are_reported() {
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() {} hook tick(period = 0) {}"),
+        vec![codes::INVALID_HOOK]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() {} hook tick(foo) {}"),
+        vec![codes::INVALID_HOOK]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() {} hook player.hurt(victim, amount) {}"),
+        vec![codes::HOOK_UNSUPPORTED]
+    );
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn main() {} hook tick { raw(\"a\"); state x = 1; }"
+        ),
+        vec![codes::INVALID_HOOK]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() { state x = 1; }"),
+        vec![codes::INVALID_HOOK]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() {} hook tick { state x = 1; state x = 2; }"),
+        vec![codes::DUPLICATE_VARIABLE]
+    );
+}

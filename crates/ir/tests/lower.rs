@@ -72,6 +72,7 @@ fn validation_rejects_a_missing_entry_block() {
     let program = ir::Program {
         namespace: "ns".to_owned(),
         functions: Vec::new(),
+        hooks: Vec::new(),
     };
     assert!(program.validate().is_err());
 }
@@ -340,4 +341,34 @@ fn main() {
         .find(|function| function.name == "__bs_block_0")
         .unwrap_or_else(|| unreachable!());
     assert_eq!(block.anchor_count, 0);
+}
+
+#[test]
+fn lowers_tick_hooks_with_persistent_state_slots() {
+    let analyzed = analyze(
+        "\
+namespace hooks;
+fn main() {}
+hook tick(period = 20) {
+    state count = 1;
+    count = count + 1;
+}",
+    );
+    let program = lower(&analyzed);
+    assert!(program.validate().is_ok());
+    assert_eq!(program.hooks.len(), 1);
+    let hook = &program.hooks[0];
+    assert_eq!(hook.event, ir::HookEvent::Tick);
+    assert_eq!(hook.period, 20);
+    assert_eq!(hook.states.len(), 1);
+    assert_eq!(hook.states[0].slot, 0);
+    assert_eq!(hook.states[0].initial, 1);
+    assert_eq!(hook.function.name, "__bs_hook_0");
+    assert_eq!(hook.function.local_count, 1);
+    assert_eq!(hook.function.parameter_count, 0);
+    assert!(!hook.function.returns_int);
+    assert!(matches!(
+        &hook.function.entry().operations[0],
+        Operation::Assign { slot: 0, .. }
+    ));
 }

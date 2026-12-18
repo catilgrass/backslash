@@ -12,6 +12,10 @@ pub enum Keyword {
     Use,
     /// `fn`
     Fn,
+    /// `hook`
+    Hook,
+    /// `state`
+    State,
     /// `pub`
     Pub,
     /// `await`
@@ -50,6 +54,8 @@ impl Keyword {
             "namespace" => Self::Namespace,
             "use" => Self::Use,
             "fn" => Self::Fn,
+            "hook" => Self::Hook,
+            "state" => Self::State,
             "pub" => Self::Pub,
             "await" => Self::Await,
             "const" => Self::Const,
