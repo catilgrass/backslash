@@ -747,3 +747,43 @@ scoreboard players set #__bs_hook_0.__local.0 bs.events.vars 0\n"
             .any(|file| file.path == "data/minecraft/tags/functions/tick.json")
     );
 }
+
+#[test]
+fn player_hurt_entity_advancement_uses_the_attacker_as_primary_self() {
+    let source = "\
+namespace attack;
+use std.exe;
+fn main() {}
+hook player.hurt_entity(_, _) {
+    tellraw(self, \"hit\");
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/attack/advancements/__bs/hooks/0.json"),
+        "{\"criteria\":{\"event\":{\"trigger\":\"minecraft:player_hurt_entity\"}},\"rewards\":{\"function\":\"attack:__bs/hooks/0\"}}\n"
+    );
+    assert_eq!(
+        contents("data/attack/functions/__bs/hooks/0.mcfunction"),
+        "advancement revoke @s only attack:__bs/hooks/0\n\
+function attack:__bs/internal/__bs_hook_0\n"
+    );
+    assert_eq!(
+        contents("data/attack/functions/__bs/internal/__bs_hook_0.mcfunction"),
+        "tellraw @s {\"text\":\"hit\"}\n"
+    );
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|file| file.path == "data/minecraft/tags/functions/tick.json")
+    );
+}

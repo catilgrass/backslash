@@ -24,6 +24,7 @@ const MAX_TICKS: u32 = 1_000_000;
 pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
     let mut capabilities = lang_frontend::HookCapabilities::only_tick();
     capabilities.insert_without_payload("player.hurt");
+    capabilities.insert_without_payload("player.hurt_entity");
     capabilities.insert_without_payload("block.place");
     capabilities
 }
@@ -352,6 +353,7 @@ impl NamespaceEmitter<'_> {
     fn emit_event_hook(&mut self, index: usize, hook: &ir::Hook) {
         let Some((trigger, requires_location)) = (match hook.event.as_str() {
             "player.hurt" => Some(("minecraft:entity_hurt_player", false)),
+            "player.hurt_entity" => Some(("minecraft:player_hurt_entity", false)),
             "block.place" => Some(("minecraft:placed_block", true)),
             _ => None,
         }) else {
