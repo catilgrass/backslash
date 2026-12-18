@@ -1517,6 +1517,7 @@ fn current_backend_rejects_second_payloads_for_new_observers_and_remaining_event
         "hook player.bred_animals(player, child) {}",
         "hook player.slept_in_bed(player, bed) {}",
         "hook player.traded_with_villager(player, trade) {}",
+        "hook player.enchanted_item(player, item) {}",
         "hook entity.death(entity) {}",
         "hook player.leave(player) {}",
     ];
@@ -1560,6 +1561,7 @@ fn all_supported_observer_providers_compile_in_one_pack() {
         ("player.bred_animals", "bred_animals"),
         ("player.slept_in_bed", "slept_in_bed"),
         ("player.traded_with_villager", "villager_trade"),
+        ("player.enchanted_item", "enchanted_item"),
     ];
     let mut source = String::from("namespace allhooks; use std.exe; fn main() {}\n");
     for (event, _) in providers {
