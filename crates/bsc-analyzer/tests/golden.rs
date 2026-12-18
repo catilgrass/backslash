@@ -912,6 +912,46 @@ function interact:__bs/internal/__bs_hook_0\n"
 }
 
 #[test]
+fn entity_interact_advancement_provider_uses_the_primary_player_binding() {
+    let source = "\
+namespace pet;
+use std.exe;
+fn main() {}
+hook entity.interact(player, _) {
+    tellraw(player, \"pet\");
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/pet/advancements/__bs/hooks/0.json"),
+        "{\"criteria\":{\"event\":{\"trigger\":\"minecraft:player_interacted_with_entity\"}},\"rewards\":{\"function\":\"pet:__bs/hooks/0\"}}\n"
+    );
+    assert_eq!(
+        contents("data/pet/functions/__bs/hooks/0.mcfunction"),
+        "advancement revoke @s only pet:__bs/hooks/0\n\
+function pet:__bs/internal/__bs_hook_0\n"
+    );
+    assert_eq!(
+        contents("data/pet/functions/__bs/internal/__bs_hook_0.mcfunction"),
+        "tellraw @s {\"text\":\"pet\"}\n"
+    );
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|file| file.path == "data/minecraft/tags/functions/tick.json")
+    );
+}
+
+#[test]
 fn current_backend_rejects_unavailable_payloads_events_and_interception() {
     let hooks = [
         "hook player.hurt(victim, amount) {}",
