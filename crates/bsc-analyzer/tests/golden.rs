@@ -5,6 +5,7 @@
 #![allow(clippy::assert_is_empty)]
 
 use bsc_analyzer::{SourceFile, compile, compile_files};
+use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
@@ -1482,6 +1483,59 @@ fn current_backend_rejects_second_payloads_for_new_observers_and_remaining_event
             output.diagnostics
         );
         assert_eq!(output.diagnostics[0].code, "BSL3022", "{hook}");
+    }
+}
+
+#[test]
+fn all_supported_observer_providers_compile_in_one_pack() {
+    let providers = [
+        ("player.hurt", "entity_hurt_player"),
+        ("player.hurt_entity", "player_hurt_entity"),
+        ("player.kill_entity", "player_killed_entity"),
+        ("block.place", "placed_block"),
+        ("block.interact", "item_used_on_block"),
+        ("entity.interact", "player_interacted_with_entity"),
+        ("item.consume", "consume_item"),
+        ("player.using_item", "using_item"),
+        ("player.tame_entity", "tame_animal"),
+        ("player.start_riding", "started_riding"),
+        ("player.shot_crossbow", "shot_crossbow"),
+        ("player.inventory_changed", "inventory_changed"),
+        ("player.changed_dimension", "changed_dimension"),
+        ("player.item_damaged", "item_durability_changed"),
+        ("player.used_totem", "used_totem"),
+    ];
+    let mut source = String::from("namespace allhooks; use std.exe; fn main() {}\n");
+    for (event, _) in providers {
+        let _ = writeln!(
+            source,
+            "hook {event}(player, _) {{ tellraw(player, \"x\"); }}"
+        );
+    }
+    source.push_str("hook tick {}\n");
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let advancement_prefix = "data/allhooks/advancements/__bs/hooks/";
+    let advancement_count = pack
+        .files
+        .iter()
+        .filter(|file| file.path.starts_with(advancement_prefix))
+        .count();
+    assert_eq!(advancement_count, providers.len());
+    for (index, (event, trigger)) in providers.iter().enumerate() {
+        let path = format!("{advancement_prefix}{index}.json");
+        let file = pack
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap_or_else(|| unreachable!("missing advancement for {event}"));
+        assert!(
+            file.contents
+                .contains(&format!("\"trigger\":\"minecraft:{trigger}\"")),
+            "{event}: {}",
+            file.contents
+        );
     }
 }
 

@@ -70,7 +70,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/21-m3-coroutine-control-flow.md` | Current main-coroutine `await` inside if/while, state-block dispatch targets, and remaining coroutine ABI limits |
 | `docs/22-runtime-anchor-first-slice.md` | Current first-slice runtime anchors: std.anchor spawn/destroy, execute at, abstract IR slots, marker carrier, and lifecycle limits |
 | `docs/23-hook-tick-state.md` | Current hook stage 1: hook tick with period, persistent hook-private state, tick dispatcher integration, and the final hook plan reference |
-| `docs/24-hook-capability-registry.md` | Hook event signature registry and backend `HookCapabilities` gating introduced with tick only; current event set and remaining work are summarized in docs 27 through 51 |
+| `docs/24-hook-capability-registry.md` | Hook event signature registry and backend `HookCapabilities` gating introduced with tick only; current event set and remaining work are summarized in docs 27 through 52 |
 | `docs/25-hook-before-syntax-rejection.md` | `hook before ... -> Bool` syntax is parsed, while semantic analysis rejects interception on the current non-native backend |
 | `docs/26-hook-tick-server-probe-and-condition-snapshot.md` | Real 1.20.1 server evidence for tick/period/state/reload plus the timer-order and condition-snapshot lowering fixes |
 | `docs/27-hook-advancement-event-providers.md` | `player.hurt` and `block.place` advancement providers, primary entity context, no second-payload bindings, and bot probe evidence |
@@ -98,6 +98,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/49-selector-score-bound-arithmetic-expressions.md` | Restricted select compile-time arithmetic score bounds, runtime-local rejection, and real 1.20.1 score-range probe |
 | `docs/50-selector-score-bound-rejection-regressions.md` | Negative regressions for non-constant selector score-bound expressions: function calls, unknown constants and nested runtime locals |
 | `docs/51-hook-used-totem-provider.md` | Current `player.used_totem` used_totem provider, primary player binding, two-session lethal damage totem probe and no-item-damage-payload boundary |
+| `docs/52-hook-all-providers-composite-regression.md` | Composite compile regression for all 15 observer providers plus tick: hook indices and advancement trigger mapping |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 
