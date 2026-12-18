@@ -872,6 +872,46 @@ function kill:__bs/internal/__bs_hook_0\n"
 }
 
 #[test]
+fn block_interact_advancement_provider_uses_the_primary_player_binding() {
+    let source = "\
+namespace interact;
+use std.exe;
+fn main() {}
+hook block.interact(user, _) {
+    tellraw(user, \"used\");
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/interact/advancements/__bs/hooks/0.json"),
+        "{\"criteria\":{\"event\":{\"trigger\":\"minecraft:item_used_on_block\",\"conditions\":{\"location\":[{\"condition\":\"minecraft:location_check\",\"predicate\":{}}]}}},\"rewards\":{\"function\":\"interact:__bs/hooks/0\"}}\n"
+    );
+    assert_eq!(
+        contents("data/interact/functions/__bs/hooks/0.mcfunction"),
+        "advancement revoke @s only interact:__bs/hooks/0\n\
+function interact:__bs/internal/__bs_hook_0\n"
+    );
+    assert_eq!(
+        contents("data/interact/functions/__bs/internal/__bs_hook_0.mcfunction"),
+        "tellraw @s {\"text\":\"used\"}\n"
+    );
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|file| file.path == "data/minecraft/tags/functions/tick.json")
+    );
+}
+
+#[test]
 fn current_backend_rejects_unavailable_payloads_events_and_interception() {
     let hooks = [
         "hook player.hurt(victim, amount) {}",
