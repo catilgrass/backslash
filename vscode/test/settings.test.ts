@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import * as path from "node:path";
 import {
   discoverBsc,
+  discoverLsp,
   findWorkspaceFolder,
   resolveOutputDirectory,
   workingDirectory,
@@ -86,5 +87,17 @@ describe("workspace and bsc path resolution", () => {
     const outside = discoverBsc("", undefined, ["C:\\Tools"], "win32", fileSet(["C:\\Tools\\bsc.exe"]));
     assert.equal(outside.ok, false);
     assert.match(outside.message ?? "", /outside a workspace folder/);
+  });
+
+  it("discovers bsc-lsp beside bsc or from configured and workspace paths", () => {
+    const bsc = "C:\\Work\\target\\debug\\bsc.exe";
+    const sibling = discoverLsp("", bsc, "C:\\Work", [], "win32", fileSet(["C:\\Work\\target\\debug\\bsc-lsp.exe"]));
+    assert.deepEqual(sibling, { ok: true, path: "C:\\Work\\target\\debug\\bsc-lsp.exe" });
+    const configured = discoverLsp("C:\\Tools\\my lsp.exe", bsc, "C:\\Work", [], "win32", fileSet(["C:\\Tools\\my lsp.exe"]));
+    assert.deepEqual(configured, { ok: true, path: "C:\\Tools\\my lsp.exe" });
+    const missing = discoverLsp("C:\\Tools\\missing.exe", bsc, "C:\\Work", [], "win32", fileSet(["C:\\Work\\target\\debug\\bsc-lsp.exe"]));
+    assert.equal(missing.ok, false);
+    const fallback = discoverLsp("", undefined, "C:\\Work", ["C:\\Tools"], "win32", fileSet(["C:\\Work\\target\\release\\bsc-lsp.exe"]));
+    assert.deepEqual(fallback, { ok: true, path: "C:\\Work\\target\\release\\bsc-lsp.exe" });
   });
 });

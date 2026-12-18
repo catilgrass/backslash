@@ -21,6 +21,7 @@
       "supported": "limited",
       "restrictedConfigurations": [
         "backslash.bscPath",
+        "backslash.lspPath",
         "backslash.outputDirectory"
       ]
     }
@@ -97,6 +98,18 @@
           "scope": "machine-overridable",
           "markdownDescription": "Path to the native `bsc` executable. Empty uses workspace `target/debug`, `target/release`, then `PATH`; a non-empty value is used as given and never falls back."
         },
+        "backslash.lsp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "markdownDescription": "Start the bundled/configured `bsc-lsp` server and publish live diagnostics from unsaved backslash documents. Disable to use only the explicit Check command."
+        },
+        "backslash.lspPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Path to the native `bsc-lsp` executable. Empty discovers a sibling beside the resolved `bsc`, then workspace `target/debug`, `target/release`, then `PATH`; a non-empty value is used as given and never falls back."
+        },
         "backslash.outputDirectory": {
           "type": "string",
           "default": "",
@@ -110,7 +123,7 @@
           ],
           "default": "manual",
           "scope": "application",
-          "description": "Diagnostics are produced only by the explicit Check command in this release."
+          "description": "Manual diagnostics run only through the explicit Check command. Live diagnostics from bsc-lsp are controlled by backslash.lsp.enabled."
         }
       }
     }

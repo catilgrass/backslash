@@ -119,3 +119,57 @@ export function discoverBsc(
     ? { ok: false, message: "bsc was not found in workspace target/debug, target/release, or PATH" }
     : { ok: true, path: pathMatch };
 }
+
+/**
+ * Resolves `backslash.lspPath` for one document context. An explicit setting
+ * never falls back. Otherwise a sibling of the resolved bsc executable wins,
+ * followed by workspace target/debug, target/release, and PATH.
+ */
+export function discoverLsp(
+  configured: string,
+  bscPath: string | undefined,
+  folderPath: string | undefined,
+  pathDirectories: readonly string[],
+  platform: NodeJS.Platform,
+  isFile: (candidate: string) => boolean,
+): BscDiscovery {
+  const api = pathApi(platform, configured);
+  if (configured !== "") {
+    if (/\.(cmd|bat)$/i.test(configured)) {
+      return { ok: false, message: "backslash.lspPath must name a native executable; .cmd/.bat wrappers are not supported" };
+    }
+    if (api.isAbsolute(configured)) {
+      if (isFile(configured)) {
+        return { ok: true, path: api.resolve(configured) };
+      }
+      return { ok: false, message: `configured bsc-lsp executable does not exist: ${configured}` };
+    }
+    if (configured.includes("/") || configured.includes("\\")) {
+      return { ok: false, message: "backslash.lspPath must be an absolute path or a bare command name on PATH" };
+    }
+    const match = commandCandidates(configured, platform, pathDirectories).find(isFile);
+    return match === undefined
+      ? { ok: false, message: `configured bsc-lsp command was not found on PATH: ${configured}` }
+      : { ok: true, path: match };
+  }
+  const suffix = platform === "win32" ? ".exe" : "";
+  if (bscPath !== undefined) {
+    const bscApi = pathApi(platform, bscPath);
+    const sibling = bscApi.join(bscApi.dirname(bscApi.resolve(bscPath)), `bsc-lsp${suffix}`);
+    if (isFile(sibling)) {
+      return { ok: true, path: sibling };
+    }
+  }
+  if (folderPath !== undefined) {
+    for (const relative of [`target/debug/bsc-lsp${suffix}`, `target/release/bsc-lsp${suffix}`]) {
+      const candidate = api.resolve(folderPath, relative);
+      if (isFile(candidate)) {
+        return { ok: true, path: candidate };
+      }
+    }
+  }
+  const pathMatch = commandCandidates("bsc-lsp", platform, pathDirectories).find(isFile);
+  return pathMatch === undefined
+    ? { ok: false, message: "bsc-lsp was not found beside bsc, in workspace target/debug, target/release, or PATH" }
+    : { ok: true, path: pathMatch };
+}

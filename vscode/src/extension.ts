@@ -1,11 +1,12 @@
 import * as path from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { statSync } from "node:fs";
 import * as vscode from "vscode";
 
 import { byteSpanToRange } from "./coordinates";
+import { LspMessageParser, LspSession, encodeLspMessage, type LspMessage } from "./lsp";
 import { parseJsonLines, type DiagnosticRecord, type SummaryRecord } from "./protocol";
-import { discoverBsc, resolveOutputDirectory, workingDirectory } from "./settings";
+import { discoverBsc, discoverLsp, resolveOutputDirectory, workingDirectory } from "./settings";
 import {
   DocumentSession,
   type BuildOutcome,
@@ -18,6 +19,8 @@ const sessions = new Map<string, DocumentSession>();
 let diagnosticCollection: vscode.DiagnosticCollection;
 let outputChannel: vscode.OutputChannel;
 let statusItem: vscode.StatusBarItem;
+const lspHandles = new Map<string, LspHandle>();
+const reportedLspIssues = new Set<string>();
 
 interface ProcessResult {
   exitCode: number;
@@ -30,6 +33,23 @@ interface CommandContext {
   bscPath: string;
   cwd: string;
   outputDirectory: string | undefined;
+}
+
+interface LspContext {
+  key: string;
+  lspPath: string;
+  cwd: string;
+  rootUri: string | undefined;
+}
+
+interface LspHandle {
+  key: string;
+  process: ChildProcessWithoutNullStreams;
+  session: LspSession;
+  parser: LspMessageParser;
+  ready: Promise<boolean>;
+  announced: Set<string>;
+  failed: boolean;
 }
 
 type MachineRun =
@@ -133,6 +153,336 @@ function contextFor(document: vscode.TextDocument): CommandContext {
     cwd,
     outputDirectory: resolveOutputDirectory(configuredOutput, cwd),
   };
+}
+
+function reportLspIssue(key: string, message: string): void {
+  const marker = `${key}\u0000${message}`;
+  if (reportedLspIssues.has(marker)) {
+    return;
+  }
+  reportedLspIssues.add(marker);
+  outputChannel.appendLine(`bsc-lsp unavailable: ${message}`);
+}
+
+function lspContextFor(document: vscode.TextDocument): LspContext {
+  const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+  const folderPath = folder?.uri.fsPath;
+  const config = vscode.workspace.getConfiguration("backslash", document.uri);
+  const configuredBsc = config.get<string>("bscPath", "");
+  const bsc = discoverBsc(configuredBsc, folderPath, pathDirectories(), process.platform, isFile);
+  const configuredLsp = config.get<string>("lspPath", "");
+  const lsp = discoverLsp(
+    configuredLsp,
+    bsc.ok ? bsc.path : undefined,
+    folderPath,
+    pathDirectories(),
+    process.platform,
+    isFile,
+  );
+  if (!lsp.ok || lsp.path === undefined) {
+    throw new Error(lsp.message ?? "cannot resolve the bsc-lsp executable");
+  }
+  const cwd = workingDirectory(document.uri.fsPath, folderPath);
+  return {
+    key: `${process.platform}|${lsp.path}|${cwd}`,
+    lspPath: lsp.path,
+    cwd,
+    rootUri: folder?.uri.toString(),
+  };
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function asNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function lspRange(value: unknown): vscode.Range | undefined {
+  const range = asRecord(value);
+  const start = asRecord(range?.start);
+  const end = asRecord(range?.end);
+  if (start === undefined || end === undefined) {
+    return undefined;
+  }
+  const startLine = asNumber(start.line);
+  const startCharacter = asNumber(start.character);
+  const endLine = asNumber(end.line);
+  const endCharacter = asNumber(end.character);
+  if (
+    startLine === undefined ||
+    startCharacter === undefined ||
+    endLine === undefined ||
+    endCharacter === undefined ||
+    startLine < 0 ||
+    startCharacter < 0 ||
+    endLine < 0 ||
+    endCharacter < 0
+  ) {
+    return undefined;
+  }
+  return new vscode.Range(startLine, startCharacter, endLine, endCharacter);
+}
+
+function applyLspDiagnostics(value: unknown): void {
+  const params = asRecord(value);
+  const uri = params?.uri;
+  if (typeof uri !== "string") {
+    return;
+  }
+  const raw = Array.isArray(params?.diagnostics) ? params.diagnostics : undefined;
+  if (raw === undefined) {
+    return;
+  }
+  const diagnostics: vscode.Diagnostic[] = [];
+  for (const item of raw) {
+    const record = asRecord(item);
+    if (record === undefined || typeof record.message !== "string") {
+      continue;
+    }
+    const range = lspRange(record.range);
+    if (range === undefined) {
+      continue;
+    }
+    const severityValue = asNumber(record.severity);
+    const severity =
+      severityValue === 1
+        ? vscode.DiagnosticSeverity.Error
+        : severityValue === 2
+          ? vscode.DiagnosticSeverity.Warning
+          : severityValue === 3
+            ? vscode.DiagnosticSeverity.Information
+            : severityValue === 4
+              ? vscode.DiagnosticSeverity.Hint
+              : vscode.DiagnosticSeverity.Error;
+    const diagnostic = new vscode.Diagnostic(range, record.message, severity);
+    if (typeof record.code === "string" || typeof record.code === "number") {
+      diagnostic.code = record.code;
+    }
+    diagnostic.source = typeof record.source === "string" ? record.source : "backslash";
+    diagnostics.push(diagnostic);
+  }
+  diagnosticCollection.set(vscode.Uri.parse(uri), diagnostics);
+}
+
+function initializeLsp(handle: LspHandle, context: LspContext): Promise<boolean> {
+  return (async () => {
+    try {
+      const result = await handle.session.request("initialize", {
+        processId: process.pid,
+        rootUri: context.rootUri ?? null,
+        capabilities: {
+          general: { positionEncodings: ["utf-16"] },
+          textDocument: {
+            documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+            publishDiagnostics: { relatedInformation: false, versionSupport: true },
+          },
+        },
+      });
+      const capabilities = asRecord(asRecord(result)?.capabilities);
+      if (capabilities === undefined) {
+        throw new Error("initialize response has no capabilities");
+      }
+      handle.session.notify("initialized", {});
+      return true;
+    } catch (error) {
+      handle.failed = true;
+      const reason = errorMessage(error);
+      reportLspIssue(handle.key, reason);
+      handle.process.kill();
+      return false;
+    }
+  })();
+}
+
+function startLsp(context: LspContext): LspHandle | undefined {
+  let child: ChildProcessWithoutNullStreams;
+  try {
+    child = spawn(context.lspPath, [], {
+      cwd: context.cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+  } catch (error) {
+    reportLspIssue(context.key, errorMessage(error));
+    return undefined;
+  }
+  const session = new LspSession((message) => {
+    child.stdin.write(encodeLspMessage(message));
+  });
+  const handle: LspHandle = {
+    key: context.key,
+    process: child,
+    session,
+    parser: new LspMessageParser(),
+    ready: Promise.resolve(false),
+    announced: new Set<string>(),
+    failed: false,
+  };
+  session.onNotification((message: LspMessage) => {
+    if (message.method === "textDocument/publishDiagnostics") {
+      applyLspDiagnostics(message.params);
+    }
+  });
+  child.stdout.on("data", (chunk: Buffer) => {
+    try {
+      for (const message of handle.parser.push(chunk)) {
+        session.handle(message);
+      }
+    } catch (error) {
+      handle.failed = true;
+      reportLspIssue(context.key, errorMessage(error));
+      child.kill();
+    }
+  });
+  child.stderr.on("data", (chunk: Buffer) => {
+    const text = chunk.toString("utf8").trimEnd();
+    if (text.length > 0) {
+      outputChannel.appendLine(`[bsc-lsp] ${text}`);
+    }
+  });
+  child.on("error", (error) => {
+    handle.failed = true;
+    session.failPending(error.message);
+    reportLspIssue(context.key, error.message);
+  });
+  child.on("exit", (code, signal) => {
+    handle.failed = true;
+    session.failPending(`bsc-lsp exited (${code ?? signal ?? "unknown"})`);
+    if (code !== null && code !== 0) {
+      outputChannel.appendLine(`bsc-lsp exited with code ${code}`);
+    }
+    for (const uri of handle.announced) {
+      diagnosticCollection.delete(vscode.Uri.parse(uri));
+    }
+    handle.announced.clear();
+    if (lspHandles.get(context.key) === handle) {
+      lspHandles.delete(context.key);
+    }
+  });
+  handle.ready = initializeLsp(handle, context);
+  return handle;
+}
+
+function announceDocument(handle: LspHandle, document: vscode.TextDocument): void {
+  const uri = document.uri.toString();
+  if (handle.announced.has(uri)) {
+    handle.session.notify("textDocument/didChange", {
+      textDocument: { uri, version: document.version },
+      contentChanges: [{ text: document.getText() }],
+    });
+  } else {
+    handle.announced.add(uri);
+    handle.session.notify("textDocument/didOpen", {
+      textDocument: {
+        uri,
+        languageId: "backslash",
+        version: document.version,
+        text: document.getText(),
+      },
+    });
+  }
+}
+
+async function syncLspDocument(document: vscode.TextDocument): Promise<LspHandle | undefined> {
+  if (document.languageId !== "backslash") {
+    return undefined;
+  }
+  if (!vscode.workspace.isTrusted) {
+    reportLspIssue("trust", "workspace is not trusted; bsc-lsp was not started");
+    return undefined;
+  }
+  const enabled = vscode.workspace
+    .getConfiguration("backslash", document.uri)
+    .get<boolean>("lsp.enabled", true);
+  if (!enabled) {
+    return undefined;
+  }
+  let context: LspContext;
+  try {
+    context = lspContextFor(document);
+  } catch (error) {
+    reportLspIssue(document.uri.toString(), errorMessage(error));
+    return undefined;
+  }
+  let handle = lspHandles.get(context.key);
+  if (handle === undefined) {
+    handle = startLsp(context);
+    if (handle === undefined) {
+      return undefined;
+    }
+    lspHandles.set(context.key, handle);
+  }
+  const ready = await handle.ready;
+  if (!ready || handle.failed) {
+    return undefined;
+  }
+  announceDocument(handle, document);
+  return handle;
+}
+
+function closeLspDocument(document: vscode.TextDocument): void {
+  const uri = document.uri.toString();
+  for (const handle of lspHandles.values()) {
+    if (handle.announced.delete(uri)) {
+      handle.session.notify("textDocument/didClose", { textDocument: { uri } });
+    }
+  }
+}
+
+function lspSymbolKind(kind: number): vscode.SymbolKind {
+  return kind >= 1 && kind <= 26 ? (kind - 1) : vscode.SymbolKind.Variable;
+}
+
+function lspDocumentSymbols(value: unknown): vscode.DocumentSymbol[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const symbols: vscode.DocumentSymbol[] = [];
+  for (const item of value) {
+    const record = asRecord(item);
+    if (record === undefined || typeof record.name !== "string") {
+      continue;
+    }
+    const range = lspRange(record.range);
+    const selectionRange = lspRange(record.selectionRange);
+    const kind = asNumber(record.kind);
+    if (range === undefined || selectionRange === undefined || kind === undefined) {
+      continue;
+    }
+    const detail = typeof record.detail === "string" ? record.detail : "";
+    const symbol = new vscode.DocumentSymbol(
+      record.name,
+      detail,
+      lspSymbolKind(kind),
+      range,
+      selectionRange,
+    );
+    symbol.children = lspDocumentSymbols(record.children);
+    symbols.push(symbol);
+  }
+  return symbols;
+}
+
+async function provideLspDocumentSymbols(
+  document: vscode.TextDocument,
+): Promise<vscode.DocumentSymbol[]> {
+  const handle = await syncLspDocument(document);
+  if (handle === undefined) {
+    return [];
+  }
+  try {
+    const result = await handle.session.request("textDocument/documentSymbol", {
+      textDocument: { uri: document.uri.toString() },
+    });
+    return lspDocumentSymbols(result);
+  } catch (error) {
+    reportLspIssue(`documentSymbol:${handle.key}`, errorMessage(error));
+    return [];
+  }
 }
 
 function runProcess(
@@ -449,12 +799,16 @@ export function activate(context: vscode.ExtensionContext): void {
         void openGenerated(document);
       }
     }),
+    vscode.languages.registerDocumentSymbolProvider("backslash", {
+      provideDocumentSymbols: (document) => provideLspDocumentSymbols(document),
+    }),
   );
   context.subscriptions.push(
     vscode.workspace.onDidOpenTextDocument((document) => {
       if (document.languageId === "backslash") {
         ensureSession(document);
         refreshStatus();
+        void syncLspDocument(document);
       }
     }),
     vscode.workspace.onDidChangeTextDocument((event) => {
@@ -465,17 +819,29 @@ export function activate(context: vscode.ExtensionContext): void {
       session.edit(event.document.version, event.document.getText());
       diagnosticCollection.delete(event.document.uri);
       refreshStatus();
+      void syncLspDocument(event.document);
     }),
     vscode.workspace.onDidCloseTextDocument((document) => {
       sessions.delete(document.uri.toString());
+      closeLspDocument(document);
       diagnosticCollection.delete(document.uri);
       refreshStatus();
     }),
     vscode.window.onDidChangeActiveTextEditor(() => refreshStatus()),
   );
   refreshStatus();
+  for (const document of vscode.workspace.textDocuments) {
+    if (document.languageId === "backslash") {
+      void syncLspDocument(document);
+    }
+  }
 }
 
 export function deactivate(): void {
   sessions.clear();
+  for (const handle of lspHandles.values()) {
+    handle.session.failPending("extension deactivated");
+    handle.process.kill();
+  }
+  lspHandles.clear();
 }
