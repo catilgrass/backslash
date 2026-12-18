@@ -4,7 +4,8 @@
 
 use bsc_analyzer::{
     CompletionContext, DocumentSymbolKind, SemanticTokenKind, analyze_document, completion_context,
-    folding_spans, format_indentation, semantic_tokens, signature_help, supported_hook_events,
+    folding_spans, format_indentation, selection_spans, semantic_tokens, signature_help,
+    supported_hook_events,
 };
 
 fn nth_offset(source: &str, needle: &str, occurrence: usize) -> usize {
@@ -283,4 +284,31 @@ fn supported_hook_events_match_the_backend_capability_set() {
     assert!(events.contains(&"block.place".to_owned()));
     assert!(!events.contains(&"block.break".to_owned()));
     assert_eq!(events.len(), 17);
+}
+
+#[test]
+fn selection_spans_expand_from_parentheses_to_function_line_and_document() {
+    let source = "namespace demo;\nfn main() {\n    let x = helper(1);\n}\n";
+    let offset = source.find("1)").unwrap();
+    let spans = selection_spans(source, offset);
+    assert_eq!(spans[0].start, offset);
+    assert_eq!(spans[0].end, offset);
+    assert_eq!(&source[spans[1].start..spans[1].end], "(1)");
+    assert!(
+        spans
+            .iter()
+            .any(|span| source[span.start..span.end].starts_with("fn main"))
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|span| source[span.start..span.end].contains("let x = helper(1);"))
+    );
+    assert_eq!(spans.last().unwrap().start, 0);
+    assert_eq!(spans.last().unwrap().end, source.len());
+    assert!(spans.windows(2).all(|pair| {
+        pair[0].start >= pair[1].start
+            && pair[0].end <= pair[1].end
+            && (pair[0].start != pair[1].start || pair[0].end != pair[1].end)
+    }));
 }

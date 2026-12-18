@@ -18,7 +18,7 @@ starts `bsc-lsp` over stdio and sends full unsaved document snapshots through
 document outline through `documentSymbol`, hover signatures, go-to-definition,
 same-document references, completion, signature help, folding ranges, quick-fix
 missing std imports, semantic tokens, brace-depth indentation formatting,
-workspace symbols for open documents plus `.bsl` files under the workspace root,
+workspace symbols for open documents plus `.bsl` files under the workspace root, selection ranges,
 backend-capability hook event completion, safe same-document rename and document
 highlights from the analyzer's resolved definitions.
 Manual Check and Build remain available on the same snapshot path and the same

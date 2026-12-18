@@ -16,6 +16,7 @@ pub use lang_frontend::{Diagnostic, Severity, Span};
 
 mod document;
 mod formatting;
+mod selection;
 mod semantic_tokens;
 mod signature;
 
@@ -24,6 +25,7 @@ pub use document::{
     DocumentSymbolKind, analyze_document, completion_context, folding_spans,
 };
 pub use formatting::format_indentation;
+pub use selection::selection_spans;
 pub use semantic_tokens::{SemanticToken, SemanticTokenKind, semantic_tokens};
 pub use signature::{DocumentSignatureHelp, signature_help};
 

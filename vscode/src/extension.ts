@@ -909,6 +909,45 @@ async function provideLspWorkspaceSymbols(query: string): Promise<vscode.SymbolI
   return symbols;
 }
 
+function lspSelectionRange(value: unknown): vscode.SelectionRange | undefined {
+  const record = asRecord(value);
+  const range = lspRange(record?.range);
+  if (range === undefined) {
+    return undefined;
+  }
+  const parentRecord = record?.parent;
+  const parent =
+    parentRecord === undefined || parentRecord === null
+      ? undefined
+      : lspSelectionRange(parentRecord);
+  return parent === undefined
+    ? new vscode.SelectionRange(range)
+    : new vscode.SelectionRange(range, parent);
+}
+
+async function provideLspSelectionRanges(
+  document: vscode.TextDocument,
+  positions: readonly vscode.Position[],
+): Promise<vscode.SelectionRange[]> {
+  const result = await lspDocumentRequest(document, "textDocument/selectionRange", {
+    positions: positions.map((position) => ({
+      line: position.line,
+      character: position.character,
+    })),
+  });
+  if (!Array.isArray(result)) {
+    return [];
+  }
+  const ranges: vscode.SelectionRange[] = [];
+  for (const entry of result) {
+    const range = lspSelectionRange(entry);
+    if (range !== undefined) {
+      ranges.push(range);
+    }
+  }
+  return ranges;
+}
+
 function runProcess(
   executable: string,
   args: string[],
@@ -1286,6 +1325,10 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.languages.registerWorkspaceSymbolProvider({
       provideWorkspaceSymbols: (query) => provideLspWorkspaceSymbols(query),
+    }),
+    vscode.languages.registerSelectionRangeProvider("backslash", {
+      provideSelectionRanges: (document, positions) =>
+        provideLspSelectionRanges(document, positions),
     }),
   );
   context.subscriptions.push(

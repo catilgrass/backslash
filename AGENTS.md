@@ -117,6 +117,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/68-host-verification-runner.md` | Extension Host launch wiring for `extension-check --host`, expanded provider checks, and current spawn EPERM boundary |
 | `docs/69-lsp-workspace-disk-symbols.md` | Workspace root `.bsl` disk scanning for workspace symbols, file URI conversion, open-document deduplication and scan limits |
 | `docs/70-vscode-completion-text-edit.md` | Client-side parsing and application of LSP completion textEdit ranges and insertion text |
+| `docs/71-lsp-selection-ranges.md` | Analyzer selection spans and LSP/VS Code selectionRange nested parent chains |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 

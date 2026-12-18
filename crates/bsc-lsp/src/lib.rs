@@ -10,7 +10,7 @@
 use bsc_analyzer::{
     CompletionContext, Diagnostic, DocumentDefinition, DocumentSymbol, DocumentSymbolKind,
     Severity, Span, analyze_document, completion_context, folding_spans, format_indentation,
-    semantic_tokens, signature_help, supported_hook_events,
+    selection_spans, semantic_tokens, signature_help, supported_hook_events,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -240,6 +240,15 @@ impl Server {
                 }
                 vec![response(id, &Value::Array(results))]
             }
+            "textDocument/selectionRange" => {
+                let Some(id) = request_id else {
+                    return Vec::new();
+                };
+                let result = self.document_at(&params).map_or_else(Vec::new, |document| {
+                    selection_range_result(&document.text, &params)
+                });
+                vec![response(id, &Value::Array(result))]
+            }
             _ => request_id.map_or_else(Vec::new, |id| {
                 vec![error_response(id, -32601, "method not found")]
             }),
@@ -361,6 +370,7 @@ fn initialize_result() -> Value {
             },
             "documentFormattingProvider": true,
             "workspaceSymbolProvider": true,
+            "selectionRangeProvider": true,
         },
         "serverInfo": {
             "name": "bsc-lsp",
@@ -1096,6 +1106,36 @@ fn collect_disk_workspace_symbols(
         };
         collect_workspace_symbols(&source, &path_to_file_uri(&path), query, results);
     }
+}
+
+fn selection_range_result(source: &str, params: &Value) -> Vec<Value> {
+    let Some(positions) = params.get("positions").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    positions
+        .iter()
+        .map(|position| {
+            let line = position
+                .get("line")
+                .and_then(Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok())
+                .unwrap_or(0);
+            let character = position
+                .get("character")
+                .and_then(Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok())
+                .unwrap_or(0);
+            let offset = offset_from_lsp(source, line, character).unwrap_or(0);
+            let mut parent: Option<Value> = None;
+            for span in selection_spans(source, offset).into_iter().rev() {
+                parent = Some(json!({
+                    "range": range_to_lsp(source, span),
+                    "parent": parent,
+                }));
+            }
+            parent.unwrap_or_else(|| json!({"range": range_to_lsp(source, Span::point(offset))}))
+        })
+        .collect()
 }
 
 const SEMANTIC_TOKEN_TYPES: [&str; 8] = [
@@ -1927,6 +1967,47 @@ mod tests {
             1
         );
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn selection_ranges_return_nested_parent_chain_with_utf16_positions() {
+        let mut server = Server::new();
+        let uri = "file:///selection.bsl";
+        let source = "namespace live;\nfn main() {\n    let x = helper(1);\n}\n";
+        let _ = server.handle(&open(uri, source, 1));
+        let offset = source.find("1)").unwrap();
+        let before = &source[..offset];
+        let line = before.matches('\n').count();
+        let character = before.rsplit('\n').next().unwrap().len();
+        let out = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 110,
+            "method": "textDocument/selectionRange",
+            "params": {
+                "textDocument": {"uri": uri},
+                "positions": [{"line": line, "character": character}],
+            },
+        }));
+        let selection = &out[0]["result"][0];
+        assert_eq!(selection["range"]["start"]["line"], line);
+        assert_eq!(selection["range"]["start"]["character"], character);
+        assert_eq!(selection["range"]["end"]["character"], character);
+        let parentheses = &selection["parent"]["range"];
+        assert_eq!(parentheses["start"]["character"], character - 1);
+        assert_eq!(parentheses["end"]["character"], character + 2);
+        assert!(
+            selection["parent"]["parent"]["range"]["end"]["character"]
+                .as_u64()
+                .unwrap()
+                > parentheses["end"]["character"].as_u64().unwrap()
+        );
+        let mut outer = selection;
+        while !outer["parent"].is_null() {
+            outer = &outer["parent"];
+        }
+        assert_eq!(outer["range"]["start"]["line"], 0);
+        assert_eq!(outer["range"]["start"]["character"], 0);
+        assert_eq!(outer["range"]["end"]["line"], 4);
     }
 
     #[test]
