@@ -22,7 +22,7 @@ mod signature;
 
 pub use document::{
     CompletionContext, DocumentAnalysis, DocumentDefinition, DocumentOccurrence, DocumentSymbol,
-    DocumentSymbolKind, analyze_document, completion_context, folding_spans,
+    DocumentSymbolKind, analyze_document, comment_folding_spans, completion_context, folding_spans,
 };
 pub use formatting::format_indentation;
 pub use selection::selection_spans;

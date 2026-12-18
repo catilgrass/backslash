@@ -159,6 +159,41 @@ pub fn folding_spans(source: &str) -> Vec<Span> {
     spans
 }
 
+/// Returns spans for consecutive `//` line-comment blocks.
+///
+/// A block ends at the first non-comment line, including blank lines. Single
+/// line comments are returned too; the LSP adapter filters single-line ranges.
+#[must_use]
+pub fn comment_folding_spans(source: &str) -> Vec<Span> {
+    let mut spans = Vec::new();
+    let mut block_start: Option<usize> = None;
+    let mut block_end = 0_usize;
+    let mut offset = 0_usize;
+    for line in source.split_inclusive('\n') {
+        let line_end = offset + line.len();
+        let content_end = offset + line.trim_end_matches(['\r', '\n']).len();
+        let content = &source[offset..content_end];
+        let trimmed = content.trim_start();
+        if trimmed.starts_with("//") {
+            if block_start.is_none() {
+                block_start = Some(content_end - trimmed.len());
+            }
+            block_end = content_end;
+        } else if let Some(start) = block_start.take()
+            && block_end > start
+        {
+            spans.push(Span::new(start, block_end));
+        }
+        offset = line_end;
+    }
+    if let Some(start) = block_start
+        && block_end > start
+    {
+        spans.push(Span::new(start, block_end));
+    }
+    spans
+}
+
 fn collect_block_folding(block: &Block, spans: &mut Vec<Span>) {
     for statement in &block.statements {
         match statement {

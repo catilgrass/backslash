@@ -3,9 +3,9 @@
 #![allow(clippy::too_many_lines)]
 
 use bsc_analyzer::{
-    CompletionContext, DocumentSymbolKind, SemanticTokenKind, analyze_document, completion_context,
-    folding_spans, format_indentation, selection_spans, semantic_tokens, signature_help,
-    supported_hook_events,
+    CompletionContext, DocumentSymbolKind, SemanticTokenKind, analyze_document,
+    comment_folding_spans, completion_context, folding_spans, format_indentation, selection_spans,
+    semantic_tokens, signature_help, supported_hook_events,
 };
 
 fn nth_offset(source: &str, needle: &str, occurrence: usize) -> usize {
@@ -311,4 +311,26 @@ fn selection_spans_expand_from_parentheses_to_function_line_and_document() {
             && pair[0].end <= pair[1].end
             && (pair[0].start != pair[1].start || pair[0].end != pair[1].end)
     }));
+}
+
+#[test]
+fn comment_folding_spans_cover_consecutive_line_comments_only() {
+    let source = "namespace demo;\n// first\n// second\n// third\nfn main() {}\n\n// single\n";
+    let spans = comment_folding_spans(source);
+    let block = spans
+        .iter()
+        .find(|span| source[span.start..span.end].contains("// second"))
+        .unwrap();
+    assert_eq!(
+        &source[block.start..block.end],
+        "// first\n// second\n// third"
+    );
+    assert_eq!(
+        spans
+            .iter()
+            .filter(|span| &source[span.start..span.end] == "// single")
+            .count(),
+        1
+    );
+    assert_eq!(spans.len(), 2);
 }

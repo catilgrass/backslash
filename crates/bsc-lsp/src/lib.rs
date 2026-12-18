@@ -9,8 +9,8 @@
 
 use bsc_analyzer::{
     CompletionContext, Diagnostic, DocumentDefinition, DocumentSymbol, DocumentSymbolKind,
-    Severity, Span, analyze_document, completion_context, folding_spans, format_indentation,
-    selection_spans, semantic_tokens, signature_help, supported_hook_events,
+    Severity, Span, analyze_document, comment_folding_spans, completion_context, folding_spans,
+    format_indentation, selection_spans, semantic_tokens, signature_help, supported_hook_events,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -936,17 +936,27 @@ fn line_number(source: &str, mut byte: usize) -> u32 {
 }
 
 fn folding_range_result(source: &str) -> Vec<Value> {
-    folding_spans(source)
-        .into_iter()
-        .filter_map(|span| {
+    let mut entries = Vec::new();
+    for (kind, spans) in [
+        ("region", folding_spans(source)),
+        ("comment", comment_folding_spans(source)),
+    ] {
+        for span in spans {
             let start_line = line_number(source, span.start);
             let end_line = line_number(source, span.end);
-            (end_line > start_line).then(|| {
-                json!({
-                    "startLine": start_line,
-                    "endLine": end_line,
-                    "kind": "region",
-                })
+            if end_line > start_line {
+                entries.push((start_line, end_line, kind));
+            }
+        }
+    }
+    entries.sort_by_key(|(start_line, end_line, kind)| (*start_line, *end_line, *kind));
+    entries
+        .into_iter()
+        .map(|(start_line, end_line, kind)| {
+            json!({
+                "startLine": start_line,
+                "endLine": end_line,
+                "kind": kind,
             })
         })
         .collect()
@@ -1729,7 +1739,7 @@ mod tests {
     fn folding_ranges_skip_single_line_declarations_and_cover_blocks() {
         let mut server = Server::new();
         let uri = "file:///fold.bsl";
-        let source = "namespace live;\nfn helper(a: Int) -> Int {\n    if a > 0 {\n        return a;\n    }\n    return 0;\n}\nfn main() {\n    let x = 1;\n    while x > 0 {\n        x = x - 1;\n    }\n}\n";
+        let source = "namespace live;\nfn helper(a: Int) -> Int {\n    if a > 0 {\n        return a;\n    }\n    return 0;\n}\nfn main() {\n    let x = 1;\n    while x > 0 {\n        x = x - 1;\n    }\n}\n// note one\n// note two\n";
         let _ = server.handle(&open(uri, source, 1));
         let out = server.handle(&json!({
             "jsonrpc": "2.0",
@@ -1758,6 +1768,9 @@ mod tests {
                 .iter()
                 .all(|range| range["endLine"].as_u64() > range["startLine"].as_u64())
         );
+        assert!(ranges.iter().any(|range| {
+            range["kind"] == "comment" && range["startLine"] == 13 && range["endLine"] == 14
+        }));
     }
 
     #[test]
