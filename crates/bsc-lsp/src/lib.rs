@@ -14,7 +14,9 @@ use bsc_analyzer::{
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
 struct OpenDocument {
@@ -22,10 +24,11 @@ struct OpenDocument {
     version: Option<i64>,
 }
 
-/// One LSP server state with no filesystem or process-global state.
+/// One LSP server state with an optional workspace root for symbol indexing.
 #[derive(Debug, Default)]
 pub struct Server {
     documents: BTreeMap<String, OpenDocument>,
+    root: Option<PathBuf>,
     shutdown_requested: bool,
     exit_code: Option<i32>,
 }
@@ -50,9 +53,12 @@ impl Server {
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         let request_id = message.get("id");
         match method {
-            "initialize" => request_result(request_id, &initialize_result())
-                .into_iter()
-                .collect(),
+            "initialize" => {
+                self.root = workspace_root(&params);
+                request_result(request_id, &initialize_result())
+                    .into_iter()
+                    .collect()
+            }
             "initialized" | "$/cancelRequest" | "workspace/didChangeConfiguration" => Vec::new(),
             "shutdown" => {
                 self.shutdown_requested = true;
@@ -222,26 +228,15 @@ impl Server {
                     .to_lowercase();
                 let mut results = Vec::new();
                 for (uri, document) in &self.documents {
-                    let analysis = analyze_document(&document.text);
-                    for definition in &analysis.definitions {
-                        if definition.scope.start != 0
-                            || !matches!(
-                                definition.kind,
-                                DocumentSymbolKind::Function | DocumentSymbolKind::Constant
-                            )
-                            || !definition.name.to_lowercase().contains(&query)
-                        {
-                            continue;
-                        }
-                        results.push(json!({
-                            "name": definition.name,
-                            "kind": symbol_kind_number(definition.kind),
-                            "location": {
-                                "uri": uri,
-                                "range": range_to_lsp(&document.text, definition.range),
-                            },
-                        }));
-                    }
+                    collect_workspace_symbols(&document.text, uri, &query, &mut results);
+                }
+                let open_paths = self
+                    .documents
+                    .keys()
+                    .filter_map(|uri| file_uri_to_path(uri))
+                    .collect::<BTreeSet<_>>();
+                if let Some(root) = &self.root {
+                    collect_disk_workspace_symbols(root, &query, &open_paths, &mut results);
                 }
                 vec![response(id, &Value::Array(results))]
             }
@@ -947,6 +942,162 @@ fn folding_range_result(source: &str) -> Vec<Value> {
         .collect()
 }
 
+fn collect_workspace_symbols(source: &str, uri: &str, query: &str, results: &mut Vec<Value>) {
+    let analysis = analyze_document(source);
+    for definition in &analysis.definitions {
+        if definition.scope.start != 0
+            || !matches!(
+                definition.kind,
+                DocumentSymbolKind::Function | DocumentSymbolKind::Constant
+            )
+            || !definition.name.to_lowercase().contains(query)
+        {
+            continue;
+        }
+        results.push(json!({
+            "name": definition.name,
+            "kind": symbol_kind_number(definition.kind),
+            "location": {
+                "uri": uri,
+                "range": range_to_lsp(source, definition.range),
+            },
+        }));
+    }
+}
+
+fn workspace_root(params: &Value) -> Option<PathBuf> {
+    params
+        .get("rootUri")
+        .and_then(Value::as_str)
+        .and_then(file_uri_to_path)
+        .or_else(|| {
+            params
+                .pointer("/workspaceFolders/0/uri")
+                .and_then(Value::as_str)
+                .and_then(file_uri_to_path)
+        })
+        .or_else(|| {
+            params
+                .get("rootPath")
+                .and_then(Value::as_str)
+                .map(PathBuf::from)
+        })
+}
+
+const fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = hex_value(*bytes.get(index + 1)?)?;
+            let low = hex_value(*bytes.get(index + 2)?)?;
+            decoded.push((high << 4) | low);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
+    let decoded = percent_decode(uri.strip_prefix("file://")?)?;
+    if cfg!(windows) {
+        let rest = decoded.strip_prefix('/')?;
+        return Some(PathBuf::from(rest));
+    }
+    decoded.starts_with('/').then(|| PathBuf::from(decoded))
+}
+
+fn path_to_file_uri(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b':' | b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            encoded.push('%');
+            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+            encoded.push(char::from(HEX[usize::from(byte & 0x0F)]));
+        }
+    }
+    if encoded.starts_with('/') {
+        format!("file://{encoded}")
+    } else {
+        format!("file:///{encoded}")
+    }
+}
+
+fn collect_bsl_files(directory: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+    if depth > 8 || files.len() >= 500 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    let mut paths = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .collect::<Vec<_>>();
+    paths.sort();
+    for path in paths {
+        if files.len() >= 500 {
+            break;
+        }
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.is_dir() {
+            if name.starts_with('.') || matches!(name, "target" | "node_modules" | "build" | "dist")
+            {
+                continue;
+            }
+            collect_bsl_files(&path, depth + 1, files);
+        } else if metadata.is_file()
+            && path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("bsl"))
+        {
+            files.push(path);
+        }
+    }
+}
+
+fn collect_disk_workspace_symbols(
+    root: &Path,
+    query: &str,
+    open_paths: &BTreeSet<PathBuf>,
+    results: &mut Vec<Value>,
+) {
+    let mut files = Vec::new();
+    collect_bsl_files(root, 0, &mut files);
+    for path in files {
+        if open_paths.contains(&path) {
+            continue;
+        }
+        let Ok(source) = fs::read_to_string(&path) else {
+            continue;
+        };
+        collect_workspace_symbols(&source, &path_to_file_uri(&path), query, results);
+    }
+}
+
 const SEMANTIC_TOKEN_TYPES: [&str; 8] = [
     "namespace",
     "function",
@@ -1197,8 +1348,9 @@ pub fn run_stdio() -> io::Result<i32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Server, read_message, write_message};
+    use super::{Server, path_to_file_uri, read_message, write_message};
     use serde_json::{Value, json};
+    use std::fs;
     use std::io::Cursor;
 
     fn open(uri: &str, text: &str, version: i64) -> Value {
@@ -1729,6 +1881,52 @@ mod tests {
         assert!(!labels.contains(&"tick"));
         let event_items = out[0]["result"]["items"].as_array().unwrap();
         assert!(event_items.iter().all(|item| item["kind"] == 23));
+    }
+
+    #[test]
+    fn workspace_symbols_scan_closed_files_once_and_use_file_uri() {
+        let root = std::env::temp_dir().join(format!("bsc-lsp-workspace-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src")).unwrap();
+        let closed = root.join("src").join("closed.bsl");
+        let open_file = root.join("open.bsl");
+        fs::write(&closed, "namespace closed;\nfn closed_helper() {}\n").unwrap();
+        fs::write(&open_file, "namespace open;\nfn open_helper() {}\n").unwrap();
+        let root_uri = path_to_file_uri(&root);
+        let open_uri = path_to_file_uri(&open_file);
+        let mut server = Server::new();
+        let _ = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"rootUri": root_uri},
+        }));
+        let _ = server.handle(&open(
+            &open_uri,
+            "namespace open;\nfn open_helper() {}\n",
+            1,
+        ));
+        let out = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "workspace/symbol",
+            "params": {"query": "helper"},
+        }));
+        let symbols = out[0]["result"].as_array().unwrap();
+        assert_eq!(symbols.len(), 2);
+        let closed_symbol = symbols
+            .iter()
+            .find(|symbol| symbol["name"] == "closed_helper")
+            .unwrap();
+        assert_eq!(closed_symbol["location"]["uri"], path_to_file_uri(&closed));
+        assert_eq!(
+            symbols
+                .iter()
+                .filter(|symbol| symbol["name"] == "open_helper")
+                .count(),
+            1
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
