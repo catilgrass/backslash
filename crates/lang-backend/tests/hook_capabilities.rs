@@ -52,6 +52,9 @@ fn hook_capabilities_match_the_verified_observer_set() {
         "player.enter_block",
         "player.fishing_rod_hooked",
         "player.honey_block_slide",
+        "player.killed_by_crossbow",
+        "player.bad_omen",
+        "player.nether_travel",
         "player.tamed_animal",
         "unknown.event",
     ] {
