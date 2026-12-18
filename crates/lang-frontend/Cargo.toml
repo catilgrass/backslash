@@ -1,0 +1,10 @@
+[package]
+name = "lang-frontend"
+description = "Lexing, parsing, and compile-time analysis for backslash"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 # bsc
 
-> Status: placeholder. This repository contains no compiler code, Cargo workspace, or editor extension yet.
+> Status: implementation active. The first compiler CLI slice (v0.1) builds and checks real Minecraft Java Edition 1.20.1 data packs. The VS Code extension is not implemented yet.
 
 ## Introduction
 
@@ -8,8 +8,10 @@
 
 The design baseline, language decisions, Minecraft 1.20.1 lowering rules, VS Code extension plan, workflow, and verification gates live in the separate `bsc-docs` repository. The first implementation target is the compiler CLI vertical slice. A thin VS Code extension follows as M1.5. The GPUI desktop editor is deferred.
 
+The active workspace contains `crates/lang-frontend`, `crates/ir`, `crates/lang-backend`, `crates/bsc-analyzer`, and the `crates/bsc` CLI. The supported v0.1 source form is `namespace`, `use std.time` / `use std.exe` or fully qualified names, `fn main()`, literal `tellraw`, raw commands, compile-time integer expressions, and linear `await wait(n)`. `cargo build` builds `target/debug/bsc.exe`; `bsc check <source>` and `bsc build <source> [--out <dir>]` are the public commands. `--message-format` accepts `human` (the default) or `json`; stdin is selected with `-` and the required logical path `--stdin-filename`.
+
 ## Boundary
 
 `bsc` does not aim to be a general-purpose programming language, an interpreter, a cross-version compatibility layer, or a hidden abstraction over Minecraft commands. It does not include a GUI editor in the current plan. Unsupported or unprovable constructs must fail with diagnostics rather than silently degrade.
 
-The `bsc-docs` repository is authoritative for language semantics, command lowering, client protocols, and acceptance criteria. The `ref-impl` directory is a read-only reference skeleton for package names, layout, toolchain, and crate conventions. Implementation starts by creating this repository's own tree from that reference; `ref-impl` itself is never modified. Agents working in this repository must read [AGENTS.md](AGENTS.md) before making changes.
+The `bsc-docs` repository is authoritative for language semantics, command lowering, client protocols, and acceptance criteria. The `ref-impl` directory is a read-only reference skeleton for package names, layout, toolchain, and crate conventions. `ref-impl` itself is never modified. Agents working in this repository must read [AGENTS.md](AGENTS.md) before making changes.

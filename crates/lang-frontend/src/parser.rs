@@ -1,0 +1,567 @@
+//! Recursive-descent parser for backslash v0.1.
+
+use crate::ast::{
+    AwaitStmt, Block, CallArg, CallArgValue, CallStmt, FnDecl, IntExpr, IntOp, Name, Path, Program,
+    Stmt, UseDecl,
+};
+use crate::diagnostic::{Diagnostic, codes};
+use crate::lexer::{Keyword, Token, TokenKind};
+use crate::span::Span;
+
+/// Result of parsing one token stream.
+#[derive(Clone, Debug, Default)]
+pub struct ParseOutput {
+    /// The partially recovered syntax tree.
+    pub program: Program,
+    /// Syntax errors in source order.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Parses a complete token stream, which must end with an EOF token.
+#[must_use]
+pub fn parse(tokens: &[Token]) -> ParseOutput {
+    let mut parser = Parser::new(tokens);
+    let program = parser.parse_program();
+    ParseOutput {
+        program,
+        diagnostics: parser.diagnostics,
+    }
+}
+
+struct Parser<'tokens> {
+    tokens: &'tokens [Token],
+    position: usize,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl<'tokens> Parser<'tokens> {
+    const fn new(tokens: &'tokens [Token]) -> Self {
+        Self {
+            tokens,
+            position: 0,
+            diagnostics: Vec::new(),
+        }
+    }
+
+    // WORKAROUND: `map_or_else` unifies the fallback token's `'static`
+    // lifetime with the borrowed-token lifetime; the explicit branch keeps
+    // the borrow tied to `self`.
+    #[allow(clippy::option_if_let_else)]
+    fn current(&self) -> &Token {
+        if let Some(token) = self.tokens.get(self.position) {
+            token
+        } else {
+            Self::fallback_token()
+        }
+    }
+
+    fn fallback_token() -> &'static Token {
+        static FALLBACK: std::sync::LazyLock<Token> = std::sync::LazyLock::new(|| Token {
+            kind: TokenKind::Eof,
+            span: Span::default(),
+        });
+        &FALLBACK
+    }
+
+    fn previous_span(&self) -> Span {
+        self.position
+            .checked_sub(1)
+            .and_then(|index| self.tokens.get(index))
+            .map_or_else(|| self.current().span, |token| token.span)
+    }
+
+    fn at_eof(&self) -> bool {
+        matches!(self.current().kind, TokenKind::Eof)
+    }
+
+    fn bump(&mut self) -> Token {
+        let token = self.current().clone();
+        if !self.at_eof() {
+            self.position += 1;
+        }
+        token
+    }
+
+    fn check_keyword(&self, keyword: Keyword) -> bool {
+        matches!(self.current().kind, TokenKind::Keyword(found) if found == keyword)
+    }
+
+    fn check_kind(&self, kind: &TokenKind) -> bool {
+        &self.current().kind == kind
+    }
+
+    fn eat_kind(&mut self, kind: &TokenKind) -> bool {
+        if self.check_kind(kind) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn error(&mut self, code: &'static str, span: Span, message: impl Into<String>) {
+        self.diagnostics
+            .push(Diagnostic::error(code, "syntax", span, message));
+    }
+
+    fn expect_kind(&mut self, kind: &TokenKind, description: &str) -> bool {
+        if self.eat_kind(kind) {
+            return true;
+        }
+        let span = self.current().span;
+        self.error(codes::SYNTAX, span, format!("expected {description}"));
+        false
+    }
+
+    fn expect_semicolon(&mut self, context: &str) -> bool {
+        self.expect_kind(&TokenKind::Semicolon, &format!("`;` {context}"))
+    }
+
+    fn expect_name(&mut self, role: &str) -> Option<Name> {
+        if let TokenKind::Identifier(text) = &self.current().kind {
+            let name = Name {
+                text: text.clone(),
+                span: self.current().span,
+            };
+            self.bump();
+            return Some(name);
+        }
+        let span = self.current().span;
+        self.error(codes::SYNTAX, span, format!("expected {role}"));
+        None
+    }
+
+    fn parse_program(&mut self) -> Program {
+        let mut program = Program::default();
+        if self.check_keyword(Keyword::Namespace) {
+            program.namespace = self.parse_namespace();
+        } else {
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "expected a `namespace` declaration at the start of the file",
+            );
+        }
+        while self.check_keyword(Keyword::Use) {
+            if let Some(declaration) = self.parse_use() {
+                program.uses.push(declaration);
+            }
+        }
+        while self.check_keyword(Keyword::Fn) {
+            if let Some(declaration) = self.parse_function() {
+                program.functions.push(declaration);
+            }
+        }
+        if !self.at_eof() {
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "unexpected token at top level; v0.1 accepts `namespace`, `use`, and `fn main()`",
+            );
+        }
+        program
+    }
+
+    fn parse_namespace(&mut self) -> Option<Name> {
+        self.bump();
+        let name = self.expect_name("a namespace name after `namespace`");
+        self.expect_semicolon("after the namespace declaration");
+        name
+    }
+
+    fn parse_use(&mut self) -> Option<UseDecl> {
+        let start = self.current().span;
+        self.bump();
+        let path = self.parse_path("a module path after `use`")?;
+        let end_before_semicolon = self.previous_span();
+        self.expect_semicolon("after the `use` declaration");
+        Some(UseDecl {
+            span: start.join(end_before_semicolon),
+            path,
+        })
+    }
+
+    fn parse_path(&mut self, role: &str) -> Option<Path> {
+        let first = self.expect_name(role)?;
+        let start = first.span;
+        let mut end = first.span;
+        let mut segments = vec![first];
+        while self.check_kind(&TokenKind::Dot) {
+            let dot_span = self.current().span;
+            self.bump();
+            let Some(segment) = self.expect_name("an identifier after `.`") else {
+                self.error(codes::SYNTAX, dot_span, "a path segment must follow `.`");
+                break;
+            };
+            end = segment.span;
+            segments.push(segment);
+        }
+        Some(Path {
+            segments,
+            span: start.join(end),
+        })
+    }
+
+    fn parse_function(&mut self) -> Option<FnDecl> {
+        let start = self.current().span;
+        self.bump();
+        let name = self.expect_name("a function name after `fn`")?;
+        self.expect_kind(&TokenKind::LParen, "`(` after the function name");
+        if !self.check_kind(&TokenKind::RParen) {
+            let span = self.current().span;
+            self.error(
+                codes::UNSUPPORTED,
+                span,
+                "v0.1 functions take no parameters",
+            );
+            self.skip_to_closing_paren();
+        }
+        self.expect_kind(&TokenKind::RParen, "`)` after the parameter list");
+        if !self.check_kind(&TokenKind::LBrace) {
+            let span = self.current().span;
+            self.error(
+                codes::UNSUPPORTED,
+                span,
+                "v0.1 functions have no return type annotation and must start a block",
+            );
+            self.synchronize_to_block_or_item();
+            if !self.check_kind(&TokenKind::LBrace) {
+                return None;
+            }
+        }
+        let body = self.parse_block();
+        let end = self.previous_span();
+        Some(FnDecl {
+            name,
+            body,
+            span: start.join(end),
+        })
+    }
+
+    fn parse_block(&mut self) -> Block {
+        let start = self.current().span;
+        if !self.eat_kind(&TokenKind::LBrace) {
+            let span = self.current().span;
+            self.error(codes::SYNTAX, span, "expected `{` to start a block");
+            return Block {
+                statements: Vec::new(),
+                span: Span::point(span.start),
+            };
+        }
+        let mut statements = Vec::new();
+        loop {
+            if self.at_eof() {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "unclosed block; expected `}`");
+                break;
+            }
+            if self.eat_kind(&TokenKind::RBrace) {
+                let end = self.previous_span();
+                return Block {
+                    statements,
+                    span: start.join(end),
+                };
+            }
+            if self.eat_kind(&TokenKind::Semicolon) {
+                continue;
+            }
+            if self.check_keyword(Keyword::Await) {
+                if let Some(statement) = self.parse_await() {
+                    statements.push(Stmt::Await(statement));
+                }
+                continue;
+            }
+            if self.check_unsupported_statement() {
+                let span = self.current().span;
+                self.error(
+                    codes::UNSUPPORTED,
+                    span,
+                    "this construct is not supported in v0.1",
+                );
+                self.skip_statement();
+                continue;
+            }
+            if let Some(statement) = self.parse_call_statement() {
+                statements.push(Stmt::Call(statement));
+            }
+        }
+        let end = self.current().span;
+        Block {
+            statements,
+            span: start.join(end),
+        }
+    }
+
+    fn check_unsupported_statement(&self) -> bool {
+        matches!(
+            self.current().kind,
+            TokenKind::Keyword(
+                Keyword::Const
+                    | Keyword::Let
+                    | Keyword::If
+                    | Keyword::Else
+                    | Keyword::While
+                    | Keyword::Return
+                    | Keyword::Execute
+            )
+        ) || self.check_kind(&TokenKind::LBrace)
+    }
+
+    fn parse_await(&mut self) -> Option<AwaitStmt> {
+        let start = self.current().span;
+        self.bump();
+        let Some(callee) = self.parse_path("a function name after `await`") else {
+            self.skip_statement();
+            return None;
+        };
+        if !self.expect_kind(&TokenKind::LParen, "`(` after the awaited function") {
+            self.skip_statement();
+            return None;
+        }
+        let Some(ticks) = self.parse_int_expr() else {
+            self.skip_to_statement_end();
+            return None;
+        };
+        if !self.expect_kind(&TokenKind::RParen, "`)` after the wait expression") {
+            self.skip_to_statement_end();
+            return None;
+        }
+        let before_semicolon = self.previous_span();
+        self.expect_semicolon("after the `await` statement");
+        Some(AwaitStmt {
+            callee,
+            ticks,
+            span: start.join(before_semicolon),
+        })
+    }
+
+    fn parse_call_statement(&mut self) -> Option<CallStmt> {
+        let start = self.current().span;
+        let callee = self.parse_path("a function name")?;
+        if !self.expect_kind(&TokenKind::LParen, "`(` after the function name") {
+            self.skip_statement();
+            return None;
+        }
+        let mut args = Vec::new();
+        loop {
+            if self.check_kind(&TokenKind::RParen) {
+                self.bump();
+                break;
+            }
+            if self.at_eof() {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "unclosed function call; expected `)`");
+                return None;
+            }
+            let arg_span = self.current().span;
+            let value = match &self.current().kind {
+                TokenKind::Selector(selector) => {
+                    let value = CallArgValue::Selector(selector.clone());
+                    self.bump();
+                    value
+                }
+                TokenKind::Text(text) => {
+                    let value = CallArgValue::Text(text.clone());
+                    self.bump();
+                    value
+                }
+                _ => {
+                    self.error(
+                        codes::SYNTAX,
+                        arg_span,
+                        "expected a selector or string literal argument",
+                    );
+                    self.skip_to_statement_end();
+                    return None;
+                }
+            };
+            args.push(CallArg {
+                value,
+                span: arg_span,
+            });
+            if self.eat_kind(&TokenKind::Comma) {
+                if self.check_kind(&TokenKind::RParen) {
+                    let span = self.current().span;
+                    self.error(codes::SYNTAX, span, "expected an argument after `,`");
+                    return None;
+                }
+                continue;
+            }
+            if self.eat_kind(&TokenKind::RParen) {
+                break;
+            }
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "expected `,` or `)` in the argument list",
+            );
+            self.skip_to_statement_end();
+            return None;
+        }
+        let before_semicolon = self.previous_span();
+        self.expect_semicolon("after the call statement");
+        Some(CallStmt {
+            callee,
+            args,
+            span: start.join(before_semicolon),
+        })
+    }
+
+    fn parse_int_expr(&mut self) -> Option<IntExpr> {
+        let mut left = self.parse_term()?;
+        loop {
+            let operator = match self.current().kind {
+                TokenKind::Plus => IntOp::Add,
+                TokenKind::Minus => IntOp::Sub,
+                _ => break,
+            };
+            self.bump();
+            let right = self.parse_term()?;
+            let span = left.span().join(right.span());
+            left = IntExpr::Binary {
+                op: operator,
+                left: Box::new(left),
+                right: Box::new(right),
+                span,
+            };
+        }
+        Some(left)
+    }
+
+    fn parse_term(&mut self) -> Option<IntExpr> {
+        let mut left = self.parse_factor()?;
+        loop {
+            let operator = match self.current().kind {
+                TokenKind::Star => IntOp::Mul,
+                TokenKind::Slash => IntOp::Div,
+                TokenKind::Percent => IntOp::Rem,
+                _ => break,
+            };
+            self.bump();
+            let right = self.parse_factor()?;
+            let span = left.span().join(right.span());
+            left = IntExpr::Binary {
+                op: operator,
+                left: Box::new(left),
+                right: Box::new(right),
+                span,
+            };
+        }
+        Some(left)
+    }
+
+    fn parse_factor(&mut self) -> Option<IntExpr> {
+        let token = self.current().clone();
+        match token.kind {
+            TokenKind::Integer(value) => {
+                self.bump();
+                Some(IntExpr::Literal {
+                    value,
+                    span: token.span,
+                })
+            }
+            TokenKind::Minus => {
+                self.bump();
+                let operand = self.parse_factor()?;
+                let span = token.span.join(operand.span());
+                Some(IntExpr::Neg {
+                    operand: Box::new(operand),
+                    span,
+                })
+            }
+            TokenKind::LParen => {
+                self.bump();
+                let inner = self.parse_int_expr()?;
+                if !self.expect_kind(&TokenKind::RParen, "`)` after the expression") {
+                    return None;
+                }
+                let span = token.span.join(self.previous_span());
+                Some(IntExpr::Group {
+                    inner: Box::new(inner),
+                    span,
+                })
+            }
+            TokenKind::Identifier(_) => self.parse_path("a constant name").map(IntExpr::Constant),
+            TokenKind::Eof => {
+                self.error(codes::SYNTAX, token.span, "expected an integer expression");
+                None
+            }
+            _ => {
+                self.error(
+                    codes::SYNTAX,
+                    token.span,
+                    "expected an integer literal, constant, or parenthesized expression",
+                );
+                None
+            }
+        }
+    }
+
+    fn skip_statement(&mut self) {
+        self.skip_to_statement_end();
+    }
+
+    fn skip_to_statement_end(&mut self) {
+        let mut brace_depth = 0_usize;
+        while !self.at_eof() {
+            match self.current().kind {
+                TokenKind::LBrace => {
+                    brace_depth += 1;
+                    self.bump();
+                }
+                TokenKind::RBrace => {
+                    if brace_depth == 0 {
+                        break;
+                    }
+                    brace_depth -= 1;
+                    self.bump();
+                }
+                TokenKind::Semicolon if brace_depth == 0 => {
+                    self.bump();
+                    break;
+                }
+                _ => {
+                    self.bump();
+                }
+            }
+        }
+    }
+
+    fn skip_to_closing_paren(&mut self) {
+        let mut depth = 0_usize;
+        while !self.at_eof() {
+            match self.current().kind {
+                TokenKind::LParen => {
+                    depth += 1;
+                    self.bump();
+                }
+                TokenKind::RParen => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    self.bump();
+                }
+                _ => {
+                    self.bump();
+                }
+            }
+        }
+    }
+
+    fn synchronize_to_block_or_item(&mut self) {
+        while !self.at_eof() {
+            if self.check_kind(&TokenKind::LBrace)
+                || self.check_keyword(Keyword::Fn)
+                || self.check_keyword(Keyword::Use)
+                || self.check_keyword(Keyword::Namespace)
+            {
+                break;
+            }
+            self.bump();
+        }
+    }
+}

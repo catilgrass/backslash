@@ -1,0 +1,8 @@
+{bsc} <command> [arguments] "Build and check backslash programs as Minecraft Java Edition 1.20.1 data packs"
+""
+:COMMANDS
+{check} <source> [options] "Check a source snapshot without writing files"
+{build} <source> [options] "Build and publish a data pack"
+:
+"Run `bsc check --help` or `bsc build --help` for command options."
+"A command word that names no built-in command is handed to a sibling `bsc-<word>` executable when one exists beside this binary."

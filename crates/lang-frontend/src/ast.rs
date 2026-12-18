@@ -1,0 +1,201 @@
+//! Surface syntax tree for backslash v0.1.
+
+use crate::span::Span;
+
+/// An identifier together with its source location.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Name {
+    /// Identifier spelling.
+    pub text: String,
+    /// Source span of the identifier.
+    pub span: Span,
+}
+
+/// A dotted name such as `std.time.wait`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Path {
+    /// Name segments in source order.
+    pub segments: Vec<Name>,
+    /// Span covering all segments and dots.
+    pub span: Span,
+}
+
+impl Path {
+    /// Returns the dotted spelling of the path.
+    #[must_use]
+    pub fn joined(&self) -> String {
+        self.segments
+            .iter()
+            .map(|segment| segment.text.as_str())
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+}
+
+/// A parsed source file.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Program {
+    /// The single `namespace` declaration, when present.
+    pub namespace: Option<Name>,
+    /// All `use` declarations in source order.
+    pub uses: Vec<UseDecl>,
+    /// All function declarations in source order.
+    pub functions: Vec<FnDecl>,
+}
+
+/// One `use` declaration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UseDecl {
+    /// Imported module path.
+    pub path: Path,
+    /// Span of the whole declaration.
+    pub span: Span,
+}
+
+/// One function declaration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FnDecl {
+    /// Function name.
+    pub name: Name,
+    /// Function body.
+    pub body: Block,
+    /// Span of the whole declaration.
+    pub span: Span,
+}
+
+/// A braced statement block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Block {
+    /// Statements in source order.
+    pub statements: Vec<Stmt>,
+    /// Span including braces.
+    pub span: Span,
+}
+
+/// A statement.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Stmt {
+    /// `await wait(expression);`
+    Await(AwaitStmt),
+    /// A command-function call.
+    Call(CallStmt),
+}
+
+impl Stmt {
+    /// Returns the source span of the statement.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Await(statement) => statement.span,
+            Self::Call(statement) => statement.span,
+        }
+    }
+}
+
+/// An `await` statement.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AwaitStmt {
+    /// Awaited call path.
+    pub callee: Path,
+    /// Compile-time tick expression.
+    pub ticks: IntExpr,
+    /// Span of the whole statement.
+    pub span: Span,
+}
+
+/// A command-function call statement.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CallStmt {
+    /// Called function path.
+    pub callee: Path,
+    /// Source arguments.
+    pub args: Vec<CallArg>,
+    /// Span of the whole statement.
+    pub span: Span,
+}
+
+/// One argument to a command function.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CallArg {
+    /// Argument value.
+    pub value: CallArgValue,
+    /// Span of the argument.
+    pub span: Span,
+}
+
+/// Literal argument kinds accepted by v0.1 command functions.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CallArgValue {
+    /// A bare selector literal.
+    Selector(String),
+    /// A string literal.
+    Text(String),
+}
+
+/// Binary integer operators supported in compile-time expressions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IntOp {
+    /// `+`
+    Add,
+    /// `-`
+    Sub,
+    /// `*`
+    Mul,
+    /// `/`
+    Div,
+    /// `%`
+    Rem,
+}
+
+/// A compile-time integer expression.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum IntExpr {
+    /// A non-negative integer literal.
+    Literal {
+        /// Literal value.
+        value: i32,
+        /// Source span.
+        span: Span,
+    },
+    /// A reference to an imported or qualified constant.
+    Constant(Path),
+    /// Unary minus.
+    Neg {
+        /// Operand.
+        operand: Box<Self>,
+        /// Source span including the minus.
+        span: Span,
+    },
+    /// Binary arithmetic.
+    Binary {
+        /// Operator.
+        op: IntOp,
+        /// Left operand.
+        left: Box<Self>,
+        /// Right operand.
+        right: Box<Self>,
+        /// Source span of the expression.
+        span: Span,
+    },
+    /// A parenthesized expression.
+    Group {
+        /// Inner expression.
+        inner: Box<Self>,
+        /// Source span including parentheses.
+        span: Span,
+    },
+}
+
+impl IntExpr {
+    /// Returns the source span of the expression.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Literal { span, .. }
+            | Self::Neg { span, .. }
+            | Self::Binary { span, .. }
+            | Self::Group { span, .. } => *span,
+            Self::Constant(path) => path.span,
+        }
+    }
+}

@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/lang-frontend",
+    "crates/ir",
+    "crates/lang-backend",
+    "crates/bsc-analyzer",
+    "crates/bsc",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://git.catilgrass.cn/backslash/bsc"
+
+[workspace.dependencies]
+lang-frontend = { path = "crates/lang-frontend" }
+ir = { path = "crates/ir" }
+lang-backend = { path = "crates/lang-backend" }
+bsc-analyzer = { path = "crates/bsc-analyzer" }
+mingling = { git = "https://github.com/mingling-rs/mingling", tag = "unreleased", features = [
+    "experimental",
+    "usage_lang",
+    "picker",
+    "comp",
+    "pathf",
+    "structural_renderer",
+    "json_serde_fmt",
+] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[workspace.lints.rust]
+missing_docs = "deny"
+warnings = "deny"
+rust_2018_idioms = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }

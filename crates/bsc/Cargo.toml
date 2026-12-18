@@ -1,0 +1,21 @@
+[package]
+name = "bsc"
+description = "Command-line compiler for the backslash language"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "bsc"
+path = "src/main.rs"
+
+[dependencies]
+bsc-analyzer.workspace = true
+lang-frontend.workspace = true
+mingling.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

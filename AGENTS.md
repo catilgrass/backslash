@@ -4,7 +4,7 @@ Act as a developer of the backslash compiler (`bsc`).
 
 `bsc` compiles the backslash language to vanilla Minecraft Java Edition 1.20.1 data packs. Compile-time values are fixed by the compiler; runtime behavior lowers to ordinary commands, generated functions, and a small generated runtime layer. The compiler is a Rust workspace. A thin VS Code extension is the first planned editor client. The GPUI desktop editor is deferred.
 
-This repository is currently a **placeholder**. It has no implementation yet. Do not add implementation code, a Cargo workspace, or extension files until the user asks to start implementation.
+Implementation has started at the user's request. The current active slice is the v0.1 compiler CLI and Minecraft 1.20.1 data-pack backend. It is not a finished M1 gate: workflow entrypoints, `ci-agent`, the remaining command leaves, and the VS Code extension are not present yet.
 
 # Language
 
@@ -17,8 +17,8 @@ This repository is currently a **placeholder**. It has no implementation yet. Do
 
 ## Current phase
 
-- Until the user explicitly starts implementation, this repository contains only the project README and this file.
-- When implementation starts, create this repository's own tree from the read-only reference skeleton `ref-impl`: use its package names, directory layout, toolchain version, and crate conventions. Never edit `ref-impl` itself. Do not copy its `.git` directory or its placeholder READMEs verbatim.
+- The repository's tree follows the read-only reference skeleton `ref-impl`: package names, directory layout, toolchain version, and crate conventions. Never edit `ref-impl` itself. Do not copy its `.git` directory or its placeholder READMEs verbatim.
+- Active workspace members are `lang-frontend`, `ir`, `lang-backend`, `bsc-analyzer`, and `bsc`. `bsc-check`, `bsc-init`, and `bsc-install` are reserved command-leaf names and stay out until a milestone needs them.
 - Do not widen the current milestone. The compiler CLI slice (M1) comes before the VS Code extension (M1.5). GPUI, LSP servers, `Float`, derived `health`, anchors, user recursion, and general coroutines are outside the current baseline; see `bsc-docs`.
 - Design documents live in the separate `bsc-docs` repository. Do not change language semantics, command lowering, CLI behavior, or wire formats locally without first updating the design contract with the user.
 
@@ -37,7 +37,7 @@ This repository is currently a **placeholder**. It has no implementation yet. Do
 ## Dependencies
 
 - Add dependencies cautiously and justify why the change is worth them.
-- Use `mingling = "=0.6.0"` only in the `bsc` CLI leaf crate, unless the user approves a different boundary. If it blocks the first vertical slice, replace the whole CLI adapter with `clap` in one change; do not keep both adapters.
+- Use mingling only in the `bsc` CLI leaf crate. By explicit user direction it is the unreleased GitHub dependency at tag `unreleased`, with the rola-shaped feature set: `experimental`, `usage_lang`, `picker`, `comp`, `pathf`, `structural_renderer`, and `json_serde_fmt`. With this set, command-generated types are visible to `gen_program!`; do not restore manual `__internal_*` imports. `serde` with derive is needed by the structural renderer. Do not keep a second CLI adapter.
 - The VS Code extension starts with zero runtime npm dependencies. Use npm and commit `package-lock.json`; do not introduce pnpm or a root npm workspace without a concrete need.
 - Use `[workspace.dependencies]` for shared Rust versions. Keep `dev/` and `vscode/` outside the root Cargo workspace.
 
@@ -56,6 +56,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/06-roadmap-verification.md` | Milestones, gates, test evidence, risks |
 | `docs/08-references.md` | Verified facts, source limits, and items that still need testing |
 | `docs/09-gpui-editor-deferred.md` | Archived GPUI research only; not current scope |
+| `docs/10-m1-implementation.md` | Current implementation slice, evidence, and known gaps |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 
@@ -63,11 +64,11 @@ If code and design disagree, stop and report the conflict. Fix the design contra
 
 Expected sibling directories in the user's workspace:
 
-- `bsc` - this implementation repository. Currently a placeholder.
+- `bsc` - this implementation repository. The v0.1 compiler slice is active.
 - `bsc-docs` - design documents and research briefs. It is not an implementation root.
 - `ref-impl` - user-provided read-only reference skeleton. It is not part of this workspace.
 
-When implementation starts, follow the reference layout and the compiler design:
+The implementation follows the reference layout and the compiler design:
 
 - Root `Cargo.toml` is a virtual workspace. Members live under `crates/*`. Commit `Cargo.lock`; pin the Rust toolchain in `rust-toolchain.toml` (the reference starts at 1.100.1).
 - `crates/lang-frontend` - source spans, lexer, parser, AST, names, types, compile-time evaluation, HIR, effect analysis, selector predicates.
@@ -79,6 +80,13 @@ When implementation starts, follow the reference layout and the compiler design:
 - `vscode/` - standalone TypeScript/npm VS Code extension. It is not a Cargo workspace member. It talks to `bsc` only through the command-line machine protocol in the current plan.
 - `dev/` - independent Rust development-tool workspace: fixed task dispatcher, `ci-agent`, and the task shims discovered by the run scripts. It is not part of the product dependencies.
 - `run.ps1`, `run.sh`, `run.cmd` - thin human entrypoints. Names are stable; agents call fixed task names, not menu numbers.
+
+## CLI shape and sibling commands
+
+- `crates/bsc/src/main.rs` is a mingling shell modeled on `D:\rorolala-vcs\app\cli\rola`: per-command modules use `#[command]`, `#[chain]`, and `#[renderer(buffer)]`; one shared renderable report carries stdout, stderr, and the exit code. Keep argument parsing in the picker, not a hand-written argv loop.
+- Help is authored in `crates/bsc/usage/*.help` with mingling's `usage_lang` module and rendered through `usage::render`. Every new command needs a checked-in usage document and a parse test.
+- `crates/bsc/src/external.rs` keeps rola's sibling-command escape hatch: a word that is not a built-in and looks like a program name is looked up beside the running executable as `bsc-<word><EXE_SUFFIX>`; it is never sought on `PATH`. Arguments after that word are passed through unchanged, the child inherits the terminal, and its exit code becomes the parent's. Help and exit-code propagation are part of this contract. When adding a built-in command, update the built-in name check so it cannot shadow a sibling.
+- The picker dependency (arg-picker 0.4 through mingling `unreleased`) skips a lone `-` as a positional. The CLI protects that marker with a NUL-prefixed sentinel before picking and maps it back to `-`; keep the regression tests if the dependency is upgraded.
 
 Dependency direction is one-way:
 
@@ -98,7 +106,7 @@ No cycles. Do not reintroduce the earlier working names (`bsl-*`, `bsc-cli`, `ed
 
 # Toolchain and mechanics
 
-These exist once implementation and tooling are in place; the repository is a placeholder now.
+The compiler workspace is in place; the human task entrypoints and the development-tool workspace are not wired yet. The rules below describe the target mechanics and remain in force when those entrypoints are created.
 
 - Human entrypoints: `run.ps1` on Windows, `run.sh` on POSIX, `run.cmd` as the Windows cmd shim. Stable tasks are `fmt`, `fmt-check`, `check`, `test`, `compile`, `golden-check`, `golden-update`, `extension-check`, and `ci-agent`.
 - Fixed `cargo dev <task>` implementations live in `dev/tasks`. Same-name Python shims under `dev/run/src/bin` only forward arguments and preserve the working directory and exit code. The run launchers vendor a reviewed `catilgrass/run` and must retain the local fixes for build-failure propagation.
@@ -138,7 +146,7 @@ These exist once implementation and tooling are in place; the repository is a pl
 
 # Changelog
 
-- Do not create a changelog now. The repository is a placeholder.
+- Do not create a changelog yet. The first usable compiler slice is being established, but no first usable release has been declared by its owner.
 - When the first usable compiler slice exists, install the reviewed `changelog-skill` into `.agents/skills/changelog-entry` using its default details backend, wired to the real workspace version source. `dev/changelog/details.md` is the hand-written source; `dev/changelog/changelog.md` is generated and must not be edited by hand. Ignore `dev/changelog/.tmp/` for drafts and backups.
 - Record only user-visible contract changes: language behavior, generated output, CLI behavior and exit codes, stable diagnostics, performance or compatibility. Do not record internal trials, refactors, tests, or tooling changes.
 - Changelog updates are an integration and release-owner step. Never run `archive` or version bumps as an ordinary task, and never put changelog generation in `ci-agent`.

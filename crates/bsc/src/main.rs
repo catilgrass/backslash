@@ -1,0 +1,75 @@
+#![doc = include_str!("../README.md")]
+#![deny(missing_docs)]
+#![deny(warnings)]
+#![deny(rust_2018_idioms)]
+#![deny(clippy::pedantic)]
+#![deny(clippy::nursery)]
+
+//! The binary is deliberately a thin mingling shell: each subcommand lives in
+//! its own module, parses typed arguments, and ends in a shared renderable
+//! report. File-system publication and compiler-session orchestration remain
+//! ordinary functions underneath.
+
+mod args;
+mod cmd_build;
+mod cmd_check;
+mod exit_codes;
+mod external;
+mod publish;
+mod report;
+mod runner;
+mod usage;
+
+use mingling::{
+    hook::ProgramHook,
+    macros::{buffer, help, r_eprintln, r_println, renderer},
+    picker::parselib::{ParserStyle, UNIX_STYLE},
+    prelude::*,
+    res::ResExitCode,
+    setup::{ExitCodeSetup, picker::BasicProgramSetup},
+};
+use std::io::Write as _;
+
+fn main() {
+    ParserStyle::set_global_style(&UNIX_STYLE);
+    let mut program = ThisProgram::new();
+    program.with_setup(BasicProgramSetup);
+    program.with_setup(ExitCodeSetup);
+    program.with_hook(ProgramHook::<ThisProgram>::empty().on_version(|info| {
+        let _ = writeln!(info.result, "bsc {}", env!("CARGO_PKG_VERSION"));
+    }));
+    program.with_hook(external::hook());
+    program.exec_and_exit();
+}
+
+/// Prints the program help, or asks a named sibling `bsc-*` program for its
+/// own help.
+#[help(buffer)]
+pub fn help_bsc(arguments: EntryFallback, exit_code: &mut ResExitCode) {
+    if !external::tell_help(&arguments.0, exit_code) {
+        r_println!(
+            "{}",
+            usage::render("", include_str!("../usage/bsc.help")).trim_end()
+        );
+        exit_code.exit_code = 0;
+    }
+}
+
+/// Reports a word that names neither a built-in command nor an available
+/// sibling program.
+#[renderer(buffer)]
+pub fn render_bsc_fallback(arguments: EntryFallback, exit_code: &mut ResExitCode) {
+    if arguments.0.is_empty() {
+        r_println!(
+            "{}",
+            usage::render("", include_str!("../usage/bsc.help")).trim_end()
+        );
+        exit_code.exit_code = 0;
+    } else {
+        r_eprintln!("error: unknown command `{}`", arguments.0.join(" "));
+        r_eprintln!("Run `bsc --help` for usage.");
+        exit_code.exit_code = 2;
+    }
+}
+
+gen_program!();

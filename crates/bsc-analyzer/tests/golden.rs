@@ -1,0 +1,88 @@
+//! End-to-end analyzer tests against checked-in data-pack goldens.
+
+// WORKAROUND: `assert_is_empty` wants array-literal comparisons for diagnostic
+// lists; `is_empty` is clearer in these test assertions.
+#![allow(clippy::assert_is_empty)]
+
+use bsc_analyzer::compile;
+use std::fs;
+use std::path::PathBuf;
+
+const HELLO_SOURCE: &str = include_str!("../../../examples/hello.bsl");
+
+const HELLO_PATHS: [&str; 7] = [
+    "pack.mcmeta",
+    "data/say-some/functions/main.mcfunction",
+    "data/say-some/functions/__bs/init.mcfunction",
+    "data/say-some/functions/__bs/runtime.mcfunction",
+    "data/say-some/functions/__bs/state/main/1.mcfunction",
+    "data/minecraft/tags/functions/load.json",
+    "data/minecraft/tags/functions/tick.json",
+];
+
+#[test]
+fn hello_pack_matches_golden_files_in_deterministic_order() {
+    let first = compile(HELLO_SOURCE);
+    let second = compile(HELLO_SOURCE);
+    assert!(first.diagnostics.is_empty());
+    let pack = first.pack.clone().unwrap_or_else(|| unreachable!());
+    assert_eq!(first.pack, second.pack);
+    assert_eq!(pack.namespace, "say-some");
+    assert_eq!(pack.entry, "data/say-some/functions/main.mcfunction");
+    let actual_paths: Vec<&str> = pack
+        .files
+        .iter()
+        .map(|artifact| artifact.path.as_str())
+        .collect();
+    assert_eq!(actual_paths, HELLO_PATHS);
+
+    let golden_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("golden")
+        .join("hello");
+    for artifact in &pack.files {
+        let expected_path = golden_root.join(&artifact.path);
+        let expected = fs::read_to_string(&expected_path)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", expected_path.display()));
+        assert_eq!(artifact.contents, expected, "{}", artifact.path);
+    }
+}
+
+#[test]
+fn failed_compilation_returns_diagnostics_and_no_pack() {
+    let source = "\
+namespace ns;
+use std.time;
+fn main() {
+    await wait(0);
+}";
+    let output = compile(source);
+    assert!(output.pack.is_none());
+    assert_eq!(output.diagnostics.len(), 1);
+    assert_eq!(output.diagnostics[0].code, "BSL3202");
+    assert_eq!(output.diagnostics[0].severity.as_str(), "error");
+}
+
+#[test]
+fn program_without_await_emits_only_a_plain_main_function() {
+    let source = "\
+namespace plain;
+use std.exe;
+fn main() {
+    tellraw(@a, \"hi\");
+}";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty());
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let paths: Vec<&str> = pack
+        .files
+        .iter()
+        .map(|artifact| artifact.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        vec!["pack.mcmeta", "data/plain/functions/main.mcfunction",]
+    );
+    let main = &pack.files[1].contents;
+    assert_eq!(main, "tellraw @a {\"text\":\"hi\"}\n");
+}

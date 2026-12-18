@@ -1,0 +1,96 @@
+//! The `bsc check` command: analyze one snapshot without writing files.
+
+use mingling::{
+    Grouped,
+    consts::UNMATCHED,
+    macros::{chain, command, help, metadata},
+    metadata::Description,
+    picker::EntryPicker,
+    prelude::RenderResult,
+};
+
+use crate::Next;
+use crate::args::{
+    ARG_MESSAGE_FORMAT, ARG_SOURCE, ARG_STDIN_FILENAME, STDIN_SENTINEL, parse_message_format,
+    protect_stdin_marker,
+};
+use crate::runner::{run_check, usage_error};
+use crate::usage;
+
+/// Raw arguments passed after `bsc check`.
+#[command(node = "check", entry = EntryCheck)]
+pub fn check(args: EntryCheck) -> Next {
+    let mut args = args;
+    protect_stdin_marker(&mut args.0);
+    let picked = args
+        .pick_or_default(ARG_SOURCE)
+        .pick_or_default(ARG_STDIN_FILENAME)
+        .pick_or_default(ARG_MESSAGE_FORMAT)
+        .pick(&UNMATCHED)
+        .to_result();
+    let (source, stdin_filename, message_format, unmatched) = match picked {
+        Ok(picked) => picked,
+        Err(next) => return next,
+    };
+    let source = if source == STDIN_SENTINEL {
+        "-".to_owned()
+    } else {
+        source
+    };
+    if !unmatched.is_empty() {
+        let unexpected = unmatched
+            .iter()
+            .map(|argument| argument.raw.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        return usage_error("check", &format!("unexpected argument(s): {unexpected}")).into();
+    }
+    let json_output = match parse_message_format(message_format.as_deref()) {
+        Ok(json) => json,
+        Err(message) => return usage_error("check", &message).into(),
+    };
+    StateCheck {
+        source,
+        stdin_filename,
+        json_output,
+    }
+    .into()
+}
+
+/// Describes the command for the top-level help.
+#[metadata(EntryCheck)]
+pub fn desc_check() -> Description {
+    Description::from("Check a backslash source snapshot without writing files")
+}
+
+/// Renders `bsc check --help` from the usage-language document.
+#[help]
+pub fn help_check(_prev: EntryCheck) -> RenderResult {
+    format!(
+        "{}\n",
+        usage::render("bsc", include_str!("../usage/check.help"))
+    )
+    .into()
+}
+
+/// Checked arguments forwarded to the compile-session runner.
+#[derive(Grouped)]
+pub struct StateCheck {
+    /// Source path or `-`.
+    source: String,
+    /// Logical filename for standard-input diagnostics.
+    stdin_filename: Option<String>,
+    /// Whether to emit JSON Lines.
+    json_output: bool,
+}
+
+/// Runs the compiler and converts its result into the shared renderable report.
+#[chain]
+pub fn handle_check(state: StateCheck) -> Next {
+    let StateCheck {
+        source,
+        stdin_filename,
+        json_output,
+    } = state;
+    run_check(&source, stdin_filename.as_deref(), json_output).into()
+}

@@ -1,0 +1,130 @@
+//! Stable compiler diagnostics.
+
+use crate::span::Span;
+use std::fmt;
+
+/// Stable diagnostic codes emitted by the v0.1 frontend.
+pub mod codes {
+    /// A character that cannot start a token.
+    pub const UNEXPECTED_CHARACTER: &str = "BSL1001";
+    /// A string literal reaches a line ending or the end of input.
+    pub const UNTERMINATED_STRING: &str = "BSL1002";
+    /// A string literal contains an unsupported escape.
+    pub const INVALID_ESCAPE: &str = "BSL1003";
+    /// An integer literal cannot be represented in the v0.1 grammar.
+    pub const INVALID_INTEGER: &str = "BSL1004";
+    /// General syntax error.
+    pub const SYNTAX: &str = "BSL2001";
+    /// A construct that is valid in a later language version but not v0.1.
+    pub const UNSUPPORTED: &str = "BSL2002";
+    /// The namespace declaration is missing or invalid.
+    pub const INVALID_NAMESPACE: &str = "BSL3001";
+    /// A `use` names an unknown or unavailable module.
+    pub const UNKNOWN_IMPORT: &str = "BSL3002";
+    /// The same module is imported more than once.
+    pub const DUPLICATE_IMPORT: &str = "BSL3003";
+    /// Only `fn main()` is supported in v0.1.
+    pub const ONLY_MAIN: &str = "BSL3004";
+    /// A name cannot be resolved.
+    pub const UNKNOWN_NAME: &str = "BSL3005";
+    /// A call names no known command function.
+    pub const UNKNOWN_CALL: &str = "BSL3006";
+    /// A command function receives the wrong number or kind of arguments.
+    pub const INVALID_CALL: &str = "BSL3101";
+    /// A command argument has the wrong type.
+    pub const INVALID_ARGUMENT: &str = "BSL3102";
+    /// `await` is used with a function other than `wait`.
+    pub const INVALID_AWAIT: &str = "BSL3103";
+    /// A raw command literal is not allowed.
+    pub const INVALID_RAW: &str = "BSL3104";
+    /// A compile-time integer expression divides or reduces by zero.
+    pub const DIVISION_BY_ZERO: &str = "BSL3201";
+    /// A wait duration is outside `1..=1_000_000`.
+    pub const WAIT_RANGE: &str = "BSL3202";
+}
+
+/// Severity of a compiler diagnostic.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Severity {
+    /// The program cannot be compiled.
+    Error,
+    /// The program compiles but deserves attention.
+    Warning,
+    /// Informational note.
+    Info,
+    /// Low-priority hint.
+    Hint,
+}
+
+impl Severity {
+    /// Returns the lowercase name used by machine output.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warning => "warning",
+            Self::Info => "info",
+            Self::Hint => "hint",
+        }
+    }
+}
+
+/// A source-located compiler message.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Diagnostic {
+    /// Stable machine-readable code.
+    pub code: &'static str,
+    /// Compiler phase that produced the message.
+    pub phase: &'static str,
+    /// Severity of the message.
+    pub severity: Severity,
+    /// Human-readable explanation.
+    pub message: String,
+    /// Primary source span, in bytes.
+    pub span: Span,
+    /// Additional non-located context.
+    pub notes: Vec<String>,
+}
+
+impl Diagnostic {
+    /// Creates an error diagnostic.
+    #[must_use]
+    pub fn error(
+        code: &'static str,
+        phase: &'static str,
+        span: Span,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            code,
+            phase,
+            severity: Severity::Error,
+            message: message.into(),
+            span,
+            notes: Vec::new(),
+        }
+    }
+
+    /// Attaches an additional explanation.
+    #[must_use]
+    pub fn with_note(mut self, note: impl Into<String>) -> Self {
+        self.notes.push(note.into());
+        self
+    }
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{}[{}]: {} ({}..{})",
+            self.severity.as_str(),
+            self.code,
+            self.message,
+            self.span.start,
+            self.span.end
+        )
+    }
+}
+
+impl std::error::Error for Diagnostic {}

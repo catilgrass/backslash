@@ -1,0 +1,271 @@
+//! Frontend behavior tests for lexing, parsing, names, types, and constants.
+
+// WORKAROUND: `assert_is_empty` wants array-literal comparisons for Vec and
+// byte buffers; `is_empty` keeps the assertion readable and the failing value
+// visible. This test crate has no library API, so the allow is test-only.
+#![allow(clippy::assert_is_empty)]
+
+use lang_frontend::{
+    AnalyzedStmt, Severity, TokenKind, analyze, analyze_source, codes, lex, parse,
+};
+
+const fn hello_source() -> &'static str {
+    include_str!("../../../examples/hello.bsl")
+}
+
+fn diagnostic_codes(source: &str) -> Vec<&'static str> {
+    analyze_source(source)
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code)
+        .collect()
+}
+
+#[test]
+fn lexer_follows_hyphen_identifier_rules() {
+    let lexed = lex("say-something x-1 15-3 foo--bar a - b if-1");
+    assert!(lexed.diagnostics.is_empty());
+    let kinds: Vec<TokenKind> = lexed.tokens.into_iter().map(|token| token.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            TokenKind::Identifier("say-something".to_owned()),
+            TokenKind::Identifier("x-1".to_owned()),
+            TokenKind::Integer(15),
+            TokenKind::Minus,
+            TokenKind::Integer(3),
+            TokenKind::Identifier("foo".to_owned()),
+            TokenKind::Minus,
+            TokenKind::Minus,
+            TokenKind::Identifier("bar".to_owned()),
+            TokenKind::Identifier("a".to_owned()),
+            TokenKind::Minus,
+            TokenKind::Identifier("b".to_owned()),
+            TokenKind::Identifier("if-1".to_owned()),
+            TokenKind::Eof,
+        ]
+    );
+}
+
+#[test]
+fn lexer_handles_comments_strings_and_escapes() {
+    let source = "// leading comment\n\"a\\\"b\\\\c\" // tail\n";
+    let lexed = lex(source);
+    assert!(lexed.diagnostics.is_empty());
+    assert_eq!(lexed.tokens[0].kind, TokenKind::Text("a\"b\\c".to_owned()));
+    assert_eq!(lexed.tokens[0].span.start, source.find('"').unwrap_or(0));
+}
+
+#[test]
+fn lexer_reports_invalid_escape_and_unterminated_string() {
+    let lexed = lex("\"bad\\n\" \"unterminated");
+    let codes: Vec<&str> = lexed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code)
+        .collect();
+    assert!(codes.contains(&codes::INVALID_ESCAPE));
+    assert!(codes.contains(&codes::UNTERMINATED_STRING));
+}
+
+#[test]
+fn parser_handles_bom_crlf_and_source_spans() {
+    let source =
+        "\u{feff}namespace ns;\r\nuse std.exe;\r\nfn main() {\r\n    raw(\"say hi\");\r\n}\r\n";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty());
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    let AnalyzedStmt::Raw { command, span } = &analyzed.statements[0] else {
+        unreachable!();
+    };
+    assert_eq!(command, "say hi");
+    assert!(source.is_char_boundary(span.start));
+    assert!(source.is_char_boundary(span.end));
+    assert_eq!(&source[span.start..span.end], "raw(\"say hi\")");
+}
+
+#[test]
+fn analyzes_the_v01_vertical_slice() {
+    let result = analyze_source(hello_source());
+    assert!(result.diagnostics.is_empty());
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    assert_eq!(analyzed.namespace, "say-some");
+    assert_eq!(analyzed.statements.len(), 3);
+    assert_eq!(
+        analyzed.statements[0],
+        AnalyzedStmt::Tellraw {
+            selector: "@a".to_owned(),
+            text: "hi".to_owned(),
+            span: analyzed.statements[0].span(),
+        }
+    );
+    assert!(matches!(
+        analyzed.statements[1],
+        AnalyzedStmt::Wait { ticks: 40, .. }
+    ));
+    assert!(matches!(
+        &analyzed.statements[2],
+        AnalyzedStmt::Tellraw { text, .. } if text == "bye"
+    ));
+}
+
+#[test]
+fn evaluates_precedence_unary_minus_and_floor_operations() {
+    let source = "\
+namespace ns;
+use std.time;
+use std.exe;
+fn main() {
+    await wait(1 + 2 * 3);
+    await wait((1 + 2) * 3);
+    await wait(-7 % 3 + 2);
+    await wait(-7 / 2 + 1_000_000);
+}";
+    // Underscores are not part of integer literals in v0.1, so keep the
+    // arithmetic example free of them.
+    let source = source.replace("1_000_000", "1000000");
+    let result = analyze_source(&source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let ticks: Vec<u32> = result
+        .analyzed
+        .unwrap_or_else(|| unreachable!())
+        .statements
+        .iter()
+        .filter_map(|statement| match statement {
+            AnalyzedStmt::Wait { ticks, .. } => Some(*ticks),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ticks, vec![7, 9, 4, 999_996]);
+}
+
+#[test]
+fn missing_imports_are_name_errors() {
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() { tellraw(@a, \"hi\"); }"),
+        vec![codes::UNKNOWN_CALL]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() { await wait(20); }"),
+        vec![codes::UNKNOWN_CALL]
+    );
+    let fully_qualified = analyze_source("namespace ns; fn main() { await std.time.wait(20); }");
+    assert!(fully_qualified.diagnostics.is_empty());
+}
+
+#[test]
+fn wait_range_and_zero_division_are_compile_errors() {
+    let codes = diagnostic_codes(
+        "\
+namespace ns;
+use std.time;
+fn main() {
+    await wait(0);
+    await wait(1000001);
+    await wait(1 / 0);
+}",
+    );
+    assert_eq!(
+        codes
+            .iter()
+            .filter(|code| **code == codes::WAIT_RANGE)
+            .count(),
+        2
+    );
+    assert!(codes.contains(&codes::DIVISION_BY_ZERO));
+}
+
+#[test]
+fn unsupported_constructs_are_explicit_errors() {
+    let source = "namespace ns; fn main() { if true { } }";
+    let result = analyze_source(source);
+    assert!(result.analyzed.is_none());
+    assert_eq!(result.diagnostics[0].code, codes::UNSUPPORTED);
+    assert_eq!(result.diagnostics[0].severity, Severity::Error);
+    assert!(result.diagnostics[0].message.contains("not supported"));
+}
+
+#[test]
+fn raw_commands_are_validated_and_trimmed() {
+    let invalid = "\
+namespace ns;
+use std.exe;
+fn main() {
+    raw(\"\");
+    raw(\"/say hi\");
+    raw(\"execute as @a run function other:thing\");
+}";
+    let invalid_codes = diagnostic_codes(invalid);
+    assert_eq!(
+        invalid_codes
+            .iter()
+            .filter(|code| **code == codes::INVALID_RAW)
+            .count(),
+        3
+    );
+
+    let valid = "\
+namespace ns;
+use std.exe;
+fn main() {
+    raw(\"  data get entity @s Health  \");
+}";
+    let result = analyze_source(valid);
+    assert!(result.diagnostics.is_empty());
+    assert_eq!(
+        result.analyzed.unwrap_or_else(|| unreachable!()).statements[0],
+        AnalyzedStmt::Raw {
+            command: "data get entity @s Health".to_owned(),
+            span: analyze_source(valid)
+                .analyzed
+                .unwrap_or_else(|| unreachable!())
+                .statements[0]
+                .span(),
+        }
+    );
+}
+
+#[test]
+fn bad_call_shapes_are_type_errors() {
+    let cases = [
+        (
+            "namespace ns; use std.exe; fn main() { raw(@a); }",
+            codes::INVALID_ARGUMENT,
+        ),
+        (
+            "namespace ns; use std.exe; fn main() { tellraw(@a); }",
+            codes::INVALID_CALL,
+        ),
+        (
+            "namespace ns; use std.exe; fn main() { tellraw(\"hi\", \"there\"); }",
+            codes::INVALID_ARGUMENT,
+        ),
+        (
+            "namespace ns; use std.time; fn main() { wait(); }",
+            codes::INVALID_CALL,
+        ),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(diagnostic_codes(source), vec![expected], "{source}");
+    }
+}
+
+#[test]
+fn invalid_namespace_and_non_main_functions_are_rejected() {
+    assert_eq!(
+        diagnostic_codes("namespace Bad; fn main() {}"),
+        vec![codes::INVALID_NAMESPACE]
+    );
+    let duplicate = diagnostic_codes("namespace ns; fn foo() {} fn main() {} fn main() {}");
+    assert!(!duplicate.is_empty());
+    assert!(duplicate.iter().all(|code| *code == codes::ONLY_MAIN));
+}
+
+#[test]
+fn parser_recovers_at_statement_boundaries() {
+    let lexed = lex("namespace ns; use std.exe; fn main() { ; raw(\"say hi\"); } garbage");
+    let parsed = parse(&lexed.tokens);
+    assert!(!parsed.diagnostics.is_empty());
+    assert_eq!(parsed.program.functions.len(), 1);
+    assert!(analyze(&parsed.program).diagnostics.is_empty());
+}
