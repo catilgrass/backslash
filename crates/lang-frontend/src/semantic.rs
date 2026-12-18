@@ -439,6 +439,7 @@ fn hook_binding_count(event: &str) -> Option<usize> {
         | "player.traded_with_villager"
         | "player.enchanted_item"
         | "player.brewed_potion"
+        | "player.target_hit"
         | "entity.hurt"
         | "entity.interact"
         | "item.consume"

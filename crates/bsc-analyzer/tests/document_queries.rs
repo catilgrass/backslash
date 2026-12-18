@@ -291,8 +291,9 @@ fn supported_hook_events_match_the_backend_capability_set() {
     assert!(events.contains(&"player.traded_with_villager".to_owned()));
     assert!(events.contains(&"player.enchanted_item".to_owned()));
     assert!(events.contains(&"player.brewed_potion".to_owned()));
+    assert!(events.contains(&"player.target_hit".to_owned()));
     assert!(!events.contains(&"block.break".to_owned()));
-    assert_eq!(events.len(), 26);
+    assert_eq!(events.len(), 27);
 }
 
 #[test]

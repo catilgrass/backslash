@@ -48,6 +48,7 @@ pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
     capabilities.insert_with_payloads("player.traded_with_villager", &[0]);
     capabilities.insert_with_payloads("player.enchanted_item", &[0]);
     capabilities.insert_with_payloads("player.brewed_potion", &[0]);
+    capabilities.insert_with_payloads("player.target_hit", &[0]);
     capabilities
 }
 
@@ -401,6 +402,7 @@ impl NamespaceEmitter<'_> {
             "player.traded_with_villager" => Some(("minecraft:villager_trade", false)),
             "player.enchanted_item" => Some(("minecraft:enchanted_item", false)),
             "player.brewed_potion" => Some(("minecraft:brewed_potion", false)),
+            "player.target_hit" => Some(("minecraft:target_hit", false)),
             _ => None,
         }) else {
             return;
