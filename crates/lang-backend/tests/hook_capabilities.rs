@@ -29,6 +29,7 @@ fn hook_capabilities_match_the_verified_observer_set() {
         "player.slept_in_bed",
         "player.traded_with_villager",
         "player.enchanted_item",
+        "player.brewed_potion",
     ];
     assert!(capabilities.supports("tick"));
     assert!(!capabilities.supports_payload("tick", 0));
@@ -45,6 +46,7 @@ fn hook_capabilities_match_the_verified_observer_set() {
         "player.leave",
         "item.use",
         "player.recipe_crafted",
+        "player.recipe_unlocked",
         "player.enter_block",
         "player.fishing_rod_hooked",
         "player.tamed_animal",

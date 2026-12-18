@@ -47,6 +47,7 @@ pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
     capabilities.insert_with_payloads("player.slept_in_bed", &[0]);
     capabilities.insert_with_payloads("player.traded_with_villager", &[0]);
     capabilities.insert_with_payloads("player.enchanted_item", &[0]);
+    capabilities.insert_with_payloads("player.brewed_potion", &[0]);
     capabilities
 }
 
@@ -399,6 +400,7 @@ impl NamespaceEmitter<'_> {
             "player.slept_in_bed" => Some(("minecraft:slept_in_bed", false)),
             "player.traded_with_villager" => Some(("minecraft:villager_trade", false)),
             "player.enchanted_item" => Some(("minecraft:enchanted_item", false)),
+            "player.brewed_potion" => Some(("minecraft:brewed_potion", false)),
             _ => None,
         }) else {
             return;

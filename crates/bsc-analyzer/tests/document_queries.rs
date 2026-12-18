@@ -290,8 +290,9 @@ fn supported_hook_events_match_the_backend_capability_set() {
     assert!(events.contains(&"player.slept_in_bed".to_owned()));
     assert!(events.contains(&"player.traded_with_villager".to_owned()));
     assert!(events.contains(&"player.enchanted_item".to_owned()));
+    assert!(events.contains(&"player.brewed_potion".to_owned()));
     assert!(!events.contains(&"block.break".to_owned()));
-    assert_eq!(events.len(), 25);
+    assert_eq!(events.len(), 26);
 }
 
 #[test]
