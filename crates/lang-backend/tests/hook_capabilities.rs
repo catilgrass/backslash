@@ -53,6 +53,14 @@ fn hook_capabilities_match_the_verified_observer_set() {
         "player.mined_emerald_ore",
         "player.mined_lapis_ore",
         "player.mined_netherrack",
+        "player.mined_granite",
+        "player.mined_diorite",
+        "player.mined_andesite",
+        "player.mined_tuff",
+        "player.mined_basalt",
+        "player.mined_blackstone",
+        "player.mined_end_stone",
+        "player.mined_obsidian",
     ];
     assert!(capabilities.supports("tick"));
     assert!(!capabilities.supports_payload("tick", 0));

@@ -1542,6 +1542,14 @@ fn current_backend_rejects_second_payloads_for_new_observers_and_remaining_event
         "hook player.mined_emerald_ore(player, block) {}",
         "hook player.mined_lapis_ore(player, block) {}",
         "hook player.mined_netherrack(player, block) {}",
+        "hook player.mined_granite(player, block) {}",
+        "hook player.mined_diorite(player, block) {}",
+        "hook player.mined_andesite(player, block) {}",
+        "hook player.mined_tuff(player, block) {}",
+        "hook player.mined_basalt(player, block) {}",
+        "hook player.mined_blackstone(player, block) {}",
+        "hook player.mined_end_stone(player, block) {}",
+        "hook player.mined_obsidian(player, block) {}",
         "hook entity.death(entity) {}",
         "hook player.leave(player) {}",
     ];
@@ -1705,6 +1713,14 @@ fn mined_stat_events_map_to_their_vanilla_block_objectives() {
         ("player.mined_emerald_ore", "minecraft.emerald_ore"),
         ("player.mined_lapis_ore", "minecraft.lapis_ore"),
         ("player.mined_netherrack", "minecraft.netherrack"),
+        ("player.mined_granite", "minecraft.granite"),
+        ("player.mined_diorite", "minecraft.diorite"),
+        ("player.mined_andesite", "minecraft.andesite"),
+        ("player.mined_tuff", "minecraft.tuff"),
+        ("player.mined_basalt", "minecraft.basalt"),
+        ("player.mined_blackstone", "minecraft.blackstone"),
+        ("player.mined_end_stone", "minecraft.end_stone"),
+        ("player.mined_obsidian", "minecraft.obsidian"),
     ];
     let mut source = String::from("namespace minedblocks; use std.exe; fn main() {}\n");
     for (event, _) in blocks {
@@ -1739,7 +1755,7 @@ fn mined_stat_events_map_to_their_vanilla_block_objectives() {
         .unwrap_or_else(|| unreachable!("missing tick"));
     assert!(
         tick.contents
-            .contains("execute as @a run function minedblocks:__bs/hooks/15_tick")
+            .contains("execute as @a run function minedblocks:__bs/hooks/23_tick")
     );
 }
 
