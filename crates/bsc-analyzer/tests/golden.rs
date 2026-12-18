@@ -1813,6 +1813,46 @@ fn player_health_requires_primary_entity_context() {
 }
 
 #[test]
+fn string_concat_folds_for_tellraw_and_let_text_bindings() {
+    let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/strcheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing main"));
+    assert_eq!(
+        main.contents,
+        "tellraw @a {\"text\":\"value: -14\"}\ntellraw @a {\"text\":\"value: -14!\"}\n"
+    );
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|file| file.path == "data/strcheck/functions/__bs/init.mcfunction")
+    );
+}
+
+#[test]
+fn string_concat_rejects_runtime_locals_with_a_clear_diagnostic() {
+    let source = "namespace strcheck; use std.exe; fn main() { let value = 14; tellraw(@a, \"value: \" + value); let msg = \"value: \" + value; }";
+    let output = compile(source);
+    assert!(output.pack.is_none());
+    assert_eq!(output.diagnostics.len(), 2, "{:?}", output.diagnostics);
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code == "BSL3102"
+                && diagnostic.message.contains("compile-time values")),
+        "{:?}",
+        output.diagnostics
+    );
+}
+
+#[test]
 fn item_use_is_rejected_at_the_parser_level_due_to_the_reserved_use_keyword() {
     let source = "namespace ns; use std.exe; fn main() {} hook item.use(player) {}";
     let output = compile(source);

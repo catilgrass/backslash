@@ -4,7 +4,7 @@ use crate::{CompileOutput, compile};
 use lang_frontend::{
     Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, Diagnostic, ExecuteStmt, FnDecl,
     HookDecl, IntExpr, Path, PredicateExpr, Program, SelectExpr, SelectorValue, Span, StateDecl,
-    Stmt, TokenKind, ValueType, WhileStmt, codes, lex, parse,
+    Stmt, TextExpr, TokenKind, ValueType, WhileStmt, codes, lex, parse,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -433,6 +433,14 @@ fn collect_block(block: &Block, symbols: &mut Vec<DocumentSymbol>) {
                 selection_range: declaration.name.span,
                 children: Vec::new(),
             }),
+            Stmt::LetText(declaration) => symbols.push(DocumentSymbol {
+                name: declaration.name.text.clone(),
+                detail: Some("let text".to_owned()),
+                kind: DocumentSymbolKind::Variable,
+                range: declaration.span,
+                selection_range: declaration.name.span,
+                children: Vec::new(),
+            }),
             Stmt::State(declaration) => symbols.push(state_symbol(declaration)),
             Stmt::If(statement) => {
                 collect_block(&statement.then_branch, symbols);
@@ -664,6 +672,17 @@ impl<'a> Resolver<'a> {
                             ValueBucket::Value,
                         );
                     }
+                }
+                Stmt::LetText(declaration) => {
+                    self.walk_text_expr(&declaration.value);
+                    self.define_value(
+                        &declaration.name.text,
+                        declaration.name.span,
+                        scope_span,
+                        declaration.span.end,
+                        format!("let {}: text", declaration.name.text),
+                        ValueBucket::Value,
+                    );
                 }
                 Stmt::Assign(statement) => {
                     self.reference_value(&statement.name.text, statement.name.span);
@@ -934,6 +953,7 @@ impl<'a> Resolver<'a> {
     fn walk_call_arg(&mut self, argument: &CallArg, selector_position: bool) {
         match &argument.value {
             CallArgValue::Selector(_) | CallArgValue::Text(_) => {}
+            CallArgValue::TextExpr(expression) => self.walk_text_expr(expression),
             CallArgValue::SelfValue => {
                 if self.execute_depth > 0 {
                     self.add_occurrence(
@@ -962,6 +982,17 @@ impl<'a> Resolver<'a> {
                 } else {
                     self.walk_int_expr(expression);
                 }
+            }
+        }
+    }
+
+    fn walk_text_expr(&mut self, expression: &TextExpr) {
+        match expression {
+            TextExpr::Literal { .. } => {}
+            TextExpr::Interpolate { value, .. } => self.walk_int_expr(value),
+            TextExpr::Concat { left, right, .. } => {
+                self.walk_text_expr(left);
+                self.walk_text_expr(right);
             }
         }
     }

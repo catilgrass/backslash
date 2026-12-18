@@ -124,6 +124,8 @@ pub enum Stmt {
     Const(ConstDecl),
     /// A runtime integer local declaration.
     Let(LetStmt),
+    /// A compile-time string local declaration.
+    LetText(LetTextStmt),
     /// An assignment to a declared runtime integer local.
     Assign(AssignStmt),
     /// A conditional branch.
@@ -147,6 +149,7 @@ impl Stmt {
             Self::Call(statement) => statement.span,
             Self::Const(declaration) => declaration.span,
             Self::Let(statement) => statement.span,
+            Self::LetText(statement) => statement.span,
             Self::Assign(statement) => statement.span,
             Self::If(statement) => statement.span,
             Self::While(statement) => statement.span,
@@ -347,6 +350,17 @@ pub struct LetStmt {
     pub span: Span,
 }
 
+/// A compile-time string local declaration such as `let msg = "value: " + value;`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LetTextStmt {
+    /// Variable name.
+    pub name: Name,
+    /// Compile-time string expression.
+    pub value: TextExpr,
+    /// Span of the whole statement.
+    pub span: Span,
+}
+
 /// An `name = expression;` assignment.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AssignStmt {
@@ -396,12 +410,54 @@ pub enum CallArgValue {
     Selector(String),
     /// A string literal.
     Text(String),
+    /// A compile-time string expression with literal/integer concatenation.
+    TextExpr(TextExpr),
     /// A runtime integer expression.
     Int(IntExpr),
     /// The `self` selector value, valid only inside an execute block.
     SelfValue,
     /// A restricted compile-time selector refinement.
     Select(SelectExpr),
+}
+
+/// A compile-time string expression.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TextExpr {
+    /// A string literal.
+    Literal {
+        /// Decoded string value.
+        value: String,
+        /// Source span.
+        span: Span,
+    },
+    /// A compile-time integer or string-constant operand converted to text.
+    Interpolate {
+        /// Term-level operand.
+        value: Box<IntExpr>,
+        /// Source span.
+        span: Span,
+    },
+    /// `left + right` text concatenation.
+    Concat {
+        /// Left operand.
+        left: Box<Self>,
+        /// Right operand.
+        right: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
+}
+
+impl TextExpr {
+    /// Returns the source span of the expression.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Literal { span, .. }
+            | Self::Interpolate { span, .. }
+            | Self::Concat { span, .. } => *span,
+        }
+    }
 }
 
 /// Binary integer operators supported in compile-time expressions.

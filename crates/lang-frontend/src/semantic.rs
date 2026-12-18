@@ -2,8 +2,9 @@
 
 use crate::ast::{
     AssignStmt, AwaitStmt, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl, ExecuteStmt,
-    FnDecl, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Path, PredicateExpr, Program,
-    ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, ValueType, WhileStmt,
+    FnDecl, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name, Path, PredicateExpr,
+    Program, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, TextExpr, ValueType,
+    WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::span::Span;
@@ -357,6 +358,7 @@ struct Analyzer {
     imports: BTreeSet<String>,
     diagnostics: Vec<Diagnostic>,
     local_constants: BTreeMap<String, i32>,
+    local_texts: BTreeMap<String, String>,
     top_constants: BTreeMap<String, IntExpr>,
     top_constant_values: BTreeMap<String, i32>,
     top_constant_state: BTreeMap<String, u8>,
@@ -489,6 +491,7 @@ impl Analyzer {
             imports: BTreeSet::new(),
             diagnostics: Vec::new(),
             local_constants: BTreeMap::new(),
+            local_texts: BTreeMap::new(),
             top_constants: BTreeMap::new(),
             top_constant_values: BTreeMap::new(),
             top_constant_state: BTreeMap::new(),
@@ -542,6 +545,7 @@ impl Analyzer {
         let mut functions = Vec::new();
         for function in &program.functions {
             self.local_constants.clear();
+            self.local_texts.clear();
             self.variables.clear();
             self.next_local = 0;
             self.anchors.clear();
@@ -807,6 +811,7 @@ impl Analyzer {
             return;
         }
         if self.local_constants.contains_key(&name)
+            || self.local_texts.contains_key(&name)
             || self.variables.contains_key(&name)
             || self.anchors.contains_key(&name)
             || self.top_constants.contains_key(&name)
@@ -872,6 +877,9 @@ impl Analyzer {
                     if let Some(statement) = self.check_let(statement, declared) {
                         checked.push(statement);
                     }
+                }
+                Stmt::LetText(statement) => {
+                    self.check_let_text(statement, declared);
                 }
                 Stmt::Assign(statement) => {
                     if let Some(statement) = self.check_assign(statement) {
@@ -941,6 +949,7 @@ impl Analyzer {
         let function_name = format!("__bs_hook_{index}");
         let saved_variables = self.variables.clone();
         let saved_constants = self.local_constants.clone();
+        let saved_texts = self.local_texts.clone();
         let saved_anchors = self.anchors.clone();
         let saved_next_local = self.next_local;
         let saved_next_anchor = self.next_anchor;
@@ -951,6 +960,7 @@ impl Analyzer {
         let saved_hook_self_available = self.hook_self_available;
         let saved_hook_entity_bindings = self.hook_entity_bindings.clone();
         self.local_constants.clear();
+        self.local_texts.clear();
         self.variables.clear();
         self.anchors.clear();
         self.next_local = 0;
@@ -977,6 +987,7 @@ impl Analyzer {
         let anchor_count = self.next_anchor;
         self.variables = saved_variables;
         self.local_constants = saved_constants;
+        self.local_texts = saved_texts;
         self.anchors = saved_anchors;
         self.next_local = saved_next_local;
         self.next_anchor = saved_next_anchor;
@@ -1111,6 +1122,7 @@ impl Analyzer {
         if self.variables.contains_key(name)
             || self.anchors.contains_key(name)
             || self.local_constants.contains_key(name)
+            || self.local_texts.contains_key(name)
             || self.top_constants.contains_key(name)
             || declared.contains_key(name)
         {
@@ -1143,11 +1155,13 @@ impl Analyzer {
         let condition = self.analyze_condition(&statement.condition)?;
         let outer_variables = self.variables.clone();
         let outer_constants = self.local_constants.clone();
+        let outer_texts = self.local_texts.clone();
         let outer_anchors = self.anchors.clone();
         self.control_depth += 1;
         let then_branch = self.check_statements(&statement.then_branch.statements, declared);
         self.variables = outer_variables.clone();
         self.local_constants = outer_constants.clone();
+        self.local_texts = outer_texts.clone();
         self.anchors = outer_anchors.clone();
         let else_branch = statement
             .else_branch
@@ -1158,6 +1172,7 @@ impl Analyzer {
         self.control_depth -= 1;
         self.variables = outer_variables;
         self.local_constants = outer_constants;
+        self.local_texts = outer_texts;
         self.anchors = outer_anchors;
         Some(AnalyzedStmt::If {
             condition,
@@ -1175,12 +1190,14 @@ impl Analyzer {
         let condition = self.analyze_condition(&statement.condition)?;
         let outer_variables = self.variables.clone();
         let outer_constants = self.local_constants.clone();
+        let outer_texts = self.local_texts.clone();
         let outer_anchors = self.anchors.clone();
         self.control_depth += 1;
         let body = self.check_statements(&statement.body.statements, declared);
         self.control_depth -= 1;
         self.variables = outer_variables;
         self.local_constants = outer_constants;
+        self.local_texts = outer_texts;
         self.anchors = outer_anchors;
         Some(AnalyzedStmt::While {
             condition,
@@ -1265,6 +1282,7 @@ impl Analyzer {
         self.block_counter += 1;
         let saved_variables = self.variables.clone();
         let saved_constants = self.local_constants.clone();
+        let saved_texts = self.local_texts.clone();
         let saved_anchors = self.anchors.clone();
         let saved_next_local = self.next_local;
         let saved_next_anchor = self.next_anchor;
@@ -1295,6 +1313,7 @@ impl Analyzer {
         });
         self.variables = saved_variables;
         self.local_constants = saved_constants;
+        self.local_texts = saved_texts;
         self.anchors = saved_anchors;
         self.next_local = saved_next_local;
         self.next_anchor = saved_next_anchor;
@@ -1653,6 +1672,7 @@ impl Analyzer {
         if self.variables.contains_key(name)
             || self.anchors.contains_key(name)
             || self.local_constants.contains_key(name)
+            || self.local_texts.contains_key(name)
             || self.top_constants.contains_key(name)
             || functions.contains_key(name)
         {
@@ -1678,6 +1698,68 @@ impl Analyzer {
             value,
             span: statement.span,
         })
+    }
+
+    fn evaluate_text_expr(&mut self, expression: &TextExpr) -> Option<String> {
+        match expression {
+            TextExpr::Literal { value, .. } => Some(value.clone()),
+            TextExpr::Concat { left, right, .. } => {
+                let left = self.evaluate_text_expr(left)?;
+                let right = self.evaluate_text_expr(right)?;
+                Some(format!("{left}{right}"))
+            }
+            TextExpr::Interpolate { value, span } => {
+                if let IntExpr::Constant(path) = value.as_ref()
+                    && path.segments.len() == 1
+                {
+                    let name = path.segments[0].text.as_str();
+                    if let Some(text) = self.local_texts.get(name) {
+                        return Some(text.clone());
+                    }
+                    if self.variables.contains_key(name) || self.anchors.contains_key(name) {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            *span,
+                            format!(
+                                "string concatenation requires compile-time values; runtime local `{name}` cannot be converted to text because Minecraft 1.20.1 has no mutable string variables"
+                            ),
+                        );
+                        return None;
+                    }
+                }
+                self.evaluate(value).map(|number| number.to_string())
+            }
+        }
+    }
+
+    fn check_let_text(
+        &mut self,
+        statement: &LetTextStmt,
+        functions: &BTreeMap<String, bool>,
+    ) -> Option<()> {
+        let name = statement.name.text.as_str();
+        if !self.validate_variable_name(&statement.name) {
+            return None;
+        }
+        if self.variables.contains_key(name)
+            || self.anchors.contains_key(name)
+            || self.local_constants.contains_key(name)
+            || self.local_texts.contains_key(name)
+            || self.top_constants.contains_key(name)
+            || functions.contains_key(name)
+        {
+            self.error(
+                codes::DUPLICATE_VARIABLE,
+                "name",
+                statement.name.span,
+                format!("variable `{name}` conflicts with an existing declaration"),
+            );
+            return None;
+        }
+        let value = self.evaluate_text_expr(&statement.value)?;
+        self.local_texts.insert(name.to_owned(), value);
+        Some(())
     }
 
     fn check_anchor_spawn(
@@ -1736,6 +1818,18 @@ impl Analyzer {
     }
 
     fn check_assign(&mut self, statement: &AssignStmt) -> Option<AnalyzedStmt> {
+        if self.local_texts.contains_key(&statement.name.text) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.name.span,
+                format!(
+                    "compile-time string `{}` cannot be assigned at runtime; Minecraft 1.20.1 has no mutable string variables",
+                    statement.name.text
+                ),
+            );
+            return None;
+        }
         let Some(slot) = self.variables.get(&statement.name.text).copied() else {
             self.error(
                 codes::UNKNOWN_VARIABLE,
@@ -2168,7 +2262,7 @@ impl Analyzer {
                 );
                 return None;
             }
-            CallArgValue::Text(_) | CallArgValue::Int(_) => {
+            CallArgValue::Text(_) | CallArgValue::TextExpr(_) | CallArgValue::Int(_) => {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
@@ -2180,6 +2274,13 @@ impl Analyzer {
         };
         let text = match &statement.args[1].value {
             CallArgValue::Text(text) => text.clone(),
+            CallArgValue::TextExpr(expression) => self.evaluate_text_expr(expression)?,
+            CallArgValue::Int(IntExpr::Constant(path))
+                if path.segments.len() == 1
+                    && self.local_texts.contains_key(&path.segments[0].text) =>
+            {
+                self.local_texts[&path.segments[0].text].clone()
+            }
             CallArgValue::Selector(_)
             | CallArgValue::Select(_)
             | CallArgValue::Int(_)
@@ -2188,7 +2289,7 @@ impl Analyzer {
                     codes::INVALID_ARGUMENT,
                     "type",
                     statement.args[1].span,
-                    "the second argument to `tellraw` must be a string literal",
+                    "the second argument to `tellraw` must be a string literal, a compile-time string local, or a compile-time text expression",
                 );
                 return None;
             }

@@ -2,7 +2,7 @@
 
 use lang_frontend::{
     Block, CallArgValue, CallStmt, Condition, FnDecl, HookDecl, IntExpr, Path, PredicateExpr,
-    Program, SelectExpr, SelectorValue, Span, Stmt, ValueType, lex, parse,
+    Program, SelectExpr, SelectorValue, Span, Stmt, TextExpr, ValueType, lex, parse,
 };
 
 /// One active call signature with parameter labels and the active parameter.
@@ -99,6 +99,9 @@ fn collect_statement(statement: &Stmt, program: &Program, candidates: &mut Vec<C
     match statement {
         Stmt::Const(declaration) => collect_expression(&declaration.value, program, candidates),
         Stmt::Let(declaration) => collect_expression(&declaration.value, program, candidates),
+        Stmt::LetText(declaration) => {
+            collect_text_expression(&declaration.value, program, candidates);
+        }
         Stmt::Assign(declaration) => collect_expression(&declaration.value, program, candidates),
         Stmt::State(declaration) => collect_expression(&declaration.value, program, candidates),
         Stmt::Await(await_statement) => {
@@ -159,7 +162,25 @@ fn collect_call(call: &CallStmt, program: &Program, candidates: &mut Vec<Candida
         match &argument.value {
             CallArgValue::Int(expression) => collect_expression(expression, program, candidates),
             CallArgValue::Select(select) => collect_select(select, program, candidates),
+            CallArgValue::TextExpr(expression) => {
+                collect_text_expression(expression, program, candidates);
+            }
             CallArgValue::Selector(_) | CallArgValue::Text(_) | CallArgValue::SelfValue => {}
+        }
+    }
+}
+
+fn collect_text_expression(
+    expression: &TextExpr,
+    program: &Program,
+    candidates: &mut Vec<Candidate>,
+) {
+    match expression {
+        TextExpr::Literal { .. } => {}
+        TextExpr::Interpolate { value, .. } => collect_expression(value, program, candidates),
+        TextExpr::Concat { left, right, .. } => {
+            collect_text_expression(left, program, candidates);
+            collect_text_expression(right, program, candidates);
         }
     }
 }

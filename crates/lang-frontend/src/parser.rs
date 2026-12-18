@@ -2,9 +2,9 @@
 
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    ExecuteStmt, FnDecl, HookBinding, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Param, Path,
-    PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, UseDecl,
-    ValueType, WhileStmt,
+    ExecuteStmt, FnDecl, HookBinding, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name,
+    Param, Path, PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt,
+    TextExpr, UseDecl, ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -517,7 +517,7 @@ impl<'tokens> Parser<'tokens> {
             }
             if self.check_keyword(Keyword::Let) {
                 if let Some(statement) = self.parse_let() {
-                    statements.push(Stmt::Let(statement));
+                    statements.push(statement);
                 }
                 continue;
             }
@@ -594,7 +594,7 @@ impl<'tokens> Parser<'tokens> {
             )
     }
 
-    fn parse_let(&mut self) -> Option<LetStmt> {
+    fn parse_let(&mut self) -> Option<Stmt> {
         let start = self.current().span;
         self.bump();
         let name = self.expect_name("a variable name after `let`")?;
@@ -602,17 +602,30 @@ impl<'tokens> Parser<'tokens> {
             self.skip_to_statement_end();
             return None;
         }
+        if matches!(self.current().kind, TokenKind::Text(_)) {
+            let Some(value) = self.parse_text_expr() else {
+                self.skip_to_statement_end();
+                return None;
+            };
+            let before_semicolon = self.previous_span();
+            self.expect_semicolon("after the let declaration");
+            return Some(Stmt::LetText(LetTextStmt {
+                name,
+                value,
+                span: start.join(before_semicolon),
+            }));
+        }
         let Some(value) = self.parse_int_expr() else {
             self.skip_to_statement_end();
             return None;
         };
         let before_semicolon = self.previous_span();
         self.expect_semicolon("after the let declaration");
-        Some(LetStmt {
+        Some(Stmt::Let(LetStmt {
             name,
             value,
             span: start.join(before_semicolon),
-        })
+        }))
     }
 
     fn parse_assignment(&mut self) -> Option<AssignStmt> {
@@ -1210,9 +1223,21 @@ impl<'tokens> Parser<'tokens> {
                         value
                     }
                     TokenKind::Text(text) => {
-                        let value = CallArgValue::Text(text.clone());
+                        let text = text.clone();
                         self.bump();
-                        value
+                        let literal = TextExpr::Literal {
+                            value: text.clone(),
+                            span: arg_span,
+                        };
+                        if self.check_kind(&TokenKind::Plus) {
+                            let Some(expression) = self.finish_text_expr(literal) else {
+                                self.skip_to_statement_end();
+                                return None;
+                            };
+                            CallArgValue::TextExpr(expression)
+                        } else {
+                            CallArgValue::Text(text)
+                        }
                     }
                     TokenKind::Keyword(Keyword::SelfValue) => {
                         self.bump();
@@ -1257,6 +1282,40 @@ impl<'tokens> Parser<'tokens> {
             callee,
             args,
             span: start.join(before_semicolon),
+        })
+    }
+
+    fn parse_text_expr(&mut self) -> Option<TextExpr> {
+        let left = self.parse_text_atom()?;
+        self.finish_text_expr(left)
+    }
+
+    fn finish_text_expr(&mut self, mut left: TextExpr) -> Option<TextExpr> {
+        while self.check_kind(&TokenKind::Plus) {
+            self.bump();
+            let right = self.parse_text_atom()?;
+            let span = left.span().join(right.span());
+            left = TextExpr::Concat {
+                left: Box::new(left),
+                right: Box::new(right),
+                span,
+            };
+        }
+        Some(left)
+    }
+
+    fn parse_text_atom(&mut self) -> Option<TextExpr> {
+        let start = self.current().span;
+        if let TokenKind::Text(text) = &self.current().kind {
+            let value = text.clone();
+            self.bump();
+            return Some(TextExpr::Literal { value, span: start });
+        }
+        let value = self.parse_term()?;
+        let span = start.join(value.span());
+        Some(TextExpr::Interpolate {
+            value: Box::new(value),
+            span,
         })
     }
 
