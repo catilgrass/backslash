@@ -65,12 +65,12 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/16-m2-bounded-while.md` | Current synchronous bounded `while`, hidden iteration budget, LoopBranch lowering, and remaining limits |
 | `docs/17-m2-function-abi.md` | Current typed pure Int functions and Void procedures, static parameter/result slots, return lowering, and purity limits |
 | `docs/18-m2-execute-blocks.md` | Current execute block syntax/lowering, generated block functions, self scoping, and remaining anchor/select limits |
-| `docs/19-m2-restricted-select.md` | Restricted select whitelist, interval merging, selector refinement diagnostics, and unsupported predicate forms; negative type/tag update in docs/41 and multi-tag update in docs/43 |
+| `docs/19-m2-restricted-select.md` | Restricted select whitelist, interval merging, selector refinement diagnostics, and unsupported predicate forms; negative type/tag update in docs/41, multi-tag update in docs/43 and multi-negative-type update in docs/44 |
 | `docs/20-runtime-position-backends.md` | Research and design for runtime position variables: 1.20.1 marker facts, backend-owned carriers, and open lifecycle contracts |
 | `docs/21-m3-coroutine-control-flow.md` | Current main-coroutine `await` inside if/while, state-block dispatch targets, and remaining coroutine ABI limits |
 | `docs/22-runtime-anchor-first-slice.md` | Current first-slice runtime anchors: std.anchor spawn/destroy, execute at, abstract IR slots, marker carrier, and lifecycle limits |
 | `docs/23-hook-tick-state.md` | Current hook stage 1: hook tick with period, persistent hook-private state, tick dispatcher integration, and the final hook plan reference |
-| `docs/24-hook-capability-registry.md` | Hook event signature registry and backend `HookCapabilities` gating introduced with tick only; current event set and remaining work are summarized in docs 27 through 43 |
+| `docs/24-hook-capability-registry.md` | Hook event signature registry and backend `HookCapabilities` gating introduced with tick only; current event set and remaining work are summarized in docs 27 through 44 |
 | `docs/25-hook-before-syntax-rejection.md` | `hook before ... -> Bool` syntax is parsed, while semantic analysis rejects interception on the current non-native backend |
 | `docs/26-hook-tick-server-probe-and-condition-snapshot.md` | Real 1.20.1 server evidence for tick/period/state/reload plus the timer-order and condition-snapshot lowering fixes |
 | `docs/27-hook-advancement-event-providers.md` | `player.hurt` and `block.place` advancement providers, primary entity context, no second-payload bindings, and bot probe evidence |
@@ -90,6 +90,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/41-selector-negative-type-tag-predicates.md` | Restricted select negative type/tag predicates, merge rules, and real 1.20.1 selector behavior probe |
 | `docs/42-hook-shot-crossbow-provider.md` | Current `player.shot_crossbow` shot_crossbow provider, primary player binding, two-session crossbow probe and same-session bot boundary |
 | `docs/43-selector-multiple-tag-predicates.md` | Restricted select multiple positive/negative tag predicates, canonical output order, conflict rules, and real 1.20.1 intersection probe |
+| `docs/44-selector-multiple-negative-type-predicates.md` | Restricted select multiple negative type predicates, canonical ordering, vanilla positive-type limitation, and real 1.20.1 intersection probe |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 

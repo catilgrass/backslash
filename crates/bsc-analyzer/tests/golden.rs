@@ -540,6 +540,36 @@ fn main() {
 }
 
 #[test]
+fn restricted_select_accepts_multiple_negative_type_predicates() {
+    let source = "\
+namespace multtypneg;
+use std.exe;
+fn main() {
+    execute as select(@e, p => p.type != \"minecraft:zombie\" && p.type != \"minecraft:cow\" && p.type != \"minecraft:pig\") {
+        raw(\"say excluded\");
+    };
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/multtypneg/functions/main.mcfunction"),
+        "execute as @e[type=!minecraft:cow,type=!minecraft:pig,type=!minecraft:zombie] run function multtypneg:__bs/internal/__bs_block_0\n"
+    );
+    assert_eq!(
+        contents("data/multtypneg/functions/__bs/internal/__bs_block_0.mcfunction"),
+        "say excluded\n"
+    );
+}
+
+#[test]
 fn coroutine_control_flow_uses_state_blocks_and_only_resumes_suspend_targets() {
     let source = "\
 namespace coro;

@@ -378,6 +378,7 @@ struct FunctionSignature {
 #[derive(Default)]
 struct SelectorParts {
     entity_type: Option<String>,
+    excluded_types: BTreeSet<String>,
     tags: BTreeSet<String>,
     scores: BTreeMap<String, (Option<i64>, Option<i64>)>,
 }
@@ -1294,6 +1295,9 @@ impl Analyzer {
         if let Some(entity_type) = &parts.entity_type {
             arguments.push(format!("type={entity_type}"));
         }
+        for excluded_type in &parts.excluded_types {
+            arguments.push(format!("type=!{excluded_type}"));
+        }
         let mut tags = parts.tags.iter().collect::<Vec<_>>();
         tags.sort_by_key(|tag| (tag.starts_with('!'), tag.as_str()));
         for tag in tags {
@@ -1368,61 +1372,39 @@ impl Analyzer {
             );
             return None;
         }
-        let candidate = if negated {
-            format!("!{value}")
-        } else {
-            value.to_owned()
-        };
-        if let Some(existing) = &parts.entity_type {
-            if existing == &candidate {
+        if negated {
+            if parts.entity_type.as_deref() == Some(value)
+                || parts.excluded_types.contains(value)
+                || parts.entity_type.is_some()
+            {
+                if parts.entity_type.as_deref() == Some(value) {
+                    self.error(
+                        codes::SELECT_UNSATISFIABLE,
+                        "type",
+                        span,
+                        "conjoined positive and negative entity type predicates select no entity",
+                    );
+                    return None;
+                }
                 return Some(());
             }
-            let existing_negated = existing.strip_prefix('!');
-            match (existing_negated, negated) {
-                (None, true) if existing == value => {
-                    self.error(
-                        codes::SELECT_UNSATISFIABLE,
-                        "type",
-                        span,
-                        "conjoined positive and negative entity type predicates select no entity",
-                    );
-                    return None;
-                }
-                (None, true) => return Some(()),
-                (Some(old), false) if old == value => {
-                    self.error(
-                        codes::SELECT_UNSATISFIABLE,
-                        "type",
-                        span,
-                        "conjoined positive and negative entity type predicates select no entity",
-                    );
-                    return None;
-                }
-                (Some(_), false) => {
-                    parts.entity_type = Some(candidate);
-                    return Some(());
-                }
-                (None, false) => {
-                    self.error(
-                        codes::SELECT_UNSATISFIABLE,
-                        "type",
-                        span,
-                        "conjoined entity type predicates select no entity",
-                    );
-                    return None;
-                }
-                (Some(_), true) => {
-                    self.error(
-                        codes::SELECT_UNSUPPORTED,
-                        "type",
-                        span,
-                        "only one negated entity type predicate is supported in a select conjunction",
-                    );
-                    return None;
-                }
-            }
+            parts.excluded_types.insert(value.to_owned());
+            return Some(());
         }
-        parts.entity_type = Some(candidate);
+        if parts.entity_type.as_deref() == Some(value) {
+            return Some(());
+        }
+        if parts.entity_type.is_some() || parts.excluded_types.contains(value) {
+            self.error(
+                codes::SELECT_UNSATISFIABLE,
+                "type",
+                span,
+                "conjoined entity type predicates select no entity",
+            );
+            return None;
+        }
+        parts.entity_type = Some(value.to_owned());
+        parts.excluded_types.clear();
         Some(())
     }
 

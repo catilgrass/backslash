@@ -839,7 +839,13 @@ fn main() {
         diagnostic_codes(
             "namespace ns; use std.exe; fn main() { tellraw(select(@e, p => p.type != \"a\" && p.type != \"b\"), \"hi\"); }"
         ),
-        vec![codes::SELECT_UNSUPPORTED]
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn main() { tellraw(select(@e, p => p.type == \"a\" && p.type == \"b\"), \"hi\"); }"
+        ),
+        vec![codes::SELECT_UNSATISFIABLE]
     );
 }
 
