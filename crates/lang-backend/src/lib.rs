@@ -22,7 +22,10 @@ const MAX_TICKS: u32 = 1_000_000;
 /// Hook events that the 1.20.1 backend can provide exactly today.
 #[must_use]
 pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
-    lang_frontend::HookCapabilities::only_tick()
+    let mut capabilities = lang_frontend::HookCapabilities::only_tick();
+    capabilities.insert_without_payload("player.hurt");
+    capabilities.insert_without_payload("block.place");
+    capabilities
 }
 
 /// One generated file, keyed by a slash-separated path relative to the pack root.
@@ -147,13 +150,16 @@ impl NamespaceEmitter<'_> {
         let vars_objective = format!("bs.{namespace}.vars");
         let main = self.program.main_function();
         let coroutine = main.is_coroutine();
-        let has_hooks = !self.program.hooks.is_empty();
+        let has_tick_hooks = self.program.hooks.iter().any(|hook| hook.event == "tick");
+        let has_hook_vars = self.program.hooks.iter().any(|hook| {
+            hook.event == "tick" || hook.function.local_count > 0 || hook.function.returns_int
+        });
         let has_locals = self
             .program
             .functions
             .iter()
             .any(|function| function.local_count > 0 || function.returns_int)
-            || has_hooks;
+            || has_hook_vars;
         let has_anchors = self
             .program
             .functions
@@ -180,10 +186,11 @@ impl NamespaceEmitter<'_> {
             }
         }
         let hooks = self.program.hooks.clone();
-        for hook in &hooks {
+        for (index, hook) in hooks.iter().enumerate() {
             self.emit_sync_function(&hook.function, &vars_objective);
+            self.emit_event_hook(index, hook);
         }
-        if has_hooks {
+        if has_tick_hooks {
             let mut lines = Vec::new();
             if coroutine {
                 lines.push(format!("function {namespace}:__bs/runtime"));
@@ -341,6 +348,39 @@ impl NamespaceEmitter<'_> {
             ));
         }
     }
+
+    fn emit_event_hook(&mut self, index: usize, hook: &ir::Hook) {
+        let Some((trigger, requires_location)) = (match hook.event.as_str() {
+            "player.hurt" => Some(("minecraft:entity_hurt_player", false)),
+            "block.place" => Some(("minecraft:placed_block", true)),
+            _ => None,
+        }) else {
+            return;
+        };
+        let namespace = self.namespace;
+        let dispatch_id = format!("{namespace}:__bs/hooks/{index}");
+        let handler = function_id(namespace, &hook.function);
+        let dispatch = format!("advancement revoke @s only {dispatch_id}\nfunction {handler}\n");
+        self.files.push(file(
+            &format!("data/{namespace}/functions/__bs/hooks/{index}.mcfunction"),
+            dispatch,
+        ));
+        let criteria = if requires_location {
+            format!(
+                "{{\"trigger\":\"{trigger}\",\"conditions\":{{\"location\":[{{\"condition\":\"minecraft:location_check\",\"predicate\":{{}}}}]}}}}"
+            )
+        } else {
+            format!("{{\"trigger\":\"{trigger}\"}}")
+        };
+        let advancement = format!(
+            "{{\"criteria\":{{\"event\":{criteria}}},\"rewards\":{{\"function\":{}}}}}\n",
+            json_string(&dispatch_id)
+        );
+        self.files.push(file(
+            &format!("data/{namespace}/advancements/__bs/hooks/{index}.json"),
+            advancement,
+        ));
+    }
 }
 
 /// Pack-relative path of a function file.
@@ -465,10 +505,12 @@ fn hook_init_lines(program: &Program, vars_objective: &str) -> Vec<String> {
                 state.initial
             ));
         }
-        lines.push(format!(
-            "scoreboard players set {} {vars_objective} 0",
-            hook_timer_holder(index)
-        ));
+        if hook.event == "tick" {
+            lines.push(format!(
+                "scoreboard players set {} {vars_objective} 0",
+                hook_timer_holder(index)
+            ));
+        }
     }
     lines
 }

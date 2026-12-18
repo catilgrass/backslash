@@ -676,3 +676,74 @@ hook tick {
             .contains("scoreboard players set #__bs_hook_0.timer bs.tickcoro.vars 0\n")
     );
 }
+
+#[test]
+fn advancement_hooks_emit_hurt_and_place_providers_without_tick_registration() {
+    let source = "\
+namespace events;
+use std.exe;
+fn main() {}
+hook player.hurt(_, _) {
+    state seen = 0;
+    seen = seen + 1;
+    tellraw(self, \"hurt\");
+}
+hook block.place(_, _) {
+    raw(\"say placed\");
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/events/advancements/__bs/hooks/0.json"),
+        "{\"criteria\":{\"event\":{\"trigger\":\"minecraft:entity_hurt_player\"}},\"rewards\":{\"function\":\"events:__bs/hooks/0\"}}\n"
+    );
+    assert_eq!(
+        contents("data/events/advancements/__bs/hooks/1.json"),
+        "{\"criteria\":{\"event\":{\"trigger\":\"minecraft:placed_block\",\"conditions\":{\"location\":[{\"condition\":\"minecraft:location_check\",\"predicate\":{}}]}}},\"rewards\":{\"function\":\"events:__bs/hooks/1\"}}\n"
+    );
+    assert_eq!(
+        contents("data/events/functions/__bs/hooks/0.mcfunction"),
+        "advancement revoke @s only events:__bs/hooks/0\n\
+function events:__bs/internal/__bs_hook_0\n"
+    );
+    assert_eq!(
+        contents("data/events/functions/__bs/hooks/1.mcfunction"),
+        "advancement revoke @s only events:__bs/hooks/1\n\
+function events:__bs/internal/__bs_hook_1\n"
+    );
+    assert_eq!(
+        contents("data/events/functions/__bs/internal/__bs_hook_0.mcfunction"),
+        "scoreboard players set #__bs_hook_0.__tmp.0 bs.events.vars 1\n\
+scoreboard players operation #__bs_hook_0.__tmp.1 bs.events.vars = #__bs_hook_0.__local.0 bs.events.vars\n\
+scoreboard players operation #__bs_hook_0.__tmp.1 bs.events.vars += #__bs_hook_0.__tmp.0 bs.events.vars\n\
+scoreboard players operation #__bs_hook_0.__local.0 bs.events.vars = #__bs_hook_0.__tmp.1 bs.events.vars\n\
+tellraw @s {\"text\":\"hurt\"}\n"
+    );
+    assert_eq!(
+        contents("data/events/functions/__bs/internal/__bs_hook_1.mcfunction"),
+        "say placed\n"
+    );
+    assert_eq!(
+        contents("data/events/functions/__bs/init.mcfunction"),
+        "scoreboard objectives add bs.events.vars dummy\n\
+scoreboard players set #__bs_hook_0.__local.0 bs.events.vars 0\n"
+    );
+    assert_eq!(
+        contents("data/minecraft/tags/functions/load.json"),
+        "{\"values\":[\"events:__bs/init\"]}\n"
+    );
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|file| file.path == "data/minecraft/tags/functions/tick.json")
+    );
+}

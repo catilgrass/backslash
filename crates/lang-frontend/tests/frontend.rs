@@ -1030,3 +1030,37 @@ fn before_hooks_parse_and_require_native_interception_capability() {
     assert!(!non_before_return.is_empty());
     assert!(non_before_return.iter().all(|code| *code == codes::SYNTAX));
 }
+
+#[test]
+fn event_hook_capabilities_gate_payloads_and_enable_primary_self() {
+    let mut capabilities = HookCapabilities::only_tick();
+    capabilities.insert_without_payload("player.hurt");
+    let accepted_source = "\
+namespace ns;
+use std.exe;
+fn main() {}
+hook player.hurt(_, _) {
+    tellraw(self, \"ouch\");
+}";
+    let accepted = analyze_source_with_hook_capabilities(accepted_source, &capabilities);
+    assert!(
+        accepted.diagnostics.is_empty(),
+        "{:?}",
+        accepted.diagnostics
+    );
+    let analyzed = accepted.analyzed.unwrap_or_else(|| unreachable!());
+    assert_eq!(analyzed.hooks[0].event, "player.hurt");
+
+    let unsupported_binding = "\
+namespace ns;
+fn main() {}
+hook player.hurt(victim, _) {
+}";
+    let rejected = analyze_source_with_hook_capabilities(unsupported_binding, &capabilities);
+    assert_eq!(rejected.diagnostics[0].code, codes::HOOK_UNSUPPORTED);
+
+    let tick_self = analyze_source(
+        "namespace ns; use std.exe; fn main() {} hook tick { tellraw(self, \"no\"); }",
+    );
+    assert_eq!(tick_self.diagnostics[0].code, codes::INVALID_ARGUMENT);
+}

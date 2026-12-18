@@ -279,7 +279,7 @@ pub struct AnalyzeOutput {
 /// Set of event names a backend can provide exactly.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HookCapabilities {
-    supported: BTreeSet<String>,
+    supported: BTreeMap<String, BTreeSet<usize>>,
 }
 
 impl HookCapabilities {
@@ -299,13 +299,34 @@ impl HookCapabilities {
 
     /// Add one supported event name.
     pub fn insert(&mut self, event: &str) {
-        self.supported.insert(event.to_owned());
+        let binding_count = hook_binding_count(event).unwrap_or(0);
+        self.supported
+            .insert(event.to_owned(), (0..binding_count).collect());
+    }
+
+    /// Add one supported event whose payload fields are all unavailable.
+    pub fn insert_without_payload(&mut self, event: &str) {
+        self.supported.insert(event.to_owned(), BTreeSet::new());
+    }
+
+    /// Add one supported event with explicit payload field indices.
+    pub fn insert_with_payloads(&mut self, event: &str, payloads: &[usize]) {
+        self.supported
+            .insert(event.to_owned(), payloads.iter().copied().collect());
     }
 
     /// Returns whether the backend supports one event name.
     #[must_use]
     pub fn supports(&self, event: &str) -> bool {
-        self.supported.contains(event)
+        self.supported.contains_key(event)
+    }
+
+    /// Returns whether the backend supports one payload field index.
+    #[must_use]
+    pub fn supports_payload(&self, event: &str, index: usize) -> bool {
+        self.supported
+            .get(event)
+            .is_some_and(|payloads| payloads.contains(&index))
     }
 }
 
@@ -344,6 +365,7 @@ struct Analyzer {
     generated_functions: Vec<AnalyzedFunction>,
     in_execute_block: bool,
     hook_capabilities: HookCapabilities,
+    hook_self_available: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -417,6 +439,7 @@ impl Analyzer {
             generated_functions: Vec::new(),
             in_execute_block: false,
             hook_capabilities,
+            hook_self_available: false,
         }
     }
 
@@ -859,6 +882,7 @@ impl Analyzer {
         let saved_returns_int = self.returns_int;
         let saved_control_depth = self.control_depth;
         let saved_in_execute_block = self.in_execute_block;
+        let saved_hook_self_available = self.hook_self_available;
         self.local_constants.clear();
         self.variables.clear();
         self.anchors.clear();
@@ -868,6 +892,7 @@ impl Analyzer {
         self.returns_int = false;
         self.control_depth = 0;
         self.in_execute_block = false;
+        self.hook_self_available = event != "tick";
         let mut states = Vec::new();
         let mut first_body = 0_usize;
         while let Some(Stmt::State(declaration)) = hook.body.statements.get(first_body) {
@@ -886,6 +911,7 @@ impl Analyzer {
         self.returns_int = saved_returns_int;
         self.control_depth = saved_control_depth;
         self.in_execute_block = saved_in_execute_block;
+        self.hook_self_available = saved_hook_self_available;
         Some(AnalyzedHook {
             function_name,
             event,
@@ -952,6 +978,22 @@ impl Analyzer {
                 format!("hook event `{event}` is not supported by the current backend"),
             );
             return None;
+        }
+        for (index, binding) in hook.bindings.iter().enumerate() {
+            if let Some(name) = &binding.name
+                && !self.hook_capabilities.supports_payload(&event, index)
+            {
+                self.error(
+                    codes::HOOK_UNSUPPORTED,
+                    "type",
+                    binding.span,
+                    format!(
+                        "payload binding `{}` of `{event}` is not supported by the current backend; use `_` to ignore it (the primary entity is available as `self`)",
+                        name.text
+                    ),
+                );
+                return None;
+            }
         }
         if event != "tick" && hook.period.is_some() {
             self.error(
@@ -1959,13 +2001,15 @@ impl Analyzer {
             CallArgValue::Select(select) => {
                 self.resolve_selector(&SelectorValue::Select(select.clone()))?
             }
-            CallArgValue::SelfValue if self.in_execute_block => "@s".to_owned(),
+            CallArgValue::SelfValue if self.in_execute_block || self.hook_self_available => {
+                "@s".to_owned()
+            }
             CallArgValue::SelfValue => {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
                     statement.args[0].span,
-                    "`self` is only available inside execute blocks",
+                    "`self` is only available inside execute blocks or event hooks with a primary entity",
                 );
                 return None;
             }
