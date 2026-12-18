@@ -844,6 +844,43 @@ fn main() {
 }
 
 #[test]
+fn restricted_select_compiles_multiple_tag_predicates() {
+    let source = "\
+namespace ns;
+use std.exe;
+fn main() {
+    tellraw(select(@e, p => p.tag == \"a\" && p.tag == \"b\" && p.tag != \"c\" && p.tag != \"d\"), \"hi\");
+    tellraw(select(@e, p => p.tag != \"c\" && p.tag == \"a\"), \"order\");
+}";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    let main = analyzed.main_function();
+    assert!(matches!(
+        &main.statements[0],
+        AnalyzedStmt::Tellraw { selector, .. }
+            if selector == "@e[tag=a,tag=b,tag=!c,tag=!d]"
+    ));
+    assert!(matches!(
+        &main.statements[1],
+        AnalyzedStmt::Tellraw { selector, .. }
+            if selector == "@e[tag=a,tag=!c]"
+    ));
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn main() { tellraw(select(@e, p => p.tag == \"a\" && p.tag != \"a\"), \"hi\"); }"
+        ),
+        vec![codes::SELECT_UNSATISFIABLE]
+    );
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn main() { tellraw(select(@e, p => p.tag == \"a\" && p.tag == \"a\"), \"hi\"); }"
+        ),
+        Vec::<&str>::new()
+    );
+}
+
+#[test]
 fn restricted_select_rejects_unsupported_predicates() {
     assert_eq!(
         diagnostic_codes(
@@ -866,12 +903,6 @@ fn restricted_select_rejects_unsupported_predicates() {
     assert_eq!(
         diagnostic_codes(
             "namespace ns; use std.exe; fn main() { let x = 1; tellraw(select(@a, p => p.scores.x > x), \"hi\"); }"
-        ),
-        vec![codes::SELECT_UNSUPPORTED]
-    );
-    assert_eq!(
-        diagnostic_codes(
-            "namespace ns; use std.exe; fn main() { tellraw(select(@a, p => p.tag == \"a\" && p.tag == \"b\"), \"hi\"); }"
         ),
         vec![codes::SELECT_UNSUPPORTED]
     );

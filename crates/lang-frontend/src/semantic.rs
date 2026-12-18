@@ -378,7 +378,7 @@ struct FunctionSignature {
 #[derive(Default)]
 struct SelectorParts {
     entity_type: Option<String>,
-    tag: Option<String>,
+    tags: BTreeSet<String>,
     scores: BTreeMap<String, (Option<i64>, Option<i64>)>,
 }
 
@@ -1294,7 +1294,9 @@ impl Analyzer {
         if let Some(entity_type) = &parts.entity_type {
             arguments.push(format!("type={entity_type}"));
         }
-        if let Some(tag) = &parts.tag {
+        let mut tags = parts.tags.iter().collect::<Vec<_>>();
+        tags.sort_by_key(|tag| (tag.starts_with('!'), tag.as_str()));
+        for tag in tags {
             arguments.push(format!("tag={tag}"));
         }
         if !parts.scores.is_empty() {
@@ -1440,20 +1442,26 @@ impl Analyzer {
             );
             return None;
         }
-        if parts.tag.is_some() {
-            self.error(
-                codes::SELECT_UNSUPPORTED,
-                "type",
-                span,
-                "only one tag predicate is supported in a select conjunction",
-            );
-            return None;
-        }
-        parts.tag = Some(if negated {
+        let candidate = if negated {
             format!("!{value}")
         } else {
             value.to_owned()
-        });
+        };
+        let opposite = if negated {
+            value.to_owned()
+        } else {
+            format!("!{value}")
+        };
+        if parts.tags.contains(&opposite) {
+            self.error(
+                codes::SELECT_UNSATISFIABLE,
+                "type",
+                span,
+                "conjoined positive and negative tag predicates select no entity",
+            );
+            return None;
+        }
+        parts.tags.insert(candidate);
         Some(())
     }
 
