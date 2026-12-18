@@ -3,8 +3,8 @@
 #![allow(clippy::too_many_lines)]
 
 use bsc_analyzer::{
-    CompletionContext, DocumentSymbolKind, analyze_document, completion_context, folding_spans,
-    signature_help,
+    CompletionContext, DocumentSymbolKind, SemanticTokenKind, analyze_document, completion_context,
+    folding_spans, semantic_tokens, signature_help,
 };
 
 fn nth_offset(source: &str, needle: &str, occurrence: usize) -> usize {
@@ -206,4 +206,52 @@ fn folding_spans_cover_declarations_and_nested_control_blocks() {
             .any(|span| text(*span).starts_with("execute positioned"))
     );
     assert!(spans.iter().all(|span| span.start < span.end));
+}
+
+#[test]
+fn semantic_tokens_classify_resolved_names_keywords_and_literals() {
+    let source = "namespace demo;\nuse std.exe;\nconst LIMIT = 2;\nfn helper(a: Int) -> Int {\n    let b = a + LIMIT;\n    return b;\n}\nfn main() { let x = helper(1); }\n";
+    let tokens = semantic_tokens(source);
+    let kinds_for = |needle: &str| {
+        tokens
+            .iter()
+            .filter(|token| &source[token.span.start..token.span.end] == needle)
+            .map(|token| token.kind)
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        kinds_for("helper")
+            .iter()
+            .all(|kind| *kind == SemanticTokenKind::Function)
+    );
+    assert!(
+        kinds_for("LIMIT")
+            .iter()
+            .all(|kind| *kind == SemanticTokenKind::Variable)
+    );
+    assert!(
+        kinds_for("b")
+            .iter()
+            .all(|kind| *kind == SemanticTokenKind::Variable)
+    );
+    assert!(
+        kinds_for("a")
+            .iter()
+            .all(|kind| *kind == SemanticTokenKind::Parameter)
+    );
+    assert!(
+        kinds_for("fn")
+            .iter()
+            .all(|kind| *kind == SemanticTokenKind::Keyword)
+    );
+    assert!(
+        kinds_for("1")
+            .iter()
+            .all(|kind| *kind == SemanticTokenKind::Number)
+    );
+    assert!(
+        tokens
+            .windows(2)
+            .all(|pair| pair[0].span.end <= pair[1].span.start)
+    );
 }

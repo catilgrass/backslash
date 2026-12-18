@@ -15,12 +15,14 @@ pub use lang_backend::{Artifact, Pack};
 pub use lang_frontend::{Diagnostic, Severity, Span};
 
 mod document;
+mod semantic_tokens;
 mod signature;
 
 pub use document::{
     CompletionContext, DocumentAnalysis, DocumentDefinition, DocumentOccurrence, DocumentSymbol,
     DocumentSymbolKind, analyze_document, completion_context, folding_spans,
 };
+pub use semantic_tokens::{SemanticToken, SemanticTokenKind, semantic_tokens};
 pub use signature::{DocumentSignatureHelp, signature_help};
 
 /// Result of compiling one source snapshot.

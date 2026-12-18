@@ -9,7 +9,8 @@
 
 use bsc_analyzer::{
     CompletionContext, Diagnostic, DocumentDefinition, DocumentSymbol, DocumentSymbolKind,
-    Severity, Span, analyze_document, completion_context, folding_spans, signature_help,
+    Severity, Span, analyze_document, completion_context, folding_spans, semantic_tokens,
+    signature_help,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -191,6 +192,16 @@ impl Server {
                 });
                 vec![response(id, &Value::Array(result))]
             }
+            "textDocument/semanticTokens/full" => {
+                let Some(id) = request_id else {
+                    return Vec::new();
+                };
+                let result = self.document_at(&params).map_or_else(
+                    || json!({"data": []}),
+                    |document| semantic_tokens_result(&document.text),
+                );
+                vec![response(id, &result)]
+            }
             _ => request_id.map_or_else(Vec::new, |id| {
                 vec![error_response(id, -32601, "method not found")]
             }),
@@ -302,6 +313,13 @@ fn initialize_result() -> Value {
             "foldingRangeProvider": true,
             "codeActionProvider": {
                 "codeActionKinds": ["quickfix"],
+            },
+            "semanticTokensProvider": {
+                "legend": {
+                    "tokenTypes": SEMANTIC_TOKEN_TYPES,
+                    "tokenModifiers": [],
+                },
+                "full": true,
             },
         },
         "serverInfo": {
@@ -837,6 +855,58 @@ fn folding_range_result(source: &str) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+const SEMANTIC_TOKEN_TYPES: [&str; 8] = [
+    "namespace",
+    "function",
+    "variable",
+    "parameter",
+    "property",
+    "keyword",
+    "string",
+    "number",
+];
+
+fn semantic_tokens_result(source: &str) -> Value {
+    let mut data = Vec::<u64>::new();
+    let mut previous_line = 0_u64;
+    let mut previous_character = 0_u64;
+    for token in semantic_tokens(source) {
+        let start = position_to_lsp(source, token.span.start);
+        let end = position_to_lsp(source, token.span.end);
+        let Some(line) = start.get("line").and_then(Value::as_u64) else {
+            continue;
+        };
+        let Some(character) = start.get("character").and_then(Value::as_u64) else {
+            continue;
+        };
+        let Some(end_line) = end.get("line").and_then(Value::as_u64) else {
+            continue;
+        };
+        let Some(end_character) = end.get("character").and_then(Value::as_u64) else {
+            continue;
+        };
+        if end_line != line || end_character <= character {
+            continue;
+        }
+        let delta_line = line - previous_line;
+        let delta_start = if delta_line == 0 {
+            character - previous_character
+        } else {
+            character
+        };
+        data.extend([
+            delta_line,
+            delta_start,
+            end_character - character,
+            u64::from(token.kind.index()),
+            0,
+        ]);
+        previous_line = line;
+        previous_character = character;
+    }
+    json!({"data": data})
 }
 
 fn import_from_note(note: &str) -> Option<&str> {
@@ -1414,6 +1484,32 @@ mod tests {
         assert_eq!(edits[0]["newText"], "use std.exe;\n");
         assert_eq!(edits[0]["range"]["start"]["line"], 1);
         assert_eq!(edits[0]["range"]["start"]["character"], 0);
+    }
+
+    #[test]
+    fn semantic_tokens_return_relative_typed_data() {
+        let mut server = Server::new();
+        let uri = "file:///semantic.bsl";
+        let source = "namespace live;\nconst LIMIT = 2;\nfn main() { let x = LIMIT + 1; }\n";
+        let _ = server.handle(&open(uri, source, 1));
+        let out = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 70,
+            "method": "textDocument/semanticTokens/full",
+            "params": {"textDocument": {"uri": uri}},
+        }));
+        let data = out[0]["result"]["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_u64().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(data.len() % 5, 0);
+        let kinds = data.chunks(5).map(|chunk| chunk[3]).collect::<Vec<_>>();
+        assert!(kinds.contains(&1));
+        assert!(kinds.contains(&2));
+        assert!(kinds.contains(&5));
+        assert!(kinds.contains(&7));
     }
 
     #[test]

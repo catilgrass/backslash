@@ -28,6 +28,17 @@ let outputChannel: vscode.OutputChannel;
 let statusItem: vscode.StatusBarItem;
 const lspHandles = new Map<string, LspHandle>();
 const reportedLspIssues = new Set<string>();
+const SEMANTIC_TOKEN_TYPES = [
+  "namespace",
+  "function",
+  "variable",
+  "parameter",
+  "property",
+  "keyword",
+  "string",
+  "number",
+];
+const SEMANTIC_TOKEN_MODIFIERS: string[] = [];
 
 interface ProcessResult {
   exitCode: number;
@@ -808,6 +819,21 @@ async function provideLspCodeActions(
   return actions;
 }
 
+async function provideLspSemanticTokens(
+  document: vscode.TextDocument,
+): Promise<vscode.SemanticTokens> {
+  const result = await lspDocumentRequest(document, "textDocument/semanticTokens/full", {});
+  const record = asRecord(result);
+  if (!Array.isArray(record?.data)) {
+    return new vscode.SemanticTokens(new Uint32Array());
+  }
+  const numbers = record.data.map((value) => asNumber(value));
+  if (numbers.some((value) => value === undefined || !Number.isInteger(value) || value < 0)) {
+    return new vscode.SemanticTokens(new Uint32Array());
+  }
+  return new vscode.SemanticTokens(Uint32Array.from(numbers as number[]));
+}
+
 function runProcess(
   executable: string,
   args: string[],
@@ -1171,6 +1197,13 @@ export function activate(context: vscode.ExtensionContext): void {
           provideLspCodeActions(document, range, context),
       },
       { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] },
+    ),
+    vscode.languages.registerDocumentSemanticTokensProvider(
+      "backslash",
+      {
+        provideDocumentSemanticTokens: (document) => provideLspSemanticTokens(document),
+      },
+      new vscode.SemanticTokensLegend(SEMANTIC_TOKEN_TYPES, SEMANTIC_TOKEN_MODIFIERS),
     ),
   );
   context.subscriptions.push(
