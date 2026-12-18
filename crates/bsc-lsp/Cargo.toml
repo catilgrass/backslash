@@ -1,0 +1,18 @@
+[package]
+name = "bsc-lsp"
+description = "Language Server Protocol adapter for the bsc analyzer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "bsc-lsp"
+path = "src/main.rs"
+
+[dependencies]
+bsc-analyzer.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

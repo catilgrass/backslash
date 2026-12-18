@@ -8,12 +8,15 @@
 //! The analyzer is the pure compiler-session boundary. It intentionally has no
 //! filesystem or terminal dependencies so the CLI and future clients can share it.
 
-use lang_frontend::{
-    Diagnostic, Span, analyze_source_with_hook_capabilities as analyze_frontend, codes,
-};
+use lang_frontend::{analyze_source_with_hook_capabilities as analyze_frontend, codes};
 use std::collections::BTreeMap;
 
 pub use lang_backend::{Artifact, Pack};
+pub use lang_frontend::{Diagnostic, Severity, Span};
+
+mod document;
+
+pub use document::{DocumentAnalysis, DocumentSymbol, DocumentSymbolKind, analyze_document};
 
 /// Result of compiling one source snapshot.
 #[derive(Clone, Debug, Default)]

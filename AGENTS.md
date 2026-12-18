@@ -18,7 +18,7 @@ Implementation has started at the user's request. The current active slice is th
 ## Current phase
 
 - The repository's tree follows the read-only reference skeleton `ref-impl`: package names, directory layout, toolchain version, and crate conventions. Never edit `ref-impl` itself. Do not copy its `.git` directory or its placeholder READMEs verbatim.
-- Active workspace members are `lang-frontend`, `ir`, `lang-backend`, `bsc-analyzer`, and `bsc`. `bsc-check`, `bsc-init`, and `bsc-install` are reserved command-leaf names and stay out until a milestone needs them.
+- Active workspace members are `lang-frontend`, `ir`, `lang-backend`, `bsc-analyzer`, `bsc`, and `bsc-lsp`. `bsc-check`, `bsc-init`, and `bsc-install` are reserved command-leaf names and stay out until a milestone needs them.
 - Do not widen the current milestone. The compiler CLI slice (M1) comes before the VS Code extension (M1.5). GPUI, LSP servers, `Float`, derived `health`, anchors, user recursion, and general coroutines are outside the current baseline; see `bsc-docs`.
 - Design documents live in the separate `bsc-docs` repository. Do not change language semantics, command lowering, CLI behavior, or wire formats locally without first updating the design contract with the user.
 
@@ -101,6 +101,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/52-hook-all-providers-composite-regression.md` | Composite compile regression for all 16 observer providers plus tick: hook indices and advancement trigger mapping |
 | `docs/53-round-38-final-status-snapshot.md` | Round 38 final status snapshot: delivered compiler subset, verification evidence and remaining final-contract gaps |
 | `docs/54-hook-filled-bucket-provider.md` | Current `player.filled_bucket` filled_bucket provider, primary player binding, two-session water source bucket probe and no-item-fluid-location-payload boundary |
+| `docs/55-lsp-analyzer-first-slice.md` | Current LSP/analyzer phase plan, stdio bsc-lsp diagnostics/document symbols, analyzer document query surface, and pending VS Code client/hover/definition/completion work |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 
@@ -119,6 +120,7 @@ The implementation follows the reference layout and the compiler design:
 - `crates/ir` - target-independent CFG, virtual registers, effects, `await`, provenance, verification.
 - `crates/lang-backend` - Minecraft 1.20.1 command catalog, lowering, resource planning, emission, target checks.
 - `crates/bsc-analyzer` - compile session, diagnostics, artifacts, snapshots, read-only query surface. It is the driver layer used by the CLI and, later, a language server.
+- `crates/bsc-lsp` - standalone synchronous stdio Language Server Protocol adapter over `bsc-analyzer`; editor-facing framing, document sync, diagnostics and read-only queries.
 - `crates/bsc` - the `bsc` CLI leaf. Only this layer parses CLI arguments with mingling and writes user-facing output files.
 - `crates/bsc-check`, `bsc-init`, `bsc-install` - command leaf crates from the reference skeleton. Keep them out of compiler core. Only implement them when the current milestone needs them.
 - `vscode/` - standalone TypeScript/pnpm VS Code extension. It is not a Cargo workspace member. It talks to `bsc` only through the command-line machine protocol in the current plan.
@@ -134,7 +136,7 @@ The implementation follows the reference layout and the compiler design:
 
 Dependency direction is one-way:
 
-`lang-frontend -> ir -> lang-backend -> bsc-analyzer -> bsc and command leaves`
+`lang-frontend -> ir -> lang-backend -> bsc-analyzer -> {bsc, bsc-lsp and command leaves}`
 
 No cycles. Do not reintroduce the earlier working names (`bsl-*`, `bsc-cli`, `editors/vscode`) or create a parallel crate structure. If a package name must change, change the reference plan and all callers together with the user.
 

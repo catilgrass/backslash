@@ -6,6 +6,7 @@ members = [
     "crates/lang-backend",
     "crates/bsc-analyzer",
     "crates/bsc",
+    "crates/bsc-lsp",
 ]
 
 [workspace.package]
