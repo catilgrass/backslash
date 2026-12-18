@@ -31,6 +31,7 @@ use mingling::{
 use std::io::Write as _;
 
 fn main() {
+    usage::prepare_terminal();
     ParserStyle::set_global_style(&UNIX_STYLE);
     let mut program = ThisProgram::new();
     program.with_setup(BasicProgramSetup);

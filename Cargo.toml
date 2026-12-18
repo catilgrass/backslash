@@ -15,6 +15,7 @@ license = "MIT"
 repository = "https://git.catilgrass.cn/backslash/bsc"
 
 [workspace.dependencies]
+colored = "3.1.1"
 lang-frontend = { path = "crates/lang-frontend" }
 ir = { path = "crates/ir" }
 lang-backend = { path = "crates/lang-backend" }

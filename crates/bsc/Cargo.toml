@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 bsc-analyzer.workspace = true
+colored.workspace = true
 lang-frontend.workspace = true
 mingling.workspace = true
 serde.workspace = true

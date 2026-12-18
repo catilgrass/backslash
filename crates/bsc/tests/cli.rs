@@ -362,6 +362,47 @@ fn help_and_version_are_available_without_a_command() {
 }
 
 #[test]
+fn help_colors_only_when_the_terminal_environment_allows_it() {
+    let plain = Command::new(env!("CARGO_BIN_EXE_bsc"))
+        .arg("--help")
+        .env_remove("CLICOLOR_FORCE")
+        .env_remove("CLICOLOR")
+        .env_remove("NO_COLOR")
+        .output()
+        .unwrap_or_else(|error| panic!("cannot spawn bsc: {error}"));
+    assert!(plain.status.success());
+    assert!(
+        !plain.stdout.contains(&0x1b),
+        "captured stdout must not contain escape sequences"
+    );
+
+    let forced = Command::new(env!("CARGO_BIN_EXE_bsc"))
+        .arg("--help")
+        .env_remove("CLICOLOR")
+        .env_remove("NO_COLOR")
+        .env("CLICOLOR_FORCE", "1")
+        .output()
+        .unwrap_or_else(|error| panic!("cannot spawn bsc: {error}"));
+    assert!(forced.status.success());
+    let forced_text = text(&forced.stdout);
+    assert!(forced_text.contains("\x1b[1mCommands:\x1b[0m"));
+    assert!(forced_text.contains("\x1b[1;32mcheck\x1b[0m <SOURCE> [OPTIONS]"));
+
+    let disabled = Command::new(env!("CARGO_BIN_EXE_bsc"))
+        .arg("--help")
+        .env_remove("CLICOLOR")
+        .env_remove("CLICOLOR_FORCE")
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap_or_else(|error| panic!("cannot spawn bsc: {error}"));
+    assert!(disabled.status.success());
+    assert!(
+        !disabled.stdout.contains(&0x1b),
+        "NO_COLOR must suppress styling"
+    );
+}
+
+#[test]
 fn sibling_bsc_programs_receive_arguments_help_and_exit_codes() {
     let executable = PathBuf::from(env!("CARGO_BIN_EXE_bsc"));
     let directory = executable

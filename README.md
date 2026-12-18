@@ -1,6 +1,6 @@
 # bsc
 
-> Status: implementation active. The first compiler CLI slice (v0.1) builds and checks real Minecraft Java Edition 1.20.1 data packs. The VS Code extension is not implemented yet.
+> Status: implementation active. The first compiler CLI slice (v0.1) builds and checks real Minecraft Java Edition 1.20.1 data packs. The M1.5 thin VS Code extension source and candidate VSIX exist; real Extension Host acceptance has not been run.
 
 ## Introduction
 
