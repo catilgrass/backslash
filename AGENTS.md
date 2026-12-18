@@ -119,6 +119,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/70-vscode-completion-text-edit.md` | Client-side parsing and application of LSP completion textEdit ranges and insertion text |
 | `docs/71-lsp-selection-ranges.md` | Analyzer selection spans and LSP/VS Code selectionRange nested parent chains |
 | `docs/72-lsp-phase-status-snapshot.md` | LSP phase status snapshot: delivered analyzer/LSP/VS Code surface, tests, boundaries and host blocker |
+| `docs/73-lsp-stdio-binary-smoke-test.md` | Real bsc-lsp binary stdio framing smoke test covering live diagnostics, hover, completion, symbols, selection ranges and clean exit |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 
