@@ -8,7 +8,9 @@
 //! The analyzer is the pure compiler-session boundary. It intentionally has no
 //! filesystem or terminal dependencies so the CLI and future clients can share it.
 
-use lang_frontend::{Diagnostic, Span, analyze_source as analyze_frontend, codes};
+use lang_frontend::{
+    Diagnostic, Span, analyze_source_with_hook_capabilities as analyze_frontend, codes,
+};
 use std::collections::BTreeMap;
 
 pub use lang_backend::{Artifact, Pack};
@@ -76,9 +78,10 @@ pub fn compile_files(files: &[SourceFile]) -> CompileFilesOutput {
     let mut diagnostics = Vec::new();
     let mut programs = Vec::new();
     let mut namespaces: BTreeMap<String, String> = BTreeMap::new();
+    let hook_capabilities = lang_backend::hook_capabilities();
 
     for file in files {
-        let frontend = analyze_frontend(&file.source);
+        let frontend = analyze_frontend(&file.source, &hook_capabilities);
         if !frontend.diagnostics.is_empty() {
             diagnostics.extend(frontend.diagnostics.into_iter().map(|diagnostic| {
                 SourceDiagnostic {

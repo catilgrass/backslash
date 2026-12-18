@@ -10,7 +10,7 @@
 //! and function names; generated files never contain timestamps or
 //! environment-dependent text.
 
-use ir::{Block, Function, HookEvent, Operation, Program, Terminator};
+use ir::{Block, Function, Operation, Program, Terminator};
 use lang_frontend::{AnalyzedCondition, AnalyzedIntExpr, CompareOp, IntOp};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -18,6 +18,12 @@ use std::fmt::Write as _;
 const PACK_FORMAT: u32 = 15;
 const PACK_DESCRIPTION: &str = "backslash data pack";
 const MAX_TICKS: u32 = 1_000_000;
+
+/// Hook events that the 1.20.1 backend can provide exactly today.
+#[must_use]
+pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
+    lang_frontend::HookCapabilities::only_tick()
+}
 
 /// One generated file, keyed by a slash-separated path relative to the pack root.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -183,7 +189,7 @@ impl NamespaceEmitter<'_> {
                 lines.push(format!("function {namespace}:__bs/runtime"));
             }
             for (index, hook) in self.program.hooks.iter().enumerate() {
-                if hook.event != HookEvent::Tick {
+                if hook.event != "tick" {
                     continue;
                 }
                 let timer = hook_timer_holder(index);

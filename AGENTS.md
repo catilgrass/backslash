@@ -70,6 +70,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/21-m3-coroutine-control-flow.md` | Current main-coroutine `await` inside if/while, state-block dispatch targets, and remaining coroutine ABI limits |
 | `docs/22-runtime-anchor-first-slice.md` | Current first-slice runtime anchors: std.anchor spawn/destroy, execute at, abstract IR slots, marker carrier, and lifecycle limits |
 | `docs/23-hook-tick-state.md` | Current hook stage 1: hook tick with period, persistent hook-private state, tick dispatcher integration, and the final hook plan reference |
+| `docs/24-hook-capability-registry.md` | Hook event signature registry and backend `HookCapabilities` gating; currently only tick is declared supported |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 

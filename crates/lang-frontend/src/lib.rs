@@ -26,7 +26,8 @@ pub use lexer::{Keyword, LexOutput, Token, TokenKind, lex};
 pub use parser::{ParseOutput, parse};
 pub use semantic::{
     AnalyzeOutput, AnalyzedCondition, AnalyzedFunction, AnalyzedHook, AnalyzedIntExpr,
-    AnalyzedProgram, AnalyzedState, AnalyzedStmt, analyze,
+    AnalyzedProgram, AnalyzedState, AnalyzedStmt, HookCapabilities, analyze,
+    analyze_with_hook_capabilities,
 };
 pub use span::Span;
 
@@ -42,12 +43,21 @@ pub struct SourceAnalysis {
 /// Runs all frontend stages on one immutable source snapshot.
 #[must_use]
 pub fn analyze_source(source: &str) -> SourceAnalysis {
+    analyze_source_with_hook_capabilities(source, &HookCapabilities::only_tick())
+}
+
+/// Runs all frontend stages with a backend's supported hook event set.
+#[must_use]
+pub fn analyze_source_with_hook_capabilities(
+    source: &str,
+    capabilities: &HookCapabilities,
+) -> SourceAnalysis {
     let lexed = lex(source);
     let mut parsed = parse(&lexed.tokens);
     let mut diagnostics = lexed.diagnostics;
     diagnostics.append(&mut parsed.diagnostics);
     let analyzed = if diagnostics.is_empty() {
-        let semantic = analyze(&parsed.program);
+        let semantic = analyze_with_hook_capabilities(&parsed.program, capabilities);
         diagnostics = semantic.diagnostics;
         semantic.analyzed
     } else {

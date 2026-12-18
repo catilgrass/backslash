@@ -6,7 +6,8 @@
 #![allow(clippy::assert_is_empty)]
 
 use lang_frontend::{
-    AnalyzedIntExpr, AnalyzedStmt, Severity, TokenKind, analyze, analyze_source, codes, lex, parse,
+    AnalyzedIntExpr, AnalyzedStmt, HookCapabilities, Severity, TokenKind, analyze, analyze_source,
+    analyze_source_with_hook_capabilities, codes, lex, parse,
 };
 
 const fn hello_source() -> &'static str {
@@ -977,4 +978,37 @@ fn hook_errors_are_reported() {
         diagnostic_codes("namespace ns; fn main() {} hook tick { state x = 1; state x = 2; }"),
         vec![codes::DUPLICATE_VARIABLE]
     );
+}
+
+#[test]
+fn hook_capabilities_gate_events_and_validate_binding_signatures() {
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() {} hook player.hurt(victim) {}"),
+        vec![codes::INVALID_HOOK]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() {} hook player.hurt(victim, amount) {}"),
+        vec![codes::HOOK_UNSUPPORTED]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() {} hook no.such_event() {}"),
+        vec![codes::HOOK_UNSUPPORTED]
+    );
+    let mut capabilities = HookCapabilities::only_tick();
+    capabilities.insert("player.hurt");
+    let source = "\
+namespace ns;
+fn main() {}
+hook player.hurt(victim, amount) {
+}";
+    let accepted = analyze_source_with_hook_capabilities(source, &capabilities);
+    assert!(
+        accepted.diagnostics.is_empty(),
+        "{:?}",
+        accepted.diagnostics
+    );
+    let analyzed = accepted.analyzed.unwrap_or_else(|| unreachable!());
+    assert_eq!(analyzed.hooks.len(), 1);
+    assert_eq!(analyzed.hooks[0].event, "player.hurt");
+    assert_eq!(analyzed.hooks[0].period, 1);
 }

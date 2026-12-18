@@ -358,7 +358,7 @@ hook tick(period = 20) {
     assert!(program.validate().is_ok());
     assert_eq!(program.hooks.len(), 1);
     let hook = &program.hooks[0];
-    assert_eq!(hook.event, ir::HookEvent::Tick);
+    assert_eq!(hook.event, "tick");
     assert_eq!(hook.period, 20);
     assert_eq!(hook.states.len(), 1);
     assert_eq!(hook.states[0].slot, 0);

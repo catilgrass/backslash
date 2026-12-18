@@ -31,21 +31,14 @@ pub struct Program {
 /// One lowered hook declaration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Hook {
-    /// Event kind.
-    pub event: HookEvent,
+    /// Canonical event name.
+    pub event: String,
     /// Effective tick period.
     pub period: u32,
     /// Persistent state initializers.
     pub states: Vec<HookState>,
     /// Generated handler function.
     pub function: Function,
-}
-
-/// Supported hook event kinds in the IR.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum HookEvent {
-    /// Periodic game tick.
-    Tick,
 }
 
 /// One persistent hook state initializer.
@@ -451,7 +444,7 @@ fn lower_hook(analyzed: &AnalyzedHook) -> Hook {
     }
     let local_count = builder.next_slot;
     Hook {
-        event: HookEvent::Tick,
+        event: analyzed.event.clone(),
         period: analyzed.period,
         states: analyzed
             .states

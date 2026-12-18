@@ -276,10 +276,52 @@ pub struct AnalyzeOutput {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// Set of event names a backend can provide exactly.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct HookCapabilities {
+    supported: BTreeSet<String>,
+}
+
+impl HookCapabilities {
+    /// No event hooks are supported.
+    #[must_use]
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// Only the native periodic tick hook is supported.
+    #[must_use]
+    pub fn only_tick() -> Self {
+        let mut capabilities = Self::none();
+        capabilities.insert("tick");
+        capabilities
+    }
+
+    /// Add one supported event name.
+    pub fn insert(&mut self, event: &str) {
+        self.supported.insert(event.to_owned());
+    }
+
+    /// Returns whether the backend supports one event name.
+    #[must_use]
+    pub fn supports(&self, event: &str) -> bool {
+        self.supported.contains(event)
+    }
+}
+
 /// Checks a parsed v0.1 program.
 #[must_use]
 pub fn analyze(program: &Program) -> AnalyzeOutput {
-    let mut analyzer = Analyzer::new();
+    analyze_with_hook_capabilities(program, &HookCapabilities::only_tick())
+}
+
+/// Checks a parsed program against a backend's supported hook events.
+#[must_use]
+pub fn analyze_with_hook_capabilities(
+    program: &Program,
+    capabilities: &HookCapabilities,
+) -> AnalyzeOutput {
+    let mut analyzer = Analyzer::new(capabilities.clone());
     analyzer.run(program)
 }
 
@@ -301,6 +343,7 @@ struct Analyzer {
     block_counter: u32,
     generated_functions: Vec<AnalyzedFunction>,
     in_execute_block: bool,
+    hook_capabilities: HookCapabilities,
 }
 
 #[derive(Clone, Debug)]
@@ -343,8 +386,18 @@ fn is_safe_objective_name(value: &str) -> bool {
         })
 }
 
+fn hook_binding_count(event: &str) -> Option<usize> {
+    match event {
+        "tick" => Some(0),
+        "player.hurt" | "player.hurt_entity" | "entity.hurt" | "block.break" | "block.place"
+        | "block.interact" => Some(2),
+        "entity.death" | "player.join" | "player.leave" | "item.use" => Some(1),
+        _ => None,
+    }
+}
+
 impl Analyzer {
-    const fn new() -> Self {
+    const fn new(hook_capabilities: HookCapabilities) -> Self {
         Self {
             imports: BTreeSet::new(),
             diagnostics: Vec::new(),
@@ -363,6 +416,7 @@ impl Analyzer {
             block_counter: 0,
             generated_functions: Vec::new(),
             in_execute_block: false,
+            hook_capabilities,
         }
     }
 
@@ -794,39 +848,7 @@ impl Analyzer {
         declared: &BTreeMap<String, bool>,
     ) -> Option<AnalyzedHook> {
         let event = hook.event.joined();
-        if event != "tick" {
-            self.error(
-                codes::HOOK_UNSUPPORTED,
-                "type",
-                hook.span,
-                format!("hook event `{event}` is not supported by the current backend; only `tick` is available"),
-            );
-            return None;
-        }
-        if !hook.bindings.is_empty() {
-            self.error(
-                codes::INVALID_HOOK,
-                "type",
-                hook.span,
-                "`tick` hooks take no payload bindings",
-            );
-            return None;
-        }
-        let period = if let Some(expression) = &hook.period {
-            let value = self.evaluate(expression)?;
-            if !(1..=1_000_000).contains(&value) {
-                self.error(
-                    codes::INVALID_HOOK,
-                    "const",
-                    expression.span(),
-                    "tick period must be an integer from 1 through 1,000,000",
-                );
-                return None;
-            }
-            u32::try_from(value).unwrap_or(1)
-        } else {
-            1
-        };
+        let period = self.validate_hook_declaration(hook)?;
         let function_name = format!("__bs_hook_{index}");
         let saved_variables = self.variables.clone();
         let saved_constants = self.local_constants.clone();
@@ -874,6 +896,81 @@ impl Analyzer {
             anchor_count,
             span: hook.span,
         })
+    }
+
+    fn validate_hook_declaration(&mut self, hook: &HookDecl) -> Option<u32> {
+        let event = hook.event.joined();
+        let Some(expected_bindings) = hook_binding_count(&event) else {
+            self.error(
+                codes::HOOK_UNSUPPORTED,
+                "type",
+                hook.span,
+                format!("unknown hook event `{event}`"),
+            );
+            return None;
+        };
+        if hook.bindings.len() != expected_bindings {
+            self.error(
+                codes::INVALID_HOOK,
+                "type",
+                hook.span,
+                format!(
+                    "hook event `{event}` expects {expected_bindings} payload binding(s), found {}",
+                    hook.bindings.len()
+                ),
+            );
+            return None;
+        }
+        let mut seen_bindings = BTreeSet::new();
+        for binding in &hook.bindings {
+            if let Some(name) = &binding.name
+                && !seen_bindings.insert(name.text.clone())
+            {
+                self.error(
+                    codes::INVALID_HOOK,
+                    "name",
+                    binding.span,
+                    format!("duplicate hook binding `{}`", name.text),
+                );
+                return None;
+            }
+        }
+        if !self.hook_capabilities.supports(&event) {
+            self.error(
+                codes::HOOK_UNSUPPORTED,
+                "type",
+                hook.span,
+                format!("hook event `{event}` is not supported by the current backend"),
+            );
+            return None;
+        }
+        if event != "tick" && hook.period.is_some() {
+            self.error(
+                codes::INVALID_HOOK,
+                "type",
+                hook.span,
+                "`period` is only valid for `tick` hooks",
+            );
+            return None;
+        }
+        let period = if event == "tick"
+            && let Some(expression) = &hook.period
+        {
+            let value = self.evaluate(expression)?;
+            if !(1..=1_000_000).contains(&value) {
+                self.error(
+                    codes::INVALID_HOOK,
+                    "const",
+                    expression.span(),
+                    "tick period must be an integer from 1 through 1,000,000",
+                );
+                return None;
+            }
+            u32::try_from(value).unwrap_or(1)
+        } else {
+            1
+        };
+        Some(period)
     }
 
     fn check_hook_state(
