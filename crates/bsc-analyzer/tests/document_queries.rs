@@ -4,7 +4,7 @@
 
 use bsc_analyzer::{
     CompletionContext, DocumentSymbolKind, SemanticTokenKind, analyze_document, completion_context,
-    folding_spans, format_indentation, semantic_tokens, signature_help,
+    folding_spans, format_indentation, semantic_tokens, signature_help, supported_hook_events,
 };
 
 fn nth_offset(source: &str, needle: &str, occurrence: usize) -> usize {
@@ -271,4 +271,16 @@ fn formatting_reindents_braces_but_preserves_content_comments_and_blank_lines() 
             .count(),
         1
     );
+}
+
+#[test]
+fn supported_hook_events_match_the_backend_capability_set() {
+    let events = supported_hook_events();
+    assert!(events.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(events.contains(&"tick".to_owned()));
+    assert!(events.contains(&"player.hurt".to_owned()));
+    assert!(events.contains(&"player.filled_bucket".to_owned()));
+    assert!(events.contains(&"block.place".to_owned()));
+    assert!(!events.contains(&"block.break".to_owned()));
+    assert_eq!(events.len(), 17);
 }

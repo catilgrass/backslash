@@ -328,6 +328,11 @@ impl HookCapabilities {
             .get(event)
             .is_some_and(|payloads| payloads.contains(&index))
     }
+
+    /// Returns supported event names in deterministic lexicographic order.
+    pub fn event_names(&self) -> impl Iterator<Item = &str> {
+        self.supported.keys().map(String::as_str)
+    }
 }
 
 /// Checks a parsed v0.1 program.

@@ -113,6 +113,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/64-lsp-semantic-tokens.md` | Semantic token classification/delta encoding, LSP semanticTokens/full and VS Code SemanticTokensProvider |
 | `docs/65-lsp-formatting.md` | Conservative brace-depth indentation formatter, LSP documentFormatting and VS Code formatting provider |
 | `docs/66-lsp-workspace-symbols.md` | Open-document workspace symbol search, LSP workspace/symbol responses and VS Code WorkspaceSymbolProvider |
+| `docs/67-hook-event-completion.md` | Backend-capability-driven hook event completion, member suffixes for hook namespaces, and event enumeration tests |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 

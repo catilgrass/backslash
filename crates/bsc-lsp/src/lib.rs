@@ -10,7 +10,7 @@
 use bsc_analyzer::{
     CompletionContext, Diagnostic, DocumentDefinition, DocumentSymbol, DocumentSymbolKind,
     Severity, Span, analyze_document, completion_context, folding_spans, format_indentation,
-    semantic_tokens, signature_help,
+    semantic_tokens, signature_help, supported_hook_events,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -689,6 +689,9 @@ fn completion_result(source: &str, params: &Value) -> Vec<Value> {
     }
     let line_start = source[..offset].rfind('\n').map_or(0, |index| index + 1);
     let line = source[line_start..offset].trim_start();
+    if let Some(items) = hook_event_completion(line, &edit_range) {
+        return items;
+    }
     if line == "use" || line.starts_with("use ") {
         return STDLIB_COMPLETIONS
             .iter()
@@ -725,6 +728,44 @@ fn completion_result(source: &str, params: &Value) -> Vec<Value> {
         ));
     }
     items
+}
+
+fn hook_event_completion(line: &str, edit_range: &Value) -> Option<Vec<Value>> {
+    let rest = line
+        .strip_prefix("hook before ")
+        .or_else(|| line.strip_prefix("hook "))?;
+    if rest.contains(['{', '(', ')', ';']) {
+        return None;
+    }
+    let trimmed = rest.trim_start();
+    let (parent, _) = trimmed
+        .rsplit_once('.')
+        .map_or((None, trimmed), |(parent, child)| {
+            (Some(parent.trim()), child)
+        });
+    let events = supported_hook_events();
+    let mut items = Vec::new();
+    for event in events {
+        let label = if let Some(parent) = parent {
+            let Some((event_parent, child)) = event.split_once('.') else {
+                continue;
+            };
+            if event_parent != parent {
+                continue;
+            }
+            child.to_owned()
+        } else {
+            event.clone()
+        };
+        items.push(completion_item(
+            &label,
+            23,
+            &event,
+            &format!("0_event_{label}"),
+            edit_range,
+        ));
+    }
+    Some(items)
 }
 
 fn renameable_target(
@@ -1656,6 +1697,38 @@ mod tests {
             .unwrap();
         assert_eq!(constant["kind"], 14);
         assert_eq!(constant["location"]["uri"], second);
+    }
+
+    #[test]
+    fn completion_offers_supported_hook_events_and_event_members() {
+        let mut server = Server::new();
+        let uri = "file:///hooks.bsl";
+        let source = "namespace live;\nhook player.\n";
+        let _ = server.handle(&open(uri, source, 1));
+        let before = &source[..source.len() - 1];
+        let line = before.matches('\n').count();
+        let character = before.rsplit('\n').next().unwrap().len();
+        let out = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "textDocument/completion",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": {"line": line, "character": character},
+            },
+        }));
+        let labels = out[0]["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["label"].as_str())
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"hurt"));
+        assert!(labels.contains(&"hurt_entity"));
+        assert!(labels.contains(&"filled_bucket"));
+        assert!(!labels.contains(&"tick"));
+        let event_items = out[0]["result"]["items"].as_array().unwrap();
+        assert!(event_items.iter().all(|item| item["kind"] == 23));
     }
 
     #[test]

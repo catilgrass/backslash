@@ -63,6 +63,15 @@ pub struct CompileFilesOutput {
     pub pack: Option<Pack>,
 }
 
+/// Returns the hook event names supported by the current 1.20.1 backend.
+#[must_use]
+pub fn supported_hook_events() -> Vec<String> {
+    lang_backend::hook_capabilities()
+        .event_names()
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Compiles a complete UTF-8 source snapshot without touching the filesystem.
 #[must_use]
 pub fn compile(source: &str) -> CompileOutput {
