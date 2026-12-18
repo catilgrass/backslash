@@ -924,6 +924,33 @@ namespace ns; use std.exe; fn main() { tellraw(select(@a, p => p.scores.bs.hero 
 }
 
 #[test]
+fn restricted_select_evaluates_compile_time_score_bound_expressions() {
+    let source = "\
+namespace ns;
+use std.exe;
+const LOW = 10;
+const STEP = 3;
+fn main() {
+    tellraw(select(@a, p => p.scores.bs.hero >= LOW + 2 * (STEP - 1) && p.scores.bs.hero <= LOW * 2), \"hi\");
+}";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    let main = analyzed.main_function();
+    assert!(matches!(
+        &main.statements[0],
+        AnalyzedStmt::Tellraw { selector, .. }
+            if selector == "@a[scores={bs.hero=14..20}]"
+    ));
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn main() { let x = 1; tellraw(select(@a, p => p.scores.bs.hero > x + 1), \"hi\"); }"
+        ),
+        vec![codes::SELECT_UNSUPPORTED]
+    );
+}
+
+#[test]
 fn restricted_select_rejects_unsupported_predicates() {
     assert_eq!(
         diagnostic_codes(

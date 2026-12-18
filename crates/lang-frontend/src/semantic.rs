@@ -1477,10 +1477,7 @@ impl Analyzer {
             );
             return None;
         }
-        if let IntExpr::Constant(path) = value
-            && path.segments.len() == 1
-            && self.variables.contains_key(&path.segments[0].text)
-        {
+        if self.selector_bound_uses_runtime_local(value) {
             self.error(
                 codes::SELECT_UNSUPPORTED,
                 "type",
@@ -1525,6 +1522,22 @@ impl Analyzer {
         parts.scores.insert(objective.to_owned(), (low, high));
         Some(())
     }
+
+    fn selector_bound_uses_runtime_local(&self, value: &IntExpr) -> bool {
+        match value {
+            IntExpr::Constant(path) => {
+                path.segments.len() == 1 && self.variables.contains_key(&path.segments[0].text)
+            }
+            IntExpr::Neg { operand, .. } => self.selector_bound_uses_runtime_local(operand),
+            IntExpr::Group { inner, .. } => self.selector_bound_uses_runtime_local(inner),
+            IntExpr::Binary { left, right, .. } => {
+                self.selector_bound_uses_runtime_local(left)
+                    || self.selector_bound_uses_runtime_local(right)
+            }
+            IntExpr::Literal { .. } | IntExpr::Call { .. } => false,
+        }
+    }
+
     fn analyze_condition(&mut self, condition: &Condition) -> Option<AnalyzedCondition> {
         match condition {
             Condition::Bool { value, .. } => Some(AnalyzedCondition::Bool(*value)),

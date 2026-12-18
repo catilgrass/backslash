@@ -1035,7 +1035,7 @@ impl<'tokens> Parser<'tokens> {
                     }
                 };
                 self.bump();
-                let value = self.parse_coordinate()?;
+                let value = self.parse_int_expr()?;
                 let span = start.join(value.span());
                 Some(PredicateExpr::Score {
                     objective: objective.joined(),

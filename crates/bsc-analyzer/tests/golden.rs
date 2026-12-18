@@ -570,6 +570,31 @@ fn main() {
 }
 
 #[test]
+fn restricted_select_evaluates_compile_time_score_bound_expressions() {
+    let source = "\
+namespace selarith;
+use std.exe;
+const BASE = 5;
+fn main() {
+    tellraw(select(@e, p => p.scores.bs.hero >= BASE + 1 && p.scores.bs.hero < BASE * 3), \"arith\");
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/selarith/functions/main.mcfunction"),
+        "tellraw @e[scores={bs.hero=6..14}] {\"text\":\"arith\"}\n"
+    );
+}
+
+#[test]
 fn coroutine_control_flow_uses_state_blocks_and_only_resumes_suspend_targets() {
     let source = "\
 namespace coro;
