@@ -16,6 +16,7 @@ fn hook_capabilities_match_the_verified_observer_set() {
         "player.tame_entity",
         "player.start_riding",
         "player.shot_crossbow",
+        "player.inventory_changed",
     ];
     assert!(capabilities.supports("tick"));
     assert!(!capabilities.supports_payload("tick", 0));
