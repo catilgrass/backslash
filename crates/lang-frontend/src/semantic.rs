@@ -103,6 +103,15 @@ pub enum AnalyzedStmt {
         /// Source span.
         span: Span,
     },
+    /// `tellraw <selector> <text parts with runtime score components>;`
+    TellrawParts {
+        /// Selector literal without arguments.
+        selector: String,
+        /// Ordered text and scoreboard-value components.
+        parts: Vec<AnalyzedTextPart>,
+        /// Source span.
+        span: Span,
+    },
     /// Verbatim single-line Minecraft command.
     Raw {
         /// Trimmed command text.
@@ -208,6 +217,7 @@ impl AnalyzedStmt {
     pub const fn span(&self) -> Span {
         match self {
             Self::Tellraw { span, .. }
+            | Self::TellrawParts { span, .. }
             | Self::Raw { span, .. }
             | Self::Wait { span, .. }
             | Self::Call { span, .. }
@@ -221,6 +231,15 @@ impl AnalyzedStmt {
             | Self::AnchorDestroy { span, .. } => *span,
         }
     }
+}
+
+/// One component of a runtime mixed `tellraw` message.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AnalyzedTextPart {
+    /// Constant text rendered as `{"text":...}`.
+    Text(String),
+    /// Runtime integer snapshot rendered as a scoreboard text component.
+    Score(AnalyzedIntExpr),
 }
 
 /// A checked conditional expression.
@@ -2272,14 +2291,16 @@ impl Analyzer {
                 return None;
             }
         };
-        let text = match &statement.args[1].value {
-            CallArgValue::Text(text) => text.clone(),
-            CallArgValue::TextExpr(expression) => self.evaluate_text_expr(expression)?,
+        let parts = match &statement.args[1].value {
+            CallArgValue::Text(text) => vec![AnalyzedTextPart::Text(text.clone())],
+            CallArgValue::TextExpr(expression) => self.analyze_tellraw_text_expr(expression)?,
             CallArgValue::Int(IntExpr::Constant(path))
                 if path.segments.len() == 1
                     && self.local_texts.contains_key(&path.segments[0].text) =>
             {
-                self.local_texts[&path.segments[0].text].clone()
+                vec![AnalyzedTextPart::Text(
+                    self.local_texts[&path.segments[0].text].clone(),
+                )]
             }
             CallArgValue::Selector(_)
             | CallArgValue::Select(_)
@@ -2289,16 +2310,83 @@ impl Analyzer {
                     codes::INVALID_ARGUMENT,
                     "type",
                     statement.args[1].span,
-                    "the second argument to `tellraw` must be a string literal, a compile-time string local, or a compile-time text expression",
+                    "the second argument to `tellraw` must be a string literal, a compile-time string local, or a text expression (runtime integers are allowed in tellraw output)",
                 );
                 return None;
             }
         };
-        Some(AnalyzedStmt::Tellraw {
+        if parts
+            .iter()
+            .all(|part| matches!(part, AnalyzedTextPart::Text(_)))
+        {
+            let mut text = String::new();
+            for part in parts {
+                if let AnalyzedTextPart::Text(value) = part {
+                    text.push_str(&value);
+                }
+            }
+            return Some(AnalyzedStmt::Tellraw {
+                selector,
+                text,
+                span: statement.span,
+            });
+        }
+        Some(AnalyzedStmt::TellrawParts {
             selector,
-            text,
+            parts,
             span: statement.span,
         })
+    }
+
+    fn int_expr_has_runtime_value(&self, expression: &IntExpr) -> bool {
+        match expression {
+            IntExpr::Literal { .. } => false,
+            IntExpr::Constant(path) => {
+                if path.segments.len() == 1 {
+                    let name = path.segments[0].text.as_str();
+                    return self.variables.contains_key(name) || self.anchors.contains_key(name);
+                }
+                path.segments.len() == 2
+                    && path.segments[0].text == "player"
+                    && path.segments[1].text == "health"
+                    && (self.in_execute_block || self.hook_self_available)
+            }
+            IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
+                self.int_expr_has_runtime_value(operand)
+            }
+            IntExpr::Binary { left, right, .. } => {
+                self.int_expr_has_runtime_value(left) || self.int_expr_has_runtime_value(right)
+            }
+            IntExpr::Call { .. } => true,
+        }
+    }
+
+    fn analyze_tellraw_text_expr(
+        &mut self,
+        expression: &TextExpr,
+    ) -> Option<Vec<AnalyzedTextPart>> {
+        match expression {
+            TextExpr::Literal { value, .. } => Some(vec![AnalyzedTextPart::Text(value.clone())]),
+            TextExpr::Concat { left, right, .. } => {
+                let mut parts = self.analyze_tellraw_text_expr(left)?;
+                parts.extend(self.analyze_tellraw_text_expr(right)?);
+                Some(parts)
+            }
+            TextExpr::Interpolate { value, .. } => {
+                if let IntExpr::Constant(path) = value.as_ref()
+                    && path.segments.len() == 1
+                    && let Some(text) = self.local_texts.get(&path.segments[0].text)
+                {
+                    return Some(vec![AnalyzedTextPart::Text(text.clone())]);
+                }
+                if self.int_expr_has_runtime_value(value) {
+                    let score = self.analyze_runtime_expr(value)?;
+                    return Some(vec![AnalyzedTextPart::Score(score)]);
+                }
+                let number = self.evaluate(value)?;
+                Some(vec![AnalyzedTextPart::Text(number.to_string())])
+            }
+        }
     }
 
     fn check_raw(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
@@ -2566,6 +2654,13 @@ fn collect_statement_calls(caller: &str, statements: &[AnalyzedStmt], calls: &mu
                     callee: function.clone(),
                     span: *span,
                 });
+            }
+            AnalyzedStmt::TellrawParts { parts, .. } => {
+                for part in parts {
+                    if let AnalyzedTextPart::Score(expression) = part {
+                        collect_expression_call(caller, expression, calls);
+                    }
+                }
             }
             AnalyzedStmt::Tellraw { .. }
             | AnalyzedStmt::Raw { .. }

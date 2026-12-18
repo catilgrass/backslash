@@ -11,7 +11,7 @@
 
 use lang_frontend::{
     AnalyzedCondition, AnalyzedFunction, AnalyzedHook, AnalyzedIntExpr, AnalyzedProgram,
-    AnalyzedStmt,
+    AnalyzedStmt, AnalyzedTextPart,
 };
 
 /// Iterations allowed by a generated `while` loop before it exits silently.
@@ -308,6 +308,13 @@ pub enum Operation {
         /// Plain text payload, not yet JSON-escaped.
         text: String,
     },
+    /// Send an ordered text and scoreboard-component message to a selector.
+    TellrawParts {
+        /// Selector literal.
+        selector: String,
+        /// Text and runtime scoreboard components.
+        parts: Vec<AnalyzedTextPart>,
+    },
     /// A verbatim command that must be emitted without reordering.
     Raw {
         /// Single command line without leading slash or newlines.
@@ -522,6 +529,15 @@ impl BlockBuilder {
                         selector: selector.clone(),
                         text: text.clone(),
                     });
+                }
+                AnalyzedStmt::TellrawParts {
+                    selector, parts, ..
+                } => {
+                    let operation = Operation::TellrawParts {
+                        selector: selector.clone(),
+                        parts: parts.clone(),
+                    };
+                    self.blocks[current].operations.push(operation);
                 }
                 AnalyzedStmt::Raw { command, .. } => {
                     self.blocks[current].operations.push(Operation::Raw {

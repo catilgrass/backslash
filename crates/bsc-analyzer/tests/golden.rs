@@ -1871,11 +1871,36 @@ fn block_parser_progresses_after_an_unparseable_statement() {
 }
 
 #[test]
+fn runtime_tellraw_uses_score_components_for_locals() {
+    let source = "namespace strcheck; use std.exe; fn main() { let value = 14; tellraw(@a, \"value: \" + value + \"!\"); }";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/strcheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing main"));
+    assert!(main.contents.contains(
+        "tellraw @a [{\"text\":\"value: \"},{\"score\":{\"name\":\"#main.__local.0\",\"objective\":\"bs.strcheck.vars\"}},{\"text\":\"!\"}]"
+    ));
+    let init = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/strcheck/functions/__bs/init.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing init"));
+    assert!(
+        init.contents
+            .contains("scoreboard objectives add bs.strcheck.vars dummy")
+    );
+}
+
+#[test]
 fn string_concat_rejects_runtime_locals_with_a_clear_diagnostic() {
-    let source = "namespace strcheck; use std.exe; fn main() { let value = 14; tellraw(@a, \"value: \" + value); let msg = \"value: \" + value; }";
+    let source = "namespace strcheck; use std.exe; fn main() { let value = 14; let msg = \"value: \" + value; }";
     let output = compile(source);
     assert!(output.pack.is_none());
-    assert_eq!(output.diagnostics.len(), 2, "{:?}", output.diagnostics);
+    assert_eq!(output.diagnostics.len(), 1, "{:?}", output.diagnostics);
     assert!(
         output
             .diagnostics

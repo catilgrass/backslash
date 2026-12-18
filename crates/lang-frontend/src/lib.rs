@@ -26,7 +26,7 @@ pub use lexer::{Keyword, LexOutput, Token, TokenKind, lex};
 pub use parser::{ParseOutput, parse};
 pub use semantic::{
     AnalyzeOutput, AnalyzedCondition, AnalyzedFunction, AnalyzedHook, AnalyzedIntExpr,
-    AnalyzedProgram, AnalyzedState, AnalyzedStmt, HookCapabilities, analyze,
+    AnalyzedProgram, AnalyzedState, AnalyzedStmt, AnalyzedTextPart, HookCapabilities, analyze,
     analyze_with_hook_capabilities,
 };
 pub use span::Span;

@@ -11,7 +11,7 @@
 //! environment-dependent text.
 
 use ir::{Block, Function, Operation, Program, Terminator};
-use lang_frontend::{AnalyzedCondition, AnalyzedIntExpr, CompareOp, IntOp};
+use lang_frontend::{AnalyzedCondition, AnalyzedIntExpr, AnalyzedTextPart, CompareOp, IntOp};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
@@ -744,35 +744,31 @@ fn append_operations(
                     json_string(text)
                 ));
             }
+            Operation::TellrawParts { selector, parts } => {
+                append_tellraw_parts(
+                    lines,
+                    program,
+                    &function.name,
+                    vars_objective,
+                    next_temp,
+                    selector,
+                    parts,
+                );
+            }
             Operation::Raw { command } => lines.push(command.clone()),
             Operation::Call {
                 function: callee,
                 arguments,
             } => {
-                if let Some(target) = program
-                    .functions
-                    .iter()
-                    .find(|candidate| &candidate.name == callee)
-                {
-                    let operands = arguments
-                        .iter()
-                        .map(|argument| {
-                            emit_int_expression(
-                                lines,
-                                program,
-                                argument,
-                                &function.name,
-                                vars_objective,
-                                next_temp,
-                            )
-                        })
-                        .collect::<Vec<_>>();
-                    assign_call_arguments(lines, &target.name, operands, vars_objective);
-                    lines.push(format!(
-                        "function {}",
-                        function_id(&program.namespace, target)
-                    ));
-                }
+                append_call_operation(
+                    lines,
+                    program,
+                    &function.name,
+                    vars_objective,
+                    next_temp,
+                    callee,
+                    arguments,
+                );
             }
             Operation::ExecuteBlock {
                 selector,
@@ -832,6 +828,42 @@ fn append_operations(
     }
 }
 
+fn append_call_operation(
+    lines: &mut Vec<String>,
+    program: &Program,
+    function: &str,
+    vars_objective: &str,
+    next_temp: &mut u32,
+    callee: &str,
+    arguments: &[AnalyzedIntExpr],
+) {
+    let Some(target) = program
+        .functions
+        .iter()
+        .find(|candidate| candidate.name == callee)
+    else {
+        return;
+    };
+    let operands = arguments
+        .iter()
+        .map(|argument| {
+            emit_int_expression(
+                lines,
+                program,
+                argument,
+                function,
+                vars_objective,
+                next_temp,
+            )
+        })
+        .collect::<Vec<_>>();
+    assign_call_arguments(lines, &target.name, operands, vars_objective);
+    lines.push(format!(
+        "function {}",
+        function_id(&program.namespace, target)
+    ));
+}
+
 fn append_execute_block(
     lines: &mut Vec<String>,
     program: &Program,
@@ -870,6 +902,47 @@ fn append_execute_block(
 enum Operand {
     Literal(i32),
     Holder(String),
+}
+
+fn append_tellraw_parts(
+    lines: &mut Vec<String>,
+    program: &Program,
+    function: &str,
+    vars_objective: &str,
+    next_temp: &mut u32,
+    selector: &str,
+    parts: &[AnalyzedTextPart],
+) {
+    let mut components = Vec::new();
+    for part in parts {
+        match part {
+            AnalyzedTextPart::Text(text) => {
+                components.push(format!("{{\"text\":{}}}", json_string(text)));
+            }
+            AnalyzedTextPart::Score(expression) => {
+                let operand = emit_int_expression(
+                    lines,
+                    program,
+                    expression,
+                    function,
+                    vars_objective,
+                    next_temp,
+                );
+                match operand {
+                    Operand::Holder(holder) => components.push(format!(
+                        "{{\"score\":{{\"name\":{},\"objective\":{}}}}}",
+                        json_string(&holder),
+                        json_string(vars_objective)
+                    )),
+                    Operand::Literal(value) => {
+                        components
+                            .push(format!("{{\"text\":{}}}", json_string(&value.to_string())));
+                    }
+                }
+            }
+        }
+    }
+    lines.push(format!("tellraw {selector} [{}]", components.join(",")));
 }
 
 fn emit_int_expression(
