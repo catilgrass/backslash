@@ -70,7 +70,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/21-m3-coroutine-control-flow.md` | Current main-coroutine `await` inside if/while, state-block dispatch targets, and remaining coroutine ABI limits |
 | `docs/22-runtime-anchor-first-slice.md` | Current first-slice runtime anchors: std.anchor spawn/destroy, execute at, abstract IR slots, marker carrier, and lifecycle limits |
 | `docs/23-hook-tick-state.md` | Current hook stage 1: hook tick with period, persistent hook-private state, tick dispatcher integration, and the final hook plan reference |
-| `docs/24-hook-capability-registry.md` | Hook event signature registry and backend `HookCapabilities` gating introduced with tick only; current event set and remaining work are summarized in docs 27 through 38 |
+| `docs/24-hook-capability-registry.md` | Hook event signature registry and backend `HookCapabilities` gating introduced with tick only; current event set and remaining work are summarized in docs 27 through 39 |
 | `docs/25-hook-before-syntax-rejection.md` | `hook before ... -> Bool` syntax is parsed, while semantic analysis rejects interception on the current non-native backend |
 | `docs/26-hook-tick-server-probe-and-condition-snapshot.md` | Real 1.20.1 server evidence for tick/period/state/reload plus the timer-order and condition-snapshot lowering fixes |
 | `docs/27-hook-advancement-event-providers.md` | `player.hurt` and `block.place` advancement providers, primary entity context, no second-payload bindings, and bot probe evidence |
@@ -85,6 +85,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/36-hook-using-item-provider.md` | Current `player.using_item` using_item provider, repeated per-tick observation while using an item, primary player binding, and spyglass probe |
 | `docs/37-hook-negative-capability-matrix.md` | Negative capability regressions for new observer payloads and the parser-level `item.use` reserved-keyword boundary |
 | `docs/38-hook-milestone-closeout.md` | Hook milestone closeout: supported observer set, real-server evidence, test totals, remaining payload and interception limits |
+| `docs/39-hook-tame-entity-provider.md` | Current `player.tame_entity` tame_animal provider, primary player binding, two-wolf taming probe and no-target-payload boundary |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 
