@@ -303,6 +303,7 @@ name = "lang-backend"
 version = "0.1.0"
 dependencies = [
  "ir",
+ "lang-frontend",
 ]
 
 [[package]]

@@ -1,8 +1,8 @@
 //! Recursive-descent parser for backslash v0.1.
 
 use crate::ast::{
-    AwaitStmt, Block, CallArg, CallArgValue, CallStmt, ConstDecl, FnDecl, IntExpr, IntOp, Name,
-    Path, Program, Stmt, UseDecl,
+    AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, ConstDecl, FnDecl, IntExpr,
+    IntOp, LetStmt, Name, Path, Program, Stmt, UseDecl,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -320,6 +320,18 @@ impl<'tokens> Parser<'tokens> {
                 }
                 continue;
             }
+            if self.check_keyword(Keyword::Let) {
+                if let Some(statement) = self.parse_let() {
+                    statements.push(Stmt::Let(statement));
+                }
+                continue;
+            }
+            if self.is_assignment_start() {
+                if let Some(statement) = self.parse_assignment() {
+                    statements.push(Stmt::Assign(statement));
+                }
+                continue;
+            }
             if self.check_unsupported_statement() {
                 let span = self.current().span;
                 self.error(
@@ -345,14 +357,61 @@ impl<'tokens> Parser<'tokens> {
         matches!(
             self.current().kind,
             TokenKind::Keyword(
-                Keyword::Let
-                    | Keyword::If
-                    | Keyword::Else
-                    | Keyword::While
-                    | Keyword::Return
-                    | Keyword::Execute
+                Keyword::If | Keyword::Else | Keyword::While | Keyword::Return | Keyword::Execute
             )
         ) || self.check_kind(&TokenKind::LBrace)
+    }
+
+    fn is_assignment_start(&self) -> bool {
+        matches!(self.current().kind, TokenKind::Identifier(_))
+            && matches!(
+                self.tokens.get(self.position + 1),
+                Some(Token {
+                    kind: TokenKind::Equal,
+                    ..
+                })
+            )
+    }
+
+    fn parse_let(&mut self) -> Option<LetStmt> {
+        let start = self.current().span;
+        self.bump();
+        let name = self.expect_name("a variable name after `let`")?;
+        if !self.expect_kind(&TokenKind::Equal, "`=` after the variable name") {
+            self.skip_to_statement_end();
+            return None;
+        }
+        let Some(value) = self.parse_int_expr() else {
+            self.skip_to_statement_end();
+            return None;
+        };
+        let before_semicolon = self.previous_span();
+        self.expect_semicolon("after the let declaration");
+        Some(LetStmt {
+            name,
+            value,
+            span: start.join(before_semicolon),
+        })
+    }
+
+    fn parse_assignment(&mut self) -> Option<AssignStmt> {
+        let start = self.current().span;
+        let name = self.expect_name("a variable name")?;
+        if !self.expect_kind(&TokenKind::Equal, "`=` after the variable name") {
+            self.skip_to_statement_end();
+            return None;
+        }
+        let Some(value) = self.parse_int_expr() else {
+            self.skip_to_statement_end();
+            return None;
+        };
+        let before_semicolon = self.previous_span();
+        self.expect_semicolon("after the assignment");
+        Some(AssignStmt {
+            name,
+            value,
+            span: start.join(before_semicolon),
+        })
     }
 
     fn parse_await(&mut self) -> Option<AwaitStmt> {

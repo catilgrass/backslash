@@ -186,3 +186,45 @@ fn main() { await wait(20); }
         assert!(contents.contains("second:__bs/"), "{contents}");
     }
 }
+
+#[test]
+fn runtime_locals_emit_scoreboard_initialization_and_operations() {
+    let source = "\
+namespace calc;
+fn main() {
+    let x = 2;
+    let y = x * 3;
+    y = y / x;
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let paths: Vec<&str> = pack.files.iter().map(|file| file.path.as_str()).collect();
+    assert!(paths.contains(&"data/calc/functions/__bs/init.mcfunction"));
+    assert!(paths.contains(&"data/minecraft/tags/functions/load.json"));
+    assert!(!paths.contains(&"data/minecraft/tags/functions/tick.json"));
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/calc/functions/main.mcfunction")
+        .map_or_else(|| unreachable!(), |file| file.contents.as_str());
+    assert!(main.contains("scoreboard players set #main.__local.0 bs.calc.vars 2\n"));
+    assert!(main.contains(
+        "scoreboard players operation #main.__tmp.1 bs.calc.vars = #main.__local.0 bs.calc.vars\n"
+    ));
+    assert!(main.contains("execute if score #main.__local.0 bs.calc.vars matches 0 run scoreboard players set #main.__tmp.2 bs.calc.vars 0\n"));
+    assert!(main.contains("execute unless score #main.__local.0 bs.calc.vars matches 0 run scoreboard players operation #main.__tmp.2 bs.calc.vars /= #main.__local.0 bs.calc.vars\n"));
+    let init = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/calc/functions/__bs/init.mcfunction")
+        .map_or_else(|| unreachable!(), |file| file.contents.as_str());
+    assert_eq!(init, "scoreboard objectives add bs.calc.vars dummy\n");
+    let load = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/minecraft/tags/functions/load.json")
+        .map_or_else(|| unreachable!(), |file| file.contents.as_str());
+    assert_eq!(load, "{\"values\":[\"calc:__bs/init\"]}\n");
+}

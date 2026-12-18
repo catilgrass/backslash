@@ -1,7 +1,8 @@
 //! Name resolution, type checks, and compile-time evaluation for v0.1.
 
 use crate::ast::{
-    AwaitStmt, CallArgValue, CallStmt, ConstDecl, FnDecl, IntExpr, IntOp, Name, Path, Program, Stmt,
+    AssignStmt, AwaitStmt, CallArgValue, CallStmt, ConstDecl, FnDecl, IntExpr, IntOp, LetStmt,
+    Name, Path, Program, Stmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::span::Span;
@@ -42,6 +43,8 @@ pub struct AnalyzedFunction {
     pub public: bool,
     /// Statements in source order.
     pub statements: Vec<AnalyzedStmt>,
+    /// Number of runtime local slots allocated for this function.
+    pub local_count: u32,
     /// Span of the declaration.
     pub span: Span,
 }
@@ -79,6 +82,24 @@ pub enum AnalyzedStmt {
         /// Source span.
         span: Span,
     },
+    /// Declare and initialize a runtime integer local.
+    Let {
+        /// Local slot index within the function.
+        slot: u32,
+        /// Runtime integer initializer.
+        value: AnalyzedIntExpr,
+        /// Source span.
+        span: Span,
+    },
+    /// Assign to a declared runtime integer local.
+    Assign {
+        /// Local slot index within the function.
+        slot: u32,
+        /// Runtime integer value.
+        value: AnalyzedIntExpr,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl AnalyzedStmt {
@@ -89,9 +110,31 @@ impl AnalyzedStmt {
             Self::Tellraw { span, .. }
             | Self::Raw { span, .. }
             | Self::Wait { span, .. }
-            | Self::Call { span, .. } => *span,
+            | Self::Call { span, .. }
+            | Self::Let { span, .. }
+            | Self::Assign { span, .. } => *span,
         }
     }
+}
+
+/// A checked runtime integer expression.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AnalyzedIntExpr {
+    /// Compile-time constant folded to a literal.
+    Literal(i32),
+    /// A local runtime slot.
+    Local(u32),
+    /// Wrapping unary minus.
+    Neg(Box<Self>),
+    /// Wrapping arithmetic or guarded floor division/remainder.
+    Binary {
+        /// Operator.
+        op: IntOp,
+        /// Left operand.
+        left: Box<Self>,
+        /// Right operand.
+        right: Box<Self>,
+    },
 }
 
 /// Result of semantic analysis.
@@ -117,6 +160,8 @@ struct Analyzer {
     top_constants: BTreeMap<String, IntExpr>,
     top_constant_values: BTreeMap<String, i32>,
     top_constant_state: BTreeMap<String, u8>,
+    variables: BTreeMap<String, u32>,
+    next_local: u32,
 }
 
 impl Analyzer {
@@ -128,6 +173,8 @@ impl Analyzer {
             top_constants: BTreeMap::new(),
             top_constant_values: BTreeMap::new(),
             top_constant_state: BTreeMap::new(),
+            variables: BTreeMap::new(),
+            next_local: 0,
         }
     }
 
@@ -150,11 +197,23 @@ impl Analyzer {
         let mut functions = Vec::new();
         for function in &program.functions {
             self.local_constants.clear();
+            self.variables.clear();
+            self.next_local = 0;
             let mut statements = Vec::new();
             for statement in &function.body.statements {
                 match statement {
                     Stmt::Const(declaration) => {
                         self.check_local_constant(declaration, &declared);
+                    }
+                    Stmt::Let(statement) => {
+                        if let Some(checked) = self.check_let(statement, &declared) {
+                            statements.push(checked);
+                        }
+                    }
+                    Stmt::Assign(statement) => {
+                        if let Some(checked) = self.check_assign(statement) {
+                            statements.push(checked);
+                        }
                     }
                     Stmt::Await(await_statement) => {
                         if function.name.text != "main" {
@@ -181,6 +240,7 @@ impl Analyzer {
                 name: function.name.text.clone(),
                 public: function.public,
                 statements,
+                local_count: self.next_local,
                 span: function.span,
             });
         }
@@ -411,6 +471,173 @@ impl Analyzer {
         }
         if let Some(value) = self.evaluate(&declaration.value) {
             self.local_constants.insert(name, value);
+        }
+    }
+
+    fn validate_variable_name(&mut self, name: &Name) -> bool {
+        let text = &name.text;
+        let mut characters = text.chars();
+        let valid_start = characters
+            .next()
+            .is_some_and(|character| character.is_ascii_alphabetic() || character == '_');
+        let valid_rest = characters.all(|character| {
+            character.is_ascii_alphanumeric() || character == '_' || character == '-'
+        });
+        let reserved =
+            matches!(text.as_str(), "std" | "minecraft" | "bs") || text.starts_with("__bs");
+        if valid_start && valid_rest && !reserved {
+            return true;
+        }
+        let message = if reserved {
+            format!("variable name `{text}` is reserved")
+        } else {
+            format!("invalid variable name `{text}`")
+        };
+        self.error(codes::INVALID_VARIABLE_NAME, "name", name.span, message);
+        false
+    }
+
+    fn check_let(
+        &mut self,
+        statement: &LetStmt,
+        functions: &BTreeMap<String, bool>,
+    ) -> Option<AnalyzedStmt> {
+        let name = statement.name.text.as_str();
+        if !self.validate_variable_name(&statement.name) {
+            return None;
+        }
+        if self.variables.contains_key(name)
+            || self.local_constants.contains_key(name)
+            || self.top_constants.contains_key(name)
+            || functions.contains_key(name)
+        {
+            self.error(
+                codes::DUPLICATE_VARIABLE,
+                "name",
+                statement.name.span,
+                format!("variable `{name}` conflicts with an existing declaration"),
+            );
+            return None;
+        }
+        let value = self.analyze_runtime_expr(&statement.value)?;
+        let slot = self.next_local;
+        self.next_local += 1;
+        self.variables.insert(name.to_owned(), slot);
+        Some(AnalyzedStmt::Let {
+            slot,
+            value,
+            span: statement.span,
+        })
+    }
+
+    fn check_assign(&mut self, statement: &AssignStmt) -> Option<AnalyzedStmt> {
+        let Some(slot) = self.variables.get(&statement.name.text).copied() else {
+            self.error(
+                codes::UNKNOWN_VARIABLE,
+                "name",
+                statement.name.span,
+                format!("unknown runtime local `{}`", statement.name.text),
+            );
+            return None;
+        };
+        let value = self.analyze_runtime_expr(&statement.value)?;
+        Some(AnalyzedStmt::Assign {
+            slot,
+            value,
+            span: statement.span,
+        })
+    }
+
+    fn analyze_runtime_expr(&mut self, expression: &IntExpr) -> Option<AnalyzedIntExpr> {
+        match expression {
+            IntExpr::Literal { value, .. } => Some(AnalyzedIntExpr::Literal(*value)),
+            IntExpr::Constant(path) => {
+                if path.segments.len() == 1
+                    && let Some(slot) = self.variables.get(&path.segments[0].text)
+                {
+                    return Some(AnalyzedIntExpr::Local(*slot));
+                }
+                self.evaluate(&IntExpr::Constant(path.clone()))
+                    .map(AnalyzedIntExpr::Literal)
+            }
+            IntExpr::Neg { operand, .. } => {
+                let inner = self.analyze_runtime_expr(operand)?;
+                match inner {
+                    AnalyzedIntExpr::Literal(value) => {
+                        Some(AnalyzedIntExpr::Literal(value.wrapping_neg()))
+                    }
+                    other => Some(AnalyzedIntExpr::Neg(Box::new(other))),
+                }
+            }
+            IntExpr::Group { inner, .. } => self.analyze_runtime_expr(inner),
+            IntExpr::Binary {
+                op,
+                left,
+                right,
+                span,
+            } => {
+                let left_value = self.analyze_runtime_expr(left)?;
+                let right_value = self.analyze_runtime_expr(right)?;
+                if let (
+                    AnalyzedIntExpr::Literal(left_literal),
+                    AnalyzedIntExpr::Literal(right_literal),
+                ) = (&left_value, &right_value)
+                {
+                    return self
+                        .apply_binary(*op, *left_literal, *right_literal, *span)
+                        .map(AnalyzedIntExpr::Literal);
+                }
+                if matches!(op, IntOp::Div | IntOp::Rem)
+                    && matches!(&right_value, AnalyzedIntExpr::Literal(0))
+                {
+                    self.error(
+                        codes::DIVISION_BY_ZERO,
+                        "const",
+                        right.span(),
+                        "division by zero in integer expression",
+                    );
+                    return None;
+                }
+                Some(AnalyzedIntExpr::Binary {
+                    op: *op,
+                    left: Box::new(left_value),
+                    right: Box::new(right_value),
+                })
+            }
+        }
+    }
+
+    fn apply_binary(&mut self, op: IntOp, left: i32, right: i32, span: Span) -> Option<i32> {
+        match op {
+            IntOp::Add => Some(left.wrapping_add(right)),
+            IntOp::Sub => Some(left.wrapping_sub(right)),
+            IntOp::Mul => Some(left.wrapping_mul(right)),
+            IntOp::Div => {
+                if right == 0 {
+                    self.error(
+                        codes::DIVISION_BY_ZERO,
+                        "const",
+                        span,
+                        "division by zero in compile-time expression",
+                    );
+                    None
+                } else {
+                    Some(floor_division(left, right))
+                }
+            }
+            IntOp::Rem => {
+                if right == 0 {
+                    self.error(
+                        codes::DIVISION_BY_ZERO,
+                        "const",
+                        span,
+                        "remainder by zero in compile-time expression",
+                    );
+                    None
+                } else {
+                    Some(floor_remainder(left, right))
+                }
+            }
         }
     }
 
@@ -701,37 +928,7 @@ impl Analyzer {
             } => {
                 let left_value = self.evaluate(left)?;
                 let right_value = self.evaluate(right)?;
-                match op {
-                    IntOp::Add => Some(left_value.wrapping_add(right_value)),
-                    IntOp::Sub => Some(left_value.wrapping_sub(right_value)),
-                    IntOp::Mul => Some(left_value.wrapping_mul(right_value)),
-                    IntOp::Div => {
-                        if right_value == 0 {
-                            self.error(
-                                codes::DIVISION_BY_ZERO,
-                                "const",
-                                *span,
-                                "division by zero in compile-time expression",
-                            );
-                            None
-                        } else {
-                            Some(floor_division(left_value, right_value))
-                        }
-                    }
-                    IntOp::Rem => {
-                        if right_value == 0 {
-                            self.error(
-                                codes::DIVISION_BY_ZERO,
-                                "const",
-                                *span,
-                                "remainder by zero in compile-time expression",
-                            );
-                            None
-                        } else {
-                            Some(floor_remainder(left_value, right_value))
-                        }
-                    }
-                }
+                self.apply_binary(*op, left_value, right_value, *span)
             }
         }
     }

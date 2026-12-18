@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 ir.workspace = true
+lang-frontend.workspace = true
 
 [lints]
 workspace = true

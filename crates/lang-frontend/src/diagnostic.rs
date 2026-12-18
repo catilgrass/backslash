@@ -39,6 +39,12 @@ pub mod codes {
     pub const INVALID_CONSTANT_NAME: &str = "BSL3012";
     /// A compile-time constant depends on itself.
     pub const CONSTANT_CYCLE: &str = "BSL3013";
+    /// A runtime local collides with another declaration.
+    pub const DUPLICATE_VARIABLE: &str = "BSL3014";
+    /// An assignment targets an undeclared runtime local.
+    pub const UNKNOWN_VARIABLE: &str = "BSL3015";
+    /// A runtime local name is not a valid identifier.
+    pub const INVALID_VARIABLE_NAME: &str = "BSL3016";
     /// A name cannot be resolved.
     pub const UNKNOWN_NAME: &str = "BSL3005";
     /// A call names no known command function.

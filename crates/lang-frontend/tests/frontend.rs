@@ -6,7 +6,7 @@
 #![allow(clippy::assert_is_empty)]
 
 use lang_frontend::{
-    AnalyzedStmt, Severity, TokenKind, analyze, analyze_source, codes, lex, parse,
+    AnalyzedIntExpr, AnalyzedStmt, Severity, TokenKind, analyze, analyze_source, codes, lex, parse,
 };
 
 const fn hello_source() -> &'static str {
@@ -385,6 +385,72 @@ fn compile_time_constant_errors_are_reported() {
     assert_eq!(
         diagnostic_codes("namespace ns; fn main() { await std.time.wait(NOPE); }"),
         vec![codes::UNKNOWN_NAME]
+    );
+}
+
+#[test]
+fn runtime_let_and_assignment_lower_to_slots() {
+    let source = "\
+namespace ns;
+const TOP = 1;
+fn main() {
+    let a = 2 + 3 * 4;
+    let b = a + TOP;
+    b = -b * a;
+}";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    let main = analyzed.main_function();
+    assert_eq!(main.local_count, 2);
+    assert_eq!(main.statements.len(), 3);
+    let AnalyzedStmt::Let { slot: 0, value, .. } = &main.statements[0] else {
+        unreachable!();
+    };
+    assert_eq!(value, &AnalyzedIntExpr::Literal(14));
+    assert!(matches!(
+        &main.statements[1],
+        AnalyzedStmt::Let {
+            slot: 1,
+            value: AnalyzedIntExpr::Binary {
+                op: lang_frontend::IntOp::Add,
+                left,
+                right,
+            },
+            ..
+        } if **left == AnalyzedIntExpr::Local(0) && **right == AnalyzedIntExpr::Literal(1)
+    ));
+    assert!(matches!(
+        &main.statements[2],
+        AnalyzedStmt::Assign {
+            slot: 1,
+            value: AnalyzedIntExpr::Binary { .. },
+            ..
+        }
+    ));
+}
+
+#[test]
+fn runtime_local_errors_are_reported() {
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() { x = 1; }"),
+        vec![codes::UNKNOWN_VARIABLE]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() { let x = 1; let x = 2; }"),
+        vec![codes::DUPLICATE_VARIABLE]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; const C = 1; fn main() { let C = 2; }"),
+        vec![codes::DUPLICATE_VARIABLE]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() { let x = y; }"),
+        vec![codes::UNKNOWN_NAME]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() { let x = 1; let y = x / 0; }"),
+        vec![codes::DIVISION_BY_ZERO]
     );
 }
 

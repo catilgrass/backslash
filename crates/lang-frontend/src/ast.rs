@@ -96,6 +96,10 @@ pub enum Stmt {
     Call(CallStmt),
     /// A block-local compile-time integer constant.
     Const(ConstDecl),
+    /// A runtime integer local declaration.
+    Let(LetStmt),
+    /// An assignment to a declared runtime integer local.
+    Assign(AssignStmt),
 }
 
 impl Stmt {
@@ -106,8 +110,32 @@ impl Stmt {
             Self::Await(statement) => statement.span,
             Self::Call(statement) => statement.span,
             Self::Const(declaration) => declaration.span,
+            Self::Let(statement) => statement.span,
+            Self::Assign(statement) => statement.span,
         }
     }
+}
+
+/// A `let name = expression;` declaration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LetStmt {
+    /// Variable name.
+    pub name: Name,
+    /// Runtime integer initializer.
+    pub value: IntExpr,
+    /// Span of the whole statement.
+    pub span: Span,
+}
+
+/// An `name = expression;` assignment.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssignStmt {
+    /// Assigned variable name.
+    pub name: Name,
+    /// Runtime integer value.
+    pub value: IntExpr,
+    /// Span of the whole statement.
+    pub span: Span,
 }
 
 /// An `await` statement.

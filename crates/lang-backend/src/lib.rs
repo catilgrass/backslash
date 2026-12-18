@@ -11,6 +11,7 @@
 //! environment-dependent text.
 
 use ir::{Block, Function, Operation, Program, Terminator};
+use lang_frontend::{AnalyzedIntExpr, IntOp};
 use std::fmt::Write as _;
 
 const PACK_FORMAT: u32 = 15;
@@ -116,22 +117,38 @@ fn emit_namespace(
 ) {
     let namespace = program.namespace.as_str();
     let objective = format!("bs.{namespace}.state");
+    let vars_objective = format!("bs.{namespace}.vars");
     let main = program.main_function();
     let coroutine = main.is_coroutine();
+    let has_locals = program
+        .functions
+        .iter()
+        .any(|function| function.local_count > 0);
     for function in &program.functions {
         let path = function_path(namespace, function);
         let is_main = function.name == "main";
+        let mut next_temp = 0_u32;
         if is_main && coroutine {
             let mut main_lines = vec![
                 format!("execute unless score #main.state {objective} matches 0 run return 0"),
                 format!("scoreboard players set #main.state {objective} -1"),
             ];
-            append_operations(&mut main_lines, program, &function.entry().operations);
+            append_operations(
+                &mut main_lines,
+                program,
+                function,
+                &vars_objective,
+                &mut next_temp,
+                &function.entry().operations,
+            );
             append_terminator(&mut main_lines, function.entry(), &objective);
             files.push(file(&path, lines_to_text(&main_lines)));
             files.push(file(
                 &format!("data/{namespace}/functions/__bs/init.mcfunction"),
-                lines_to_text(&init_lines(&objective)),
+                lines_to_text(&init_lines(
+                    &objective,
+                    has_locals.then_some(vars_objective.as_str()),
+                )),
             ));
             files.push(file(
                 &format!("data/{namespace}/functions/__bs/runtime.mcfunction"),
@@ -139,7 +156,14 @@ fn emit_namespace(
             ));
             for (index, block) in function.blocks.iter().enumerate().skip(1) {
                 let mut lines = Vec::new();
-                append_operations(&mut lines, program, &block.operations);
+                append_operations(
+                    &mut lines,
+                    program,
+                    function,
+                    &vars_objective,
+                    &mut next_temp,
+                    &block.operations,
+                );
                 append_terminator(&mut lines, block, &objective);
                 files.push(file(
                     &format!("data/{namespace}/functions/__bs/state/main/{index}.mcfunction"),
@@ -150,9 +174,23 @@ fn emit_namespace(
             tick.push(format!("{namespace}:__bs/runtime"));
         } else {
             let mut lines = Vec::new();
-            append_operations(&mut lines, program, &function.entry().operations);
+            append_operations(
+                &mut lines,
+                program,
+                function,
+                &vars_objective,
+                &mut next_temp,
+                &function.entry().operations,
+            );
             files.push(file(&path, lines_to_text(&lines)));
         }
+    }
+    if has_locals && !coroutine {
+        files.push(file(
+            &format!("data/{namespace}/functions/__bs/init.mcfunction"),
+            lines_to_text(&[format!("scoreboard objectives add {vars_objective} dummy")]),
+        ));
+        load.push(format!("{namespace}:__bs/init"));
     }
 }
 
@@ -207,12 +245,16 @@ fn lines_to_text(lines: &[String]) -> String {
     text
 }
 
-fn init_lines(objective: &str) -> [String; 3] {
-    [
+fn init_lines(objective: &str, vars_objective: Option<&str>) -> Vec<String> {
+    let mut lines = vec![
         format!("scoreboard objectives add {objective} dummy"),
         format!("scoreboard players set #main.state {objective} 0"),
         format!("scoreboard players set #main.due {objective} 0"),
-    ]
+    ];
+    if let Some(vars_objective) = vars_objective {
+        lines.push(format!("scoreboard objectives add {vars_objective} dummy"));
+    }
+    lines
 }
 
 fn runtime_lines(main: &Function, objective: &str, namespace: &str) -> Vec<String> {
@@ -227,7 +269,14 @@ fn runtime_lines(main: &Function, objective: &str, namespace: &str) -> Vec<Strin
     lines
 }
 
-fn append_operations(lines: &mut Vec<String>, program: &Program, operations: &[Operation]) {
+fn append_operations(
+    lines: &mut Vec<String>,
+    program: &Program,
+    function: &Function,
+    vars_objective: &str,
+    next_temp: &mut u32,
+    operations: &[Operation],
+) {
     for operation in operations {
         match operation {
             Operation::Tellraw { selector, text } => {
@@ -249,8 +298,125 @@ fn append_operations(lines: &mut Vec<String>, program: &Program, operations: &[O
                     ));
                 }
             }
+            Operation::Let { slot, value } | Operation::Assign { slot, value } => {
+                let operand =
+                    emit_int_expression(lines, value, &function.name, vars_objective, next_temp);
+                assign_local(lines, &function.name, *slot, operand, vars_objective);
+            }
         }
     }
+}
+
+enum Operand {
+    Literal(i32),
+    Holder(String),
+}
+
+fn emit_int_expression(
+    lines: &mut Vec<String>,
+    expression: &AnalyzedIntExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    match expression {
+        AnalyzedIntExpr::Literal(value) => Operand::Literal(*value),
+        AnalyzedIntExpr::Local(slot) => Operand::Holder(local_holder(function, *slot)),
+        AnalyzedIntExpr::Neg(inner) => {
+            let inner = emit_int_expression(lines, inner, function, objective, next_temp);
+            let source = materialize(lines, inner, function, objective, next_temp);
+            let destination = allocate_temp(next_temp, function);
+            lines.push(format!(
+                "scoreboard players set {destination} {objective} 0"
+            ));
+            lines.push(format!(
+                "scoreboard players operation {destination} {objective} -= {source} {objective}"
+            ));
+            Operand::Holder(destination)
+        }
+        AnalyzedIntExpr::Binary { op, left, right } => {
+            let left = emit_int_expression(lines, left, function, objective, next_temp);
+            let right = emit_int_expression(lines, right, function, objective, next_temp);
+            let left = materialize(lines, left, function, objective, next_temp);
+            let right = materialize(lines, right, function, objective, next_temp);
+            let destination = allocate_temp(next_temp, function);
+            lines.push(format!(
+                "scoreboard players operation {destination} {objective} = {left} {objective}"
+            ));
+            match op {
+                IntOp::Add => lines.push(format!(
+                    "scoreboard players operation {destination} {objective} += {right} {objective}"
+                )),
+                IntOp::Sub => lines.push(format!(
+                    "scoreboard players operation {destination} {objective} -= {right} {objective}"
+                )),
+                IntOp::Mul => lines.push(format!(
+                    "scoreboard players operation {destination} {objective} *= {right} {objective}"
+                )),
+                IntOp::Div | IntOp::Rem => {
+                    let symbol = if *op == IntOp::Div { "/=" } else { "%=" };
+                    lines.push(format!(
+                        "execute if score {right} {objective} matches 0 run scoreboard players set {destination} {objective} 0"
+                    ));
+                    lines.push(format!(
+                        "execute unless score {right} {objective} matches 0 run scoreboard players operation {destination} {objective} {symbol} {right} {objective}"
+                    ));
+                }
+            }
+            Operand::Holder(destination)
+        }
+    }
+}
+
+fn materialize(
+    lines: &mut Vec<String>,
+    operand: Operand,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> String {
+    match operand {
+        Operand::Holder(holder) => holder,
+        Operand::Literal(value) => {
+            let holder = allocate_temp(next_temp, function);
+            lines.push(format!(
+                "scoreboard players set {holder} {objective} {value}"
+            ));
+            holder
+        }
+    }
+}
+
+fn assign_local(
+    lines: &mut Vec<String>,
+    function: &str,
+    slot: u32,
+    operand: Operand,
+    objective: &str,
+) {
+    let target = local_holder(function, slot);
+    match operand {
+        Operand::Literal(value) => {
+            lines.push(format!(
+                "scoreboard players set {target} {objective} {value}"
+            ));
+        }
+        Operand::Holder(holder) => {
+            lines.push(format!(
+                "scoreboard players operation {target} {objective} = {holder} {objective}"
+            ));
+        }
+    }
+}
+
+fn local_holder(function: &str, slot: u32) -> String {
+    format!("#{function}.__local.{slot}")
+}
+
+fn allocate_temp(next_temp: &mut u32, function: &str) -> String {
+    let holder = format!("#{function}.__tmp.{}", *next_temp);
+    *next_temp += 1;
+    holder
 }
 
 fn append_terminator(lines: &mut Vec<String>, block: &Block, objective: &str) {

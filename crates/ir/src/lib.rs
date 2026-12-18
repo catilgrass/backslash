@@ -9,7 +9,7 @@
 //! one basic block and resumes at another. Every analyzed function lowers to
 //! its own block list; only `main` may suspend in v0.1.
 
-use lang_frontend::{AnalyzedFunction, AnalyzedProgram, AnalyzedStmt};
+use lang_frontend::{AnalyzedFunction, AnalyzedIntExpr, AnalyzedProgram, AnalyzedStmt};
 
 /// Target-independent program ready for backend lowering.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -100,6 +100,17 @@ impl Program {
                             ),
                         });
                     }
+                    if let Operation::Let { slot, .. } | Operation::Assign { slot, .. } = operation
+                        && *slot >= function.local_count
+                    {
+                        return Err(ValidationError {
+                            block: block_index,
+                            message: format!(
+                                "local slot {slot} in `{}` is outside its {} slots",
+                                function.name, function.local_count
+                            ),
+                        });
+                    }
                 }
             }
         }
@@ -117,6 +128,8 @@ pub struct Function {
     /// `main` is always exported as the namespace entry even when written
     /// without `pub`.
     pub public: bool,
+    /// Number of runtime local slots allocated for this function.
+    pub local_count: u32,
     /// Basic blocks in allocation order. Block zero is the entry block.
     pub blocks: Vec<Block>,
 }
@@ -175,6 +188,20 @@ pub enum Operation {
     Call {
         /// Callee name in the same namespace.
         function: String,
+    },
+    /// Declare and initialize a runtime integer local.
+    Let {
+        /// Local slot index.
+        slot: u32,
+        /// Runtime integer initializer.
+        value: AnalyzedIntExpr,
+    },
+    /// Assign a runtime integer local.
+    Assign {
+        /// Local slot index.
+        slot: u32,
+        /// Runtime integer value.
+        value: AnalyzedIntExpr,
     },
 }
 
@@ -238,6 +265,18 @@ fn lower_function(analyzed: &AnalyzedFunction) -> Function {
                     function: function.clone(),
                 });
             }
+            AnalyzedStmt::Let { slot, value, .. } => {
+                blocks[current].operations.push(Operation::Let {
+                    slot: *slot,
+                    value: value.clone(),
+                });
+            }
+            AnalyzedStmt::Assign { slot, value, .. } => {
+                blocks[current].operations.push(Operation::Assign {
+                    slot: *slot,
+                    value: value.clone(),
+                });
+            }
             AnalyzedStmt::Wait { ticks, .. } => {
                 let next = blocks.len();
                 blocks[current].terminator = Terminator::Suspend {
@@ -253,6 +292,7 @@ fn lower_function(analyzed: &AnalyzedFunction) -> Function {
     Function {
         name: analyzed.name.clone(),
         public: analyzed.public,
+        local_count: analyzed.local_count,
         blocks,
     }
 }
