@@ -29,6 +29,7 @@ pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
     capabilities.insert_with_payloads("block.place", &[0]);
     capabilities.insert_with_payloads("block.interact", &[0]);
     capabilities.insert_with_payloads("entity.interact", &[0]);
+    capabilities.insert_with_payloads("item.consume", &[0]);
     capabilities
 }
 
@@ -363,6 +364,7 @@ impl NamespaceEmitter<'_> {
             "block.place" => Some(("minecraft:placed_block", true)),
             "block.interact" => Some(("minecraft:item_used_on_block", true)),
             "entity.interact" => Some(("minecraft:player_interacted_with_entity", false)),
+            "item.consume" => Some(("minecraft:consume_item", false)),
             _ => None,
         }) else {
             return;
