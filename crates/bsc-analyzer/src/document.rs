@@ -137,6 +137,52 @@ pub fn completion_context(source: &str, offset: usize) -> CompletionContext {
     CompletionContext::Code
 }
 
+/// Returns multiline declaration and control-block spans suitable for folding.
+#[must_use]
+pub fn folding_spans(source: &str) -> Vec<Span> {
+    let lexed = lex(source);
+    let parsed = parse(&lexed.tokens);
+    let mut spans = Vec::new();
+    for function in &parsed.program.functions {
+        spans.push(function.span);
+        collect_block_folding(&function.body, &mut spans);
+    }
+    for hook in &parsed.program.hooks {
+        spans.push(hook.span);
+        collect_block_folding(&hook.body, &mut spans);
+    }
+    for declaration in &parsed.program.constants {
+        spans.push(declaration.span);
+    }
+    spans.sort_by_key(|span| (span.start, span.end));
+    spans.dedup();
+    spans
+}
+
+fn collect_block_folding(block: &Block, spans: &mut Vec<Span>) {
+    for statement in &block.statements {
+        match statement {
+            Stmt::If(statement) => {
+                spans.push(statement.span);
+                collect_block_folding(&statement.then_branch, spans);
+                if let Some(branch) = &statement.else_branch {
+                    collect_block_folding(branch, spans);
+                }
+            }
+            Stmt::While(statement) => {
+                spans.push(statement.span);
+                collect_block_folding(&statement.body, spans);
+            }
+            Stmt::Execute(statement) => {
+                spans.push(statement.span);
+                collect_block_folding(&statement.body, spans);
+            }
+            Stmt::Const(declaration) => spans.push(declaration.span),
+            _ => {}
+        }
+    }
+}
+
 /// Compiles one source snapshot and provides syntax-level editor query data.
 ///
 /// The diagnostics and pack are the same compiler result used by the CLI.

@@ -9,7 +9,7 @@
 
 use bsc_analyzer::{
     CompletionContext, Diagnostic, DocumentDefinition, DocumentSymbol, DocumentSymbolKind,
-    Severity, Span, analyze_document, completion_context, signature_help,
+    Severity, Span, analyze_document, completion_context, folding_spans, signature_help,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -173,6 +173,15 @@ impl Server {
                 });
                 vec![response(id, &result)]
             }
+            "textDocument/foldingRange" => {
+                let Some(id) = request_id else {
+                    return Vec::new();
+                };
+                let result = self
+                    .document_at(&params)
+                    .map_or_else(Vec::new, |document| folding_range_result(&document.text));
+                vec![response(id, &Value::Array(result))]
+            }
             _ => request_id.map_or_else(Vec::new, |id| {
                 vec![error_response(id, -32601, "method not found")]
             }),
@@ -281,6 +290,7 @@ fn initialize_result() -> Value {
                 "triggerCharacters": ["(", ","],
                 "retriggerCharacters": [","],
             },
+            "foldingRangeProvider": true,
         },
         "serverInfo": {
             "name": "bsc-lsp",
@@ -792,6 +802,31 @@ fn signature_help_result(source: &str, params: &Value) -> Value {
     })
 }
 
+fn line_number(source: &str, mut byte: usize) -> u32 {
+    byte = byte.min(source.len());
+    while !source.is_char_boundary(byte) {
+        byte -= 1;
+    }
+    u32::try_from(source[..byte].bytes().filter(|byte| *byte == b'\n').count()).unwrap_or(u32::MAX)
+}
+
+fn folding_range_result(source: &str) -> Vec<Value> {
+    folding_spans(source)
+        .into_iter()
+        .filter_map(|span| {
+            let start_line = line_number(source, span.start);
+            let end_line = line_number(source, span.end);
+            (end_line > start_line).then(|| {
+                json!({
+                    "startLine": start_line,
+                    "endLine": end_line,
+                    "kind": "region",
+                })
+            })
+        })
+        .collect()
+}
+
 /// Reads one Content-Length framed JSON-RPC message.
 ///
 /// # Errors
@@ -1217,6 +1252,41 @@ mod tests {
             },
         }));
         assert_eq!(outside[0]["result"], Value::Null);
+    }
+
+    #[test]
+    fn folding_ranges_skip_single_line_declarations_and_cover_blocks() {
+        let mut server = Server::new();
+        let uri = "file:///fold.bsl";
+        let source = "namespace live;\nfn helper(a: Int) -> Int {\n    if a > 0 {\n        return a;\n    }\n    return 0;\n}\nfn main() {\n    let x = 1;\n    while x > 0 {\n        x = x - 1;\n    }\n}\n";
+        let _ = server.handle(&open(uri, source, 1));
+        let out = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 50,
+            "method": "textDocument/foldingRange",
+            "params": {"textDocument": {"uri": uri}},
+        }));
+        let ranges = out[0]["result"].as_array().unwrap();
+        assert!(
+            ranges
+                .iter()
+                .any(|range| range["startLine"] == 1 && range["endLine"] == 6)
+        );
+        assert!(
+            ranges
+                .iter()
+                .any(|range| range["startLine"] == 2 && range["endLine"] == 4)
+        );
+        assert!(
+            ranges
+                .iter()
+                .any(|range| range["startLine"] == 9 && range["endLine"] == 11)
+        );
+        assert!(
+            ranges
+                .iter()
+                .all(|range| range["endLine"].as_u64() > range["startLine"].as_u64())
+        );
     }
 
     #[test]

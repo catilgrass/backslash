@@ -3,7 +3,8 @@
 #![allow(clippy::too_many_lines)]
 
 use bsc_analyzer::{
-    CompletionContext, DocumentSymbolKind, analyze_document, completion_context, signature_help,
+    CompletionContext, DocumentSymbolKind, analyze_document, completion_context, folding_spans,
+    signature_help,
 };
 
 fn nth_offset(source: &str, needle: &str, occurrence: usize) -> usize {
@@ -176,4 +177,33 @@ fn signature_help_tracks_user_and_builtin_calls_and_arguments() {
     let text = source.find("\"ok\"").unwrap() + 1;
     assert_eq!(signature_help(source, text).unwrap().active_parameter, 1);
     assert!(signature_help(source, source.find("namespace").unwrap()).is_none());
+}
+
+#[test]
+fn folding_spans_cover_declarations_and_nested_control_blocks() {
+    let source = "namespace demo;\nuse std.exe;\nconst LIMIT = 2;\nfn helper(a: Int) -> Int {\n    if a > LIMIT {\n        return a;\n    }\n    return LIMIT;\n}\nfn main() {\n    let x = helper(1);\n    while x > 0 {\n        x = x - 1;\n    }\n    execute positioned 0 0 0 {\n        tellraw(@a, \"ok\");\n    }\n}\n";
+    let spans = folding_spans(source);
+    let text = |span: bsc_analyzer::Span| &source[span.start..span.end];
+    assert!(
+        spans
+            .iter()
+            .any(|span| text(*span).starts_with("fn helper"))
+    );
+    assert!(spans.iter().any(|span| text(*span).starts_with("fn main")));
+    assert!(
+        spans
+            .iter()
+            .any(|span| text(*span).starts_with("if a > LIMIT"))
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|span| text(*span).starts_with("while x > 0"))
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|span| text(*span).starts_with("execute positioned"))
+    );
+    assert!(spans.iter().all(|span| span.start < span.end));
 }

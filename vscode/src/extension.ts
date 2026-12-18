@@ -734,6 +734,38 @@ async function provideLspSignatureHelp(
   return help;
 }
 
+async function provideLspFoldingRanges(
+  document: vscode.TextDocument,
+): Promise<vscode.FoldingRange[]> {
+  const result = await lspDocumentRequest(document, "textDocument/foldingRange", {});
+  if (!Array.isArray(result)) {
+    return [];
+  }
+  const ranges: vscode.FoldingRange[] = [];
+  for (const entry of result) {
+    const record = asRecord(entry);
+    const startLine = asNumber(record?.startLine);
+    const endLine = asNumber(record?.endLine);
+    if (startLine === undefined || endLine === undefined || endLine <= startLine) {
+      continue;
+    }
+    const kind =
+      record?.kind === "region"
+        ? vscode.FoldingRangeKind.Region
+        : record?.kind === "comment"
+          ? vscode.FoldingRangeKind.Comment
+          : record?.kind === "imports"
+            ? vscode.FoldingRangeKind.Imports
+            : undefined;
+    ranges.push(
+      kind === undefined
+        ? new vscode.FoldingRange(startLine, endLine)
+        : new vscode.FoldingRange(startLine, endLine, kind),
+    );
+  }
+  return ranges;
+}
+
 function runProcess(
   executable: string,
   args: string[],
@@ -1087,6 +1119,9 @@ export function activate(context: vscode.ExtensionContext): void {
       "(",
       ",",
     ),
+    vscode.languages.registerFoldingRangeProvider("backslash", {
+      provideFoldingRanges: (document) => provideLspFoldingRanges(document),
+    }),
   );
   context.subscriptions.push(
     vscode.workspace.onDidOpenTextDocument((document) => {

@@ -19,7 +19,7 @@ mod signature;
 
 pub use document::{
     CompletionContext, DocumentAnalysis, DocumentDefinition, DocumentOccurrence, DocumentSymbol,
-    DocumentSymbolKind, analyze_document, completion_context,
+    DocumentSymbolKind, analyze_document, completion_context, folding_spans,
 };
 pub use signature::{DocumentSignatureHelp, signature_help};
 
