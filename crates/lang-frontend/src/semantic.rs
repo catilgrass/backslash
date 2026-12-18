@@ -436,6 +436,7 @@ fn hook_binding_count(event: &str) -> Option<usize> {
         | "player.fall_from_height"
         | "player.bred_animals"
         | "player.slept_in_bed"
+        | "player.traded_with_villager"
         | "entity.hurt"
         | "entity.interact"
         | "item.consume"
