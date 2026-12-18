@@ -1072,6 +1072,46 @@ function tame:__bs/internal/__bs_hook_0\n"
 }
 
 #[test]
+fn player_start_riding_advancement_provider_uses_the_primary_player_binding() {
+    let source = "\
+namespace ride;
+use std.exe;
+fn main() {}
+hook player.start_riding(player, _) {
+    tellraw(player, \"riding\");
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/ride/advancements/__bs/hooks/0.json"),
+        "{\"criteria\":{\"event\":{\"trigger\":\"minecraft:started_riding\"}},\"rewards\":{\"function\":\"ride:__bs/hooks/0\"}}\n"
+    );
+    assert_eq!(
+        contents("data/ride/functions/__bs/hooks/0.mcfunction"),
+        "advancement revoke @s only ride:__bs/hooks/0\n\
+function ride:__bs/internal/__bs_hook_0\n"
+    );
+    assert_eq!(
+        contents("data/ride/functions/__bs/internal/__bs_hook_0.mcfunction"),
+        "tellraw @s {\"text\":\"riding\"}\n"
+    );
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|file| file.path == "data/minecraft/tags/functions/tick.json")
+    );
+}
+
+#[test]
 fn current_backend_rejects_unavailable_payloads_events_and_interception() {
     let hooks = [
         "hook player.hurt(victim, amount) {}",
@@ -1105,6 +1145,7 @@ fn current_backend_rejects_second_payloads_for_new_observers_and_remaining_event
         "hook item.consume(player, item) {}",
         "hook player.using_item(player, item) {}",
         "hook player.tame_entity(player, target) {}",
+        "hook player.start_riding(player, vehicle) {}",
         "hook entity.death(entity) {}",
         "hook player.leave(player) {}",
     ];
