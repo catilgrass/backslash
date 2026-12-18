@@ -72,6 +72,7 @@ Read the relevant design material before changing behavior. A sibling checkout o
 | `docs/23-hook-tick-state.md` | Current hook stage 1: hook tick with period, persistent hook-private state, tick dispatcher integration, and the final hook plan reference |
 | `docs/24-hook-capability-registry.md` | Hook event signature registry and backend `HookCapabilities` gating; currently only tick is declared supported |
 | `docs/25-hook-before-syntax-rejection.md` | `hook before ... -> Bool` syntax is parsed, while semantic analysis rejects interception on the current non-native backend |
+| `docs/26-hook-tick-server-probe-and-condition-snapshot.md` | Real 1.20.1 server evidence for tick/period/state/reload plus the timer-order and condition-snapshot lowering fixes |
 
 If code and design disagree, stop and report the conflict. Fix the design contract and tests before changing behavior. `ref-impl` is a layout and convention reference only; its empty manifests and placeholder text are not a working implementation.
 

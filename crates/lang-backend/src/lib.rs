@@ -195,14 +195,14 @@ impl NamespaceEmitter<'_> {
                 let timer = hook_timer_holder(index);
                 let target = function_id(namespace, &hook.function);
                 lines.push(format!(
+                    "execute if score {timer} {vars_objective} matches 1.. run scoreboard players remove {timer} {vars_objective} 1"
+                ));
+                lines.push(format!(
                     "execute if score {timer} {vars_objective} matches 0 run function {target}"
                 ));
                 lines.push(format!(
                     "execute if score {timer} {vars_objective} matches 0 run scoreboard players set {timer} {vars_objective} {}",
-                    hook.period.saturating_sub(1)
-                ));
-                lines.push(format!(
-                    "execute if score {timer} {vars_objective} matches 1.. run scoreboard players remove {timer} {vars_objective} 1"
+                    hook.period
                 ));
             }
             self.files.push(file(
@@ -895,12 +895,11 @@ fn append_branch(
             );
             let left = materialize(lines, left, &function.name, objective, next_temp);
             let right = materialize(lines, right, &function.name, objective, next_temp);
+            let flag = allocate_temp(next_temp, &function.name);
+            lines.push(format!("scoreboard players set {flag} {objective} 0"));
             if *op == CompareOp::Ne {
                 lines.push(format!(
-                    "execute unless score {left} {objective} = {right} {objective} run function {then_id}"
-                ));
-                lines.push(format!(
-                    "execute if score {left} {objective} = {right} {objective} run function {else_id}"
+                    "execute unless score {left} {objective} = {right} {objective} run scoreboard players set {flag} {objective} 1"
                 ));
             } else {
                 let symbol = match op {
@@ -911,12 +910,15 @@ fn append_branch(
                     CompareOp::Eq | CompareOp::Ne => "=",
                 };
                 lines.push(format!(
-                    "execute if score {left} {objective} {symbol} {right} {objective} run function {then_id}"
-                ));
-                lines.push(format!(
-                    "execute unless score {left} {objective} {symbol} {right} {objective} run function {else_id}"
+                    "execute if score {left} {objective} {symbol} {right} {objective} run scoreboard players set {flag} {objective} 1"
                 ));
             }
+            lines.push(format!(
+                "execute if score {flag} {objective} matches 1 run function {then_id}"
+            ));
+            lines.push(format!(
+                "execute if score {flag} {objective} matches 0 run function {else_id}"
+            ));
         }
     }
 }
@@ -977,23 +979,24 @@ fn append_loop_branch(
             );
             let left = materialize(lines, left, &function.name, objective, next_temp);
             let right = materialize(lines, right, &function.name, objective, next_temp);
-            let (body_test, exit_test, symbol) = if *op == CompareOp::Ne {
-                ("unless", "if", "=")
-            } else {
-                let symbol = match op {
-                    CompareOp::Lt => "<",
-                    CompareOp::Le => "<=",
-                    CompareOp::Gt => ">",
-                    CompareOp::Ge => ">=",
-                    CompareOp::Eq | CompareOp::Ne => "=",
-                };
-                ("if", "unless", symbol)
+            let flag = allocate_temp(next_temp, &function.name);
+            lines.push(format!("scoreboard players set {flag} {objective} 0"));
+            let test = if *op == CompareOp::Ne { "unless" } else { "if" };
+            let symbol = match op {
+                CompareOp::Lt => "<",
+                CompareOp::Le => "<=",
+                CompareOp::Gt => ">",
+                CompareOp::Ge => ">=",
+                CompareOp::Eq | CompareOp::Ne => "=",
             };
             lines.push(format!(
-                "execute if score {counter} {objective} matches 1.. {body_test} score {left} {objective} {symbol} {right} {objective} run function {body_id}"
+                "execute if score {counter} {objective} matches 1.. {test} score {left} {objective} {symbol} {right} {objective} run scoreboard players set {flag} {objective} 1"
             ));
             lines.push(format!(
-                "execute if score {counter} {objective} matches 1.. {exit_test} score {left} {objective} {symbol} {right} {objective} run function {exit_id}"
+                "execute if score {counter} {objective} matches 1.. if score {flag} {objective} matches 1 run function {body_id}"
+            ));
+            lines.push(format!(
+                "execute if score {counter} {objective} matches 1.. if score {flag} {objective} matches 0 run function {exit_id}"
             ));
         }
     }

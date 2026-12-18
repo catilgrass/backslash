@@ -262,11 +262,15 @@ fn main() {
             .map_or_else(|| unreachable!(), |file| file.contents.as_str())
     };
     let main = contents("data/branchy/functions/main.mcfunction");
+    assert!(main.contains("scoreboard players set #main.__tmp.1 bs.branchy.vars 0\n"));
     assert!(main.contains(
-        "execute if score #main.__local.0 bs.branchy.vars < #main.__tmp.0 bs.branchy.vars run function branchy:__bs/blocks/main/1\n"
+        "execute if score #main.__local.0 bs.branchy.vars < #main.__tmp.0 bs.branchy.vars run scoreboard players set #main.__tmp.1 bs.branchy.vars 1\n"
     ));
     assert!(main.contains(
-        "execute unless score #main.__local.0 bs.branchy.vars < #main.__tmp.0 bs.branchy.vars run function branchy:__bs/blocks/main/2\n"
+        "execute if score #main.__tmp.1 bs.branchy.vars matches 1 run function branchy:__bs/blocks/main/1\n"
+    ));
+    assert!(main.contains(
+        "execute if score #main.__tmp.1 bs.branchy.vars matches 0 run function branchy:__bs/blocks/main/2\n"
     ));
     assert_eq!(
         contents("data/branchy/functions/__bs/blocks/main/1.mcfunction"),
@@ -310,11 +314,15 @@ fn main() {
     assert!(condition.contains(
         "execute if score #main.__local.1 bs.loops.vars matches ..0 run function loops:__bs/blocks/main/3\n"
     ));
+    assert!(condition.contains("scoreboard players set #main.__tmp.1 bs.loops.vars 0\n"));
     assert!(condition.contains(
-        "execute if score #main.__local.1 bs.loops.vars matches 1.. if score #main.__local.0 bs.loops.vars < #main.__tmp.0 bs.loops.vars run function loops:__bs/blocks/main/2\n"
+        "execute if score #main.__local.1 bs.loops.vars matches 1.. if score #main.__local.0 bs.loops.vars < #main.__tmp.0 bs.loops.vars run scoreboard players set #main.__tmp.1 bs.loops.vars 1\n"
     ));
     assert!(condition.contains(
-        "execute if score #main.__local.1 bs.loops.vars matches 1.. unless score #main.__local.0 bs.loops.vars < #main.__tmp.0 bs.loops.vars run function loops:__bs/blocks/main/3\n"
+        "execute if score #main.__local.1 bs.loops.vars matches 1.. if score #main.__tmp.1 bs.loops.vars matches 1 run function loops:__bs/blocks/main/2\n"
+    ));
+    assert!(condition.contains(
+        "execute if score #main.__local.1 bs.loops.vars matches 1.. if score #main.__tmp.1 bs.loops.vars matches 0 run function loops:__bs/blocks/main/3\n"
     ));
     let body = contents("data/loops/functions/__bs/blocks/main/2.mcfunction");
     assert!(body.ends_with(
@@ -603,12 +611,12 @@ hook tick {
     };
     assert_eq!(
         contents("data/ticky/functions/__bs/tick.mcfunction"),
-        "execute if score #__bs_hook_0.timer bs.ticky.vars matches 0 run function ticky:__bs/internal/__bs_hook_0\n\
-execute if score #__bs_hook_0.timer bs.ticky.vars matches 0 run scoreboard players set #__bs_hook_0.timer bs.ticky.vars 19\n\
-execute if score #__bs_hook_0.timer bs.ticky.vars matches 1.. run scoreboard players remove #__bs_hook_0.timer bs.ticky.vars 1\n\
+        "execute if score #__bs_hook_0.timer bs.ticky.vars matches 1.. run scoreboard players remove #__bs_hook_0.timer bs.ticky.vars 1\n\
+execute if score #__bs_hook_0.timer bs.ticky.vars matches 0 run function ticky:__bs/internal/__bs_hook_0\n\
+execute if score #__bs_hook_0.timer bs.ticky.vars matches 0 run scoreboard players set #__bs_hook_0.timer bs.ticky.vars 20\n\
+execute if score #__bs_hook_1.timer bs.ticky.vars matches 1.. run scoreboard players remove #__bs_hook_1.timer bs.ticky.vars 1\n\
 execute if score #__bs_hook_1.timer bs.ticky.vars matches 0 run function ticky:__bs/internal/__bs_hook_1\n\
-execute if score #__bs_hook_1.timer bs.ticky.vars matches 0 run scoreboard players set #__bs_hook_1.timer bs.ticky.vars 0\n\
-execute if score #__bs_hook_1.timer bs.ticky.vars matches 1.. run scoreboard players remove #__bs_hook_1.timer bs.ticky.vars 1\n"
+execute if score #__bs_hook_1.timer bs.ticky.vars matches 0 run scoreboard players set #__bs_hook_1.timer bs.ticky.vars 1\n"
     );
     assert_eq!(
         contents("data/ticky/functions/__bs/init.mcfunction"),
