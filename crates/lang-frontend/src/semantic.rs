@@ -245,6 +245,8 @@ pub enum AnalyzedIntExpr {
     Literal(i32),
     /// A local runtime slot.
     Local(u32),
+    /// The current primary player's vanilla health snapshot.
+    PlayerHealth,
     /// Wrapping unary minus.
     Neg(Box<Self>),
     /// Wrapping arithmetic or guarded floor division/remainder.
@@ -1760,6 +1762,13 @@ impl Analyzer {
                 {
                     return Some(AnalyzedIntExpr::Local(*slot));
                 }
+                if path.segments.len() == 2
+                    && path.segments[0].text == "player"
+                    && path.segments[1].text == "health"
+                    && (self.in_execute_block || self.hook_self_available)
+                {
+                    return Some(AnalyzedIntExpr::PlayerHealth);
+                }
                 self.evaluate(&IntExpr::Constant(path.clone()))
                     .map(AnalyzedIntExpr::Literal)
             }
@@ -2485,7 +2494,8 @@ fn collect_expression_calls(
 
 fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &mut Vec<CallEdge>) {
     match expression {
-        AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) => {}
+        AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) | AnalyzedIntExpr::PlayerHealth => {
+        }
         AnalyzedIntExpr::Neg(inner) => collect_expression_call(caller, inner, calls),
         AnalyzedIntExpr::Binary { left, right, .. } => {
             collect_expression_call(caller, left, calls);

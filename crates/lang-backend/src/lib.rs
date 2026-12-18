@@ -253,7 +253,8 @@ impl NamespaceEmitter<'_> {
             .functions
             .iter()
             .any(|function| function.local_count > 0 || function.returns_int)
-            || has_hook_vars;
+            || has_hook_vars
+            || program_uses_player_health(self.program);
         let has_anchors = self
             .program
             .functions
@@ -646,6 +647,55 @@ fn anchor_cleanup_lines(program: &Program, namespace: &str) -> Vec<String> {
     lines
 }
 
+fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
+    match expression {
+        AnalyzedIntExpr::PlayerHealth => true,
+        AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) => false,
+        AnalyzedIntExpr::Neg(inner) => uses_player_health(inner),
+        AnalyzedIntExpr::Binary { left, right, .. } => {
+            uses_player_health(left) || uses_player_health(right)
+        }
+        AnalyzedIntExpr::Call { arguments, .. } => arguments.iter().any(uses_player_health),
+    }
+}
+
+fn condition_uses_player_health(condition: &AnalyzedCondition) -> bool {
+    match condition {
+        AnalyzedCondition::Bool(_) => false,
+        AnalyzedCondition::Compare { left, right, .. } => {
+            uses_player_health(left) || uses_player_health(right)
+        }
+    }
+}
+
+fn function_uses_player_health(function: &Function) -> bool {
+    function.blocks.iter().any(|block| {
+        let operation_uses_health = block.operations.iter().any(|operation| match operation {
+            Operation::Call { arguments, .. } => arguments.iter().any(uses_player_health),
+            Operation::Let { value, .. } | Operation::Assign { value, .. } => {
+                uses_player_health(value)
+            }
+            _ => false,
+        });
+        let terminator_uses_health = match &block.terminator {
+            Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
+                condition_uses_player_health(condition)
+            }
+            Terminator::ReturnValue { value } => uses_player_health(value),
+            _ => false,
+        };
+        operation_uses_health || terminator_uses_health
+    })
+}
+
+fn program_uses_player_health(program: &Program) -> bool {
+    program
+        .functions
+        .iter()
+        .chain(program.hooks.iter().map(|hook| &hook.function))
+        .any(function_uses_player_health)
+}
+
 fn hook_timer_holder(index: usize) -> String {
     format!("#__bs_hook_{index}.timer")
 }
@@ -833,6 +883,16 @@ fn emit_int_expression(
     match expression {
         AnalyzedIntExpr::Literal(value) => Operand::Literal(*value),
         AnalyzedIntExpr::Local(slot) => Operand::Holder(local_holder(function, *slot)),
+        AnalyzedIntExpr::PlayerHealth => {
+            let destination = allocate_temp(next_temp, function);
+            lines.push(format!(
+                "scoreboard players set {destination} {objective} 0"
+            ));
+            lines.push(format!(
+                "execute store result score {destination} {objective} run data get entity @s Health"
+            ));
+            Operand::Holder(destination)
+        }
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);

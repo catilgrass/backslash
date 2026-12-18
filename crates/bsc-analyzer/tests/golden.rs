@@ -1760,6 +1760,59 @@ fn mined_stat_events_map_to_their_vanilla_block_objectives() {
 }
 
 #[test]
+fn player_health_condition_lowers_to_data_get_health_in_hook_context() {
+    let source = "namespace healthcheck; use std.exe; fn main() {} hook player.hurt(player, _) { if player.health > 14 { tellraw(player, \"high\"); } else { tellraw(player, \"low\"); } }";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let init = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/healthcheck/functions/__bs/init.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing init"));
+    assert!(
+        init.contents
+            .contains("scoreboard objectives add bs.healthcheck.vars dummy")
+    );
+    let handler = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/healthcheck/functions/__bs/internal/__bs_hook_0.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing health handler"));
+    assert!(handler.contents.contains(
+        "execute store result score #__bs_hook_0.__tmp.0 bs.healthcheck.vars run data get entity @s Health"
+    ));
+    assert!(handler.contents.contains(
+        "execute if score #__bs_hook_0.__tmp.0 bs.healthcheck.vars > #__bs_hook_0.__tmp.1 bs.healthcheck.vars"
+    ));
+    assert!(
+        pack.files
+            .iter()
+            .any(|file| file.contents.contains("tellraw @s {\"text\":\"high\"}"))
+    );
+    assert!(
+        pack.files
+            .iter()
+            .any(|file| file.contents.contains("tellraw @s {\"text\":\"low\"}"))
+    );
+}
+
+#[test]
+fn player_health_requires_primary_entity_context() {
+    let source = "namespace ns; use std.exe; fn main() { let h = player.health; } hook tick {}";
+    let output = compile(source);
+    assert!(output.pack.is_none());
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "BSL3005"),
+        "{:?}",
+        output.diagnostics
+    );
+}
+
+#[test]
 fn item_use_is_rejected_at_the_parser_level_due_to_the_reserved_use_keyword() {
     let source = "namespace ns; use std.exe; fn main() {} hook item.use(player) {}";
     let output = compile(source);
