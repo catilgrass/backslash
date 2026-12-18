@@ -121,3 +121,52 @@ fn main() {
         Operation::Assign { slot: 0, .. }
     ));
 }
+
+#[test]
+fn lowers_while_to_a_bounded_counter_loop() {
+    let analyzed = analyze(
+        "\
+namespace loops;
+fn main() {
+    let i = 0;
+    while i < 3 {
+        i = i + 1;
+    }
+}",
+    );
+    let program = lower(&analyzed);
+    assert!(program.validate().is_ok());
+    let main = program.main_function();
+    assert_eq!(main.local_count, 2);
+    assert_eq!(main.blocks.len(), 4);
+    assert!(matches!(
+        &main.entry().terminator,
+        Terminator::Jump { target: 1 }
+    ));
+    assert!(main.entry().operations.iter().any(|operation| matches!(
+        operation,
+        Operation::ResetLoopCounter {
+            slot: 1,
+            limit: ir::DEFAULT_WHILE_LIMIT
+        }
+    )));
+    assert!(matches!(
+        &main.block(1).unwrap_or_else(|| unreachable!()).terminator,
+        Terminator::LoopBranch {
+            body_block: 2,
+            exit_block: 3,
+            remaining_slot: 1,
+            ..
+        }
+    ));
+    let body = main.block(2).unwrap_or_else(|| unreachable!());
+    assert!(matches!(
+        body.operations.last(),
+        Some(Operation::DecrementLoopCounter { slot: 1 })
+    ));
+    assert_eq!(body.terminator, Terminator::Jump { target: 1 });
+    assert_eq!(
+        main.block(3).unwrap_or_else(|| unreachable!()).terminator,
+        Terminator::Return
+    );
+}

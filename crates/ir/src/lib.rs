@@ -13,6 +13,9 @@ use lang_frontend::{
     AnalyzedCondition, AnalyzedFunction, AnalyzedIntExpr, AnalyzedProgram, AnalyzedStmt,
 };
 
+/// Iterations allowed by a generated `while` loop before it exits silently.
+pub const DEFAULT_WHILE_LIMIT: u32 = 1_000;
+
 /// Target-independent program ready for backend lowering.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Program {
@@ -84,6 +87,11 @@ impl Program {
                         else_block,
                         ..
                     } => vec![*then_block, *else_block],
+                    Terminator::LoopBranch {
+                        body_block,
+                        exit_block,
+                        ..
+                    } => vec![*body_block, *exit_block],
                     Terminator::Return => Vec::new(),
                 };
                 for target in targets {
@@ -112,7 +120,10 @@ impl Program {
                             ),
                         });
                     }
-                    if let Operation::Let { slot, .. } | Operation::Assign { slot, .. } = operation
+                    if let Operation::Let { slot, .. }
+                    | Operation::Assign { slot, .. }
+                    | Operation::ResetLoopCounter { slot, .. }
+                    | Operation::DecrementLoopCounter { slot } = operation
                         && *slot >= function.local_count
                     {
                         return Err(ValidationError {
@@ -123,6 +134,17 @@ impl Program {
                             ),
                         });
                     }
+                }
+                if let Terminator::LoopBranch { remaining_slot, .. } = &block.terminator
+                    && *remaining_slot >= function.local_count
+                {
+                    return Err(ValidationError {
+                        block: block_index,
+                        message: format!(
+                            "loop slot {remaining_slot} in `{}` is outside its {} slots",
+                            function.name, function.local_count
+                        ),
+                    });
                 }
             }
         }
@@ -215,6 +237,18 @@ pub enum Operation {
         /// Runtime integer value.
         value: AnalyzedIntExpr,
     },
+    /// Initialize one generated loop counter.
+    ResetLoopCounter {
+        /// Counter slot.
+        slot: u32,
+        /// Initial remaining iterations.
+        limit: u32,
+    },
+    /// Decrement one generated loop counter after a loop body completes.
+    DecrementLoopCounter {
+        /// Counter slot.
+        slot: u32,
+    },
 }
 
 /// How a basic block ends.
@@ -240,6 +274,17 @@ pub enum Terminator {
         then_block: usize,
         /// Target when the condition is false.
         else_block: usize,
+    },
+    /// Check one loop condition and its remaining-iteration counter.
+    LoopBranch {
+        /// Loop condition.
+        condition: AnalyzedCondition,
+        /// Block entered for a true iteration.
+        body_block: usize,
+        /// Block entered when the condition is false or the budget is exhausted.
+        exit_block: usize,
+        /// Slot holding the remaining-iteration count.
+        remaining_slot: u32,
     },
     /// Finish the program.
     #[default]
@@ -273,25 +318,28 @@ pub fn lower(analyzed: &AnalyzedProgram) -> Program {
 }
 
 fn lower_function(analyzed: &AnalyzedFunction) -> Function {
-    let mut builder = BlockBuilder::new();
+    let mut builder = BlockBuilder::new(analyzed.local_count);
     let current = builder.lower_statements(&analyzed.statements, 0);
     builder.blocks[current].terminator = Terminator::Return;
+    let local_count = builder.next_slot;
     Function {
         name: analyzed.name.clone(),
         public: analyzed.public,
-        local_count: analyzed.local_count,
+        local_count,
         blocks: builder.blocks,
     }
 }
 
 struct BlockBuilder {
     blocks: Vec<Block>,
+    next_slot: u32,
 }
 
 impl BlockBuilder {
-    fn new() -> Self {
+    fn new(next_slot: u32) -> Self {
         Self {
             blocks: vec![Block::default()],
+            next_slot,
         }
     }
 
@@ -363,6 +411,38 @@ impl BlockBuilder {
                         target: merge_block,
                     };
                     current = merge_block;
+                }
+                AnalyzedStmt::While {
+                    condition, body, ..
+                } => {
+                    let slot = self.next_slot;
+                    self.next_slot += 1;
+                    let condition_block = self.new_block();
+                    let body_block = self.new_block();
+                    let exit_block = self.new_block();
+                    self.blocks[current]
+                        .operations
+                        .push(Operation::ResetLoopCounter {
+                            slot,
+                            limit: DEFAULT_WHILE_LIMIT,
+                        });
+                    self.blocks[current].terminator = Terminator::Jump {
+                        target: condition_block,
+                    };
+                    self.blocks[condition_block].terminator = Terminator::LoopBranch {
+                        condition: condition.clone(),
+                        body_block,
+                        exit_block,
+                        remaining_slot: slot,
+                    };
+                    let body_end = self.lower_statements(body, body_block);
+                    self.blocks[body_end]
+                        .operations
+                        .push(Operation::DecrementLoopCounter { slot });
+                    self.blocks[body_end].terminator = Terminator::Jump {
+                        target: condition_block,
+                    };
+                    current = exit_block;
                 }
             }
         }

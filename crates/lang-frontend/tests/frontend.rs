@@ -180,12 +180,59 @@ fn main() {
 
 #[test]
 fn unsupported_constructs_are_explicit_errors() {
-    let source = "namespace ns; fn main() { while true { } }";
+    let source = "namespace ns; fn main() { return; }";
     let result = analyze_source(source);
     assert!(result.analyzed.is_none());
     assert_eq!(result.diagnostics[0].code, codes::UNSUPPORTED);
     assert_eq!(result.diagnostics[0].severity, Severity::Error);
     assert!(result.diagnostics[0].message.contains("not supported"));
+}
+
+#[test]
+fn while_conditions_and_body_scopes_are_analyzed() {
+    let source = "\
+namespace ns;
+fn main() {
+    let i = 0;
+    while i < 3 {
+        let step = 1;
+        i = i + step;
+    }
+}";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    let main = analyzed.main_function();
+    assert_eq!(main.local_count, 2);
+    assert_eq!(main.statements.len(), 2);
+    let AnalyzedStmt::While {
+        condition, body, ..
+    } = &main.statements[1]
+    else {
+        unreachable!();
+    };
+    assert!(matches!(
+        condition,
+        lang_frontend::AnalyzedCondition::Compare {
+            op: lang_frontend::CompareOp::Lt,
+            ..
+        }
+    ));
+    assert_eq!(body.len(), 2);
+    assert!(matches!(&body[0], AnalyzedStmt::Let { slot: 1, .. }));
+    assert!(matches!(&body[1], AnalyzedStmt::Assign { slot: 0, .. }));
+}
+
+#[test]
+fn while_in_coroutines_and_body_scope_leaks_are_rejected() {
+    assert_eq!(
+        diagnostic_codes("namespace ns; use std.time; fn main() { await wait(1); while true {} }"),
+        vec![codes::UNSUPPORTED]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() { while true { let x = 1; } x = 2; }"),
+        vec![codes::UNKNOWN_VARIABLE]
+    );
 }
 
 #[test]

@@ -102,6 +102,8 @@ pub enum Stmt {
     Assign(AssignStmt),
     /// A conditional branch.
     If(IfStmt),
+    /// A bounded conditional loop.
+    While(WhileStmt),
 }
 
 impl Stmt {
@@ -115,8 +117,20 @@ impl Stmt {
             Self::Let(statement) => statement.span,
             Self::Assign(statement) => statement.span,
             Self::If(statement) => statement.span,
+            Self::While(statement) => statement.span,
         }
     }
+}
+
+/// A `while condition { ... }` loop.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WhileStmt {
+    /// Loop condition.
+    pub condition: Condition,
+    /// Loop body.
+    pub body: Block,
+    /// Span of the whole statement.
+    pub span: Span,
 }
 
 /// Comparison operators available in conditional expressions.

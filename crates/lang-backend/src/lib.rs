@@ -394,6 +394,21 @@ fn append_operations(
                     emit_int_expression(lines, value, &function.name, vars_objective, next_temp);
                 assign_local(lines, &function.name, *slot, operand, vars_objective);
             }
+            Operation::ResetLoopCounter { slot, limit } => {
+                assign_local(
+                    lines,
+                    &function.name,
+                    *slot,
+                    Operand::Literal(i32::try_from(*limit).unwrap_or(i32::MAX)),
+                    vars_objective,
+                );
+            }
+            Operation::DecrementLoopCounter { slot } => {
+                lines.push(format!(
+                    "scoreboard players remove {} {vars_objective} 1",
+                    local_holder(&function.name, *slot)
+                ));
+            }
         }
     }
 }
@@ -555,6 +570,26 @@ fn append_terminator(
                 next_temp,
             );
         }
+        Terminator::LoopBranch {
+            condition,
+            body_block,
+            exit_block,
+            remaining_slot,
+        } => {
+            let context = BlockContext {
+                function,
+                namespace,
+                vars_objective,
+            };
+            append_loop_branch(
+                lines,
+                condition,
+                (*body_block, *exit_block),
+                *remaining_slot,
+                &context,
+                next_temp,
+            );
+        }
     }
 }
 
@@ -606,6 +641,60 @@ fn append_branch(
                     "execute unless score {left} {objective} {symbol} {right} {objective} run function {else_id}"
                 ));
             }
+        }
+    }
+}
+
+fn append_loop_branch(
+    lines: &mut Vec<String>,
+    condition: &AnalyzedCondition,
+    targets: (usize, usize),
+    remaining_slot: u32,
+    context: &BlockContext<'_>,
+    next_temp: &mut u32,
+) {
+    let function = context.function;
+    let objective = context.vars_objective;
+    let (body_block, exit_block) = targets;
+    let body_id = block_target_id(context.namespace, function, body_block);
+    let exit_id = block_target_id(context.namespace, function, exit_block);
+    let counter = local_holder(&function.name, remaining_slot);
+    if matches!(condition, AnalyzedCondition::Bool(false)) {
+        lines.push(format!("function {exit_id}"));
+        return;
+    }
+    lines.push(format!(
+        "execute if score {counter} {objective} matches ..0 run function {exit_id}"
+    ));
+    match condition {
+        AnalyzedCondition::Bool(_) => {
+            lines.push(format!(
+                "execute if score {counter} {objective} matches 1.. run function {body_id}"
+            ));
+        }
+        AnalyzedCondition::Compare { op, left, right } => {
+            let left = emit_int_expression(lines, left, &function.name, objective, next_temp);
+            let right = emit_int_expression(lines, right, &function.name, objective, next_temp);
+            let left = materialize(lines, left, &function.name, objective, next_temp);
+            let right = materialize(lines, right, &function.name, objective, next_temp);
+            let (body_test, exit_test, symbol) = if *op == CompareOp::Ne {
+                ("unless", "if", "=")
+            } else {
+                let symbol = match op {
+                    CompareOp::Lt => "<",
+                    CompareOp::Le => "<=",
+                    CompareOp::Gt => ">",
+                    CompareOp::Ge => ">=",
+                    CompareOp::Eq | CompareOp::Ne => "=",
+                };
+                ("if", "unless", symbol)
+            };
+            lines.push(format!(
+                "execute if score {counter} {objective} matches 1.. {body_test} score {left} {objective} {symbol} {right} {objective} run function {body_id}"
+            ));
+            lines.push(format!(
+                "execute if score {counter} {objective} matches 1.. {exit_test} score {left} {objective} {symbol} {right} {objective} run function {exit_id}"
+            ));
         }
     }
 }

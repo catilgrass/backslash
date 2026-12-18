@@ -2,7 +2,7 @@
 
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    FnDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Path, Program, Stmt, UseDecl,
+    FnDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Path, Program, Stmt, UseDecl, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -332,6 +332,12 @@ impl<'tokens> Parser<'tokens> {
                 }
                 continue;
             }
+            if self.check_keyword(Keyword::While) {
+                if let Some(statement) = self.parse_while() {
+                    statements.push(Stmt::While(statement));
+                }
+                continue;
+            }
             if self.is_assignment_start() {
                 if let Some(statement) = self.parse_assignment() {
                     statements.push(Stmt::Assign(statement));
@@ -362,7 +368,7 @@ impl<'tokens> Parser<'tokens> {
     fn check_unsupported_statement(&self) -> bool {
         matches!(
             self.current().kind,
-            TokenKind::Keyword(Keyword::Else | Keyword::While | Keyword::Return | Keyword::Execute)
+            TokenKind::Keyword(Keyword::Else | Keyword::Return | Keyword::Execute)
         ) || self.check_kind(&TokenKind::LBrace)
     }
 
@@ -448,6 +454,22 @@ impl<'tokens> Parser<'tokens> {
             then_branch,
             else_branch,
             span: start.join(end),
+        })
+    }
+
+    fn parse_while(&mut self) -> Option<WhileStmt> {
+        let start = self.current().span;
+        self.bump();
+        let Some(condition) = self.parse_condition() else {
+            self.skip_statement();
+            return None;
+        };
+        let body = self.parse_block();
+        let span = start.join(body.span);
+        Some(WhileStmt {
+            condition,
+            body,
+            span,
         })
     }
 

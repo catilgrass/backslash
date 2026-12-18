@@ -17,7 +17,7 @@ pub mod span;
 
 pub use ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    FnDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Path, Program, Stmt, UseDecl,
+    FnDecl, IfStmt, IntExpr, IntOp, LetStmt, Name, Path, Program, Stmt, UseDecl, WhileStmt,
 };
 pub use diagnostic::{Diagnostic, Severity, codes};
 pub use lexer::{Keyword, LexOutput, Token, TokenKind, lex};

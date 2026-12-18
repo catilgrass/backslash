@@ -2,7 +2,7 @@
 
 use crate::ast::{
     AssignStmt, AwaitStmt, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl, FnDecl, IfStmt,
-    IntExpr, IntOp, LetStmt, Name, Path, Program, Stmt,
+    IntExpr, IntOp, LetStmt, Name, Path, Program, Stmt, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::span::Span;
@@ -111,6 +111,15 @@ pub enum AnalyzedStmt {
         /// Source span.
         span: Span,
     },
+    /// A bounded conditional loop.
+    While {
+        /// Checked loop condition.
+        condition: AnalyzedCondition,
+        /// Loop body statements.
+        body: Vec<Self>,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl AnalyzedStmt {
@@ -124,7 +133,8 @@ impl AnalyzedStmt {
             | Self::Call { span, .. }
             | Self::Let { span, .. }
             | Self::Assign { span, .. }
-            | Self::If { span, .. } => *span,
+            | Self::If { span, .. }
+            | Self::While { span, .. } => *span,
         }
     }
 }
@@ -515,6 +525,11 @@ impl Analyzer {
                         checked.push(statement);
                     }
                 }
+                Stmt::While(statement) => {
+                    if let Some(statement) = self.check_while(statement, declared) {
+                        checked.push(statement);
+                    }
+                }
             }
         }
         checked
@@ -552,6 +567,33 @@ impl Analyzer {
             condition,
             then_branch,
             else_branch,
+            span: statement.span,
+        })
+    }
+
+    fn check_while(
+        &mut self,
+        statement: &WhileStmt,
+        declared: &BTreeMap<String, bool>,
+    ) -> Option<AnalyzedStmt> {
+        if self.forbid_control_flow {
+            self.error(
+                codes::UNSUPPORTED,
+                "semantic",
+                statement.span,
+                "control flow inside a function with `await` is not supported yet",
+            );
+            return None;
+        }
+        let condition = self.analyze_condition(&statement.condition)?;
+        let outer_variables = self.variables.clone();
+        let outer_constants = self.local_constants.clone();
+        let body = self.check_statements(&statement.body.statements, declared);
+        self.variables = outer_variables;
+        self.local_constants = outer_constants;
+        Some(AnalyzedStmt::While {
+            condition,
+            body,
             span: statement.span,
         })
     }
@@ -1106,6 +1148,7 @@ fn statements_contain_await(statements: &[Stmt]) -> bool {
                     .as_ref()
                     .is_some_and(|branch| statements_contain_await(&branch.statements))
         }
+        Stmt::While(statement) => statements_contain_await(&statement.body.statements),
         Stmt::Const(_) | Stmt::Let(_) | Stmt::Assign(_) | Stmt::Call(_) => false,
     })
 }

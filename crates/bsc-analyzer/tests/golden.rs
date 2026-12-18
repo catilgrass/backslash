@@ -281,3 +281,43 @@ fn main() {
         "say done\n"
     );
 }
+
+#[test]
+fn while_emits_a_bounded_counter_and_tail_dispatch() {
+    let source = "\
+namespace loops;
+fn main() {
+    let i = 0;
+    while i < 3 {
+        i = i + 1;
+    }
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    let main = contents("data/loops/functions/main.mcfunction");
+    assert!(main.contains("scoreboard players set #main.__local.0 bs.loops.vars 0\n"));
+    assert!(main.contains("scoreboard players set #main.__local.1 bs.loops.vars 1000\n"));
+    assert!(main.ends_with("function loops:__bs/blocks/main/1\n"));
+    let condition = contents("data/loops/functions/__bs/blocks/main/1.mcfunction");
+    assert!(condition.contains(
+        "execute if score #main.__local.1 bs.loops.vars matches ..0 run function loops:__bs/blocks/main/3\n"
+    ));
+    assert!(condition.contains(
+        "execute if score #main.__local.1 bs.loops.vars matches 1.. if score #main.__local.0 bs.loops.vars < #main.__tmp.0 bs.loops.vars run function loops:__bs/blocks/main/2\n"
+    ));
+    assert!(condition.contains(
+        "execute if score #main.__local.1 bs.loops.vars matches 1.. unless score #main.__local.0 bs.loops.vars < #main.__tmp.0 bs.loops.vars run function loops:__bs/blocks/main/3\n"
+    ));
+    let body = contents("data/loops/functions/__bs/blocks/main/2.mcfunction");
+    assert!(body.ends_with(
+        "scoreboard players remove #main.__local.1 bs.loops.vars 1\nfunction loops:__bs/blocks/main/1\n"
+    ));
+}
