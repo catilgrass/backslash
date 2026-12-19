@@ -2081,3 +2081,102 @@ fn raw_free_entity_and_command_primitives_reject_invalid_inputs() {
         assert!(output.pack.is_none(), "{source}");
     }
 }
+
+#[test]
+fn reference_examples_are_raw_free_and_compile() {
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut paths = fs::read_dir(&directory)
+        .unwrap_or_else(|error| unreachable!("missing examples dir: {error}"))
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "bsl"))
+        .collect::<Vec<_>>();
+    paths.sort();
+    assert!(
+        !paths.is_empty(),
+        "no examples found in {}",
+        directory.display()
+    );
+    for path in paths {
+        let name = path
+            .file_name()
+            .unwrap_or_else(|| unreachable!())
+            .to_string_lossy()
+            .into_owned();
+        let source = fs::read_to_string(&path)
+            .unwrap_or_else(|error| unreachable!("cannot read {name}: {error}"));
+        if !name.contains("raw-bypass") {
+            let tokens = lang_frontend::lex(&source).tokens;
+            let has_raw_call = tokens.windows(2).any(|pair| {
+                matches!(
+                    &pair[0].kind,
+                    lang_frontend::TokenKind::Identifier(identifier) if identifier == "raw"
+                ) && matches!(pair[1].kind, lang_frontend::TokenKind::LParen)
+            });
+            assert!(
+                !has_raw_call,
+                "reference example `{name}` must remain raw-free"
+            );
+        }
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "reference example `{name}` failed to compile: {:?}",
+            output.diagnostics
+        );
+        assert!(
+            output.pack.is_some(),
+            "reference example `{name}` produced no pack"
+        );
+    }
+}
+
+#[test]
+fn brewing_hud_uses_general_position_and_state_primitives() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/brewing-hud.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing brewing HUD example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "scoreboard objectives add bs.brewhud.u.brew_notice dummy",
+        "scoreboard objectives add bs.brewhud.l.bs_seen dummy",
+        "execute align xyz positioned",
+        "sort=nearest,distance=..8",
+        "data get block ~ ~ ~ BrewTime",
+        "title @s actionbar",
+        "minecraft:block.brewing_stand.brew",
+        "execute as @a[distance=..8] run function",
+        "bsloc_brewhud_bs_seen",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+}
+
+#[test]
+fn general_position_and_state_primitives_reject_invalid_inputs() {
+    for source in [
+        "namespace x; use std.exe; fn main() { execute at nearest_block(\"minecraft:brewing_stand\", 0) { }; }",
+        "namespace x; use std.exe; fn main() { execute as @a at nearest_block(\"minecraft:brewing_stand\", 8) { }; }",
+        "namespace x; use std.exe; fn main() { set_location_score(\"Bad\", 1); }",
+        "namespace x; use std.exe; fn main() { let x = location_score(\"Bad\"); }",
+        "namespace x; use std.exe; fn main() { play_sound(@a, \"minecraft:not a sound\", \"block\", 1, 1); }",
+        "namespace x; use std.exe; fn main() { play_sound(@a, \"minecraft:block.brewing_stand.brew\", \"bad_source\", 1, 1); }",
+        "namespace x; use std.exe; fn main() { const X = location_score(\"brew_seen\"); }",
+        "namespace x; use std.exe; fn main() { let x = entity_score(\"Bad\"); }",
+    ] {
+        let output = compile(source);
+        assert!(output.pack.is_none(), "{source}");
+    }
+}

@@ -3,8 +3,8 @@
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
     ExecuteStmt, FnDecl, HookBinding, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name,
-    Param, Path, PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue, StatHookSpec,
-    StateDecl, Stmt, TextExpr, UseDecl, ValueType, WhileStmt,
+    NearestBlockTarget, Param, Path, PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue,
+    StatHookSpec, StateDecl, Stmt, TextExpr, UseDecl, ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -822,12 +822,14 @@ impl<'tokens> Parser<'tokens> {
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn parse_execute(&mut self) -> Option<ExecuteStmt> {
         let start = self.current().span;
         self.bump();
         let mut selector = None;
         let mut position = None;
         let mut at = None;
+        let mut at_nearest = None;
         while !self.check_kind(&TokenKind::LBrace) {
             if self.at_eof() {
                 let span = self.current().span;
@@ -842,6 +844,16 @@ impl<'tokens> Parser<'tokens> {
                         codes::SYNTAX,
                         span,
                         "duplicate `as` clause in execute block",
+                    );
+                    self.skip_statement();
+                    return None;
+                }
+                if at_nearest.is_some() {
+                    let span = self.current().span;
+                    self.error(
+                        codes::SYNTAX,
+                        span,
+                        "`as` cannot be combined with `at nearest_block` in one execute block",
                     );
                     self.skip_statement();
                     return None;
@@ -863,7 +875,7 @@ impl<'tokens> Parser<'tokens> {
                     self.skip_statement();
                     return None;
                 }
-                if at.is_some() {
+                if at.is_some() || at_nearest.is_some() {
                     let span = self.current().span;
                     self.error(
                         codes::SYNTAX,
@@ -887,7 +899,26 @@ impl<'tokens> Parser<'tokens> {
                     coordinates.remove(0),
                 ]);
             } else if self.check_keyword(Keyword::At) {
-                if !self.parse_at_clause(&mut at, position.is_some()) {
+                if self.is_nearest_block_call_start() {
+                    if !self.parse_at_nearest_clause(
+                        &mut at_nearest,
+                        position.is_some(),
+                        at.is_some(),
+                        selector.is_some(),
+                    ) {
+                        self.skip_statement();
+                        return None;
+                    }
+                } else if at_nearest.is_some() {
+                    let span = self.current().span;
+                    self.error(
+                        codes::SYNTAX,
+                        span,
+                        "duplicate `at` clause in execute block",
+                    );
+                    self.skip_statement();
+                    return None;
+                } else if !self.parse_at_clause(&mut at, position.is_some()) {
                     self.skip_statement();
                     return None;
                 }
@@ -909,9 +940,89 @@ impl<'tokens> Parser<'tokens> {
             selector,
             position,
             at,
+            at_nearest,
             body,
             span: start.join(end),
         })
+    }
+
+    fn is_nearest_block_call_start(&self) -> bool {
+        matches!(&self.current().kind, TokenKind::Keyword(Keyword::At))
+            && matches!(
+                self.tokens.get(self.position + 1),
+                Some(Token {
+                    kind: TokenKind::Identifier(name),
+                    ..
+                }) if name == "nearest_block"
+            )
+            && matches!(
+                self.tokens.get(self.position + 2),
+                Some(Token {
+                    kind: TokenKind::LParen,
+                    ..
+                })
+            )
+    }
+
+    fn parse_at_nearest_clause(
+        &mut self,
+        at_nearest: &mut Option<NearestBlockTarget>,
+        has_position: bool,
+        has_at: bool,
+        has_selector: bool,
+    ) -> bool {
+        let start = self.current().span;
+        self.bump();
+        if at_nearest.is_some() || has_at {
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "duplicate `at` clause in execute block",
+            );
+            return false;
+        }
+        if has_position {
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "`at` and `positioned` cannot be combined in one execute block",
+            );
+            return false;
+        }
+        if has_selector {
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "`as` and `at nearest_block` cannot be combined in one execute block",
+            );
+            return false;
+        }
+        self.bump();
+        if !self.expect_kind(&TokenKind::LParen, "`(` after `nearest_block`") {
+            return false;
+        }
+        let Some((block, _block_span)) = self.parse_text_literal() else {
+            return false;
+        };
+        if !self.expect_kind(&TokenKind::Comma, "`,` after the nearest block id") {
+            return false;
+        }
+        let Some(radius) = self.parse_int_expr() else {
+            return false;
+        };
+        if !self.expect_kind(&TokenKind::RParen, "`)` after the nearest block radius") {
+            return false;
+        }
+        let span = start.join(self.previous_span());
+        *at_nearest = Some(NearestBlockTarget {
+            block,
+            radius,
+            span,
+        });
+        true
     }
 
     fn parse_at_clause(&mut self, at: &mut Option<SelectorValue>, has_position: bool) -> bool {
@@ -1065,6 +1176,7 @@ impl<'tokens> Parser<'tokens> {
         Some(left)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn parse_predicate_atom(&mut self, binder: &Name) -> Option<PredicateExpr> {
         let start = self.current().span;
         let object = self.expect_name("the predicate parameter")?;
@@ -1141,6 +1253,25 @@ impl<'tokens> Parser<'tokens> {
                     value,
                     span,
                 })
+            }
+            "distance" => {
+                let op = match self.current().kind {
+                    TokenKind::Le => CompareOp::Le,
+                    TokenKind::Ge => CompareOp::Ge,
+                    _ => {
+                        let span = self.current().span;
+                        self.error(
+                            codes::SELECT_UNSUPPORTED,
+                            span,
+                            "`distance` currently supports only `<=` and `>=` comparisons",
+                        );
+                        return None;
+                    }
+                };
+                self.bump();
+                let value = self.parse_int_expr()?;
+                let span = start.join(value.span());
+                Some(PredicateExpr::Distance { op, value, span })
             }
             other => {
                 self.error(
@@ -1488,6 +1619,23 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "entity_nbt_int" {
                     return self.parse_entity_nbt_int(&callee);
                 }
+                if callee.joined() == "block_nbt_int" {
+                    return self.parse_block_nbt_int(&callee);
+                }
+                if callee.joined() == "entity_score" {
+                    return self.parse_entity_score(&callee);
+                }
+                if callee.joined() == "location_score" {
+                    return self.parse_location_score(&callee);
+                }
+                if callee.joined() == "game_time" {
+                    if !self.expect_kind(&TokenKind::RParen, "`)` after game_time") {
+                        return None;
+                    }
+                    return Some(IntExpr::GameTime {
+                        span: callee.span.join(self.previous_span()),
+                    });
+                }
                 let mut args = Vec::new();
                 if !self.check_kind(&TokenKind::RParen) {
                     loop {
@@ -1539,6 +1687,75 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(IntExpr::EntityNbtInt {
             path,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_block_nbt_int(&mut self, callee: &Path) -> Option<IntExpr> {
+        let path = if let TokenKind::Text(text) = &self.current().kind {
+            let path = text.clone();
+            self.bump();
+            path
+        } else {
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "expected an NBT path string literal for block_nbt_int",
+            );
+            return None;
+        };
+        if !self.expect_kind(&TokenKind::RParen, "`)` after block_nbt_int NBT path") {
+            return None;
+        }
+        Some(IntExpr::BlockNbtInt {
+            path,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_entity_score(&mut self, callee: &Path) -> Option<IntExpr> {
+        let key = if let TokenKind::Text(text) = &self.current().kind {
+            let key = text.clone();
+            self.bump();
+            key
+        } else {
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "expected a score key string literal for entity_score",
+            );
+            return None;
+        };
+        if !self.expect_kind(&TokenKind::RParen, "`)` after entity_score key") {
+            return None;
+        }
+        Some(IntExpr::EntityScore {
+            key,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_location_score(&mut self, callee: &Path) -> Option<IntExpr> {
+        let key = if let TokenKind::Text(text) = &self.current().kind {
+            let key = text.clone();
+            self.bump();
+            key
+        } else {
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "expected a score key string literal for location_score",
+            );
+            return None;
+        };
+        if !self.expect_kind(&TokenKind::RParen, "`)` after location_score key") {
+            return None;
+        }
+        Some(IntExpr::LocationScore {
+            key,
             span: callee.span.join(self.previous_span()),
         })
     }
@@ -1616,6 +1833,7 @@ const fn predicate_span(predicate: &PredicateExpr) -> Span {
         | PredicateExpr::TagEq { span, .. }
         | PredicateExpr::TagNe { span, .. }
         | PredicateExpr::Score { span, .. }
+        | PredicateExpr::Distance { span, .. }
         | PredicateExpr::And { span, .. } => *span,
     }
 }

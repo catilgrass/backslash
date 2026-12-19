@@ -14,6 +14,7 @@ Implementation has started at the user's request. The current active slice is th
 - Use plain ASCII punctuation in English prose. Avoid em dashes, ellipses, and decorative symbols.
 - User-facing backslash scripts must contain no `raw(...)` commands. When a requested behavior needs a command or operation that the language cannot express yet, add a general typed language primitive and lower it in the backend instead of embedding a raw command string. The long-term target is raw-free scripts; do not add new script examples or installed behaviors that use `raw`. Existing compiler tests for the legacy `raw` builtin may keep using it only to test that legacy surface.
 - Keep API design general. When a proposed function or command has only one narrow purpose, evaluate whether it is frequent enough to justify a dedicated language-level primitive. The threshold for adding a narrow dedicated primitive is concrete: at least 8 of 10 scripts must need it. Below that threshold, prefer composing general primitives in scripts or libraries.
+- Reference examples live under `examples/` with descriptive names and must not mention round numbers in file names or contents. Every example must compile; normal examples must not contain `raw(...)`, and only an explicitly labelled raw-bypass example may demonstrate that legacy escape hatch.
 
 # Boundaries
 

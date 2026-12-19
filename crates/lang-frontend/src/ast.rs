@@ -169,9 +169,22 @@ pub struct ExecuteStmt {
     pub position: Option<[IntExpr; 3]>,
     /// Optional anchor variable or entity selector for `execute at`.
     pub at: Option<SelectorValue>,
+    /// Optional nearest-block search target for `execute at nearest_block(...)`.
+    pub at_nearest: Option<NearestBlockTarget>,
     /// Block body.
     pub body: Block,
     /// Span of the whole statement.
+    pub span: Span,
+}
+
+/// A nearest-block search target for an execute block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NearestBlockTarget {
+    /// Block id to find.
+    pub block: String,
+    /// Search radius in blocks.
+    pub radius: IntExpr,
+    /// Span of the whole clause.
     pub span: Span,
 }
 
@@ -236,6 +249,15 @@ pub enum PredicateExpr {
         objective: String,
         /// Objective span.
         objective_span: Span,
+        /// Comparison operator.
+        op: CompareOp,
+        /// Compile-time integer boundary.
+        value: IntExpr,
+        /// Source span.
+        span: Span,
+    },
+    /// `p.distance <= constant` or `p.distance >= constant`
+    Distance {
         /// Comparison operator.
         op: CompareOp,
         /// Compile-time integer boundary.
@@ -528,6 +550,32 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Runtime integer NBT query for the block at the current execution position.
+    BlockNbtInt {
+        /// NBT path in the current block entity.
+        path: String,
+        /// Source span.
+        span: Span,
+    },
+    /// Runtime integer scoreboard value for the current execution entity.
+    EntityScore {
+        /// Compiler-managed score key.
+        key: String,
+        /// Source span.
+        span: Span,
+    },
+    /// Persistent integer value keyed by the current execution position.
+    LocationScore {
+        /// Compiler-managed score key.
+        key: String,
+        /// Source span.
+        span: Span,
+    },
+    /// Current vanilla world game time in ticks.
+    GameTime {
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl IntExpr {
@@ -540,6 +588,10 @@ impl IntExpr {
             | Self::Binary { span, .. }
             | Self::Group { span, .. }
             | Self::EntityNbtInt { span, .. }
+            | Self::BlockNbtInt { span, .. }
+            | Self::EntityScore { span, .. }
+            | Self::LocationScore { span, .. }
+            | Self::GameTime { span }
             | Self::Call { span, .. } => *span,
             Self::Constant(path) => path.span,
         }

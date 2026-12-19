@@ -73,6 +73,8 @@ fn validation_rejects_a_missing_entry_block() {
         namespace: "ns".to_owned(),
         functions: Vec::new(),
         hooks: Vec::new(),
+        entity_score_keys: std::collections::BTreeSet::new(),
+        location_score_keys: std::collections::BTreeSet::new(),
     };
     assert!(program.validate().is_err());
 }

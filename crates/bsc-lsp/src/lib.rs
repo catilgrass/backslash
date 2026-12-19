@@ -618,6 +618,14 @@ const STDLIB_COMPLETIONS: &[(&str, u32, &str)] = &[
         "fill_relative(x1, y1, z1, x2, y2, z2, block)",
     ),
     ("translate", 3, "translate(x, y, z)"),
+    ("actionbar", 3, "actionbar(selector, text)"),
+    (
+        "play_sound",
+        3,
+        "play_sound(selector, sound, source, volume, pitch)",
+    ),
+    ("set_location_score", 3, "set_location_score(key, value)"),
+    ("set_entity_score", 3, "set_entity_score(key, value)"),
     ("wait", 3, "wait(ticks)"),
     ("anchor.spawn", 3, "anchor.spawn(x, y, z)"),
     ("anchor.destroy", 3, "anchor.destroy(anchor)"),
@@ -842,6 +850,10 @@ fn valid_rename(name: &str) -> bool {
             | "raw"
             | "fill_relative"
             | "translate"
+            | "actionbar"
+            | "play_sound"
+            | "set_location_score"
+            | "set_entity_score"
             | "wait"
     )
 }

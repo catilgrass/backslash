@@ -143,6 +143,9 @@ fn collect_statement(statement: &Stmt, program: &Program, candidates: &mut Vec<C
                     collect_expression(coordinate, program, candidates);
                 }
             }
+            if let Some(target) = &statement.at_nearest {
+                collect_expression(&target.radius, program, candidates);
+            }
             collect_block(&statement.body, program, candidates);
         }
     }
@@ -187,7 +190,13 @@ fn collect_text_expression(
 
 fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut Vec<Candidate>) {
     match expression {
-        IntExpr::Literal { .. } | IntExpr::Constant(_) | IntExpr::EntityNbtInt { .. } => {}
+        IntExpr::Literal { .. }
+        | IntExpr::Constant(_)
+        | IntExpr::EntityNbtInt { .. }
+        | IntExpr::BlockNbtInt { .. }
+        | IntExpr::EntityScore { .. }
+        | IntExpr::LocationScore { .. }
+        | IntExpr::GameTime { .. } => {}
         IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
             collect_expression(operand, program, candidates);
         }
@@ -239,7 +248,9 @@ fn collect_predicate(
         | PredicateExpr::TypeNe { .. }
         | PredicateExpr::TagEq { .. }
         | PredicateExpr::TagNe { .. } => {}
-        PredicateExpr::Score { value, .. } => collect_expression(value, program, candidates),
+        PredicateExpr::Score { value, .. } | PredicateExpr::Distance { value, .. } => {
+            collect_expression(value, program, candidates);
+        }
         PredicateExpr::And { left, right, .. } => {
             collect_predicate(left, program, candidates);
             collect_predicate(right, program, candidates);
@@ -259,6 +270,19 @@ fn signature_for_path(path: &Path, program: &Program) -> Option<(String, Vec<Str
             vec!["x1", "y1", "z1", "x2", "y2", "z2", "block"],
         )),
         "translate" | "std.exe.translate" => Some(("translate(x, y, z)", vec!["x", "y", "z"])),
+        "actionbar" | "std.exe.actionbar" => {
+            Some(("actionbar(selector, text)", vec!["selector", "text"]))
+        }
+        "play_sound" | "std.exe.play_sound" => Some((
+            "play_sound(selector, sound, source, volume, pitch)",
+            vec!["selector", "sound", "source", "volume", "pitch"],
+        )),
+        "set_location_score" | "std.exe.set_location_score" => {
+            Some(("set_location_score(key, value)", vec!["key", "value"]))
+        }
+        "set_entity_score" | "std.exe.set_entity_score" => {
+            Some(("set_entity_score(key, value)", vec!["key", "value"]))
+        }
         "wait" | "std.time.wait" => Some(("wait(ticks)", vec!["ticks"])),
         "anchor.spawn" | "std.anchor.spawn" => Some(("anchor.spawn(x, y, z)", vec!["x", "y", "z"])),
         "anchor.destroy" | "std.anchor.destroy" => Some(("anchor.destroy(anchor)", vec!["anchor"])),

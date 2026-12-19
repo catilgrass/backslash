@@ -13,6 +13,7 @@ use lang_frontend::{
     AnalyzedCondition, AnalyzedFunction, AnalyzedHook, AnalyzedIntExpr, AnalyzedProgram,
     AnalyzedStatHook, AnalyzedStmt, AnalyzedTextPart,
 };
+use std::collections::BTreeSet;
 
 /// Iterations allowed by a generated `while` loop before it exits silently.
 pub const DEFAULT_WHILE_LIMIT: u32 = 1_000;
@@ -26,6 +27,10 @@ pub struct Program {
     pub functions: Vec<Function>,
     /// Tick and event hook declarations in source order.
     pub hooks: Vec<Hook>,
+    /// Compiler-managed entity scoreboard keys used by the program.
+    pub entity_score_keys: BTreeSet<String>,
+    /// Compiler-managed position scoreboard keys used by the program.
+    pub location_score_keys: BTreeSet<String>,
 }
 
 /// One lowered hook declaration.
@@ -336,6 +341,49 @@ pub enum Operation {
         /// Relative offsets in blocks.
         offset: [i32; 3],
     },
+    /// Write a persistent integer value keyed by the current execution position.
+    SetLocationScore {
+        /// Compiler-managed score key.
+        key: String,
+        /// Runtime integer value.
+        value: AnalyzedIntExpr,
+    },
+    /// Write a compiler-managed entity scoreboard value.
+    SetEntityScore {
+        /// Compiler-managed score key.
+        key: String,
+        /// Runtime integer value.
+        value: AnalyzedIntExpr,
+    },
+    /// Send an actionbar message.
+    Actionbar {
+        /// Resolved selector.
+        selector: String,
+        /// Text and runtime scoreboard components.
+        parts: Vec<AnalyzedTextPart>,
+    },
+    /// Play a sound at the current execution position.
+    PlaySound {
+        /// Resolved target selector.
+        selector: String,
+        /// Sound resource location.
+        sound: String,
+        /// Sound source category.
+        source: String,
+        /// Compile-time volume.
+        volume: i32,
+        /// Compile-time pitch.
+        pitch: i32,
+    },
+    /// Execute a generated function at the nearest matching block.
+    ExecuteAtNearestBlock {
+        /// Block id to find.
+        block: String,
+        /// Search radius in blocks.
+        radius: i32,
+        /// Generated body function.
+        function: String,
+    },
     /// Call another function in the same namespace.
     Call {
         /// Callee name in the same namespace.
@@ -467,6 +515,8 @@ pub fn lower(analyzed: &AnalyzedProgram) -> Program {
         namespace: analyzed.namespace.clone(),
         functions: analyzed.functions.iter().map(lower_function).collect(),
         hooks: analyzed.hooks.iter().map(lower_hook).collect(),
+        entity_score_keys: analyzed.entity_score_keys.clone(),
+        location_score_keys: analyzed.location_score_keys.clone(),
     }
 }
 
@@ -580,6 +630,46 @@ impl BlockBuilder {
                         .operations
                         .push(Operation::Translate { offset: *offset });
                 }
+                AnalyzedStmt::SetLocationScore { key, value, .. } => {
+                    self.blocks[current]
+                        .operations
+                        .push(Operation::SetLocationScore {
+                            key: key.clone(),
+                            value: value.clone(),
+                        });
+                }
+                AnalyzedStmt::SetEntityScore { key, value, .. } => {
+                    self.blocks[current]
+                        .operations
+                        .push(Operation::SetEntityScore {
+                            key: key.clone(),
+                            value: value.clone(),
+                        });
+                }
+                AnalyzedStmt::Actionbar {
+                    selector, parts, ..
+                } => {
+                    self.blocks[current].operations.push(Operation::Actionbar {
+                        selector: selector.clone(),
+                        parts: parts.clone(),
+                    });
+                }
+                AnalyzedStmt::PlaySound {
+                    selector,
+                    sound,
+                    source,
+                    volume,
+                    pitch,
+                    ..
+                } => {
+                    self.blocks[current].operations.push(Operation::PlaySound {
+                        selector: selector.clone(),
+                        sound: sound.clone(),
+                        source: source.clone(),
+                        volume: *volume,
+                        pitch: *pitch,
+                    });
+                }
                 AnalyzedStmt::Call {
                     function,
                     arguments,
@@ -596,17 +686,28 @@ impl BlockBuilder {
                     at_anchor,
                     at_selector,
                     function,
+                    at_nearest,
                     ..
                 } => {
-                    self.blocks[current]
-                        .operations
-                        .push(Operation::ExecuteBlock {
-                            selector: selector.clone(),
-                            position: *position,
-                            at_anchor: *at_anchor,
-                            at_selector: at_selector.clone(),
-                            function: function.clone(),
-                        });
+                    if let Some(target) = at_nearest {
+                        self.blocks[current]
+                            .operations
+                            .push(Operation::ExecuteAtNearestBlock {
+                                block: target.block.clone(),
+                                radius: target.radius,
+                                function: function.clone(),
+                            });
+                    } else {
+                        self.blocks[current]
+                            .operations
+                            .push(Operation::ExecuteBlock {
+                                selector: selector.clone(),
+                                position: *position,
+                                at_anchor: *at_anchor,
+                                at_selector: at_selector.clone(),
+                                function: function.clone(),
+                            });
+                    }
                 }
                 AnalyzedStmt::AnchorSpawn { slot, position, .. } => {
                     self.blocks[current]

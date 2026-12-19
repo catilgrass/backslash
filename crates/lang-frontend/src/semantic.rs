@@ -1,10 +1,10 @@
 //! Name resolution, type checks, and compile-time evaluation for v0.1.
 
 use crate::ast::{
-    AssignStmt, AwaitStmt, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl, ExecuteStmt,
-    FnDecl, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name, Path, PredicateExpr,
-    Program, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, TextExpr, ValueType,
-    WhileStmt,
+    AssignStmt, AwaitStmt, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
+    ExecuteStmt, FnDecl, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name, Path,
+    PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, TextExpr,
+    ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::span::Span;
@@ -19,6 +19,10 @@ pub struct AnalyzedProgram {
     pub functions: Vec<AnalyzedFunction>,
     /// Tick and event hook declarations in source order.
     pub hooks: Vec<AnalyzedHook>,
+    /// Compiler-managed entity scoreboard keys used by the program.
+    pub entity_score_keys: BTreeSet<String>,
+    /// Compiler-managed position scoreboard keys used by the program.
+    pub location_score_keys: BTreeSet<String>,
 }
 
 impl AnalyzedProgram {
@@ -79,6 +83,15 @@ pub struct AnalyzedState {
     pub initial: i32,
     /// Source span.
     pub span: Span,
+}
+
+/// A checked nearest-block search target for an execute block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnalyzedNearestBlock {
+    /// Block id to find.
+    pub block: String,
+    /// Search radius in blocks.
+    pub radius: i32,
 }
 
 /// One checked function and its compile-time choices.
@@ -145,6 +158,48 @@ pub enum AnalyzedStmt {
     Translate {
         /// Relative offsets in blocks.
         offset: [i32; 3],
+        /// Source span.
+        span: Span,
+    },
+    /// Write a persistent integer value keyed by the current execution position.
+    SetLocationScore {
+        /// Compiler-managed score key.
+        key: String,
+        /// Runtime integer value.
+        value: AnalyzedIntExpr,
+        /// Source span.
+        span: Span,
+    },
+    /// Write a compiler-managed entity scoreboard value.
+    SetEntityScore {
+        /// Compiler-managed score key.
+        key: String,
+        /// Runtime integer value.
+        value: AnalyzedIntExpr,
+        /// Source span.
+        span: Span,
+    },
+    /// Send an actionbar message.
+    Actionbar {
+        /// Resolved selector.
+        selector: String,
+        /// Ordered text and scoreboard-value components.
+        parts: Vec<AnalyzedTextPart>,
+        /// Source span.
+        span: Span,
+    },
+    /// Play a sound at the current execution position.
+    PlaySound {
+        /// Resolved target selector.
+        selector: String,
+        /// Sound resource location.
+        sound: String,
+        /// Sound source category.
+        source: String,
+        /// Compile-time volume.
+        volume: i32,
+        /// Compile-time pitch.
+        pitch: i32,
         /// Source span.
         span: Span,
     },
@@ -219,6 +274,8 @@ pub enum AnalyzedStmt {
         at_anchor: Option<u32>,
         /// Optional entity selector for `execute at`.
         at_selector: Option<String>,
+        /// Optional nearest-block search target for `execute at nearest_block(...)`.
+        at_nearest: Option<AnalyzedNearestBlock>,
         /// Generated block function name.
         function: String,
         /// Source span.
@@ -252,6 +309,10 @@ impl AnalyzedStmt {
             | Self::Raw { span, .. }
             | Self::FillRelative { span, .. }
             | Self::Translate { span, .. }
+            | Self::SetLocationScore { span, .. }
+            | Self::SetEntityScore { span, .. }
+            | Self::Actionbar { span, .. }
+            | Self::PlaySound { span, .. }
             | Self::Wait { span, .. }
             | Self::Call { span, .. }
             | Self::Let { span, .. }
@@ -307,6 +368,23 @@ pub enum AnalyzedIntExpr {
         /// NBT path in the current entity.
         path: String,
     },
+    /// Runtime integer NBT query for the block at the current execution position.
+    BlockNbtInt {
+        /// NBT path in the current block entity.
+        path: String,
+    },
+    /// Runtime integer scoreboard value for the current execution entity.
+    EntityScore {
+        /// Compiler-managed score key.
+        key: String,
+    },
+    /// Persistent integer value keyed by the current execution position.
+    LocationScore {
+        /// Compiler-managed score key.
+        key: String,
+    },
+    /// Current vanilla world game time in ticks.
+    GameTime,
     /// Wrapping unary minus.
     Neg(Box<Self>),
     /// Wrapping arithmetic or guarded floor division/remainder.
@@ -435,6 +513,8 @@ struct Analyzer {
     hook_capabilities: HookCapabilities,
     hook_self_available: bool,
     hook_entity_bindings: BTreeSet<String>,
+    entity_score_keys: BTreeSet<String>,
+    location_score_keys: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -449,6 +529,7 @@ struct SelectorParts {
     excluded_types: BTreeSet<String>,
     tags: BTreeSet<String>,
     scores: BTreeMap<String, (Option<i64>, Option<i64>)>,
+    distance: Option<(Option<i64>, Option<i64>)>,
 }
 
 fn format_score_range(low: Option<i64>, high: Option<i64>) -> String {
@@ -568,6 +649,8 @@ impl Analyzer {
             hook_capabilities,
             hook_self_available: false,
             hook_entity_bindings: BTreeSet::new(),
+            entity_score_keys: BTreeSet::new(),
+            location_score_keys: BTreeSet::new(),
         }
     }
 
@@ -663,6 +746,8 @@ impl Analyzer {
                 namespace,
                 functions,
                 hooks,
+                entity_score_keys: std::mem::take(&mut self.entity_score_keys),
+                location_score_keys: std::mem::take(&mut self.location_score_keys),
             })
         } else {
             None
@@ -1355,6 +1440,7 @@ impl Analyzer {
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn check_execute(
         &mut self,
         statement: &ExecuteStmt,
@@ -1390,6 +1476,45 @@ impl Analyzer {
                 }
             }
         }
+        let at_nearest = if let Some(target) = &statement.at_nearest {
+            if selector.is_some() || position.is_some() || statement.at.is_some() {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    target.span,
+                    "`at nearest_block` cannot be combined with `as`, `positioned`, or another `at` clause",
+                );
+                return None;
+            }
+            if crate::piston::is_pushable(&target.block).is_none() {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    target.span,
+                    format!(
+                        "unknown Minecraft Java 1.20.1 block state `{}`",
+                        target.block
+                    ),
+                );
+                return None;
+            }
+            let radius = self.evaluate(&target.radius)?;
+            if !(1..=16).contains(&radius) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    target.radius.span(),
+                    "nearest_block radius must be an integer from 1 through 16",
+                );
+                return None;
+            }
+            Some(AnalyzedNearestBlock {
+                block: target.block.clone(),
+                radius,
+            })
+        } else {
+            None
+        };
         let function = format!("__bs_block_{}", self.block_counter);
         self.block_counter += 1;
         let saved_variables = self.variables.clone();
@@ -1438,6 +1563,7 @@ impl Analyzer {
             position,
             at_anchor,
             at_selector,
+            at_nearest,
             function,
             span: statement.span,
         })
@@ -1498,6 +1624,9 @@ impl Analyzer {
                 .join(",");
             arguments.push(format!("scores={{{ranges}}}"));
         }
+        if let Some((low, high)) = parts.distance {
+            arguments.push(format!("distance={}", format_score_range(low, high)));
+        }
         if arguments.is_empty() {
             Some(select.base.clone())
         } else {
@@ -1531,6 +1660,9 @@ impl Analyzer {
                 span,
             } => {
                 self.apply_score_predicate(objective, *objective_span, *op, value, *span, parts)?;
+            }
+            PredicateExpr::Distance { op, value, span } => {
+                self.apply_distance_predicate(*op, value, *span, parts)?;
             }
             PredicateExpr::And { left, right, .. } => {
                 self.apply_selector_predicate(left, parts)?;
@@ -1704,6 +1836,54 @@ impl Analyzer {
         Some(())
     }
 
+    fn apply_distance_predicate(
+        &mut self,
+        op: CompareOp,
+        value: &IntExpr,
+        span: Span,
+        parts: &mut SelectorParts,
+    ) -> Option<()> {
+        if self.selector_bound_uses_runtime_local(value) {
+            self.error(
+                codes::SELECT_UNSUPPORTED,
+                "type",
+                span,
+                "runtime locals cannot be used in a select predicate",
+            );
+            return None;
+        }
+        let boundary = i64::from(self.evaluate(value)?);
+        let (mut low, mut high) = parts.distance.unwrap_or((None, None));
+        match op {
+            CompareOp::Le => {
+                high = Some(high.map_or(boundary, |existing| existing.min(boundary)));
+            }
+            CompareOp::Ge => {
+                low = Some(low.map_or(boundary, |existing| existing.max(boundary)));
+            }
+            CompareOp::Lt | CompareOp::Gt | CompareOp::Eq | CompareOp::Ne => {
+                self.error(
+                    codes::SELECT_UNSUPPORTED,
+                    "type",
+                    span,
+                    "`distance` currently supports only `<=` and `>=`",
+                );
+                return None;
+            }
+        }
+        if matches!((low, high), (Some(low), Some(high)) if low > high) {
+            self.error(
+                codes::SELECT_UNSATISFIABLE,
+                "type",
+                span,
+                "conjoined distance predicates leave no representable interval",
+            );
+            return None;
+        }
+        parts.distance = Some((low, high));
+        Some(())
+    }
+
     fn selector_bound_uses_runtime_local(&self, value: &IntExpr) -> bool {
         match value {
             IntExpr::Constant(path) => {
@@ -1715,7 +1895,13 @@ impl Analyzer {
                 self.selector_bound_uses_runtime_local(left)
                     || self.selector_bound_uses_runtime_local(right)
             }
-            IntExpr::Literal { .. } | IntExpr::Call { .. } | IntExpr::EntityNbtInt { .. } => false,
+            IntExpr::Literal { .. }
+            | IntExpr::Call { .. }
+            | IntExpr::EntityNbtInt { .. }
+            | IntExpr::BlockNbtInt { .. }
+            | IntExpr::EntityScore { .. }
+            | IntExpr::LocationScore { .. }
+            | IntExpr::GameTime { .. } => false,
         }
     }
 
@@ -1960,6 +2146,7 @@ impl Analyzer {
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn analyze_runtime_expr(&mut self, expression: &IntExpr) -> Option<AnalyzedIntExpr> {
         match expression {
             IntExpr::Literal { value, .. } => Some(AnalyzedIntExpr::Literal(*value)),
@@ -2008,6 +2195,45 @@ impl Analyzer {
                 }
                 Some(AnalyzedIntExpr::EntityNbtInt { path: path.clone() })
             }
+            IntExpr::BlockNbtInt { path, span } => {
+                if !is_valid_nbt_path(path) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        "block_nbt_int expects a nonempty NBT path containing only letters, digits, `_`, `.`, `[`, and `]`",
+                    );
+                    return None;
+                }
+                Some(AnalyzedIntExpr::BlockNbtInt { path: path.clone() })
+            }
+            IntExpr::EntityScore { key, span } => {
+                if !is_valid_state_key(key) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        "entity_score expects a nonempty key of lowercase letters, digits, and `_`",
+                    );
+                    return None;
+                }
+                self.entity_score_keys.insert(key.clone());
+                Some(AnalyzedIntExpr::EntityScore { key: key.clone() })
+            }
+            IntExpr::LocationScore { key, span } => {
+                if !is_valid_state_key(key) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        "location_score expects a nonempty key of lowercase letters, digits, and `_`",
+                    );
+                    return None;
+                }
+                self.location_score_keys.insert(key.clone());
+                Some(AnalyzedIntExpr::LocationScore { key: key.clone() })
+            }
+            IntExpr::GameTime { .. } => Some(AnalyzedIntExpr::GameTime),
             IntExpr::Call { callee, args, span } => self.analyze_int_call(callee, args, *span),
             IntExpr::Binary {
                 op,
@@ -2169,7 +2395,16 @@ impl Analyzer {
     fn check_await(&mut self, statement: &AwaitStmt) -> Option<AnalyzedStmt> {
         match self.lookup_builtin(&statement.callee) {
             Some(Builtin::Wait) => {}
-            Some(Builtin::Tellraw | Builtin::Raw | Builtin::FillRelative | Builtin::Translate) => {
+            Some(
+                Builtin::Tellraw
+                | Builtin::Raw
+                | Builtin::FillRelative
+                | Builtin::Translate
+                | Builtin::Actionbar
+                | Builtin::PlaySound
+                | Builtin::SetLocationScore
+                | Builtin::SetEntityScore,
+            ) => {
                 self.error(
                     codes::INVALID_AWAIT,
                     "type",
@@ -2316,6 +2551,10 @@ impl Analyzer {
             Builtin::Raw => self.check_raw(statement),
             Builtin::FillRelative => self.check_fill_relative(statement),
             Builtin::Translate => self.check_translate(statement),
+            Builtin::Actionbar => self.check_actionbar(statement),
+            Builtin::PlaySound => self.check_play_sound(statement),
+            Builtin::SetLocationScore => self.check_set_location_score(statement),
+            Builtin::SetEntityScore => self.check_set_entity_score(statement),
         }
     }
 
@@ -2453,6 +2692,300 @@ impl Analyzer {
         })
     }
 
+    fn resolve_output_selector(&mut self, argument: &CallArg, channel: &str) -> Option<String> {
+        match &argument.value {
+            CallArgValue::Selector(selector) => Some(selector.clone()),
+            CallArgValue::Select(select) => {
+                self.resolve_selector(&SelectorValue::Select(select.clone()))
+            }
+            CallArgValue::SelfValue if self.in_execute_block || self.hook_self_available => {
+                Some("@s".to_owned())
+            }
+            CallArgValue::Int(IntExpr::Constant(path))
+                if path.segments.len() == 1
+                    && self.hook_entity_bindings.contains(&path.segments[0].text) =>
+            {
+                Some("@s".to_owned())
+            }
+            CallArgValue::SelfValue => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    "`self` is only available inside execute blocks or event hooks with a primary entity",
+                );
+                None
+            }
+            CallArgValue::Text(_) | CallArgValue::TextExpr(_) | CallArgValue::Int(_) => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    format!("the first argument to `{channel}` must be a selector literal"),
+                );
+                None
+            }
+        }
+    }
+
+    fn analyze_output_text(
+        &mut self,
+        argument: &CallArg,
+        channel: &str,
+    ) -> Option<Vec<AnalyzedTextPart>> {
+        match &argument.value {
+            CallArgValue::Text(text) => Some(vec![AnalyzedTextPart::Text(text.clone())]),
+            CallArgValue::TextExpr(expression) => self.analyze_tellraw_text_expr(expression),
+            CallArgValue::Int(IntExpr::Constant(path))
+                if path.segments.len() == 1
+                    && self.local_texts.contains_key(&path.segments[0].text) =>
+            {
+                Some(vec![AnalyzedTextPart::Text(
+                    self.local_texts[&path.segments[0].text].clone(),
+                )])
+            }
+            CallArgValue::Selector(_)
+            | CallArgValue::Select(_)
+            | CallArgValue::Int(_)
+            | CallArgValue::SelfValue => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    format!(
+                        "the second argument to `{channel}` must be a string literal, a compile-time string local, or a text expression"
+                    ),
+                );
+                None
+            }
+        }
+    }
+
+    fn check_actionbar(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
+        if statement.args.len() != 2 {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                statement.span,
+                "`actionbar` expects two arguments: a selector and text",
+            );
+            return None;
+        }
+        let selector = self.resolve_output_selector(&statement.args[0], "actionbar")?;
+        let parts = self.analyze_output_text(&statement.args[1], "actionbar")?;
+        Some(AnalyzedStmt::Actionbar {
+            selector,
+            parts,
+            span: statement.span,
+        })
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn check_play_sound(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
+        if statement.args.len() != 5 {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                statement.span,
+                "`play_sound` expects a selector, sound id, source, volume, and pitch",
+            );
+            return None;
+        }
+        let selector = self.resolve_output_selector(&statement.args[0], "play_sound")?;
+        let CallArgValue::Text(sound) = &statement.args[1].value else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.args[1].span,
+                "the second argument to `play_sound` must be a sound id string",
+            );
+            return None;
+        };
+        let sound = sound.clone();
+        let sound_span = statement.args[1].span;
+        if !is_valid_resource_location(&sound) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                sound_span,
+                "sound id must be a lowercase `namespace:path` resource location",
+            );
+            return None;
+        }
+        let CallArgValue::Text(source) = &statement.args[2].value else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.args[2].span,
+                "the third argument to `play_sound` must be a sound source string",
+            );
+            return None;
+        };
+        let source = source.clone();
+        let source_span = statement.args[2].span;
+        if !matches!(
+            source.as_str(),
+            "master"
+                | "music"
+                | "record"
+                | "weather"
+                | "block"
+                | "hostile"
+                | "neutral"
+                | "player"
+                | "ambient"
+                | "voice"
+        ) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                source_span,
+                "sound source must be a vanilla 1.20.1 sound category",
+            );
+            return None;
+        }
+        let CallArgValue::Int(volume_expression) = &statement.args[3].value else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.args[3].span,
+                "the fourth argument to `play_sound` must be a compile-time integer volume",
+            );
+            return None;
+        };
+        let volume = self.evaluate(volume_expression)?;
+        let CallArgValue::Int(pitch_expression) = &statement.args[4].value else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.args[4].span,
+                "the fifth argument to `play_sound` must be a compile-time integer pitch",
+            );
+            return None;
+        };
+        let pitch = self.evaluate(pitch_expression)?;
+        if !(0..=100).contains(&volume) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "const",
+                statement.args[3].span,
+                "sound volume must be an integer from 0 through 100",
+            );
+            return None;
+        }
+        if !(1..=100).contains(&pitch) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "const",
+                statement.args[4].span,
+                "sound pitch must be an integer from 1 through 100",
+            );
+            return None;
+        }
+        Some(AnalyzedStmt::PlaySound {
+            selector,
+            sound,
+            source,
+            volume,
+            pitch,
+            span: statement.span,
+        })
+    }
+
+    fn check_set_location_score(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
+        if statement.args.len() != 2 {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                statement.span,
+                "`set_location_score` expects a key and an integer value",
+            );
+            return None;
+        }
+        let CallArgValue::Text(key) = &statement.args[0].value else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.args[0].span,
+                "the first argument to `set_location_score` must be a key string",
+            );
+            return None;
+        };
+        let key = key.clone();
+        if !is_valid_state_key(&key) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.args[0].span,
+                "the `set_location_score` key must contain only lowercase letters, digits, and `_`",
+            );
+            return None;
+        }
+        let CallArgValue::Int(expression) = &statement.args[1].value else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.args[1].span,
+                "the second argument to `set_location_score` must be an integer expression",
+            );
+            return None;
+        };
+        let value = self.analyze_runtime_expr(expression)?;
+        self.location_score_keys.insert(key.clone());
+        Some(AnalyzedStmt::SetLocationScore {
+            key,
+            value,
+            span: statement.span,
+        })
+    }
+
+    fn check_set_entity_score(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
+        if statement.args.len() != 2 {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                statement.span,
+                "`set_entity_score` expects a key and an integer value",
+            );
+            return None;
+        }
+        let CallArgValue::Text(key) = &statement.args[0].value else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.args[0].span,
+                "the first argument to `set_entity_score` must be a key string",
+            );
+            return None;
+        };
+        let key = key.clone();
+        if !is_valid_state_key(&key) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.args[0].span,
+                "the `set_entity_score` key must contain only lowercase letters, digits, and `_`",
+            );
+            return None;
+        }
+        let CallArgValue::Int(expression) = &statement.args[1].value else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.args[1].span,
+                "the second argument to `set_entity_score` must be an integer expression",
+            );
+            return None;
+        };
+        let value = self.analyze_runtime_expr(expression)?;
+        self.entity_score_keys.insert(key.clone());
+        Some(AnalyzedStmt::SetEntityScore {
+            key,
+            value,
+            span: statement.span,
+        })
+    }
+
     fn int_expr_has_runtime_value(&self, expression: &IntExpr) -> bool {
         match expression {
             IntExpr::Literal { .. } => false,
@@ -2472,7 +3005,12 @@ impl Analyzer {
             IntExpr::Binary { left, right, .. } => {
                 self.int_expr_has_runtime_value(left) || self.int_expr_has_runtime_value(right)
             }
-            IntExpr::Call { .. } | IntExpr::EntityNbtInt { .. } => true,
+            IntExpr::Call { .. }
+            | IntExpr::EntityNbtInt { .. }
+            | IntExpr::BlockNbtInt { .. }
+            | IntExpr::EntityScore { .. }
+            | IntExpr::LocationScore { .. }
+            | IntExpr::GameTime { .. } => true,
         }
     }
 
@@ -2625,11 +3163,23 @@ impl Analyzer {
             ["raw"] if self.imports.contains("std.exe") => Some(Builtin::Raw),
             ["fill_relative"] if self.imports.contains("std.exe") => Some(Builtin::FillRelative),
             ["translate"] if self.imports.contains("std.exe") => Some(Builtin::Translate),
+            ["actionbar"] if self.imports.contains("std.exe") => Some(Builtin::Actionbar),
+            ["play_sound"] if self.imports.contains("std.exe") => Some(Builtin::PlaySound),
+            ["set_location_score"] if self.imports.contains("std.exe") => {
+                Some(Builtin::SetLocationScore)
+            }
+            ["set_entity_score"] if self.imports.contains("std.exe") => {
+                Some(Builtin::SetEntityScore)
+            }
             ["wait"] if self.imports.contains("std.time") => Some(Builtin::Wait),
             ["std", "exe", "tellraw"] => Some(Builtin::Tellraw),
             ["std", "exe", "raw"] => Some(Builtin::Raw),
             ["std", "exe", "fill_relative"] => Some(Builtin::FillRelative),
             ["std", "exe", "translate"] => Some(Builtin::Translate),
+            ["std", "exe", "actionbar"] => Some(Builtin::Actionbar),
+            ["std", "exe", "play_sound"] => Some(Builtin::PlaySound),
+            ["std", "exe", "set_location_score"] => Some(Builtin::SetLocationScore),
+            ["std", "exe", "set_entity_score"] => Some(Builtin::SetEntityScore),
             ["std", "time", "wait"] => Some(Builtin::Wait),
             _ => None,
         }
@@ -2644,7 +3194,10 @@ impl Analyzer {
         let joined = path.joined();
         if Self::builtin_is_known(path) {
             let module = match segments.as_slice() {
-                ["tellraw" | "raw" | "fill_relative" | "translate"] => "std.exe",
+                [
+                    "tellraw" | "raw" | "fill_relative" | "translate" | "actionbar" | "play_sound"
+                    | "set_location_score" | "set_entity_score",
+                ] => "std.exe",
                 ["wait"] => "std.time",
                 _ => "the matching std module",
             };
@@ -2677,11 +3230,26 @@ impl Analyzer {
             .collect();
         matches!(
             segments.as_slice(),
-            ["tellraw" | "raw" | "fill_relative" | "translate" | "wait"]
+            ["tellraw"
+                | "raw"
+                | "fill_relative"
+                | "translate"
+                | "actionbar"
+                | "play_sound"
+                | "set_location_score"
+                | "set_entity_score"
+                | "wait"]
                 | [
                     "std",
                     "exe",
-                    "tellraw" | "raw" | "fill_relative" | "translate"
+                    "tellraw"
+                        | "raw"
+                        | "fill_relative"
+                        | "translate"
+                        | "actionbar"
+                        | "play_sound"
+                        | "set_location_score"
+                        | "set_entity_score"
                 ]
                 | ["std", "time", "wait"]
         )
@@ -2723,6 +3291,42 @@ impl Analyzer {
                     "const",
                     *span,
                     "`entity_nbt_int(...)` is a runtime entity query and cannot be used in compile-time expressions",
+                );
+                None
+            }
+            IntExpr::BlockNbtInt { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    "`block_nbt_int(...)` is a runtime block query and cannot be used in compile-time expressions",
+                );
+                None
+            }
+            IntExpr::EntityScore { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    "`entity_score(...)` is a runtime entity score query and cannot be used in compile-time expressions",
+                );
+                None
+            }
+            IntExpr::GameTime { span } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    "`game_time()` is a runtime query and cannot be used in compile-time expressions",
+                );
+                None
+            }
+            IntExpr::LocationScore { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    "`location_score(...)` is a runtime position query and cannot be used in compile-time expressions",
                 );
                 None
             }
@@ -2791,6 +3395,10 @@ enum Builtin {
     Raw,
     FillRelative,
     Translate,
+    Actionbar,
+    PlaySound,
+    SetLocationScore,
+    SetEntityScore,
     Wait,
 }
 
@@ -2842,7 +3450,9 @@ fn collect_statement_calls(caller: &str, statements: &[AnalyzedStmt], calls: &mu
             }
             AnalyzedStmt::Let { value, .. }
             | AnalyzedStmt::Assign { value, .. }
-            | AnalyzedStmt::Return { value, .. } => {
+            | AnalyzedStmt::Return { value, .. }
+            | AnalyzedStmt::SetLocationScore { value, .. }
+            | AnalyzedStmt::SetEntityScore { value, .. } => {
                 collect_expression_call(caller, value, calls);
             }
             AnalyzedStmt::If {
@@ -2868,7 +3478,7 @@ fn collect_statement_calls(caller: &str, statements: &[AnalyzedStmt], calls: &mu
                     span: *span,
                 });
             }
-            AnalyzedStmt::TellrawParts { parts, .. } => {
+            AnalyzedStmt::TellrawParts { parts, .. } | AnalyzedStmt::Actionbar { parts, .. } => {
                 for part in parts {
                     if let AnalyzedTextPart::Score(expression) = part {
                         collect_expression_call(caller, expression, calls);
@@ -2879,6 +3489,7 @@ fn collect_statement_calls(caller: &str, statements: &[AnalyzedStmt], calls: &mu
             | AnalyzedStmt::Raw { .. }
             | AnalyzedStmt::FillRelative { .. }
             | AnalyzedStmt::Translate { .. }
+            | AnalyzedStmt::PlaySound { .. }
             | AnalyzedStmt::Wait { .. }
             | AnalyzedStmt::AnchorSpawn { .. }
             | AnalyzedStmt::AnchorDestroy { .. } => {}
@@ -2909,7 +3520,11 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::Local(_)
         | AnalyzedIntExpr::PlayerHealth
         | AnalyzedIntExpr::PlayerY
-        | AnalyzedIntExpr::EntityNbtInt { .. } => {}
+        | AnalyzedIntExpr::EntityNbtInt { .. }
+        | AnalyzedIntExpr::BlockNbtInt { .. }
+        | AnalyzedIntExpr::EntityScore { .. }
+        | AnalyzedIntExpr::LocationScore { .. }
+        | AnalyzedIntExpr::GameTime => {}
         AnalyzedIntExpr::Neg(inner) => collect_expression_call(caller, inner, calls),
         AnalyzedIntExpr::Binary { left, right, .. } => {
             collect_expression_call(caller, left, calls);
@@ -2959,6 +3574,29 @@ fn is_valid_nbt_path(path: &str) -> bool {
     !path.is_empty()
         && path.chars().all(|character| {
             character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | '[' | ']')
+        })
+}
+
+fn is_valid_state_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.chars().all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+        })
+}
+
+fn is_valid_resource_location(value: &str) -> bool {
+    let Some((namespace, path)) = value.split_once(':') else {
+        return false;
+    };
+    !namespace.is_empty()
+        && !path.is_empty()
+        && namespace.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-' | b'.')
+        })
+        && path.bytes().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || matches!(byte, b'_' | b'-' | b'.' | b'/')
         })
 }
 

@@ -752,6 +752,9 @@ impl<'a> Resolver<'a> {
                 _ => self.walk_selector(target),
             }
         }
+        if let Some(target) = &statement.at_nearest {
+            self.walk_int_expr(&target.radius);
+        }
         self.execute_depth += 1;
         self.walk_block(&statement.body);
         self.execute_depth -= 1;
@@ -863,7 +866,12 @@ impl<'a> Resolver<'a> {
 
     fn walk_int_expr(&mut self, expression: &IntExpr) {
         match expression {
-            IntExpr::Literal { .. } | IntExpr::EntityNbtInt { .. } => {}
+            IntExpr::Literal { .. }
+            | IntExpr::EntityNbtInt { .. }
+            | IntExpr::BlockNbtInt { .. }
+            | IntExpr::EntityScore { .. }
+            | IntExpr::LocationScore { .. }
+            | IntExpr::GameTime { .. } => {}
             IntExpr::Constant(path) => self.reference_constant(path),
             IntExpr::Call { callee, args, .. } => {
                 self.reference_callee(callee);
@@ -903,11 +911,29 @@ impl<'a> Resolver<'a> {
                 Some("builtin fill_relative(x1, y1, z1, x2, y2, z2, block)")
             }
             "translate" if self.imports.contains("std.exe") => Some("builtin translate(x, y, z)"),
+            "actionbar" if self.imports.contains("std.exe") => {
+                Some("builtin actionbar(selector, text)")
+            }
+            "play_sound" if self.imports.contains("std.exe") => {
+                Some("builtin play_sound(selector, sound, source, volume, pitch)")
+            }
+            "set_location_score" if self.imports.contains("std.exe") => {
+                Some("builtin set_location_score(key, value)")
+            }
+            "set_entity_score" if self.imports.contains("std.exe") => {
+                Some("builtin set_entity_score(key, value)")
+            }
             "wait" if self.imports.contains("std.time") => Some("builtin wait(ticks)"),
             "std.exe.tellraw" => Some("builtin tellraw(selector, text)"),
             "std.exe.raw" => Some("builtin raw(command)"),
             "std.exe.fill_relative" => Some("builtin fill_relative(x1, y1, z1, x2, y2, z2, block)"),
             "std.exe.translate" => Some("builtin translate(x, y, z)"),
+            "std.exe.actionbar" => Some("builtin actionbar(selector, text)"),
+            "std.exe.play_sound" => {
+                Some("builtin play_sound(selector, sound, source, volume, pitch)")
+            }
+            "std.exe.set_location_score" => Some("builtin set_location_score(key, value)"),
+            "std.exe.set_entity_score" => Some("builtin set_entity_score(key, value)"),
             "std.time.wait" => Some("builtin wait(ticks)"),
             "anchor.spawn" if self.imports.contains("std.anchor") => {
                 Some("builtin anchor.spawn(x, y, z)")
@@ -1038,7 +1064,9 @@ impl<'a> Resolver<'a> {
             | PredicateExpr::TypeNe { .. }
             | PredicateExpr::TagEq { .. }
             | PredicateExpr::TagNe { .. } => {}
-            PredicateExpr::Score { value, .. } => self.walk_int_expr(value),
+            PredicateExpr::Score { value, .. } | PredicateExpr::Distance { value, .. } => {
+                self.walk_int_expr(value);
+            }
             PredicateExpr::And { left, right, .. } => {
                 self.walk_predicate(left);
                 self.walk_predicate(right);

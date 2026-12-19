@@ -230,6 +230,7 @@ struct NamespaceEmitter<'a> {
 }
 
 impl NamespaceEmitter<'_> {
+    #[allow(clippy::too_many_lines)]
     fn emit(&mut self) {
         let namespace = self.namespace;
         let objective = format!("bs.{namespace}.state");
@@ -256,7 +257,9 @@ impl NamespaceEmitter<'_> {
             .iter()
             .any(|function| function.local_count > 0 || function.returns_int)
             || has_hook_vars
-            || program_uses_player_health(self.program);
+            || program_uses_player_health(self.program)
+            || !self.program.entity_score_keys.is_empty()
+            || !self.program.location_score_keys.is_empty();
         let has_anchors = self
             .program
             .functions
@@ -688,7 +691,11 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
     match expression {
         AnalyzedIntExpr::PlayerHealth
         | AnalyzedIntExpr::PlayerY
-        | AnalyzedIntExpr::EntityNbtInt { .. } => true,
+        | AnalyzedIntExpr::EntityNbtInt { .. }
+        | AnalyzedIntExpr::BlockNbtInt { .. }
+        | AnalyzedIntExpr::EntityScore { .. }
+        | AnalyzedIntExpr::LocationScore { .. }
+        | AnalyzedIntExpr::GameTime => true,
         AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) => false,
         AnalyzedIntExpr::Neg(inner) => uses_player_health(inner),
         AnalyzedIntExpr::Binary { left, right, .. } => {
@@ -711,8 +718,15 @@ fn function_uses_player_health(function: &Function) -> bool {
     function.blocks.iter().any(|block| {
         let operation_uses_health = block.operations.iter().any(|operation| match operation {
             Operation::Call { arguments, .. } => arguments.iter().any(uses_player_health),
-            Operation::Let { value, .. } | Operation::Assign { value, .. } => {
-                uses_player_health(value)
+            Operation::Let { value, .. }
+            | Operation::Assign { value, .. }
+            | Operation::SetLocationScore { value, .. }
+            | Operation::SetEntityScore { value, .. } => uses_player_health(value),
+            Operation::TellrawParts { parts, .. } | Operation::Actionbar { parts, .. } => {
+                parts.iter().any(|part| match part {
+                    AnalyzedTextPart::Text(_) => false,
+                    AnalyzedTextPart::Score(expression) => uses_player_health(expression),
+                })
             }
             _ => false,
         });
@@ -779,6 +793,18 @@ fn hook_init_lines(program: &Program, namespace: &str, vars_objective: &str) -> 
             ));
         }
     }
+    for key in &program.entity_score_keys {
+        lines.push(format!(
+            "scoreboard objectives add {} dummy",
+            entity_score_objective(namespace, key)
+        ));
+    }
+    for key in &program.location_score_keys {
+        lines.push(format!(
+            "scoreboard objectives add {} dummy",
+            location_score_objective(namespace, key)
+        ));
+    }
     lines
 }
 
@@ -810,6 +836,17 @@ fn append_operations(
                     parts,
                 );
             }
+            Operation::Actionbar { selector, parts } => {
+                append_actionbar_parts(
+                    lines,
+                    program,
+                    &function.name,
+                    vars_objective,
+                    next_temp,
+                    selector,
+                    parts,
+                );
+            }
             Operation::Raw { command } => lines.push(command.clone()),
             Operation::FillRelative { from, to, block } => {
                 lines.push(format!(
@@ -828,6 +865,39 @@ fn append_operations(
                     relative_coordinate(offset[0]),
                     relative_coordinate(offset[1]),
                     relative_coordinate(offset[2]),
+                ));
+            }
+            Operation::SetLocationScore { key, value } => {
+                let operand = emit_int_expression(
+                    lines,
+                    program,
+                    value,
+                    &function.name,
+                    vars_objective,
+                    next_temp,
+                );
+                append_set_location_score(lines, &program.namespace, key, operand, vars_objective);
+            }
+            Operation::SetEntityScore { key, value } => {
+                let operand = emit_int_expression(
+                    lines,
+                    program,
+                    value,
+                    &function.name,
+                    vars_objective,
+                    next_temp,
+                );
+                append_set_entity_score(lines, &program.namespace, key, operand, vars_objective);
+            }
+            Operation::PlaySound {
+                selector,
+                sound,
+                source,
+                volume,
+                pitch,
+            } => {
+                lines.push(format!(
+                    "playsound {sound} {source} {selector} ~ ~ ~ {volume} {pitch}"
                 ));
             }
             Operation::Call {
@@ -860,6 +930,11 @@ fn append_operations(
                 at_selector.as_deref(),
                 callee,
             ),
+            Operation::ExecuteAtNearestBlock {
+                block,
+                radius,
+                function: callee,
+            } => append_execute_at_nearest_block(lines, program, block, *radius, callee),
             Operation::Let { slot, value } | Operation::Assign { slot, value } => {
                 let operand = emit_int_expression(
                     lines,
@@ -988,6 +1063,149 @@ fn relative_coordinate(value: i32) -> String {
     }
 }
 
+fn entity_score_objective(namespace: &str, key: &str) -> String {
+    format!("bs.{namespace}.u.{key}")
+}
+
+fn location_score_objective(namespace: &str, key: &str) -> String {
+    format!("bs.{namespace}.l.{key}")
+}
+
+fn location_score_tag(namespace: &str, key: &str) -> String {
+    format!(
+        "bsloc_{}_{}",
+        sanitize_tag_part(namespace),
+        sanitize_tag_part(key)
+    )
+}
+
+fn ensure_location_marker(lines: &mut Vec<String>, tag: &str, objective: &str) {
+    lines.push(format!(
+        "execute unless entity @e[type=minecraft:marker,tag={tag},distance=..0.1,limit=1] run summon minecraft:marker ~ ~ ~ {{Tags:[\"{tag}\"]}}"
+    ));
+    lines.push(format!(
+        "scoreboard players add @e[type=minecraft:marker,tag={tag},distance=..0.1,limit=1] {objective} 0"
+    ));
+}
+
+fn append_set_location_score(
+    lines: &mut Vec<String>,
+    namespace: &str,
+    key: &str,
+    operand: Operand,
+    vars_objective: &str,
+) {
+    let tag = location_score_tag(namespace, key);
+    let objective = location_score_objective(namespace, key);
+    ensure_location_marker(lines, &tag, &objective);
+    match operand {
+        Operand::Literal(value) => {
+            lines.push(format!(
+                "scoreboard players set @e[type=minecraft:marker,tag={tag},distance=..0.1,limit=1] {objective} {value}"
+            ));
+        }
+        Operand::Holder(holder) => {
+            lines.push(format!(
+                "scoreboard players operation @e[type=minecraft:marker,tag={tag},distance=..0.1,limit=1] {objective} = {holder} {vars_objective}"
+            ));
+        }
+    }
+}
+
+fn append_set_entity_score(
+    lines: &mut Vec<String>,
+    namespace: &str,
+    key: &str,
+    operand: Operand,
+    vars_objective: &str,
+) {
+    let objective = entity_score_objective(namespace, key);
+    match operand {
+        Operand::Literal(value) => {
+            lines.push(format!("scoreboard players set @s {objective} {value}"));
+        }
+        Operand::Holder(holder) => {
+            lines.push(format!(
+                "scoreboard players operation @s {objective} = {holder} {vars_objective}"
+            ));
+        }
+    }
+}
+
+fn sanitize_tag_part(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn nearest_block_tag(namespace: &str, function: &str) -> String {
+    format!(
+        "bsnb_{}_{}",
+        sanitize_tag_part(namespace),
+        sanitize_tag_part(function)
+    )
+}
+
+fn nearest_block_offsets(radius: i32) -> Vec<(i32, i32, i32)> {
+    let limit = i64::from(radius) * 2;
+    let limit_squared = limit * limit;
+    let mut offsets = Vec::new();
+    for x in -radius..=radius {
+        for y in -radius..=radius {
+            for z in -radius..=radius {
+                let twice_min_x = i64::from((x.abs() * 2 - 1).max(0));
+                let twice_min_y = i64::from((y.abs() * 2 - 1).max(0));
+                let twice_min_z = i64::from((z.abs() * 2 - 1).max(0));
+                let minimum_squared = twice_min_x * twice_min_x
+                    + twice_min_y * twice_min_y
+                    + twice_min_z * twice_min_z;
+                if minimum_squared <= limit_squared {
+                    offsets.push((x, y, z));
+                }
+            }
+        }
+    }
+    offsets
+}
+
+fn append_execute_at_nearest_block(
+    lines: &mut Vec<String>,
+    program: &Program,
+    block: &str,
+    radius: i32,
+    callee: &str,
+) {
+    let Some(target) = program
+        .functions
+        .iter()
+        .find(|candidate| candidate.name == callee)
+    else {
+        return;
+    };
+    let tag = nearest_block_tag(&program.namespace, &target.name);
+    lines.push(format!("kill @e[type=minecraft:marker,tag={tag}]"));
+    for (x, y, z) in nearest_block_offsets(radius) {
+        lines.push(format!(
+            "execute align xyz positioned {} {} {} if block ~ ~ ~ {block} run summon minecraft:marker ~0.5 ~0.5 ~0.5 {{Tags:[\"{tag}\"]}}",
+            relative_coordinate(x),
+            relative_coordinate(y),
+            relative_coordinate(z),
+        ));
+    }
+    lines.push(format!(
+        "execute at @e[type=minecraft:marker,tag={tag},limit=1,sort=nearest,distance=..{radius}] run function {}",
+        function_id(&program.namespace, target)
+    ));
+    lines.push(format!("kill @e[type=minecraft:marker,tag={tag}]"));
+}
+
 enum Operand {
     Literal(i32),
     Holder(String),
@@ -1002,6 +1220,36 @@ fn append_tellraw_parts(
     selector: &str,
     parts: &[AnalyzedTextPart],
 ) {
+    let components =
+        render_text_components(lines, program, function, vars_objective, next_temp, parts);
+    lines.push(format!("tellraw {selector} [{}]", components.join(",")));
+}
+
+fn append_actionbar_parts(
+    lines: &mut Vec<String>,
+    program: &Program,
+    function: &str,
+    vars_objective: &str,
+    next_temp: &mut u32,
+    selector: &str,
+    parts: &[AnalyzedTextPart],
+) {
+    let components =
+        render_text_components(lines, program, function, vars_objective, next_temp, parts);
+    lines.push(format!(
+        "title {selector} actionbar [{}]",
+        components.join(",")
+    ));
+}
+
+fn render_text_components(
+    lines: &mut Vec<String>,
+    program: &Program,
+    function: &str,
+    vars_objective: &str,
+    next_temp: &mut u32,
+    parts: &[AnalyzedTextPart],
+) -> Vec<String> {
     let mut components = Vec::new();
     for part in parts {
         match part {
@@ -1031,9 +1279,10 @@ fn append_tellraw_parts(
             }
         }
     }
-    lines.push(format!("tellraw {selector} [{}]", components.join(",")));
+    components
 }
 
+#[allow(clippy::too_many_lines)]
 fn emit_int_expression(
     lines: &mut Vec<String>,
     program: &Program,
@@ -1068,6 +1317,26 @@ fn emit_int_expression(
         AnalyzedIntExpr::EntityNbtInt { path } => {
             emit_entity_nbt_int(lines, path, function, objective, next_temp)
         }
+        AnalyzedIntExpr::BlockNbtInt { path } => {
+            emit_block_nbt_int(lines, path, function, objective, next_temp)
+        }
+        AnalyzedIntExpr::EntityScore { key } => emit_entity_score(
+            lines,
+            &program.namespace,
+            key,
+            function,
+            objective,
+            next_temp,
+        ),
+        AnalyzedIntExpr::LocationScore { key } => emit_location_score(
+            lines,
+            &program.namespace,
+            key,
+            function,
+            objective,
+            next_temp,
+        ),
+        AnalyzedIntExpr::GameTime => emit_game_time(lines, function, objective, next_temp),
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1155,6 +1424,71 @@ fn emit_entity_nbt_int(
     lines.push(format!("scoreboard players set {result} {objective} 0"));
     lines.push(format!(
         "execute store result score {result} {objective} run data get entity @s {path}"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_block_nbt_int(
+    lines: &mut Vec<String>,
+    path: &str,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let result = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} 0"));
+    lines.push(format!(
+        "execute store result score {result} {objective} run data get block ~ ~ ~ {path}"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_entity_score(
+    lines: &mut Vec<String>,
+    namespace: &str,
+    key: &str,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let result = allocate_temp(next_temp, function);
+    let score_objective = entity_score_objective(namespace, key);
+    lines.push(format!("scoreboard players set {result} {objective} 0"));
+    lines.push(format!(
+        "execute store result score {result} {objective} run scoreboard players get @s {score_objective}"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_location_score(
+    lines: &mut Vec<String>,
+    namespace: &str,
+    key: &str,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let result = allocate_temp(next_temp, function);
+    let tag = location_score_tag(namespace, key);
+    let score_objective = location_score_objective(namespace, key);
+    ensure_location_marker(lines, &tag, &score_objective);
+    lines.push(format!("scoreboard players set {result} {objective} 0"));
+    lines.push(format!(
+        "execute store result score {result} {objective} run scoreboard players get @e[type=minecraft:marker,tag={tag},distance=..0.1,limit=1] {score_objective}"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_game_time(
+    lines: &mut Vec<String>,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let result = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} 0"));
+    lines.push(format!(
+        "execute store result score {result} {objective} run time query gametime"
     ));
     Operand::Holder(result)
 }
