@@ -1906,6 +1906,51 @@ fn stat_hook_emits_per_player_threshold_watcher_and_persistent_state() {
 }
 
 #[test]
+fn gossip_lowers_to_uuid_filtered_gossips_scan() {
+    let source = "namespace gossipcheck; use std.exe; fn main() { execute as @a { let g = gossip(select(@e, p => p.tag == \"shop\"), self, major_positive); tellraw(self, \"g=\" + g); }; }";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let handler = pack
+        .files
+        .iter()
+        .find(|file| {
+            file.path == "data/gossipcheck/functions/__bs/internal/__bs_block_0.mcfunction"
+        })
+        .unwrap_or_else(|| unreachable!("missing gossip handler"));
+    assert!(handler.contents.contains(
+        "execute store result score #__bs_block_0.__tmp.0 bs.gossipcheck.vars run data get entity @s UUID[0]"
+    ));
+    assert!(handler.contents.contains(
+        "execute as @e[tag=shop] if data entity @s Gossips[0] store result score #__bs_block_0.__tmp.1 bs.gossipcheck.vars run data get entity @s Gossips[0].Target[0]"
+    ));
+    assert!(
+        handler
+            .contents
+            .contains("data modify storage gossipcheck:gossip entry set from entity @s Gossips[0]")
+    );
+    assert!(
+        handler
+            .contents
+            .contains("if data storage gossipcheck:gossip entry{Type:\"major_positive\"}")
+    );
+    assert!(
+        !handler
+            .contents
+            .contains("run data get entity @s Gossips[0].Value")
+    );
+    assert!(
+        handler
+            .contents
+            .contains("run data get storage gossipcheck:gossip entry.Value")
+    );
+    assert!(handler.contents.contains("Gossips[19].Target[3]"));
+    assert!(handler.contents.contains(
+        "tellraw @s [{\"text\":\"g=\"},{\"score\":{\"name\":\"#__bs_block_0.__local.0\",\"objective\":\"bs.gossipcheck.vars\"}}]"
+    ));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

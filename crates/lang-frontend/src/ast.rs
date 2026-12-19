@@ -521,6 +521,8 @@ pub enum IntExpr {
         /// Source span including parentheses.
         span: Span,
     },
+    /// A vanilla villager gossip query for one player and one gossip category.
+    Gossip(Box<GossipExpr>),
 }
 
 impl IntExpr {
@@ -534,8 +536,51 @@ impl IntExpr {
             | Self::Group { span, .. }
             | Self::Call { span, .. } => *span,
             Self::Constant(path) => path.span,
+            Self::Gossip(expression) => expression.span,
         }
     }
+}
+
+/// The five vanilla villager gossip categories.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GossipKind {
+    /// Major positive reputation.
+    MajorPositive,
+    /// Minor positive reputation.
+    MinorPositive,
+    /// Minor negative reputation.
+    MinorNegative,
+    /// Major negative reputation.
+    MajorNegative,
+    /// Trading reputation.
+    Trading,
+}
+
+impl GossipKind {
+    /// Returns the vanilla NBT/category name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MajorPositive => "major_positive",
+            Self::MinorPositive => "minor_positive",
+            Self::MinorNegative => "minor_negative",
+            Self::MajorNegative => "major_negative",
+            Self::Trading => "trading",
+        }
+    }
+}
+
+/// A `gossip(villager, player, kind)` expression.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GossipExpr {
+    /// Selector for the villager entity.
+    pub villager: SelectorValue,
+    /// Selector for the player whose UUID is matched against Gossip targets.
+    pub player: SelectorValue,
+    /// Requested gossip category.
+    pub kind: GossipKind,
+    /// Span of the whole expression.
+    pub span: Span,
 }
 
 /// A `hook tick` / `hook event(bindings)` declaration.

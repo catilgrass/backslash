@@ -858,7 +858,7 @@ impl<'a> Resolver<'a> {
 
     fn walk_int_expr(&mut self, expression: &IntExpr) {
         match expression {
-            IntExpr::Literal { .. } => {}
+            IntExpr::Literal { .. } | IntExpr::Gossip(_) => {}
             IntExpr::Constant(path) => self.reference_constant(path),
             IntExpr::Call { callee, args, .. } => {
                 self.reference_callee(callee);

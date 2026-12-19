@@ -2,9 +2,9 @@
 
 use crate::ast::{
     AssignStmt, AwaitStmt, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl, ExecuteStmt,
-    FnDecl, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name, Path, PredicateExpr,
-    Program, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, TextExpr, ValueType,
-    WhileStmt,
+    FnDecl, GossipKind, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name, Path,
+    PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, TextExpr,
+    ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::span::Span;
@@ -280,6 +280,15 @@ pub enum AnalyzedIntExpr {
     PlayerHealth,
     /// The current primary player's vanilla Y-coordinate snapshot.
     PlayerY,
+    /// A vanilla villager gossip query, resolved to a scoreboard value.
+    Gossip {
+        /// Selector for the villager entity.
+        villager: String,
+        /// Selector for the player whose UUID is matched.
+        player: String,
+        /// Requested gossip category.
+        kind: GossipKind,
+    },
     /// Wrapping unary minus.
     Neg(Box<Self>),
     /// Wrapping arithmetic or guarded floor division/remainder.
@@ -1689,7 +1698,7 @@ impl Analyzer {
                 self.selector_bound_uses_runtime_local(left)
                     || self.selector_bound_uses_runtime_local(right)
             }
-            IntExpr::Literal { .. } | IntExpr::Call { .. } => false,
+            IntExpr::Literal { .. } | IntExpr::Call { .. } | IntExpr::Gossip(_) => false,
         }
     }
 
@@ -1971,6 +1980,15 @@ impl Analyzer {
             }
             IntExpr::Group { inner, .. } => self.analyze_runtime_expr(inner),
             IntExpr::Call { callee, args, span } => self.analyze_int_call(callee, args, *span),
+            IntExpr::Gossip(expression) => {
+                let villager = self.resolve_selector(&expression.villager)?;
+                let player = self.resolve_selector(&expression.player)?;
+                Some(AnalyzedIntExpr::Gossip {
+                    villager,
+                    player,
+                    kind: expression.kind,
+                })
+            }
             IntExpr::Binary {
                 op,
                 left,
@@ -2432,7 +2450,7 @@ impl Analyzer {
             IntExpr::Binary { left, right, .. } => {
                 self.int_expr_has_runtime_value(left) || self.int_expr_has_runtime_value(right)
             }
-            IntExpr::Call { .. } => true,
+            IntExpr::Call { .. } | IntExpr::Gossip(_) => true,
         }
     }
 
@@ -2590,6 +2608,15 @@ impl Analyzer {
             IntExpr::Constant(path) => self.resolve_constant(path),
             IntExpr::Neg { operand, .. } => self.evaluate(operand).map(i32::wrapping_neg),
             IntExpr::Group { inner, .. } => self.evaluate(inner),
+            IntExpr::Gossip(expression) => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    expression.span,
+                    "`gossip(...)` is a runtime villager query and cannot be used in compile-time expressions",
+                );
+                None
+            }
             IntExpr::Call { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -2768,7 +2795,8 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         AnalyzedIntExpr::Literal(_)
         | AnalyzedIntExpr::Local(_)
         | AnalyzedIntExpr::PlayerHealth
-        | AnalyzedIntExpr::PlayerY => {}
+        | AnalyzedIntExpr::PlayerY
+        | AnalyzedIntExpr::Gossip { .. } => {}
         AnalyzedIntExpr::Neg(inner) => collect_expression_call(caller, inner, calls),
         AnalyzedIntExpr::Binary { left, right, .. } => {
             collect_expression_call(caller, left, calls);

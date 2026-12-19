@@ -11,7 +11,9 @@
 //! environment-dependent text.
 
 use ir::{Block, Function, Operation, Program, Terminator};
-use lang_frontend::{AnalyzedCondition, AnalyzedIntExpr, AnalyzedTextPart, CompareOp, IntOp};
+use lang_frontend::{
+    AnalyzedCondition, AnalyzedIntExpr, AnalyzedTextPart, CompareOp, GossipKind, IntOp,
+};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
@@ -687,7 +689,9 @@ fn anchor_cleanup_lines(program: &Program, namespace: &str) -> Vec<String> {
 fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
     match expression {
         AnalyzedIntExpr::PlayerHealth | AnalyzedIntExpr::PlayerY => true,
-        AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) => false,
+        AnalyzedIntExpr::Literal(_)
+        | AnalyzedIntExpr::Local(_)
+        | AnalyzedIntExpr::Gossip { .. } => false,
         AnalyzedIntExpr::Neg(inner) => uses_player_health(inner),
         AnalyzedIntExpr::Binary { left, right, .. } => {
             uses_player_health(left) || uses_player_health(right)
@@ -1008,26 +1012,30 @@ fn emit_int_expression(
     match expression {
         AnalyzedIntExpr::Literal(value) => Operand::Literal(*value),
         AnalyzedIntExpr::Local(slot) => Operand::Holder(local_holder(function, *slot)),
-        AnalyzedIntExpr::PlayerHealth => {
-            let destination = allocate_temp(next_temp, function);
-            lines.push(format!(
-                "scoreboard players set {destination} {objective} 0"
-            ));
-            lines.push(format!(
-                "execute store result score {destination} {objective} run data get entity @s Health"
-            ));
-            Operand::Holder(destination)
+        AnalyzedIntExpr::PlayerHealth | AnalyzedIntExpr::PlayerY => {
+            let path = if matches!(expression, AnalyzedIntExpr::PlayerHealth) {
+                "Health"
+            } else {
+                "Pos[1]"
+            };
+            emit_player_snapshot(lines, path, function, objective, next_temp)
         }
-        AnalyzedIntExpr::PlayerY => {
-            let destination = allocate_temp(next_temp, function);
-            lines.push(format!(
-                "scoreboard players set {destination} {objective} 0"
-            ));
-            lines.push(format!(
-                "execute store result score {destination} {objective} run data get entity @s Pos[1]"
-            ));
-            Operand::Holder(destination)
-        }
+        AnalyzedIntExpr::Gossip {
+            villager,
+            player,
+            kind,
+        } => emit_gossip_query(
+            lines,
+            &GossipEmitContext {
+                namespace: &program.namespace,
+                function,
+                objective,
+            },
+            villager,
+            player,
+            *kind,
+            next_temp,
+        ),
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1075,33 +1083,119 @@ fn emit_int_expression(
             function: callee,
             arguments,
             ..
-        } => {
-            let Some(target) = program
-                .functions
-                .iter()
-                .find(|candidate| &candidate.name == callee)
-            else {
-                return Operand::Literal(0);
-            };
-            let operands = arguments
-                .iter()
-                .map(|argument| {
-                    emit_int_expression(lines, program, argument, function, objective, next_temp)
-                })
-                .collect::<Vec<_>>();
-            assign_call_arguments(lines, &target.name, operands, objective);
-            lines.push(format!(
-                "function {}",
-                function_id(&program.namespace, target)
-            ));
-            let result = result_holder(&target.name);
-            let destination = allocate_temp(next_temp, function);
-            lines.push(format!(
-                "scoreboard players operation {destination} {objective} = {result} {objective}"
-            ));
-            Operand::Holder(destination)
-        }
+        } => emit_user_call(
+            lines, program, callee, arguments, function, objective, next_temp,
+        ),
     }
+}
+
+fn emit_user_call(
+    lines: &mut Vec<String>,
+    program: &Program,
+    callee: &str,
+    arguments: &[AnalyzedIntExpr],
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let Some(target) = program
+        .functions
+        .iter()
+        .find(|candidate| candidate.name == callee)
+    else {
+        return Operand::Literal(0);
+    };
+    let operands = arguments
+        .iter()
+        .map(|argument| {
+            emit_int_expression(lines, program, argument, function, objective, next_temp)
+        })
+        .collect::<Vec<_>>();
+    assign_call_arguments(lines, &target.name, operands, objective);
+    lines.push(format!(
+        "function {}",
+        function_id(&program.namespace, target)
+    ));
+    let result = result_holder(&target.name);
+    let destination = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players operation {destination} {objective} = {result} {objective}"
+    ));
+    Operand::Holder(destination)
+}
+
+struct GossipEmitContext<'a> {
+    namespace: &'a str,
+    function: &'a str,
+    objective: &'a str,
+}
+
+fn emit_player_snapshot(
+    lines: &mut Vec<String>,
+    path: &str,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let destination = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players set {destination} {objective} 0"
+    ));
+    lines.push(format!(
+        "execute store result score {destination} {objective} run data get entity @s {path}"
+    ));
+    Operand::Holder(destination)
+}
+
+fn emit_gossip_query(
+    lines: &mut Vec<String>,
+    context: &GossipEmitContext<'_>,
+    villager: &str,
+    player: &str,
+    kind: GossipKind,
+    next_temp: &mut u32,
+) -> Operand {
+    let GossipEmitContext {
+        namespace,
+        function,
+        objective,
+    } = *context;
+    let mut player_uuid = Vec::new();
+    let mut target_uuid = Vec::new();
+    for index in 0..4_u32 {
+        let holder = allocate_temp(next_temp, function);
+        lines.push(format!("scoreboard players set {holder} {objective} 0"));
+        lines.push(format!(
+            "execute store result score {holder} {objective} run data get entity {player} UUID[{index}]"
+        ));
+        player_uuid.push(holder);
+        target_uuid.push(allocate_temp(next_temp, function));
+    }
+    let result = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} 0"));
+    for index in 0..20_u32 {
+        for (part, holder) in target_uuid.iter().enumerate() {
+            lines.push(format!(
+                "execute as {villager} if data entity @s Gossips[{index}] store result score {holder} {objective} run data get entity @s Gossips[{index}].Target[{part}]"
+            ));
+        }
+        lines.push(format!(
+            "execute as {villager} if data entity @s Gossips[{index}] run data modify storage {namespace}:gossip entry set from entity @s Gossips[{index}]"
+        ));
+        let uuid_match = player_uuid
+            .iter()
+            .zip(target_uuid.iter())
+            .map(|(expected, actual)| {
+                format!("if score {actual} {objective} = {expected} {objective}")
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        lines.push(format!(
+            "execute as {villager} if data entity @s Gossips[{index}] if data storage {namespace}:gossip entry{{Type:\"{}\"}} {uuid_match} store result score {result} {objective} run data get storage {namespace}:gossip entry.Value",
+            kind.as_str(),
+        ));
+    }
+    Operand::Holder(result)
 }
 
 fn materialize(

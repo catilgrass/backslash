@@ -2,9 +2,9 @@
 
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    ExecuteStmt, FnDecl, HookBinding, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name,
-    Param, Path, PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue, StatHookSpec,
-    StateDecl, Stmt, TextExpr, UseDecl, ValueType, WhileStmt,
+    ExecuteStmt, FnDecl, GossipExpr, GossipKind, HookBinding, HookDecl, IfStmt, IntExpr, IntOp,
+    LetStmt, LetTextStmt, Name, Param, Path, PredicateExpr, Program, ReturnStmt, SelectExpr,
+    SelectorValue, StatHookSpec, StateDecl, Stmt, TextExpr, UseDecl, ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -1485,6 +1485,9 @@ impl<'tokens> Parser<'tokens> {
                 if !self.eat_kind(&TokenKind::LParen) {
                     return Some(IntExpr::Constant(callee));
                 }
+                if callee.joined() == "gossip" {
+                    return self.parse_gossip_expression(&callee);
+                }
                 let mut args = Vec::new();
                 if !self.check_kind(&TokenKind::RParen) {
                     loop {
@@ -1515,6 +1518,61 @@ impl<'tokens> Parser<'tokens> {
                 None
             }
         }
+    }
+
+    fn parse_gossip_expression(&mut self, callee: &Path) -> Option<IntExpr> {
+        let Some(villager) = self.parse_selector_value() else {
+            self.skip_to_closing_paren();
+            return None;
+        };
+        if !self.expect_kind(&TokenKind::Comma, "`,` after the villager selector") {
+            self.skip_to_closing_paren();
+            return None;
+        }
+        let Some(player) = self.parse_selector_value() else {
+            self.skip_to_closing_paren();
+            return None;
+        };
+        if !self.expect_kind(&TokenKind::Comma, "`,` after the player selector") {
+            self.skip_to_closing_paren();
+            return None;
+        }
+        let kind = if let TokenKind::Identifier(name) = &self.current().kind {
+            let kind = match name.as_str() {
+                "major_positive" => GossipKind::MajorPositive,
+                "minor_positive" => GossipKind::MinorPositive,
+                "minor_negative" => GossipKind::MinorNegative,
+                "major_negative" => GossipKind::MajorNegative,
+                "trading" => GossipKind::Trading,
+                _ => {
+                    let span = self.current().span;
+                    self.error(
+                        codes::SYNTAX,
+                        span,
+                        "expected a gossip kind: major_positive, minor_positive, minor_negative, major_negative, or trading",
+                    );
+                    self.skip_to_closing_paren();
+                    return None;
+                }
+            };
+            self.bump();
+            kind
+        } else {
+            let span = self.current().span;
+            self.error(codes::SYNTAX, span, "expected a gossip kind identifier");
+            self.skip_to_closing_paren();
+            return None;
+        };
+        if !self.expect_kind(&TokenKind::RParen, "`)` after the gossip arguments") {
+            return None;
+        }
+        let span = callee.span.join(self.previous_span());
+        Some(IntExpr::Gossip(Box::new(GossipExpr {
+            villager,
+            player,
+            kind,
+            span,
+        })))
     }
 
     fn skip_statement(&mut self) {
