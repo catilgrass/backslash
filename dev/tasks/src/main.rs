@@ -558,6 +558,32 @@ fn copy_export(source: &Path, destination: &Path) -> Result<(), String> {
     })
 }
 
+fn copy_export_tree(source: &Path, destination: &Path, skip: &[&str]) -> Result<(), String> {
+    fs::create_dir_all(destination).map_err(|error| {
+        format!(
+            "cannot create export directory {}: {error}",
+            destination.display()
+        )
+    })?;
+    let entries = fs::read_dir(source)
+        .map_err(|error| format!("cannot read {}: {error}", source.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("cannot read directory entry: {error}"))?;
+        let name = entry.file_name();
+        if skip.iter().any(|skipped| name == OsStr::new(skipped)) {
+            continue;
+        }
+        let source_path = entry.path();
+        let destination_path = destination.join(&name);
+        if source_path.is_dir() {
+            copy_export_tree(&source_path, &destination_path, skip)?;
+        } else {
+            copy_export(&source_path, &destination_path)?;
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)]
 fn export_task(session: &mut Session) -> i32 {
     let root = session.root.clone();
@@ -654,6 +680,16 @@ fn export_task(session: &mut Session) -> i32 {
         return 2;
     }
     session.writes.push(vsix_destination.display().to_string());
+    let zed_destination = build.join("zed");
+    if let Err(error) = copy_export_tree(
+        &root.join("zed"),
+        &zed_destination,
+        &["target", "extension.wasm", "grammars"],
+    ) {
+        eprintln!("error: {error}");
+        return 2;
+    }
+    session.writes.push(zed_destination.display().to_string());
     for file in ["README.md", "LICENSE"] {
         let destination = build.join(file);
         if let Err(error) = copy_export(&root.join(file), &destination) {
@@ -808,7 +844,7 @@ fn format_command(program: &OsStr, args: &[String]) -> String {
 
 fn print_help() {
     println!(
-        "Usage: cargo dev <task> [arguments]\n\nTasks:\n  fmt              Format Rust sources in place\n  fmt-check        Check Rust formatting without writing\n  check            Run workspace Clippy with warnings denied\n  test             Run workspace unit and integration tests\n  compile          Build bsc and compile a source to an isolated pack\n  golden-check     Compare fixed input against committed goldens and determinism\n  golden-update    Owner-only: regenerate the committed golden directory\n  extension-check  Run VS Code unit tests (--unit); --host reports UNVERIFIED_ENV here\n  export           Build the hand-off tree under build/: bin/, vscode/, README.md, LICENSE\n  ci-agent         Read-only gate: fmt-check, check, test, golden-check, extension-check --unit"
+        "Usage: cargo dev <task> [arguments]\n\nTasks:\n  fmt              Format Rust sources in place\n  fmt-check        Check Rust formatting without writing\n  check            Run workspace Clippy with warnings denied\n  test             Run workspace unit and integration tests\n  compile          Build bsc and compile a source to an isolated pack\n  golden-check     Compare fixed input against committed goldens and determinism\n  golden-update    Owner-only: regenerate the committed golden directory\n  extension-check  Run VS Code unit tests (--unit); --host reports UNVERIFIED_ENV here\n  export           Build the hand-off tree under build/: bin/, vscode/, zed/, README.md, LICENSE\n  ci-agent         Read-only gate: fmt-check, check, test, golden-check, extension-check --unit"
     );
 }
 
@@ -821,7 +857,7 @@ fn print_task_help(task: &str) {
             "Usage: cargo dev extension-check [--unit|--host]\n--unit runs the VS Code extension's pure pnpm tests. --host is not configured and reports UNVERIFIED_ENV."
         ),
         "export" => println!(
-            "Usage: cargo dev export\nClears the ignored build/ directory, builds release bsc and bsc-lsp into build/bin/, packages vscode/ into build/vscode/backslash.vsix, and copies README.md and LICENSE to build/."
+            "Usage: cargo dev export\nClears the ignored build/ directory, builds release bsc and bsc-lsp into build/bin/, packages vscode/ into build/vscode/backslash.vsix, copies zed/ into build/zed/ as a dev extension, and copies README.md and LICENSE to build/."
         ),
         _ => println!("Usage: cargo dev {task}\nThis task takes no arguments."),
     }
