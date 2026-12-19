@@ -774,7 +774,8 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::InstantEffectDelta {
             amplifier: inner, ..
         }
-        | AnalyzedIntExpr::AnvilPriorWorkPenalty(inner) => uses_player_health(inner),
+        | AnalyzedIntExpr::AnvilPriorWorkPenalty(inner)
+        | AnalyzedIntExpr::WeightedPlateSignal { count: inner, .. } => uses_player_health(inner),
         AnalyzedIntExpr::GrindstoneDurability {
             max_damage,
             remaining_a,
@@ -1174,6 +1175,9 @@ fn emit_int_expression(
             objective,
             next_temp,
         ),
+        AnalyzedIntExpr::WeightedPlateSignal { count, heavy } => emit_weighted_plate_signal(
+            lines, program, count, *heavy, function, objective, next_temp,
+        ),
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1328,6 +1332,39 @@ fn emit_beacon_level(
     }
     lines.push(format!(
         "execute unless block {x} {y} {z} minecraft:beacon run scoreboard players set {result} {objective} 0"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_weighted_plate_signal(
+    lines: &mut Vec<String>,
+    program: &Program,
+    count: &AnalyzedIntExpr,
+    heavy: bool,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let count = emit_int_expression(lines, program, count, function, objective, next_temp);
+    let count = materialize(lines, count, function, objective, next_temp);
+    let result = allocate_temp(next_temp, function);
+    let constant = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} = {count} {objective}"
+    ));
+    if heavy {
+        lines.push(format!("scoreboard players set {constant} {objective} 9"));
+        lines.push(format!(
+            "scoreboard players operation {result} {objective} += {constant} {objective}"
+        ));
+        lines.push(format!("scoreboard players set {constant} {objective} 10"));
+        lines.push(format!(
+            "scoreboard players operation {result} {objective} /= {constant} {objective}"
+        ));
+    }
+    lines.push(format!("scoreboard players set {constant} {objective} 15"));
+    lines.push(format!(
+        "execute if score {result} {objective} > {constant} {objective} run scoreboard players operation {result} {objective} = {constant} {objective}"
     ));
     Operand::Holder(result)
 }

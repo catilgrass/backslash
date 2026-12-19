@@ -586,6 +586,15 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Weighted pressure plate redstone signal from an entity count.
+    WeightedPlateSignal {
+        /// Entity count expression.
+        count: Box<Self>,
+        /// Whether this is the heavy (iron) plate.
+        heavy: bool,
+        /// Source span.
+        span: Span,
+    },
     /// Anvil prior-work penalty (`RepairCost`) accumulated after operations.
     AnvilPriorWorkPenalty {
         /// Number of prior anvil operations.
@@ -678,6 +687,7 @@ impl IntExpr {
             | Self::FuelBurnTime { span, .. }
             | Self::InstantEffectDelta { span, .. }
             | Self::CompostChance { span, .. }
+            | Self::WeightedPlateSignal { span, .. }
             | Self::AnvilPriorWorkPenalty { span, .. }
             | Self::GrindstoneDurability { span, .. }
             | Self::EnchantingPower { span, .. }

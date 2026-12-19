@@ -893,7 +893,8 @@ impl<'a> Resolver<'a> {
                 operations: amplifier,
                 ..
             } => self.walk_int_expr(amplifier),
-            IntExpr::TotalXpForLevel { level, .. } => self.walk_int_expr(level),
+            IntExpr::TotalXpForLevel { level, .. }
+            | IntExpr::WeightedPlateSignal { count: level, .. } => self.walk_int_expr(level),
             IntExpr::GrindstoneDurability {
                 max_damage,
                 remaining_a,

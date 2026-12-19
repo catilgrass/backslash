@@ -1612,6 +1612,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "compost_chance" {
                     return self.parse_compost_chance(&callee);
                 }
+                if callee.joined() == "weighted_plate_signal" {
+                    return self.parse_weighted_plate_signal(&callee);
+                }
                 if callee.joined() == "anvil_prior_work_penalty" {
                     return self.parse_anvil_prior_work_penalty(&callee);
                 }
@@ -1925,6 +1928,35 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(IntExpr::CompostChance {
             item,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_weighted_plate_signal(&mut self, callee: &Path) -> Option<IntExpr> {
+        let count = self.parse_int_expr()?;
+        if !self.expect_kind(&TokenKind::Comma, "`,` after weighted_plate_signal count") {
+            return None;
+        }
+        let heavy = if self.check_keyword(Keyword::True) {
+            self.bump();
+            true
+        } else if self.check_keyword(Keyword::False) {
+            self.bump();
+            false
+        } else {
+            let span = self.current().span;
+            self.error(codes::SYNTAX, span, "expected `true` or `false`");
+            return None;
+        };
+        if !self.expect_kind(
+            &TokenKind::RParen,
+            "`)` after weighted_plate_signal arguments",
+        ) {
+            return None;
+        }
+        Some(IntExpr::WeightedPlateSignal {
+            count: Box::new(count),
+            heavy,
             span: callee.span.join(self.previous_span()),
         })
     }

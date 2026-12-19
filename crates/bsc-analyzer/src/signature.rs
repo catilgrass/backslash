@@ -218,7 +218,8 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         } => {
             collect_expression(amplifier, program, candidates);
         }
-        IntExpr::TotalXpForLevel { level, .. } => {
+        IntExpr::TotalXpForLevel { level, .. }
+        | IntExpr::WeightedPlateSignal { count: level, .. } => {
             collect_expression(level, program, candidates);
         }
         IntExpr::GrindstoneDurability {

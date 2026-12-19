@@ -2889,6 +2889,80 @@ fn compost_chance_folds_official_percentages_and_non_compostables() {
 }
 
 #[test]
+fn weighted_plate_signal_folds_light_heavy_ceil_and_saturation() {
+    let cases = [
+        (0, 0, 0),
+        (1, 1, 1),
+        (8, 8, 1),
+        (10, 10, 1),
+        (11, 11, 2),
+        (15, 15, 2),
+        (16, 15, 2),
+        (20, 15, 2),
+        (21, 15, 3),
+        (100, 15, 10),
+        (140, 15, 14),
+        (141, 15, 15),
+        (150, 15, 15),
+        (1000, 15, 15),
+    ];
+    for (count, light, heavy) in cases {
+        for (flag, expected) in [("false", light), ("true", heavy)] {
+            let source = format!(
+                "namespace platecheck; use std.exe; fn main() {{ tellraw(@a, \"s=\" + weighted_plate_signal({count}, {flag})); }}"
+            );
+            let output = compile(&source);
+            assert!(
+                output.diagnostics.is_empty(),
+                "{count}/{flag}: {:?}",
+                output.diagnostics
+            );
+            let pack = output.pack.unwrap_or_else(|| unreachable!());
+            let main = pack
+                .files
+                .iter()
+                .find(|file| file.path == "data/platecheck/functions/main.mcfunction")
+                .unwrap_or_else(|| unreachable!("missing main"));
+            assert!(
+                main.contents
+                    .contains(&format!("{{\"text\":\"s={expected}\"}}")),
+                "{count}/{flag}: {}",
+                main.contents
+            );
+        }
+    }
+    let negative = compile(
+        "namespace platecheck; use std.exe; fn main() { let p = weighted_plate_signal(-1, true); }",
+    );
+    assert!(negative.pack.is_none());
+    let runtime = compile(
+        "namespace platecheck; use std.exe; fn main() { let n = 11; let p = weighted_plate_signal(n, true); tellraw(@a, \"s=\" + p); }",
+    );
+    assert!(runtime.diagnostics.is_empty(), "{:?}", runtime.diagnostics);
+    let pack = runtime.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/platecheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing runtime main"));
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.platecheck.vars = #main.__local.0 bs.platecheck.vars"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.1 bs.platecheck.vars 9")
+    );
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.1 bs.platecheck.vars 10")
+    );
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.platecheck.vars /= #main.__tmp.1 bs.platecheck.vars"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.1 bs.platecheck.vars 15")
+    );
+    assert!(main.contents.contains("execute if score #main.__tmp.0 bs.platecheck.vars > #main.__tmp.1 bs.platecheck.vars run scoreboard players operation #main.__tmp.0 bs.platecheck.vars = #main.__tmp.1 bs.platecheck.vars"));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

@@ -251,3 +251,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/119-grindstone-durability-expression.md` | grindstone_durability(max,a,b): 5% max bonus floor + sum clamped to max; const and runtime scoreboard |
 
 | `docs/120-compost-chance-lookup.md` | compost_chance(item): official ComposterBlock.COMPOSTABLES 101-item percentage table, compile-time lookup |
+
+| `docs/121-weighted-plate-signal-expression.md` | weighted_plate_signal(count,heavy): light min(15,n), heavy min(15,ceil(n/10)); official bytecode verified |

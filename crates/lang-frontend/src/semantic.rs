@@ -338,6 +338,13 @@ pub enum AnalyzedIntExpr {
     },
     /// Runtime anvil prior-work penalty after a number of operations.
     AnvilPriorWorkPenalty(Box<Self>),
+    /// Runtime weighted pressure plate signal from an entity count.
+    WeightedPlateSignal {
+        /// Entity count expression.
+        count: Box<Self>,
+        /// Whether this is the heavy (iron) plate.
+        heavy: bool,
+    },
     /// Runtime grindstone merged durability calculation.
     GrindstoneDurability {
         /// Maximum durability expression.
@@ -1778,7 +1785,10 @@ impl Analyzer {
             IntExpr::TotalXpForLevel { level, .. }
             | IntExpr::AnvilPriorWorkPenalty {
                 operations: level, ..
-            } => self.selector_bound_uses_runtime_local(level),
+            }
+            | IntExpr::WeightedPlateSignal { count: level, .. } => {
+                self.selector_bound_uses_runtime_local(level)
+            }
             IntExpr::GrindstoneDurability {
                 max_damage,
                 remaining_a,
@@ -2109,6 +2119,35 @@ impl Analyzer {
         }
     }
 
+    fn analyze_weighted_plate_signal(
+        &mut self,
+        count: &IntExpr,
+        heavy: bool,
+        span: Span,
+    ) -> Option<AnalyzedIntExpr> {
+        let count = self.analyze_runtime_expr(count)?;
+        match count {
+            AnalyzedIntExpr::Literal(value) => {
+                if value < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        span,
+                        "weighted_plate_signal requires a nonnegative entity count",
+                    );
+                    return None;
+                }
+                Some(AnalyzedIntExpr::Literal(weighted_plate_signal_value(
+                    value, heavy,
+                )))
+            }
+            other => Some(AnalyzedIntExpr::WeightedPlateSignal {
+                count: Box::new(other),
+                heavy,
+            }),
+        }
+    }
+
     fn analyze_grindstone_durability(
         &mut self,
         max_damage: &IntExpr,
@@ -2348,6 +2387,9 @@ impl Analyzer {
                 remaining_b,
                 span,
             } => self.analyze_grindstone_durability(max_damage, remaining_a, remaining_b, *span),
+            IntExpr::WeightedPlateSignal { count, heavy, span } => {
+                self.analyze_weighted_plate_signal(count, *heavy, *span)
+            }
             IntExpr::Binary {
                 op,
                 left,
@@ -2815,7 +2857,10 @@ impl Analyzer {
             IntExpr::TotalXpForLevel { level, .. }
             | IntExpr::AnvilPriorWorkPenalty {
                 operations: level, ..
-            } => self.int_expr_has_runtime_value(level),
+            }
+            | IntExpr::WeightedPlateSignal { count: level, .. } => {
+                self.int_expr_has_runtime_value(level)
+            }
             IntExpr::GrindstoneDurability {
                 max_damage,
                 remaining_a,
@@ -3219,6 +3264,19 @@ impl Analyzer {
                 }
                 grindstone_durability_value(max, a, b)
             }
+            IntExpr::WeightedPlateSignal { count, heavy, span } => {
+                let count = self.evaluate(count)?;
+                if count < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "weighted_plate_signal requires a nonnegative entity count",
+                    );
+                    return None;
+                }
+                Some(weighted_plate_signal_value(count, *heavy))
+            }
             IntExpr::Call { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -3411,7 +3469,8 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::AnvilPriorWorkPenalty(inner)
         | AnalyzedIntExpr::InstantEffectDelta {
             amplifier: inner, ..
-        } => {
+        }
+        | AnalyzedIntExpr::WeightedPlateSignal { count: inner, .. } => {
             collect_expression_call(caller, inner, calls);
         }
         AnalyzedIntExpr::GrindstoneDurability {
@@ -3821,6 +3880,15 @@ fn grindstone_durability_value(max_damage: i32, remaining_a: i32, remaining_b: i
     let bonus = max_damage * 5 / 100;
     let result = (i64::from(remaining_a) + i64::from(remaining_b) + bonus).min(max_damage);
     i32::try_from(result).ok()
+}
+
+fn weighted_plate_signal_value(count: i32, heavy: bool) -> i32 {
+    if heavy {
+        let count = i64::from(count);
+        i32::try_from(((count + 9) / 10).min(15)).unwrap_or(15)
+    } else {
+        count.min(15)
+    }
 }
 
 fn floor_division(left: i32, right: i32) -> i32 {
