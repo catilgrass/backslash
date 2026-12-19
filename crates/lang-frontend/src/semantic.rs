@@ -334,6 +334,8 @@ pub enum AnalyzedIntExpr {
     },
     /// Runtime cumulative experience required to reach an experience level.
     TotalXpForLevel(Box<Self>),
+    /// Runtime experience dropped on death under default rules.
+    XpDroppedOnDeath(Box<Self>),
     /// Runtime instant health/damage delta at an amplifier.
     InstantEffectDelta {
         /// Signed base delta at amplifier 0.
@@ -1825,7 +1827,10 @@ impl Analyzer {
             }
             | IntExpr::LlamaStorageSlots {
                 strength: level, ..
-            } => self.selector_bound_uses_runtime_local(level),
+            }
+            | IntExpr::XpDroppedOnDeath { level, .. } => {
+                self.selector_bound_uses_runtime_local(level)
+            }
             IntExpr::GrindstoneDurability {
                 max_damage,
                 remaining_a,
@@ -2412,6 +2417,27 @@ impl Analyzer {
         }
     }
 
+    fn analyze_xp_dropped_on_death(
+        &mut self,
+        level: &IntExpr,
+        span: Span,
+    ) -> Option<AnalyzedIntExpr> {
+        let level = self.analyze_runtime_expr(level)?;
+        if let AnalyzedIntExpr::Literal(value) = &level {
+            if *value < 0 {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    span,
+                    "xp_dropped_on_death requires a nonnegative level",
+                );
+                return None;
+            }
+            return Some(AnalyzedIntExpr::Literal(xp_dropped_on_death_value(*value)));
+        }
+        Some(AnalyzedIntExpr::XpDroppedOnDeath(Box::new(level)))
+    }
+
     fn analyze_total_xp_for_level(
         &mut self,
         level: &IntExpr,
@@ -2566,6 +2592,9 @@ impl Analyzer {
             } => self.analyze_effect_interval(effect, amplifier, *span),
             IntExpr::TotalXpForLevel { level, span } => {
                 self.analyze_total_xp_for_level(level, *span)
+            }
+            IntExpr::XpDroppedOnDeath { level, span } => {
+                self.analyze_xp_dropped_on_death(level, *span)
             }
             IntExpr::InstantEffectDelta {
                 effect,
@@ -3080,7 +3109,8 @@ impl Analyzer {
             }
             | IntExpr::LlamaStorageSlots {
                 strength: level, ..
-            } => self.int_expr_has_runtime_value(level),
+            }
+            | IntExpr::XpDroppedOnDeath { level, .. } => self.int_expr_has_runtime_value(level),
             IntExpr::GrindstoneDurability {
                 max_damage,
                 remaining_a,
@@ -3472,6 +3502,19 @@ impl Analyzer {
                 let total = total_xp_for_level_value(level)?;
                 Some(total)
             }
+            IntExpr::XpDroppedOnDeath { level, span } => {
+                let level = self.evaluate(level)?;
+                if level < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "xp_dropped_on_death requires a nonnegative level",
+                    );
+                    return None;
+                }
+                Some(xp_dropped_on_death_value(level))
+            }
             IntExpr::InstantEffectDelta {
                 effect,
                 amplifier,
@@ -3808,6 +3851,7 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
             amplifier: inner, ..
         }
         | AnalyzedIntExpr::TotalXpForLevel(inner)
+        | AnalyzedIntExpr::XpDroppedOnDeath(inner)
         | AnalyzedIntExpr::AnvilPriorWorkPenalty(inner)
         | AnalyzedIntExpr::InstantEffectDelta {
             amplifier: inner, ..
@@ -4225,6 +4269,10 @@ fn total_xp_for_level_value(level: i32) -> Option<i32> {
         (9 * level * level - 325 * level + 4440) / 2
     };
     i32::try_from(total).ok()
+}
+
+fn xp_dropped_on_death_value(level: i32) -> i32 {
+    i32::try_from((i64::from(level) * 7).min(100)).unwrap_or(100)
 }
 
 fn instant_effect_signed_base(effect: &str, undead: bool) -> i32 {

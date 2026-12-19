@@ -1637,6 +1637,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "anvil_material_repair" {
                     return self.parse_anvil_material_repair(&callee);
                 }
+                if callee.joined() == "xp_dropped_on_death" {
+                    return self.parse_xp_dropped_on_death(&callee);
+                }
                 if callee.joined() == "anvil_prior_work_penalty" {
                     return self.parse_anvil_prior_work_penalty(&callee);
                 }
@@ -2175,6 +2178,17 @@ impl<'tokens> Parser<'tokens> {
             max_damage: Box::new(max_damage),
             damage: Box::new(damage),
             materials: Box::new(materials),
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_xp_dropped_on_death(&mut self, callee: &Path) -> Option<IntExpr> {
+        let level = self.parse_int_expr()?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after xp_dropped_on_death level") {
+            return None;
+        }
+        Some(IntExpr::XpDroppedOnDeath {
+            level: Box::new(level),
             span: callee.span.join(self.previous_span()),
         })
     }

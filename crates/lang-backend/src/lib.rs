@@ -773,6 +773,7 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
             amplifier: inner, ..
         }
         | AnalyzedIntExpr::TotalXpForLevel(inner)
+        | AnalyzedIntExpr::XpDroppedOnDeath(inner)
         | AnalyzedIntExpr::InstantEffectDelta {
             amplifier: inner, ..
         }
@@ -1166,6 +1167,9 @@ fn emit_int_expression(
         ),
         AnalyzedIntExpr::TotalXpForLevel(level) => {
             emit_total_xp_for_level(lines, program, level, function, objective, next_temp)
+        }
+        AnalyzedIntExpr::XpDroppedOnDeath(level) => {
+            emit_xp_dropped_on_death(lines, program, level, function, objective, next_temp)
         }
         AnalyzedIntExpr::InstantEffectDelta {
             signed_base,
@@ -1645,6 +1649,32 @@ fn emit_instant_effect_delta(
         };
         factor = next;
     }
+    Operand::Holder(result)
+}
+
+fn emit_xp_dropped_on_death(
+    lines: &mut Vec<String>,
+    program: &Program,
+    level: &AnalyzedIntExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let level = emit_int_expression(lines, program, level, function, objective, next_temp);
+    let level = materialize(lines, level, function, objective, next_temp);
+    let result = allocate_temp(next_temp, function);
+    let constant = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} = {level} {objective}"
+    ));
+    lines.push(format!("scoreboard players set {constant} {objective} 7"));
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} *= {constant} {objective}"
+    ));
+    lines.push(format!("scoreboard players set {constant} {objective} 100"));
+    lines.push(format!(
+        "execute if score {result} {objective} > {constant} {objective} run scoreboard players operation {result} {objective} = {constant} {objective}"
+    ));
     Operand::Holder(result)
 }
 

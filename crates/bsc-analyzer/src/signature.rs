@@ -222,6 +222,7 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
             collect_expression(amplifier, program, candidates);
         }
         IntExpr::TotalXpForLevel { level, .. }
+        | IntExpr::XpDroppedOnDeath { level, .. }
         | IntExpr::WeightedPlateSignal { count: level, .. }
         | IntExpr::RequiredSlots { amount: level, .. }
         | IntExpr::NaturalRegenInterval {

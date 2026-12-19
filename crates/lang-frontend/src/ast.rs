@@ -649,6 +649,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Experience dropped on death under default keepInventory=false rules.
+    XpDroppedOnDeath {
+        /// Player level expression.
+        level: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
     /// Runtime allay duplication cooldown query for one entity selector.
     AllayDuplicationCooldown(Box<AllayDuplicationCooldownExpr>),
     /// Anvil prior-work penalty (`RepairCost`) accumulated after operations.
@@ -750,6 +757,7 @@ impl IntExpr {
             | Self::LlamaStorageSlots { span, .. }
             | Self::FoodNutrition { span, .. }
             | Self::AnvilMaterialRepair { span, .. }
+            | Self::XpDroppedOnDeath { span, .. }
             | Self::AnvilPriorWorkPenalty { span, .. }
             | Self::GrindstoneDurability { span, .. }
             | Self::EnchantingPower { span, .. }

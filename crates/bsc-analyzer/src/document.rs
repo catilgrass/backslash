@@ -897,6 +897,7 @@ impl<'a> Resolver<'a> {
                 ..
             } => self.walk_int_expr(amplifier),
             IntExpr::TotalXpForLevel { level, .. }
+            | IntExpr::XpDroppedOnDeath { level, .. }
             | IntExpr::WeightedPlateSignal { count: level, .. }
             | IntExpr::RequiredSlots { amount: level, .. }
             | IntExpr::NaturalRegenInterval {

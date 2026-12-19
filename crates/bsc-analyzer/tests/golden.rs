@@ -3366,6 +3366,66 @@ fn anvil_material_repair_folds_step_clamp_and_material_count() {
 }
 
 #[test]
+fn xp_dropped_on_death_folds_seven_per_level_and_cap() {
+    for (level, dropped) in [
+        (0, 0),
+        (1, 7),
+        (2, 14),
+        (10, 70),
+        (14, 98),
+        (15, 100),
+        (30, 100),
+        (1000, 100),
+    ] {
+        let source = format!(
+            "namespace deathxpcheck; use std.exe; fn main() {{ tellraw(@a, \"x=\" + xp_dropped_on_death({level})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{level}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/deathxpcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"x={dropped}\"}}")),
+            "{level}: {}",
+            main.contents
+        );
+    }
+    let negative = compile(
+        "namespace deathxpcheck; use std.exe; fn main() { let x = xp_dropped_on_death(-1); }",
+    );
+    assert!(negative.pack.is_none());
+    let runtime = compile(
+        "namespace deathxpcheck; use std.exe; fn main() { let level = 14; let x = xp_dropped_on_death(level); tellraw(@a, \"x=\" + x); }",
+    );
+    assert!(runtime.diagnostics.is_empty(), "{:?}", runtime.diagnostics);
+    let pack = runtime.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/deathxpcheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing runtime main"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.1 bs.deathxpcheck.vars 7")
+    );
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.deathxpcheck.vars *= #main.__tmp.1 bs.deathxpcheck.vars"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.1 bs.deathxpcheck.vars 100")
+    );
+    assert!(main.contents.contains("execute if score #main.__tmp.0 bs.deathxpcheck.vars > #main.__tmp.1 bs.deathxpcheck.vars run scoreboard players operation #main.__tmp.0 bs.deathxpcheck.vars = #main.__tmp.1 bs.deathxpcheck.vars"));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);
