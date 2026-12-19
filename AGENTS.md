@@ -230,4 +230,4 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 
 | `docs/109-item-enchantability-lookup.md` | enchantability(item): official 1255-item enchantment value table, compile-time lookup, tool/armor distinct values |
 
-| `docs/110-bee-nest-destroyed-count-payload-hook.md` | block.bee_nest_destroyed second payload bees 1..3 via three num_bees_inside advancements; compile tested, real probe pending |
+| `docs/110-bee-nest-destroyed-count-payload-hook.md` | block.bee_nest_destroyed second payload bees 1..3 via three num_bees_inside advancements; real three-bee destruction verified |
