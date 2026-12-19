@@ -2516,3 +2516,42 @@ fn zombie_villager_cure_alert_uses_general_entity_and_state_commands() {
         );
     }
 }
+
+#[test]
+fn honey_ready_alert_uses_general_block_state_and_position_commands() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/honey_ready_alert.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing honey alert example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "execute in minecraft:overworld run function",
+        "execute in minecraft:the_nether run function",
+        "execute in minecraft:the_end run function",
+        "honeyreadyalert:__bs/internal/scan_beehives",
+        "honeyreadyalert:__bs/internal/scan_bee_nests",
+        "if block ~ ~ ~ minecraft:beehive[honey_level=5]",
+        "if block ~ ~ ~ minecraft:bee_nest[honey_level=5]",
+        "if entity @a[distance=..6,gamemode=!spectator]",
+        "scoreboard objectives add bs.honeyreadyalert.l.honey_alerted dummy",
+        "summon minecraft:marker ~ ~ ~ {Tags:[\"bspos_",
+        "data get entity @e[type=minecraft:marker,tag=bspos_",
+        "Pos[0]",
+        "\"Honey is ready at \"",
+        "tellraw @a[distance=..6,gamemode=!spectator]",
+        "playsound minecraft:block.note_block.bell master @a[distance=..6,gamemode=!spectator] ~ ~ ~ 5 1",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+}
