@@ -249,3 +249,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/118-anvil-prior-work-penalty-expression.md` | anvil_prior_work_penalty(n): 2^n-1 RepairCost, const folding and runtime guarded constants; negative constant rejected |
 
 | `docs/119-grindstone-durability-expression.md` | grindstone_durability(max,a,b): 5% max bonus floor + sum clamped to max; const and runtime scoreboard |
+
+| `docs/120-compost-chance-lookup.md` | compost_chance(item): official ComposterBlock.COMPOSTABLES 101-item percentage table, compile-time lookup |

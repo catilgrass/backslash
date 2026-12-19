@@ -863,7 +863,8 @@ impl<'a> Resolver<'a> {
             | IntExpr::VibrationFrequency { .. }
             | IntExpr::Enchantability { .. }
             | IntExpr::MaxDurability { .. }
-            | IntExpr::FuelBurnTime { .. } => {}
+            | IntExpr::FuelBurnTime { .. }
+            | IntExpr::CompostChance { .. } => {}
             IntExpr::Constant(path) => self.reference_constant(path),
             IntExpr::Call { callee, args, .. } => {
                 self.reference_callee(callee);

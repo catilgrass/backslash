@@ -193,7 +193,8 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         | IntExpr::VibrationFrequency { .. }
         | IntExpr::Enchantability { .. }
         | IntExpr::MaxDurability { .. }
-        | IntExpr::FuelBurnTime { .. } => {}
+        | IntExpr::FuelBurnTime { .. }
+        | IntExpr::CompostChance { .. } => {}
         IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
             collect_expression(operand, program, candidates);
         }

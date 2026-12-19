@@ -579,6 +579,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// A compile-time composter chance lookup for a vanilla item.
+    CompostChance {
+        /// Resource location or short vanilla item id.
+        item: String,
+        /// Source span.
+        span: Span,
+    },
     /// Anvil prior-work penalty (`RepairCost`) accumulated after operations.
     AnvilPriorWorkPenalty {
         /// Number of prior anvil operations.
@@ -670,6 +677,7 @@ impl IntExpr {
             | Self::MaxDurability { span, .. }
             | Self::FuelBurnTime { span, .. }
             | Self::InstantEffectDelta { span, .. }
+            | Self::CompostChance { span, .. }
             | Self::AnvilPriorWorkPenalty { span, .. }
             | Self::GrindstoneDurability { span, .. }
             | Self::EnchantingPower { span, .. }

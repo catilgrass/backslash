@@ -1609,6 +1609,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "instant_effect_delta" {
                     return self.parse_instant_effect_delta(&callee);
                 }
+                if callee.joined() == "compost_chance" {
+                    return self.parse_compost_chance(&callee);
+                }
                 if callee.joined() == "anvil_prior_work_penalty" {
                     return self.parse_anvil_prior_work_penalty(&callee);
                 }
@@ -1887,6 +1890,41 @@ impl<'tokens> Parser<'tokens> {
             effect,
             amplifier: Box::new(amplifier),
             undead,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_compost_chance(&mut self, callee: &Path) -> Option<IntExpr> {
+        let item = match &self.current().kind {
+            TokenKind::Text(text) => {
+                let item = text.clone();
+                self.bump();
+                item
+            }
+            TokenKind::Identifier(namespace) => {
+                let namespace = namespace.clone();
+                self.bump();
+                if !self.expect_kind(&TokenKind::Colon, "`:` after the item namespace") {
+                    return None;
+                }
+                let path = self.expect_name("an item path after `:`")?;
+                format!("{namespace}:{}", path.text)
+            }
+            _ => {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "expected a vanilla item id or string literal",
+                );
+                return None;
+            }
+        };
+        if !self.expect_kind(&TokenKind::RParen, "`)` after the item id") {
+            return None;
+        }
+        Some(IntExpr::CompostChance {
+            item,
             span: callee.span.join(self.previous_span()),
         })
     }

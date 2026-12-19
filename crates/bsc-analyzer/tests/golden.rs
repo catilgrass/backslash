@@ -2835,6 +2835,60 @@ fn grindstone_durability_folds_five_percent_bonus_and_caps() {
 }
 
 #[test]
+fn compost_chance_folds_official_percentages_and_non_compostables() {
+    let cases = [
+        ("wheat_seeds", 30),
+        ("oak_sapling", 30),
+        ("melon_slice", 50),
+        ("sugar_cane", 50),
+        ("apple", 65),
+        ("carrot", 65),
+        ("potato", 65),
+        ("wheat", 65),
+        ("beetroot", 65),
+        ("bread", 85),
+        ("baked_potato", 85),
+        ("cookie", 85),
+        ("cake", 100),
+        ("pumpkin_pie", 100),
+        ("stone", 0),
+        ("iron_ingot", 0),
+    ];
+    for (item, expected) in cases {
+        let source = format!(
+            "namespace compostcheck; use std.exe; fn main() {{ tellraw(@a, \"c=\" + compost_chance(minecraft:{item})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{item}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/compostcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"c={expected}\"}}")),
+            "{item}: {}",
+            main.contents
+        );
+    }
+    let unknown = compile(
+        "namespace compostcheck; use std.exe; fn main() { let c = compost_chance(\"minecraft:not_an_item\"); }",
+    );
+    assert!(unknown.pack.is_none());
+    assert!(unknown.diagnostics.iter().any(|diagnostic| {
+        diagnostic
+            .message
+            .contains("unknown vanilla Minecraft 1.20.1 item")
+    }));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

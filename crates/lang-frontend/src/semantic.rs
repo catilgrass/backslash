@@ -1796,6 +1796,7 @@ impl Analyzer {
             | IntExpr::Enchantability { .. }
             | IntExpr::MaxDurability { .. }
             | IntExpr::FuelBurnTime { .. }
+            | IntExpr::CompostChance { .. }
             | IntExpr::EnchantingPower { .. }
             | IntExpr::BeaconLevel { .. }
             | IntExpr::StorageSignal { .. } => false,
@@ -2307,7 +2308,8 @@ impl Analyzer {
             IntExpr::VibrationFrequency { .. }
             | IntExpr::Enchantability { .. }
             | IntExpr::MaxDurability { .. }
-            | IntExpr::FuelBurnTime { .. } => {
+            | IntExpr::FuelBurnTime { .. }
+            | IntExpr::CompostChance { .. } => {
                 self.evaluate(expression).map(AnalyzedIntExpr::Literal)
             }
             IntExpr::EnchantingPower { x, y, z, .. } => {
@@ -2803,7 +2805,8 @@ impl Analyzer {
             | IntExpr::VibrationFrequency { .. }
             | IntExpr::Enchantability { .. }
             | IntExpr::MaxDurability { .. }
-            | IntExpr::FuelBurnTime { .. } => false,
+            | IntExpr::FuelBurnTime { .. }
+            | IntExpr::CompostChance { .. } => false,
             IntExpr::VillagerLevel { xp, .. } => self.int_expr_has_runtime_value(xp),
             IntExpr::EffectInterval { amplifier, .. }
             | IntExpr::InstantEffectDelta { amplifier, .. } => {
@@ -3062,6 +3065,18 @@ impl Analyzer {
             }
             IntExpr::FuelBurnTime { item, span } => {
                 let Some(value) = fuel_burn_time(item) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        format!("unknown vanilla Minecraft 1.20.1 item `{item}`"),
+                    );
+                    return None;
+                };
+                Some(value)
+            }
+            IntExpr::CompostChance { item, span } => {
+                let Some(value) = compost_chance(item) else {
                     self.error(
                         codes::INVALID_ARGUMENT,
                         "const",
@@ -3678,6 +3693,22 @@ fn fuel_burn_time(item: &str) -> Option<i32> {
     }
     Some(
         crate::items::FUEL_BURN_ITEMS
+            .iter()
+            .find_map(|(name, value)| (*name == short).then_some(*value))
+            .unwrap_or(0),
+    )
+}
+
+fn compost_chance(item: &str) -> Option<i32> {
+    let short = item.strip_prefix("minecraft:").unwrap_or(item);
+    if !crate::items::ENCHANTABILITY_ITEMS
+        .iter()
+        .any(|(name, _)| *name == short)
+    {
+        return None;
+    }
+    Some(
+        crate::items::COMPOST_CHANCE_ITEMS
             .iter()
             .find_map(|(name, value)| (*name == short).then_some(*value))
             .unwrap_or(0),
