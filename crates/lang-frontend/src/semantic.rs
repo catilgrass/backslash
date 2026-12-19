@@ -2356,7 +2356,7 @@ impl Analyzer {
                         codes::INVALID_ARGUMENT,
                         "type",
                         *span,
-                        "entity_nbt_int expects a nonempty NBT path using letters, digits, `_`, `.`, brackets, and simple `{...}` filters",
+                        "entity_nbt_int expects a nonempty NBT path using letters, digits, `_`, `.`, brackets, quotes, and simple `{...}` filters",
                     );
                     return None;
                 }
@@ -2368,7 +2368,7 @@ impl Analyzer {
                         codes::INVALID_ARGUMENT,
                         "type",
                         *span,
-                        "block_nbt_int expects a nonempty NBT path using letters, digits, `_`, `.`, brackets, and simple `{...}` filters",
+                        "block_nbt_int expects a nonempty NBT path using letters, digits, `_`, `.`, brackets, quotes, and simple `{...}` filters",
                     );
                     return None;
                 }
@@ -3250,7 +3250,7 @@ impl Analyzer {
                         codes::INVALID_ARGUMENT,
                         "type",
                         *span,
-                        "entity_nbt_text expects a nonempty NBT path using letters, digits, `_`, `.`, brackets, and simple `{...}` filters",
+                        "entity_nbt_text expects a nonempty NBT path using letters, digits, `_`, `.`, brackets, quotes, and simple `{...}` filters",
                     );
                     return None;
                 }
@@ -3823,7 +3823,7 @@ fn is_valid_nbt_path(path: &str) -> bool {
             character.is_ascii_alphanumeric()
                 || matches!(
                     character,
-                    '_' | '.' | '[' | ']' | '{' | '}' | ':' | ',' | '-'
+                    '_' | '.' | '[' | ']' | '{' | '}' | ':' | ',' | '-' | '"'
                 )
         })
 }

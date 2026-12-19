@@ -2574,6 +2574,23 @@ fn nbt_path_list_filters_lower_to_data_queries_and_reject_unsafe_paths() {
         all.contains("data get entity @s Inventory[{Slot:0}].Count"),
         "missing filtered NBT path query"
     );
+    let quoted = compile(
+        r#"namespace nbtfilter; use std.exe; hook tick(period = 5) { execute as @a at @s { let value = entity_nbt_int("Inventory[{Slot:103b,id:\"minecraft:diamond_helmet\"}].tag.Damage"); }; } fn main() {}"#,
+    );
+    assert!(quoted.diagnostics.is_empty(), "{:?}", quoted.diagnostics);
+    let quoted_pack = quoted.pack.unwrap_or_else(|| unreachable!());
+    let quoted_all = quoted_pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        quoted_all.contains(
+            r#"data get entity @s Inventory[{Slot:103b,id:"minecraft:diamond_helmet"}].tag.Damage"#
+        ),
+        "missing quoted-string NBT filter query"
+    );
     for invalid in [
         r#"namespace nbtfilter; use std.exe; hook tick(period = 5) { execute as @a at @s { let value = entity_nbt_int("Inventory[{Slot:0}] bad"); }; } fn main() {}"#,
         r#"namespace nbtfilter; use std.exe; hook tick(period = 5) { execute as @a at @s { let value = entity_nbt_int("Inventory[{Slot:0}];say hi"); }; } fn main() {}"#,
@@ -2638,4 +2655,81 @@ fn potion_effect_expiry_alert_uses_per_player_effect_state() {
         33,
         "every vanilla effect id must have a resource location message"
     );
+}
+
+// NBT item filters contain data braces, not Rust formatting arguments.
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn armor_durability_warning_uses_general_equipment_and_item_state() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/armor_durability_warning.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing armor warning example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "execute as @a[gamemode=!spectator] at @s run function armordurability:__bs/internal/__bs_block_0",
+        "data get entity @s Inventory[{Slot:103b}].tag.Damage",
+        "data get entity @s Inventory[{Slot:102b}].tag.Damage",
+        "data get entity @s Inventory[{Slot:101b}].tag.Damage",
+        "data get entity @s Inventory[{Slot:100b}].tag.Damage",
+        "scoreboard objectives add bs.armordurability.u.armor_head_low dummy",
+        "scoreboard objectives add bs.armordurability.u.armor_chest_low dummy",
+        "scoreboard objectives add bs.armordurability.u.armor_legs_low dummy",
+        "scoreboard objectives add bs.armordurability.u.armor_feet_low dummy",
+        "scoreboard players set #__bs_hook_0.timer bs.armordurability.vars 5",
+        "Armor durability warning: head ",
+        "Armor durability warning: chest ",
+        "Armor durability warning: legs ",
+        "Armor durability warning: feet ",
+        " durability remaining",
+        "Inventory[{Slot:103b}].id",
+        "playsound minecraft:block.note_block.bell master @s ~ ~ ~ 1 1",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+    for (slot, item) in [
+        (103, "leather_helmet"),
+        (103, "chainmail_helmet"),
+        (103, "iron_helmet"),
+        (103, "golden_helmet"),
+        (103, "diamond_helmet"),
+        (103, "netherite_helmet"),
+        (103, "turtle_helmet"),
+        (102, "leather_chestplate"),
+        (102, "chainmail_chestplate"),
+        (102, "iron_chestplate"),
+        (102, "golden_chestplate"),
+        (102, "diamond_chestplate"),
+        (102, "netherite_chestplate"),
+        (102, "elytra"),
+        (101, "leather_leggings"),
+        (101, "chainmail_leggings"),
+        (101, "iron_leggings"),
+        (101, "golden_leggings"),
+        (101, "diamond_leggings"),
+        (101, "netherite_leggings"),
+        (100, "leather_boots"),
+        (100, "chainmail_boots"),
+        (100, "iron_boots"),
+        (100, "golden_boots"),
+        (100, "diamond_boots"),
+        (100, "netherite_boots"),
+    ] {
+        let query = format!(
+            "data get entity @s Inventory[{{Slot:{slot}b,id:\"minecraft:{item}\"}}].tag.Damage"
+        );
+        assert!(all.contains(&query), "missing item query: {query}");
+    }
 }
