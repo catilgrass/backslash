@@ -1796,6 +1796,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "mending_xp_cost" {
                     return self.parse_mending_xp_cost(&callee);
                 }
+                if callee.joined() == "tool_tier_level" {
+                    return self.parse_tool_tier_level(&callee);
+                }
                 if callee.joined() == "sleepers_needed" {
                     return self.parse_sleepers_needed(&callee);
                 }
@@ -2477,6 +2480,17 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(IntExpr::MendingXpCost {
             durability_missing: Box::new(durability_missing),
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_tool_tier_level(&mut self, callee: &Path) -> Option<IntExpr> {
+        let item = self.parse_item_id_argument()?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after tool_tier_level item id") {
+            return None;
+        }
+        Some(IntExpr::ToolTierLevel {
+            item,
             span: callee.span.join(self.previous_span()),
         })
     }

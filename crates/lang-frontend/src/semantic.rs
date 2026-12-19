@@ -1904,6 +1904,7 @@ impl Analyzer {
             | IntExpr::MaxEnchantmentLevel { .. }
             | IntExpr::BrewablePotionDuration { .. }
             | IntExpr::MaxStackSize { .. }
+            | IntExpr::ToolTierLevel { .. }
             | IntExpr::EnchantingPower { .. }
             | IntExpr::BeaconLevel { .. }
             | IntExpr::StorageSignal { .. } => false,
@@ -2802,7 +2803,8 @@ impl Analyzer {
             | IntExpr::FoodNutrition { .. }
             | IntExpr::MaxEnchantmentLevel { .. }
             | IntExpr::BrewablePotionDuration { .. }
-            | IntExpr::MaxStackSize { .. } => {
+            | IntExpr::MaxStackSize { .. }
+            | IntExpr::ToolTierLevel { .. } => {
                 self.evaluate(expression).map(AnalyzedIntExpr::Literal)
             }
             IntExpr::EnchantingPower { x, y, z, .. } => {
@@ -3346,7 +3348,8 @@ impl Analyzer {
             | IntExpr::FoodNutrition { .. }
             | IntExpr::MaxEnchantmentLevel { .. }
             | IntExpr::BrewablePotionDuration { .. }
-            | IntExpr::MaxStackSize { .. } => false,
+            | IntExpr::MaxStackSize { .. }
+            | IntExpr::ToolTierLevel { .. } => false,
             IntExpr::VillagerLevel { xp, .. } => self.int_expr_has_runtime_value(xp),
             IntExpr::EffectInterval { amplifier, .. }
             | IntExpr::InstantEffectDelta { amplifier, .. } => {
@@ -3746,6 +3749,18 @@ impl Analyzer {
                     return None;
                 };
                 Some(size)
+            }
+            IntExpr::ToolTierLevel { item, span } => {
+                let Some(level) = tool_tier_level(item) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        format!("unknown vanilla Minecraft 1.20.1 item `{item}`"),
+                    );
+                    return None;
+                };
+                Some(level)
             }
             IntExpr::EnchantingPower { span, .. } => {
                 self.error(
@@ -4913,6 +4928,27 @@ fn max_stack_size(item: &str) -> Option<i32> {
     } else {
         Some(64)
     }
+}
+
+fn tool_tier_level(item: &str) -> Option<i32> {
+    let short = item.strip_prefix("minecraft:").unwrap_or(item);
+    if !crate::items::ENCHANTABILITY_ITEMS
+        .iter()
+        .any(|(name, _)| *name == short)
+    {
+        return None;
+    }
+    let level = match short {
+        "wooden_sword" | "wooden_shovel" | "wooden_pickaxe" | "wooden_axe" | "wooden_hoe"
+        | "golden_sword" | "golden_shovel" | "golden_pickaxe" | "golden_axe" | "golden_hoe" => 0,
+        "stone_sword" | "stone_shovel" | "stone_pickaxe" | "stone_axe" | "stone_hoe" => 1,
+        "iron_sword" | "iron_shovel" | "iron_pickaxe" | "iron_axe" | "iron_hoe" => 2,
+        "diamond_sword" | "diamond_shovel" | "diamond_pickaxe" | "diamond_axe" | "diamond_hoe" => 3,
+        "netherite_sword" | "netherite_shovel" | "netherite_pickaxe" | "netherite_axe"
+        | "netherite_hoe" => 4,
+        _ => -1,
+    };
+    Some(level)
 }
 
 fn required_slots_value(amount: i32, stack: i32) -> Option<i32> {

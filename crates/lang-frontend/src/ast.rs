@@ -715,6 +715,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Vanilla tool tier level of an item, or -1 for non-tiered tools.
+    ToolTierLevel {
+        /// Item resource location.
+        item: String,
+        /// Source span.
+        span: Span,
+    },
     /// Sleeping players needed to skip the night at a percentage threshold.
     SleepersNeeded {
         /// Eligible player count expression.
@@ -851,6 +858,7 @@ impl IntExpr {
             | Self::BrewablePotionDuration { span, .. }
             | Self::MaxStackSize { span, .. }
             | Self::MendingXpCost { span, .. }
+            | Self::ToolTierLevel { span, .. }
             | Self::SleepersNeeded { span, .. }
             | Self::AnvilMaterialRepair { span, .. }
             | Self::XpDroppedOnDeath { span, .. }

@@ -871,7 +871,8 @@ impl<'a> Resolver<'a> {
             | IntExpr::FoodNutrition { .. }
             | IntExpr::MaxEnchantmentLevel { .. }
             | IntExpr::BrewablePotionDuration { .. }
-            | IntExpr::MaxStackSize { .. } => {}
+            | IntExpr::MaxStackSize { .. }
+            | IntExpr::ToolTierLevel { .. } => {}
             IntExpr::SleepersNeeded {
                 player_count,
                 percentage,

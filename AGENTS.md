@@ -293,3 +293,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/140-is-repair-material-condition.md` | is_repair_material(item,material): compile-time condition for official anvil repair material pairs and item tags |
 
 | `docs/141-mending-xp-cost-expression.md` | mending_xp_cost(missing): ceil(missing/2) const folding and runtime scoreboard, negative validation |
+
+| `docs/142-tool-tier-level-lookup.md` | tool_tier_level(item): official material levels 0..4 for 30 tools, -1 for other items, compile-time lookup |

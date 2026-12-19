@@ -4208,6 +4208,58 @@ fn mending_xp_cost_folds_half_durability_gap_and_rejects_negative() {
 }
 
 #[test]
+fn tool_tier_level_folds_official_material_levels() {
+    let materials = [
+        ("wooden", 0),
+        ("stone", 1),
+        ("iron", 2),
+        ("diamond", 3),
+        ("golden", 0),
+        ("netherite", 4),
+    ];
+    let tools = ["sword", "axe", "pickaxe", "shovel", "hoe"];
+    let mut cases = Vec::new();
+    for (material, level) in materials {
+        for tool in tools {
+            cases.push((format!("{material}_{tool}"), level));
+        }
+    }
+    for extra in ["shears", "bow", "trident", "iron_helmet", "stone"] {
+        cases.push((extra.to_owned(), -1));
+    }
+    for (item, expected) in cases {
+        let source = format!(
+            "namespace tiercheck; use std.exe; fn main() {{ tellraw(@a, \"t=\" + tool_tier_level(minecraft:{item})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{item}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/tiercheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"t={expected}\"}}")),
+            "{item}: {}",
+            main.contents
+        );
+    }
+    for invalid in ["minecraft:not_an_item", "minecraft:zombie"] {
+        let source = format!(
+            "namespace tiercheck; use std.exe; fn main() {{ let t = tool_tier_level({invalid}); }}"
+        );
+        let output = compile(&source);
+        assert!(output.pack.is_none(), "{invalid} should be rejected");
+    }
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

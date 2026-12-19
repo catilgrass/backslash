@@ -202,7 +202,8 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         | IntExpr::FoodNutrition { .. }
         | IntExpr::MaxEnchantmentLevel { .. }
         | IntExpr::BrewablePotionDuration { .. }
-        | IntExpr::MaxStackSize { .. } => {}
+        | IntExpr::MaxStackSize { .. }
+        | IntExpr::ToolTierLevel { .. } => {}
         IntExpr::SleepersNeeded {
             player_count,
             percentage,
