@@ -15,6 +15,8 @@ const COMMAND: &str = "\x1b[1;32m";
 ///
 /// The color decision itself stays in `colored`, which follows the same
 /// `CLICOLOR_FORCE`, `NO_COLOR`, `CLICOLOR`, and terminal rules as rola.
+// The non-Windows body is empty, so it only looks const-shaped to Clippy.
+#[cfg_attr(not(windows), allow(clippy::missing_const_for_fn))]
 pub fn prepare_terminal() {
     #[cfg(windows)]
     if colored::control::set_virtual_terminal(true).is_err() {
