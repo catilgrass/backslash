@@ -2289,14 +2289,57 @@ fn general_position_and_state_primitives_reject_invalid_inputs() {
         "namespace x; use std.exe; fn main() { execute as @a at nearest_block(\"minecraft:brewing_stand\", 8) { }; }",
         "namespace x; use std.exe; fn main() { set_location_score(\"Bad\", 1); }",
         "namespace x; use std.exe; fn main() { let x = location_score(\"Bad\"); }",
+        "namespace x; use std.exe; fn main() { set_global_score(\"Bad\", 1); }",
+        "namespace x; use std.exe; fn main() { let x = global_score(\"Bad\"); }",
         "namespace x; use std.exe; fn main() { play_sound(@a, \"minecraft:not a sound\", \"block\", 1, 1); }",
         "namespace x; use std.exe; fn main() { play_sound(@a, \"minecraft:block.brewing_stand.brew\", \"bad_source\", 1, 1); }",
         "namespace x; use std.exe; fn main() { const X = location_score(\"brew_seen\"); }",
+        "namespace x; use std.exe; fn main() { const X = global_score(\"epoch\"); }",
         "namespace x; use std.exe; fn main() { let x = entity_score(\"Bad\"); }",
     ] {
         let output = compile(source);
         assert!(output.pack.is_none(), "{source}");
     }
+}
+
+#[test]
+fn global_score_state_is_initialized_and_lowered_to_a_fixed_score_holder() {
+    let source = "\
+namespace globalscore;
+use std.exe;
+hook tick(period = 10) {
+    set_global_score(\"counter\", global_score(\"counter\") + 1);
+}
+fn main() {}";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "scoreboard objectives add bs.globalscore.g.counter dummy",
+        "run scoreboard players get #__bs_global bs.globalscore.g.counter",
+        "scoreboard players operation #__bs_global bs.globalscore.g.counter =",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+    let init = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/globalscore/functions/__bs/init.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing init function"));
+    assert!(
+        !init
+            .contents
+            .contains("scoreboard players set #__bs_global")
+    );
 }
 
 #[test]
@@ -3235,5 +3278,105 @@ fn enchanting_setup_check_counts_only_valid_bookshelf_ring_positions() {
             .files
             .iter()
             .any(|file| file.path == "data/minecraft/tags/functions/tick.json")
+    );
+}
+
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn villager_profession_alert_scans_local_villagers_and_reports_changes() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/villager_profession_alert.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing villager profession example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "scoreboard objectives add bs.villagerprof.g.cycle dummy",
+        "scoreboard objectives add bs.villagerprof.g.epoch dummy",
+        "run scoreboard players get #__bs_global bs.villagerprof.g.epoch",
+        "scoreboard players operation #__bs_global bs.villagerprof.g.epoch =",
+        "scoreboard players set #__bs_hook_0.timer bs.villagerprof.vars 10",
+        "execute as @a[gamemode=!spectator] at @s run function villagerprof:__bs/internal/__bs_block_0",
+        "execute as @e[type=minecraft:villager,distance=..32] at @s run function villagerprof:__bs/internal/__bs_block_1",
+        "tellraw @a[distance=..32,gamemode=!spectator]",
+        r#"{"nbt":"VillagerData.profession","entity":"@s","interpret":false}"#,
+        "scoreboard players operation @s bs.villagerprof.u.seen_epoch =",
+        "scoreboard players operation @s bs.villagerprof.u.seen_cycle =",
+        "scoreboard players operation @s bs.villagerprof.u.profession_index =",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+    for profession in [
+        "armorer",
+        "butcher",
+        "cartographer",
+        "cleric",
+        "farmer",
+        "fisherman",
+        "fletcher",
+        "leatherworker",
+        "librarian",
+        "mason",
+        "nitwit",
+        "shepherd",
+        "toolsmith",
+        "weaponsmith",
+    ] {
+        assert!(
+            all.contains(&format!(
+                "if entity @s[nbt={{VillagerData:{{profession:\"minecraft:{profession}\"}}}}]"
+            )),
+            "missing profession query for {profession}"
+        );
+    }
+    for profession in [
+        "none",
+        "armorer",
+        "butcher",
+        "cartographer",
+        "cleric",
+        "farmer",
+        "fisherman",
+        "fletcher",
+        "leatherworker",
+        "librarian",
+        "mason",
+        "nitwit",
+        "shepherd",
+        "toolsmith",
+        "weaponsmith",
+    ] {
+        assert!(
+            all.contains(&format!(
+                r#"{{"text":"Villager profession: minecraft:{profession} -> "}}"#
+            )),
+            "missing message prefix for {profession}"
+        );
+    }
+    assert_eq!(
+        pack.files
+            .iter()
+            .filter(|file| file
+                .path
+                .contains("data/minecraft/tags/functions/tick.json"))
+            .count(),
+        1
+    );
+    assert!(
+        pack.files
+            .iter()
+            .any(|file| file.path == "data/minecraft/tags/functions/tick.json"),
+        "missing generated tick tag"
     );
 }

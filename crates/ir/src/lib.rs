@@ -32,6 +32,8 @@ pub struct Program {
     pub entity_score_keys: BTreeSet<String>,
     /// Compiler-managed position scoreboard keys used by the program.
     pub location_score_keys: BTreeSet<String>,
+    /// Compiler-managed global scoreboard keys used by the program.
+    pub global_score_keys: BTreeSet<String>,
 }
 
 /// One lowered hook declaration.
@@ -362,6 +364,13 @@ pub enum Operation {
         /// Runtime integer value.
         value: AnalyzedIntExpr,
     },
+    /// Write a compiler-managed global scoreboard value.
+    SetGlobalScore {
+        /// Compiler-managed score key.
+        key: String,
+        /// Runtime integer value.
+        value: AnalyzedIntExpr,
+    },
     /// Send an actionbar message.
     Actionbar {
         /// Resolved selector.
@@ -535,6 +544,7 @@ pub fn lower(analyzed: &AnalyzedProgram) -> Program {
         hooks: analyzed.hooks.iter().map(lower_hook).collect(),
         entity_score_keys: analyzed.entity_score_keys.clone(),
         location_score_keys: analyzed.location_score_keys.clone(),
+        global_score_keys: analyzed.global_score_keys.clone(),
     }
 }
 
@@ -663,6 +673,14 @@ impl BlockBuilder {
                     self.blocks[current]
                         .operations
                         .push(Operation::SetEntityScore {
+                            key: key.clone(),
+                            value: value.clone(),
+                        });
+                }
+                AnalyzedStmt::SetGlobalScore { key, value, .. } => {
+                    self.blocks[current]
+                        .operations
+                        .push(Operation::SetGlobalScore {
                             key: key.clone(),
                             value: value.clone(),
                         });

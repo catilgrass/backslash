@@ -23,6 +23,8 @@ pub struct AnalyzedProgram {
     pub entity_score_keys: BTreeSet<String>,
     /// Compiler-managed position scoreboard keys used by the program.
     pub location_score_keys: BTreeSet<String>,
+    /// Compiler-managed global scoreboard keys used by the program.
+    pub global_score_keys: BTreeSet<String>,
 }
 
 impl AnalyzedProgram {
@@ -203,6 +205,15 @@ pub enum AnalyzedStmt {
         /// Source span.
         span: Span,
     },
+    /// Write a compiler-managed global scoreboard value.
+    SetGlobalScore {
+        /// Compiler-managed score key.
+        key: String,
+        /// Runtime integer value.
+        value: AnalyzedIntExpr,
+        /// Source span.
+        span: Span,
+    },
     /// Send an actionbar message.
     Actionbar {
         /// Resolved selector.
@@ -339,6 +350,7 @@ impl AnalyzedStmt {
             | Self::Translate { span, .. }
             | Self::SetLocationScore { span, .. }
             | Self::SetEntityScore { span, .. }
+            | Self::SetGlobalScore { span, .. }
             | Self::Actionbar { span, .. }
             | Self::PlaySound { span, .. }
             | Self::Wait { span, .. }
@@ -428,6 +440,11 @@ pub enum AnalyzedIntExpr {
     },
     /// Persistent integer value keyed by the current execution position.
     LocationScore {
+        /// Compiler-managed score key.
+        key: String,
+    },
+    /// Persistent integer value independent of the execution entity and position.
+    GlobalScore {
         /// Compiler-managed score key.
         key: String,
     },
@@ -572,6 +589,7 @@ struct Analyzer {
     namespace: String,
     entity_score_keys: BTreeSet<String>,
     location_score_keys: BTreeSet<String>,
+    global_score_keys: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -718,6 +736,7 @@ impl Analyzer {
             namespace: String::new(),
             entity_score_keys: BTreeSet::new(),
             location_score_keys: BTreeSet::new(),
+            global_score_keys: BTreeSet::new(),
         }
     }
 
@@ -818,6 +837,7 @@ impl Analyzer {
                 hooks,
                 entity_score_keys: std::mem::take(&mut self.entity_score_keys),
                 location_score_keys: std::mem::take(&mut self.location_score_keys),
+                global_score_keys: std::mem::take(&mut self.global_score_keys),
             })
         } else {
             None
@@ -2230,6 +2250,7 @@ impl Analyzer {
             | IntExpr::BlockMatches { .. }
             | IntExpr::PositionInt { .. }
             | IntExpr::LocationScore { .. }
+            | IntExpr::GlobalScore { .. }
             | IntExpr::GameTime { .. }
             | IntExpr::GameRule { .. } => false,
         }
@@ -2607,6 +2628,19 @@ impl Analyzer {
                 self.location_score_keys.insert(key.clone());
                 Some(AnalyzedIntExpr::LocationScore { key: key.clone() })
             }
+            IntExpr::GlobalScore { key, span } => {
+                if !is_valid_state_key(key) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        "global_score expects a nonempty key of lowercase letters, digits, and `_`",
+                    );
+                    return None;
+                }
+                self.global_score_keys.insert(key.clone());
+                Some(AnalyzedIntExpr::GlobalScore { key: key.clone() })
+            }
             IntExpr::GameTime { .. } => Some(AnalyzedIntExpr::GameTime),
             IntExpr::GameRule { rule, span } => {
                 if !is_valid_gamerule_name(rule) {
@@ -2789,7 +2823,8 @@ impl Analyzer {
                 | Builtin::Actionbar
                 | Builtin::PlaySound
                 | Builtin::SetLocationScore
-                | Builtin::SetEntityScore,
+                | Builtin::SetEntityScore
+                | Builtin::SetGlobalScore,
             ) => {
                 self.error(
                     codes::INVALID_AWAIT,
@@ -2941,6 +2976,7 @@ impl Analyzer {
             Builtin::PlaySound => self.check_play_sound(statement),
             Builtin::SetLocationScore => self.check_set_location_score(statement),
             Builtin::SetEntityScore => self.check_set_entity_score(statement),
+            Builtin::SetGlobalScore => self.check_set_global_score(statement),
         }
     }
 
@@ -3372,6 +3408,53 @@ impl Analyzer {
         })
     }
 
+    fn check_set_global_score(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
+        if statement.args.len() != 2 {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                statement.span,
+                "`set_global_score` expects a key and an integer value",
+            );
+            return None;
+        }
+        let CallArgValue::Text(key) = &statement.args[0].value else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.args[0].span,
+                "the first argument to `set_global_score` must be a key string",
+            );
+            return None;
+        };
+        let key = key.clone();
+        if !is_valid_state_key(&key) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.args[0].span,
+                "the `set_global_score` key must contain only lowercase letters, digits, and `_`",
+            );
+            return None;
+        }
+        let CallArgValue::Int(expression) = &statement.args[1].value else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.args[1].span,
+                "the second argument to `set_global_score` must be an integer expression",
+            );
+            return None;
+        };
+        let value = self.analyze_runtime_expr(expression)?;
+        self.global_score_keys.insert(key.clone());
+        Some(AnalyzedStmt::SetGlobalScore {
+            key,
+            value,
+            span: statement.span,
+        })
+    }
+
     fn int_expr_has_runtime_value(&self, expression: &IntExpr) -> bool {
         match expression {
             IntExpr::Literal { .. } => false,
@@ -3399,6 +3482,7 @@ impl Analyzer {
             | IntExpr::BlockMatches { .. }
             | IntExpr::PositionInt { .. }
             | IntExpr::LocationScore { .. }
+            | IntExpr::GlobalScore { .. }
             | IntExpr::GameTime { .. }
             | IntExpr::GameRule { .. } => true,
         }
@@ -3573,6 +3657,9 @@ impl Analyzer {
             ["set_entity_score"] if self.imports.contains("std.exe") => {
                 Some(Builtin::SetEntityScore)
             }
+            ["set_global_score"] if self.imports.contains("std.exe") => {
+                Some(Builtin::SetGlobalScore)
+            }
             ["wait"] if self.imports.contains("std.time") => Some(Builtin::Wait),
             ["std", "exe", "tellraw"] => Some(Builtin::Tellraw),
             ["std", "exe", "raw"] => Some(Builtin::Raw),
@@ -3582,6 +3669,7 @@ impl Analyzer {
             ["std", "exe", "play_sound"] => Some(Builtin::PlaySound),
             ["std", "exe", "set_location_score"] => Some(Builtin::SetLocationScore),
             ["std", "exe", "set_entity_score"] => Some(Builtin::SetEntityScore),
+            ["std", "exe", "set_global_score"] => Some(Builtin::SetGlobalScore),
             ["std", "time", "wait"] => Some(Builtin::Wait),
             _ => None,
         }
@@ -3598,7 +3686,7 @@ impl Analyzer {
             let module = match segments.as_slice() {
                 [
                     "tellraw" | "raw" | "fill_relative" | "translate" | "actionbar" | "play_sound"
-                    | "set_location_score" | "set_entity_score",
+                    | "set_location_score" | "set_entity_score" | "set_global_score",
                 ] => "std.exe",
                 ["wait"] => "std.time",
                 _ => "the matching std module",
@@ -3640,6 +3728,7 @@ impl Analyzer {
                 | "play_sound"
                 | "set_location_score"
                 | "set_entity_score"
+                | "set_global_score"
                 | "wait"]
                 | [
                     "std",
@@ -3652,6 +3741,7 @@ impl Analyzer {
                         | "play_sound"
                         | "set_location_score"
                         | "set_entity_score"
+                        | "set_global_score"
                 ]
                 | ["std", "time", "wait"]
         )
@@ -3769,6 +3859,15 @@ impl Analyzer {
                 );
                 None
             }
+            IntExpr::GlobalScore { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    "`global_score(...)` is a runtime score query and cannot be used in compile-time expressions",
+                );
+                None
+            }
             IntExpr::Call { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -3838,6 +3937,7 @@ enum Builtin {
     PlaySound,
     SetLocationScore,
     SetEntityScore,
+    SetGlobalScore,
     Wait,
 }
 
@@ -3891,7 +3991,8 @@ fn collect_statement_calls(caller: &str, statements: &[AnalyzedStmt], calls: &mu
             | AnalyzedStmt::Assign { value, .. }
             | AnalyzedStmt::Return { value, .. }
             | AnalyzedStmt::SetLocationScore { value, .. }
-            | AnalyzedStmt::SetEntityScore { value, .. } => {
+            | AnalyzedStmt::SetEntityScore { value, .. }
+            | AnalyzedStmt::SetGlobalScore { value, .. } => {
                 collect_expression_call(caller, value, calls);
             }
             AnalyzedStmt::If {
@@ -3966,6 +4067,7 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::BlockMatches { .. }
         | AnalyzedIntExpr::PositionInt { .. }
         | AnalyzedIntExpr::LocationScore { .. }
+        | AnalyzedIntExpr::GlobalScore { .. }
         | AnalyzedIntExpr::GameTime
         | AnalyzedIntExpr::GameRule { .. } => {}
         AnalyzedIntExpr::Neg(inner) => collect_expression_call(caller, inner, calls),

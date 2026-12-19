@@ -199,6 +199,7 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         | IntExpr::BlockMatches { .. }
         | IntExpr::PositionInt { .. }
         | IntExpr::LocationScore { .. }
+        | IntExpr::GlobalScore { .. }
         | IntExpr::GameTime { .. }
         | IntExpr::GameRule { .. } => {}
         IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
@@ -291,6 +292,9 @@ fn signature_for_path(path: &Path, program: &Program) -> Option<(String, Vec<Str
         }
         "set_entity_score" | "std.exe.set_entity_score" => {
             Some(("set_entity_score(key, value)", vec!["key", "value"]))
+        }
+        "set_global_score" | "std.exe.set_global_score" => {
+            Some(("set_global_score(key, value)", vec!["key", "value"]))
         }
         "wait" | "std.time.wait" => Some(("wait(ticks)", vec!["ticks"])),
         "anchor.spawn" | "std.anchor.spawn" => Some(("anchor.spawn(x, y, z)", vec!["x", "y", "z"])),

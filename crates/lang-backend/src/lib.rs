@@ -259,7 +259,8 @@ impl NamespaceEmitter<'_> {
             || has_hook_vars
             || program_uses_player_health(self.program)
             || !self.program.entity_score_keys.is_empty()
-            || !self.program.location_score_keys.is_empty();
+            || !self.program.location_score_keys.is_empty()
+            || !self.program.global_score_keys.is_empty();
         let has_anchors = self
             .program
             .functions
@@ -752,6 +753,7 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::BlockMatches { .. }
         | AnalyzedIntExpr::PositionInt { .. }
         | AnalyzedIntExpr::LocationScore { .. }
+        | AnalyzedIntExpr::GlobalScore { .. }
         | AnalyzedIntExpr::GameTime
         | AnalyzedIntExpr::GameRule { .. } => true,
         AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) => false,
@@ -779,7 +781,8 @@ fn function_uses_player_health(function: &Function) -> bool {
             Operation::Let { value, .. }
             | Operation::Assign { value, .. }
             | Operation::SetLocationScore { value, .. }
-            | Operation::SetEntityScore { value, .. } => uses_player_health(value),
+            | Operation::SetEntityScore { value, .. }
+            | Operation::SetGlobalScore { value, .. } => uses_player_health(value),
             Operation::TellrawParts { parts, .. } | Operation::Actionbar { parts, .. } => {
                 parts.iter().any(|part| match part {
                     AnalyzedTextPart::Text(_) | AnalyzedTextPart::EntityNbtText { .. } => false,
@@ -861,6 +864,12 @@ fn hook_init_lines(program: &Program, namespace: &str, vars_objective: &str) -> 
         lines.push(format!(
             "scoreboard objectives add {} dummy",
             location_score_objective(namespace, key)
+        ));
+    }
+    for key in &program.global_score_keys {
+        lines.push(format!(
+            "scoreboard objectives add {} dummy",
+            global_score_objective(namespace, key)
         ));
     }
     lines
@@ -946,6 +955,17 @@ fn append_operations(
                     next_temp,
                 );
                 append_set_entity_score(lines, &program.namespace, key, operand, vars_objective);
+            }
+            Operation::SetGlobalScore { key, value } => {
+                let operand = emit_int_expression(
+                    lines,
+                    program,
+                    value,
+                    &function.name,
+                    vars_objective,
+                    next_temp,
+                );
+                append_set_global_score(lines, &program.namespace, key, operand, vars_objective);
             }
             Operation::PlaySound {
                 selector,
@@ -1145,6 +1165,14 @@ fn location_score_objective(namespace: &str, key: &str) -> String {
     format!("bs.{namespace}.l.{key}")
 }
 
+fn global_score_objective(namespace: &str, key: &str) -> String {
+    format!("bs.{namespace}.g.{key}")
+}
+
+const fn global_score_holder() -> &'static str {
+    "#__bs_global"
+}
+
 fn location_score_tag(namespace: &str, key: &str) -> String {
     format!(
         "bsloc_{}_{}",
@@ -1201,6 +1229,29 @@ fn append_set_entity_score(
         Operand::Holder(holder) => {
             lines.push(format!(
                 "scoreboard players operation @s {objective} = {holder} {vars_objective}"
+            ));
+        }
+    }
+}
+
+fn append_set_global_score(
+    lines: &mut Vec<String>,
+    namespace: &str,
+    key: &str,
+    operand: Operand,
+    vars_objective: &str,
+) {
+    let objective = global_score_objective(namespace, key);
+    let holder = global_score_holder();
+    match operand {
+        Operand::Literal(value) => {
+            lines.push(format!(
+                "scoreboard players set {holder} {objective} {value}"
+            ));
+        }
+        Operand::Holder(source) => {
+            lines.push(format!(
+                "scoreboard players operation {holder} {objective} = {source} {vars_objective}"
             ));
         }
     }
@@ -1455,6 +1506,14 @@ fn emit_int_expression(
             objective,
             next_temp,
         ),
+        AnalyzedIntExpr::GlobalScore { key } => emit_global_score(
+            lines,
+            &program.namespace,
+            key,
+            function,
+            objective,
+            next_temp,
+        ),
         AnalyzedIntExpr::GameTime => emit_game_time(lines, function, objective, next_temp),
         AnalyzedIntExpr::GameRule { rule } => {
             emit_gamerule_int(lines, rule, function, objective, next_temp)
@@ -1578,6 +1637,24 @@ fn emit_entity_score(
     lines.push(format!("scoreboard players set {result} {objective} 0"));
     lines.push(format!(
         "execute store result score {result} {objective} run scoreboard players get @s {score_objective}"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_global_score(
+    lines: &mut Vec<String>,
+    namespace: &str,
+    key: &str,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let result = allocate_temp(next_temp, function);
+    let score_objective = global_score_objective(namespace, key);
+    let holder = global_score_holder();
+    lines.push(format!("scoreboard players set {result} {objective} 0"));
+    lines.push(format!(
+        "execute store result score {result} {objective} run scoreboard players get {holder} {score_objective}"
     ));
     Operand::Holder(result)
 }

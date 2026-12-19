@@ -626,6 +626,7 @@ const STDLIB_COMPLETIONS: &[(&str, u32, &str)] = &[
     ),
     ("set_location_score", 3, "set_location_score(key, value)"),
     ("set_entity_score", 3, "set_entity_score(key, value)"),
+    ("set_global_score", 3, "set_global_score(key, value)"),
     ("wait", 3, "wait(ticks)"),
     ("anchor.spawn", 3, "anchor.spawn(x, y, z)"),
     ("anchor.destroy", 3, "anchor.destroy(anchor)"),
@@ -854,6 +855,7 @@ fn valid_rename(name: &str) -> bool {
             | "play_sound"
             | "set_location_score"
             | "set_entity_score"
+            | "set_global_score"
             | "wait"
     )
 }

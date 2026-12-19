@@ -1890,6 +1890,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "location_score" {
                     return self.parse_location_score(&callee);
                 }
+                if callee.joined() == "global_score" {
+                    return self.parse_global_score(&callee);
+                }
                 if callee.joined() == "game_time" {
                     if !self.expect_kind(&TokenKind::RParen, "`)` after game_time") {
                         return None;
@@ -2027,6 +2030,29 @@ impl<'tokens> Parser<'tokens> {
             return None;
         }
         Some(IntExpr::LocationScore {
+            key,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_global_score(&mut self, callee: &Path) -> Option<IntExpr> {
+        let key = if let TokenKind::Text(text) = &self.current().kind {
+            let key = text.clone();
+            self.bump();
+            key
+        } else {
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "expected a score key string literal for global_score",
+            );
+            return None;
+        };
+        if !self.expect_kind(&TokenKind::RParen, "`)` after global_score key") {
+            return None;
+        }
+        Some(IntExpr::GlobalScore {
             key,
             span: callee.span.join(self.previous_span()),
         })

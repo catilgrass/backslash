@@ -638,6 +638,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Persistent integer value independent of the execution entity and position.
+    GlobalScore {
+        /// Compiler-managed score key.
+        key: String,
+        /// Source span.
+        span: Span,
+    },
     /// Current vanilla world game time in ticks.
     GameTime {
         /// Source span.
@@ -668,6 +675,7 @@ impl IntExpr {
             | Self::BlockMatches { span, .. }
             | Self::PositionInt { span, .. }
             | Self::LocationScore { span, .. }
+            | Self::GlobalScore { span, .. }
             | Self::GameTime { span }
             | Self::GameRule { span, .. }
             | Self::Call { span, .. } => *span,
