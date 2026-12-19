@@ -1,0 +1,16 @@
+[package]
+name = "zed-backslash"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/backslash.rs"
+
+[dependencies]
+zed_extension_api = "0.7.0"
+
+# Keep the extension outside the bsc compiler workspace.
+[workspace]
