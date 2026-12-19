@@ -1488,6 +1488,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "gossip" {
                     return self.parse_gossip_expression(&callee);
                 }
+                if callee.joined() == "vibration_frequency" {
+                    return self.parse_vibration_frequency(&callee);
+                }
                 let mut args = Vec::new();
                 if !self.check_kind(&TokenKind::RParen) {
                     loop {
@@ -1573,6 +1576,39 @@ impl<'tokens> Parser<'tokens> {
             kind,
             span,
         })))
+    }
+
+    fn parse_vibration_frequency(&mut self, callee: &Path) -> Option<IntExpr> {
+        let event = match &self.current().kind {
+            TokenKind::Text(text) => {
+                let event = text.clone();
+                self.bump();
+                event
+            }
+            TokenKind::Identifier(namespace) => {
+                let namespace = namespace.clone();
+                self.bump();
+                if !self.expect_kind(&TokenKind::Colon, "`:` after the game event namespace") {
+                    return None;
+                }
+                let path = self.expect_name("a game event path after `:`")?;
+                format!("{namespace}:{}", path.text)
+            }
+            _ => {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "expected a vanilla game event id such as `minecraft:block_destroy` or a string literal",
+                );
+                return None;
+            }
+        };
+        if !self.expect_kind(&TokenKind::RParen, "`)` after the game event id") {
+            return None;
+        }
+        let span = callee.span.join(self.previous_span());
+        Some(IntExpr::VibrationFrequency { event, span })
     }
 
     fn skip_statement(&mut self) {

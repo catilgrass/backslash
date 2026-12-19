@@ -1698,7 +1698,10 @@ impl Analyzer {
                 self.selector_bound_uses_runtime_local(left)
                     || self.selector_bound_uses_runtime_local(right)
             }
-            IntExpr::Literal { .. } | IntExpr::Call { .. } | IntExpr::Gossip(_) => false,
+            IntExpr::Literal { .. }
+            | IntExpr::Call { .. }
+            | IntExpr::Gossip(_)
+            | IntExpr::VibrationFrequency { .. } => false,
         }
     }
 
@@ -1988,6 +1991,9 @@ impl Analyzer {
                     player,
                     kind: expression.kind,
                 })
+            }
+            IntExpr::VibrationFrequency { .. } => {
+                self.evaluate(expression).map(AnalyzedIntExpr::Literal)
             }
             IntExpr::Binary {
                 op,
@@ -2433,7 +2439,7 @@ impl Analyzer {
 
     fn int_expr_has_runtime_value(&self, expression: &IntExpr) -> bool {
         match expression {
-            IntExpr::Literal { .. } => false,
+            IntExpr::Literal { .. } | IntExpr::VibrationFrequency { .. } => false,
             IntExpr::Constant(path) => {
                 if path.segments.len() == 1 {
                     let name = path.segments[0].text.as_str();
@@ -2616,6 +2622,18 @@ impl Analyzer {
                     "`gossip(...)` is a runtime villager query and cannot be used in compile-time expressions",
                 );
                 None
+            }
+            IntExpr::VibrationFrequency { event, span } => {
+                let Some(frequency) = vibration_frequency(event) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        format!("unknown vanilla Minecraft 1.20.1 game event `{event}`"),
+                    );
+                    return None;
+                };
+                Some(frequency)
             }
             IntExpr::Call { span, .. } => {
                 self.error(
@@ -2972,6 +2990,76 @@ fn validate_execute_chain(words: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+const GAME_EVENT_FREQUENCIES: &[(&str, i32)] = &[
+    ("block_activate", 10),
+    ("block_attach", 10),
+    ("block_change", 11),
+    ("block_close", 9),
+    ("block_deactivate", 9),
+    ("block_destroy", 12),
+    ("block_detach", 9),
+    ("block_open", 10),
+    ("block_place", 13),
+    ("container_close", 9),
+    ("container_open", 10),
+    ("drink", 8),
+    ("eat", 8),
+    ("elytra_glide", 4),
+    ("entity_damage", 7),
+    ("entity_die", 15),
+    ("entity_dismount", 5),
+    ("entity_interact", 6),
+    ("entity_mount", 6),
+    ("entity_place", 14),
+    ("entity_roar", 4),
+    ("entity_shake", 4),
+    ("equip", 5),
+    ("explode", 15),
+    ("flap", 1),
+    ("fluid_pickup", 12),
+    ("fluid_place", 13),
+    ("hit_ground", 2),
+    ("instrument_play", 3),
+    ("item_interact_finish", 3),
+    ("item_interact_start", 0),
+    ("jukebox_play", 0),
+    ("jukebox_stop_play", 0),
+    ("lightning_strike", 14),
+    ("note_block_play", 10),
+    ("prime_fuse", 10),
+    ("projectile_land", 2),
+    ("projectile_shoot", 3),
+    ("resonate_1", 1),
+    ("resonate_2", 2),
+    ("resonate_3", 3),
+    ("resonate_4", 4),
+    ("resonate_5", 5),
+    ("resonate_6", 6),
+    ("resonate_7", 7),
+    ("resonate_8", 8),
+    ("resonate_9", 9),
+    ("resonate_10", 10),
+    ("resonate_11", 11),
+    ("resonate_12", 12),
+    ("resonate_13", 13),
+    ("resonate_14", 14),
+    ("resonate_15", 15),
+    ("sculk_sensor_tendrils_clicking", 0),
+    ("shear", 6),
+    ("shriek", 0),
+    ("splash", 2),
+    ("step", 1),
+    ("swim", 1),
+    ("teleport", 14),
+];
+
+fn vibration_frequency(event: &str) -> Option<i32> {
+    let short = event.strip_prefix("minecraft:").unwrap_or(event);
+    GAME_EVENT_FREQUENCIES
+        .iter()
+        .find_map(|(name, frequency)| (*name == short).then_some(*frequency))
 }
 
 fn floor_division(left: i32, right: i32) -> i32 {

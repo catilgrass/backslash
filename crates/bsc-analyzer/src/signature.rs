@@ -187,7 +187,10 @@ fn collect_text_expression(
 
 fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut Vec<Candidate>) {
     match expression {
-        IntExpr::Literal { .. } | IntExpr::Constant(_) | IntExpr::Gossip(_) => {}
+        IntExpr::Literal { .. }
+        | IntExpr::Constant(_)
+        | IntExpr::Gossip(_)
+        | IntExpr::VibrationFrequency { .. } => {}
         IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
             collect_expression(operand, program, candidates);
         }

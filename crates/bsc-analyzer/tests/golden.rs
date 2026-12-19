@@ -1951,6 +1951,57 @@ fn gossip_lowers_to_uuid_filtered_gossips_scan() {
 }
 
 #[test]
+fn vibration_frequency_folds_actual_minecraft_1201_event_table() {
+    let source = "namespace vibcheck; use std.exe; fn main() { tellraw(@a, \"destroy=\" + vibration_frequency(minecraft:block_destroy)); tellraw(@a, \"place=\" + vibration_frequency(\"minecraft:block_place\")); tellraw(@a, \"damage=\" + vibration_frequency(minecraft:entity_damage)); tellraw(@a, \"shoot=\" + vibration_frequency(minecraft:projectile_shoot)); tellraw(@a, \"explode=\" + vibration_frequency(minecraft:explode)); tellraw(@a, \"step=\" + vibration_frequency(minecraft:step)); tellraw(@a, \"swim=\" + vibration_frequency(\"minecraft:swim\")); tellraw(@a, \"shriek=\" + vibration_frequency(minecraft:shriek)); }";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/vibcheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing main"));
+    for expected in [
+        "{\"text\":\"destroy=12\"}",
+        "{\"text\":\"place=13\"}",
+        "{\"text\":\"damage=7\"}",
+        "{\"text\":\"shoot=3\"}",
+        "{\"text\":\"explode=15\"}",
+        "{\"text\":\"step=1\"}",
+        "{\"text\":\"swim=1\"}",
+        "{\"text\":\"shriek=0\"}",
+    ] {
+        assert!(
+            main.contents.contains(expected),
+            "missing {expected}: {}",
+            main.contents
+        );
+    }
+}
+
+#[test]
+fn vibration_frequency_rejects_unknown_or_pre_120_game_event_ids() {
+    for event in [
+        "minecraft:item_pickup",
+        "minecraft:shrieker_shriek",
+        "minecraft:not_an_event",
+    ] {
+        let source = format!(
+            "namespace vibcheck; use std.exe; fn main() {{ let x = vibration_frequency({event}); }}"
+        );
+        let output = compile(&source);
+        assert!(output.pack.is_none());
+        assert!(
+            output.diagnostics.iter().any(|diagnostic| diagnostic
+                .message
+                .contains("unknown vanilla Minecraft 1.20.1 game event")),
+            "{:?}",
+            output.diagnostics
+        );
+    }
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

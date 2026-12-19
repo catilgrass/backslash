@@ -523,6 +523,13 @@ pub enum IntExpr {
     },
     /// A vanilla villager gossip query for one player and one gossip category.
     Gossip(Box<GossipExpr>),
+    /// A compile-time vanilla game event vibration frequency lookup.
+    VibrationFrequency {
+        /// Resource location or short vanilla game event name.
+        event: String,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl IntExpr {
@@ -534,7 +541,8 @@ impl IntExpr {
             | Self::Neg { span, .. }
             | Self::Binary { span, .. }
             | Self::Group { span, .. }
-            | Self::Call { span, .. } => *span,
+            | Self::Call { span, .. }
+            | Self::VibrationFrequency { span, .. } => *span,
             Self::Constant(path) => path.span,
             Self::Gossip(expression) => expression.span,
         }
