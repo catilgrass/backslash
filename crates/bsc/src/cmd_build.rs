@@ -16,7 +16,7 @@ use crate::args::{
     STDIN_SENTINEL, parse_message_format, protect_stdin_marker,
 };
 use crate::runner::{BuildOptions, run_build, usage_error};
-use crate::setups::{ResOptimizeEnabled, ResSelectedBackend};
+use crate::setups::{ResEmitIrEnabled, ResOptimizeEnabled, ResSelectedBackend};
 use crate::usage;
 
 /// Raw arguments passed after `bsc build`.
@@ -73,7 +73,7 @@ pub fn build(args: EntryBuild, cwd: &ResCurrentDir) -> Next {
 #[metadata(EntryBuild)]
 pub fn desc_build() -> Description {
     Description::from(
-        "Build a Minecraft Java Edition 1.20.1 data pack from a backslash source snapshot",
+        "Build a Minecraft Java Edition 1.20.1 data pack or textual IR from a backslash source snapshot",
     )
 }
 
@@ -111,6 +111,7 @@ pub struct StateBuild {
 pub fn handle_build(
     state: StateBuild,
     optimize: &ResOptimizeEnabled,
+    emit_ir: &ResEmitIrEnabled,
     backend: &ResSelectedBackend,
 ) -> Next {
     let StateBuild {
@@ -130,6 +131,7 @@ pub fn handle_build(
         level: level.as_deref(),
         backend: backend.explicit(),
         optimize: optimize.enabled(),
+        emit_ir: emit_ir.enabled(),
         json_output,
         current_dir: &current_dir,
     })

@@ -18,6 +18,8 @@ const ARG_NO_LOG: PickerArg<'static, Flag> = PickerArg::new(&["no-log"], None, f
 const ARG_VERBOSE: PickerArg<'static, Flag> = PickerArg::new(&["verbose"], Some('v'), false);
 /// Global flag that enables optional IR optimization passes.
 const ARG_OPTIMIZE: PickerArg<'static, Flag> = PickerArg::new(&["optimize"], Some('O'), false);
+/// Global flag that selects textual IR output instead of a data pack.
+const ARG_EMIT_IR: PickerArg<'static, Flag> = PickerArg::new(&["emit-ir"], None, false);
 
 /// Explicit backend selection captured from the command line.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Grouped, Wrap)]
@@ -37,6 +39,18 @@ pub struct ResOptimizeEnabled(bool);
 
 impl ResOptimizeEnabled {
     /// Returns whether `--optimize` or `-O` was requested.
+    #[must_use]
+    pub const fn enabled(&self) -> bool {
+        self.0
+    }
+}
+
+/// Whether textual IR output was requested.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Grouped, Wrap)]
+pub struct ResEmitIrEnabled(bool);
+
+impl ResEmitIrEnabled {
+    /// Returns whether `--emit-ir` was requested.
     #[must_use]
     pub const fn enabled(&self) -> bool {
         self.0
@@ -89,6 +103,19 @@ where
     fn setup(self, program: &mut mingling::Program<ThisProgram>) {
         let optimize = matches!(program.pick_argument(&ARG_OPTIMIZE), Some(Flag::Active));
         program.with_resource(ResOptimizeEnabled(optimize));
+    }
+}
+
+/// Selects `--emit-ir` before command dispatch and stores it as a resource.
+pub struct EmitIrSetup;
+
+impl<ThisProgram> ProgramSetup<ThisProgram> for EmitIrSetup
+where
+    ThisProgram: ProgramCollect<Enum = ThisProgram>,
+{
+    fn setup(self, program: &mut mingling::Program<ThisProgram>) {
+        let emit_ir = matches!(program.pick_argument(&ARG_EMIT_IR), Some(Flag::Active));
+        program.with_resource(ResEmitIrEnabled(emit_ir));
     }
 }
 

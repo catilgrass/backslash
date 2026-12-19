@@ -16,6 +16,7 @@ use lang_frontend::{
 };
 use std::collections::BTreeSet;
 
+pub mod bslir;
 mod optimize;
 
 pub use optimize::{has_opaque_function_calls, optimize};
@@ -118,18 +119,43 @@ impl Program {
                 ),
             });
         }
-        for (function_index, function) in self.functions.iter().enumerate() {
-            if function.blocks.is_empty() {
+        let mut function_names = BTreeSet::new();
+        for function in self
+            .functions
+            .iter()
+            .chain(self.hooks.iter().map(|hook| &hook.function))
+        {
+            if !function_names.insert(function.name.as_str()) {
                 return Err(ValidationError {
-                    block: function_index,
-                    message: format!("function `{}` has no entry block", function.name),
+                    block: 0,
+                    message: format!("duplicate function name `{}`", function.name),
                 });
             }
-            for (block_index, block) in function.blocks.iter().enumerate() {
-                Self::validate_terminator(function, block_index, &block.terminator)?;
-                for operation in &block.operations {
-                    self.validate_operation(function, block_index, operation)?;
-                }
+        }
+        for (function_index, function) in self.functions.iter().enumerate() {
+            self.validate_function(function, function_index)?;
+        }
+        for hook in &self.hooks {
+            self.validate_function(&hook.function, 0)?;
+        }
+        Ok(())
+    }
+
+    fn validate_function(
+        &self,
+        function: &Function,
+        entry_error_block: usize,
+    ) -> Result<(), ValidationError> {
+        if function.blocks.is_empty() {
+            return Err(ValidationError {
+                block: entry_error_block,
+                message: format!("function `{}` has no entry block", function.name),
+            });
+        }
+        for (block_index, block) in function.blocks.iter().enumerate() {
+            Self::validate_terminator(function, block_index, &block.terminator)?;
+            for operation in &block.operations {
+                self.validate_operation(function, block_index, operation)?;
             }
         }
         Ok(())

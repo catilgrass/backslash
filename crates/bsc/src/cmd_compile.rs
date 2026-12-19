@@ -16,7 +16,7 @@ use crate::args::{
     parse_message_format, protect_stdin_marker,
 };
 use crate::runner::{BuildOptions, run_compile, usage_error};
-use crate::setups::{ResOptimizeEnabled, ResSelectedBackend};
+use crate::setups::{ResEmitIrEnabled, ResOptimizeEnabled, ResSelectedBackend};
 use crate::usage;
 
 /// Raw arguments passed after the hidden `__compile` word.
@@ -74,7 +74,7 @@ pub fn compile_command(args: EntryCompile, cwd: &ResCurrentDir) -> Next {
 /// Describes the hidden command for generated program metadata.
 #[metadata(EntryCompile)]
 pub fn desc_compile() -> Description {
-    Description::from("Compile one BSL file directly")
+    Description::from("Compile one .bsl or .bslir file directly")
 }
 
 /// Renders help for the hidden direct compile command.
@@ -109,6 +109,7 @@ pub struct StateCompile {
 pub fn handle_compile(
     state: StateCompile,
     optimize: &ResOptimizeEnabled,
+    emit_ir: &ResEmitIrEnabled,
     backend: &ResSelectedBackend,
 ) -> Next {
     let StateCompile {
@@ -127,6 +128,7 @@ pub fn handle_compile(
         level: None,
         backend: backend.explicit(),
         optimize: optimize.enabled(),
+        emit_ir: emit_ir.enabled(),
         json_output,
         current_dir: &current_dir,
     })

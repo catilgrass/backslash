@@ -41,7 +41,8 @@ pub struct CompileOutput {
 /// Optional behavior of the compile-session pipeline.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct CompileOptions {
-    /// Whether to run the optional IR optimization pipeline before emission.
+    /// Whether to run the optional IR optimization pipeline before textual IR
+    /// encoding or data-pack emission.
     ///
     /// A session skips the pipeline when any source may invoke a function through
     /// a raw `function` command. The default keeps the unoptimized IR and emitted
@@ -74,6 +75,17 @@ pub struct CompileFilesOutput {
     pub diagnostics: Vec<SourceDiagnostic>,
     /// Complete pack, present only when every source compiled without errors.
     pub pack: Option<Pack>,
+}
+
+/// Result of compiling source snapshots only as far as textual IR.
+#[derive(Clone, Debug, Default)]
+pub struct CompileIrOutput {
+    /// Diagnostics with their source file paths, in input order.
+    pub diagnostics: Vec<SourceDiagnostic>,
+    /// Complete textual IR, present only when every source compiled without errors.
+    pub ir: Option<String>,
+    /// Root namespace of the emitted IR, present with `ir`.
+    pub namespace: Option<String>,
 }
 
 /// Returns the hook event names supported by the current 1.20.1 backend.
@@ -134,6 +146,112 @@ pub fn compile_files_with_options(
     files: &[SourceFile],
     options: CompileOptions,
 ) -> CompileFilesOutput {
+    let (diagnostics, programs) = lower_source_files(files, options);
+    let pack = if diagnostics.is_empty() {
+        Some(lang_backend::emit_many(&programs))
+    } else {
+        None
+    };
+    CompileFilesOutput { diagnostics, pack }
+}
+
+/// Compiles all source snapshots only as far as textual IR.
+#[must_use]
+pub fn compile_files_to_ir(files: &[SourceFile]) -> CompileIrOutput {
+    compile_files_to_ir_with_options(files, CompileOptions::default())
+}
+
+/// Compiles all source snapshots only as far as textual IR with explicit options.
+#[must_use]
+pub fn compile_files_to_ir_with_options(
+    files: &[SourceFile],
+    options: CompileOptions,
+) -> CompileIrOutput {
+    let (diagnostics, programs) = lower_source_files(files, options);
+    if !diagnostics.is_empty() {
+        return CompileIrOutput {
+            diagnostics,
+            ir: None,
+            namespace: None,
+        };
+    }
+    let namespace = programs.first().map(|program| program.namespace.clone());
+    let ir_text = ir::bslir::encode(&programs);
+    CompileIrOutput {
+        diagnostics,
+        ir: Some(ir_text),
+        namespace,
+    }
+}
+
+/// Compiles textual IR bundles into one pack.
+///
+/// Every input must contain a complete `.bslir` bundle. Namespace collisions
+/// across programs are rejected before optimization and emission.
+#[must_use]
+pub fn compile_ir_files(files: &[SourceFile]) -> CompileFilesOutput {
+    compile_ir_files_with_options(files, CompileOptions::default())
+}
+
+/// Compiles textual IR bundles into one pack with explicit options.
+///
+/// A malformed bundle produces a `BSL2001` diagnostic with the byte offset in
+/// the `.bslir` snapshot. Duplicate namespaces use `BSL3007`.
+#[must_use]
+pub fn compile_ir_files_with_options(
+    files: &[SourceFile],
+    options: CompileOptions,
+) -> CompileFilesOutput {
+    let mut diagnostics = Vec::new();
+    let mut programs: Vec<(String, ir::Program)> = Vec::new();
+    let mut namespaces: BTreeMap<String, String> = BTreeMap::new();
+    for file in files {
+        match ir::bslir::decode(&file.source) {
+            Ok(decoded) => {
+                for program in decoded {
+                    if let Some(previous) = namespaces.get(&program.namespace) {
+                        diagnostics.push(SourceDiagnostic {
+                            path: file.path.clone(),
+                            diagnostic: Diagnostic::error(
+                                codes::DUPLICATE_NAMESPACE,
+                                "name",
+                                Span::point(0),
+                                format!(
+                                    "namespace `{}` is already declared by `{previous}`",
+                                    program.namespace
+                                ),
+                            ),
+                        });
+                        continue;
+                    }
+                    namespaces.insert(program.namespace.clone(), file.path.clone());
+                    programs.push((file.path.clone(), program));
+                }
+            }
+            Err(error) => diagnostics.push(SourceDiagnostic {
+                path: file.path.clone(),
+                diagnostic: Diagnostic::error(
+                    codes::SYNTAX,
+                    "ir",
+                    Span::point(error.offset.min(file.source.len())),
+                    format!("invalid .bslir: {}", error.message),
+                ),
+            }),
+        }
+    }
+    let programs = optimize_programs(programs, options, &mut diagnostics);
+    let pack = if diagnostics.is_empty() {
+        Some(lang_backend::emit_many(&programs))
+    } else {
+        None
+    };
+    CompileFilesOutput { diagnostics, pack }
+}
+
+fn lower_source_files(
+    files: &[SourceFile],
+    options: CompileOptions,
+) -> (Vec<SourceDiagnostic>, Vec<ir::Program>) {
     let mut diagnostics = Vec::new();
     let mut programs = Vec::with_capacity(files.len());
     let mut namespaces: BTreeMap<String, String> = BTreeMap::new();
@@ -193,44 +311,44 @@ pub fn compile_files_with_options(
         }
         programs.push((file.path.clone(), program));
     }
+    let programs = optimize_programs(programs, options, &mut diagnostics);
+    (diagnostics, programs)
+}
 
+fn optimize_programs(
+    programs: Vec<(String, ir::Program)>,
+    options: CompileOptions,
+    diagnostics: &mut Vec<SourceDiagnostic>,
+) -> Vec<ir::Program> {
     let optimize = options.optimize
         && diagnostics.is_empty()
         && !programs
             .iter()
             .any(|(_, program)| ir::has_opaque_function_calls(program));
-    let programs = if optimize {
-        let mut optimized_programs = Vec::with_capacity(programs.len());
-        let mut valid = true;
-        for (path, program) in programs {
-            let optimized = ir::optimize(&program);
-            if let Err(error) = optimized.validate() {
-                diagnostics.push(SourceDiagnostic {
-                    path,
-                    diagnostic: Diagnostic::error(
-                        "BSL9001",
-                        "internal",
-                        Span::point(0),
-                        format!("internal IR validation failed after optimization: {error}"),
-                    ),
-                });
-                valid = false;
-            }
-            optimized_programs.push(optimized);
+    if !optimize {
+        return programs.into_iter().map(|(_, program)| program).collect();
+    }
+    let mut optimized_programs = Vec::with_capacity(programs.len());
+    let mut valid = true;
+    for (path, program) in programs {
+        let optimized = ir::optimize(&program);
+        if let Err(error) = optimized.validate() {
+            diagnostics.push(SourceDiagnostic {
+                path,
+                diagnostic: Diagnostic::error(
+                    "BSL9001",
+                    "internal",
+                    Span::point(0),
+                    format!("internal IR validation failed after optimization: {error}"),
+                ),
+            });
+            valid = false;
         }
-        if valid {
-            optimized_programs
-        } else {
-            Vec::new()
-        }
+        optimized_programs.push(optimized);
+    }
+    if valid {
+        optimized_programs
     } else {
-        programs.into_iter().map(|(_, program)| program).collect()
-    };
-
-    let pack = if diagnostics.is_empty() {
-        Some(lang_backend::emit_many(&programs))
-    } else {
-        None
-    };
-    CompileFilesOutput { diagnostics, pack }
+        Vec::new()
+    }
 }

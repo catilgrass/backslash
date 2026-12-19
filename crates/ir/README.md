@@ -7,6 +7,11 @@ removes unreachable blocks and pure local writes, removes unreachable private
 functions, merges single-predecessor unconditional jumps (except loop exits), and
 inlines private raw-free functions with exactly one call site.
 
+The `bslir` module provides the versioned textual `.bslir` encoding and
+decoding used to inspect or recompile a lowered program. The text names operations
+and fields explicitly and preserves all compilation-relevant IR state; source
+spans are intentionally not encoded.
+
 ## Boundary
 
 It does not lex or parse source, resolve names, emit target commands, or choose
@@ -14,4 +19,6 @@ filesystem paths. Target syntax and resource allocation belong to `lang-backend`
 Default lowering and backend output remain unoptimized. Functions containing
 `Raw` operations keep their local writes and block boundaries, and programs
 containing opaque `function` raw commands keep their function boundaries;
-`ir::has_opaque_function_calls` reports that condition.
+`ir::has_opaque_function_calls` reports that condition. The textual decoder
+validates the IR structure but does not re-run source-only checks that belong to
+the frontend.

@@ -40,31 +40,34 @@ pub fn hook() -> ProgramHook<ThisProgram> {
     })
 }
 
-/// Rewrites a direct `.bsl` file invocation to the hidden `__compile` command.
+/// Rewrites a direct `.bsl` or `.bslir` file invocation to the hidden `__compile`
+/// command.
 ///
 /// The first non-global argument is checked before built-in command names and
-/// before sibling `bsc-*` programs. A path ending in `.bsl` is compiled even
-/// when the file is missing, so the missing-file error comes from the compiler
-/// command instead of an unknown-command report.
+/// before sibling `bsc-*` programs. A path ending in `.bsl` or `.bslir` is
+/// compiled even when the file is missing, so the missing-file error comes from
+/// the compiler command instead of an unknown-command report.
 #[must_use]
 pub fn direct_file_hook() -> ProgramHook<ThisProgram> {
     ProgramHook::empty().on_pre_dispatch(|info| {
         if info
             .arguments
             .first()
-            .is_some_and(|word| is_bsl_argument(word))
+            .is_some_and(|word| is_direct_argument(word))
         {
             info.arguments.insert(0, "__compile".to_owned());
         }
     })
 }
 
-fn is_bsl_argument(word: &str) -> bool {
+fn is_direct_argument(word: &str) -> bool {
     !word.starts_with('-')
         && Path::new(word)
             .extension()
             .and_then(std::ffi::OsStr::to_str)
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("bsl"))
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("bsl") || extension.eq_ignore_ascii_case("bslir")
+            })
 }
 
 /// Answers `bsc <word> --help` by asking a sibling program when one is named.

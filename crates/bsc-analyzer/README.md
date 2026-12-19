@@ -3,6 +3,8 @@
 `bsc-analyzer` is the compiler driver. It takes one or more named immutable source
 snapshots, runs the frontend, IR, and backend stages, and returns located diagnostics
 plus an in-memory multi-namespace data-pack artifact set for the CLI and future clients.
+It can also stop after lowering and return canonical `.bslir` text, or accept
+textual `.bslir` bundles and compile them through the same IR and backend path.
 
 ## Boundary
 

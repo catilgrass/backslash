@@ -3,7 +3,8 @@
 use bsc_analyzer::Artifact;
 use serde_json::Value;
 use std::fs;
-use std::io;
+use std::fs::OpenOptions;
+use std::io::{self, Write as _};
 use std::path::{Component, Path, PathBuf};
 
 const MANIFEST_NAME: &str = ".bsc-pack.json";
@@ -77,6 +78,81 @@ pub fn publish_pack(
         );
     }
     Ok(target)
+}
+
+/// Atomically writes one textual IR file inside an output directory.
+///
+/// The directory is created when needed, and other files in it are preserved.
+/// Only the named `.bslir` file is replaced. The target file uses a temporary
+/// sibling plus a backup swap so a failed write leaves the previous IR intact.
+pub fn publish_ir_file(target: &Path, file_name: &str, contents: &str) -> Result<PathBuf, String> {
+    if target.as_os_str().is_empty() {
+        return Err("output directory must not be empty".to_owned());
+    }
+    if !safe_file_name(file_name) {
+        return Err(format!("generated IR file name `{file_name}` is not safe"));
+    }
+    let target = std::path::absolute(target).map_err(|error| {
+        format!(
+            "cannot resolve output directory `{}`: {error}",
+            target.display()
+        )
+    })?;
+    if target.exists() {
+        if !target.is_dir() {
+            return Err(format!(
+                "output path `{}` exists and is not a directory",
+                target.display()
+            ));
+        }
+    } else {
+        fs::create_dir_all(&target).map_err(|error| {
+            format!(
+                "cannot create output directory `{}`: {error}",
+                target.display()
+            )
+        })?;
+    }
+    let destination = target.join(file_name);
+    if destination.is_dir() {
+        return Err(format!(
+            "output file `{}` exists and is a directory",
+            destination.display()
+        ));
+    }
+    let staging = write_unique_file(&target, "bsc-ir", contents)?;
+    let backup = if destination.exists() {
+        let backup = unique_path(&target, "bsc-backup");
+        if let Err(error) = fs::rename(&destination, &backup) {
+            let _ = fs::remove_file(&staging);
+            return Err(format!(
+                "cannot move existing IR file `{}` aside: {error}",
+                destination.display()
+            ));
+        }
+        Some(backup)
+    } else {
+        None
+    };
+    if let Err(error) = fs::rename(&staging, &destination) {
+        if let Some(backup) = &backup {
+            let _ = fs::rename(backup, &destination);
+        }
+        let _ = fs::remove_file(&staging);
+        return Err(format!(
+            "cannot publish IR file `{}`: {error}",
+            destination.display()
+        ));
+    }
+    if let Some(backup) = backup
+        && let Err(error) = fs::remove_file(&backup)
+    {
+        eprintln!(
+            "warning: published new IR but could not remove old backup `{}`: {error}",
+            backup.display()
+        );
+    }
+    Ok(destination)
 }
 
 fn ensure_replaceable(target: &Path, namespace: &str) -> Result<(), String> {
@@ -158,6 +234,42 @@ fn safe_relative_path(path: &str) -> bool {
         && Path::new(path)
             .components()
             .all(|component| matches!(component, Component::Normal(_)))
+}
+
+fn safe_file_name(file_name: &str) -> bool {
+    let mut components = Path::new(file_name).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+}
+
+fn write_unique_file(parent: &Path, prefix: &str, contents: &str) -> Result<PathBuf, String> {
+    for attempt in 0..1_000_u32 {
+        let candidate = parent.join(format!(".{prefix}-{}-{attempt}", std::process::id()));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(contents.as_bytes()) {
+                    drop(file);
+                    let _ = fs::remove_file(&candidate);
+                    return Err(format!(
+                        "cannot write staging IR file `{}`: {error}",
+                        candidate.display()
+                    ));
+                }
+                return Ok(candidate);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(format!(
+                    "cannot create staging IR file `{}`: {error}",
+                    candidate.display()
+                ));
+            }
+        }
+    }
+    Err("cannot allocate a unique staging IR file".to_owned())
 }
 
 fn create_unique_dir(parent: &Path, prefix: &str) -> Result<PathBuf, String> {

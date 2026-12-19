@@ -4,7 +4,7 @@
 // lists; `is_empty` is clearer in these test assertions.
 #![allow(clippy::assert_is_empty)]
 
-use bsc_analyzer::{SourceFile, compile, compile_files};
+use bsc_analyzer::{SourceFile, compile, compile_files, compile_files_to_ir, compile_ir_files};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
@@ -2489,6 +2489,123 @@ fn reference_examples_are_raw_free_and_compile() {
             "reference example `{name}` produced no pack"
         );
     }
+}
+
+#[test]
+fn textual_ir_roundtrips_reference_examples() {
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut paths = fs::read_dir(&directory)
+        .unwrap_or_else(|error| unreachable!("missing examples dir: {error}"))
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "bsl"))
+        .collect::<Vec<_>>();
+    paths.sort();
+    assert!(
+        !paths.is_empty(),
+        "no examples found in {}",
+        directory.display()
+    );
+    for path in paths {
+        let name = path
+            .file_name()
+            .unwrap_or_else(|| unreachable!())
+            .to_string_lossy()
+            .into_owned();
+        let source = fs::read_to_string(&path)
+            .unwrap_or_else(|error| unreachable!("cannot read {name}: {error}"));
+        let input = SourceFile {
+            path: name.clone(),
+            source,
+        };
+        let direct = compile_files(std::slice::from_ref(&input));
+        assert!(
+            direct.diagnostics.is_empty(),
+            "reference example `{name}` failed to compile: {:?}",
+            direct.diagnostics
+        );
+        let lowered = compile_files_to_ir(std::slice::from_ref(&input));
+        assert!(
+            lowered.diagnostics.is_empty(),
+            "reference example `{name}` failed to lower to IR: {:?}",
+            lowered.diagnostics
+        );
+        let ir = lowered
+            .ir
+            .unwrap_or_else(|| unreachable!("missing IR for {name}"));
+        assert!(ir.starts_with("bslir 1\n"), "{name}: {ir}");
+        let bundle = SourceFile {
+            path: format!("{name}.bslir"),
+            source: ir,
+        };
+        let rebuilt = compile_ir_files(&[bundle]);
+        assert!(
+            rebuilt.diagnostics.is_empty(),
+            "reference example `{name}` failed to rebuild from IR: {:?}",
+            rebuilt.diagnostics
+        );
+        assert_eq!(rebuilt.pack, direct.pack, "{name}");
+    }
+}
+
+#[test]
+fn textual_ir_bundles_multiple_namespaces_in_one_file() {
+    let root = SourceFile {
+        path: "root.bsl".to_owned(),
+        source: "\
+namespace app;
+use std.exe;
+fn main() {
+    tellraw(@a, \"root\");
+}
+"
+        .to_owned(),
+    };
+    let library = SourceFile {
+        path: "lib.bsl".to_owned(),
+        source: "\
+namespace libns;
+use std.exe;
+fn main() {
+    tellraw(@a, \"lib\");
+}
+"
+        .to_owned(),
+    };
+    let files = [root, library];
+    let direct = compile_files(&files);
+    assert!(direct.diagnostics.is_empty(), "{:?}", direct.diagnostics);
+    let lowered = compile_files_to_ir(&files);
+    assert!(lowered.diagnostics.is_empty(), "{:?}", lowered.diagnostics);
+    let ir = lowered.ir.unwrap_or_else(|| unreachable!());
+    assert_eq!(ir.matches("program \"").count(), 2);
+    let bundle = SourceFile {
+        path: "bundle.bslir".to_owned(),
+        source: ir,
+    };
+    let rebuilt = compile_ir_files(&[bundle]);
+    assert!(rebuilt.diagnostics.is_empty(), "{:?}", rebuilt.diagnostics);
+    assert_eq!(rebuilt.pack, direct.pack);
+}
+
+#[test]
+fn malformed_textual_ir_reports_a_compile_diagnostic() {
+    let broken = SourceFile {
+        path: "broken.bslir".to_owned(),
+        source: "bslir 1\n\nprogram \"broken\" {\n".to_owned(),
+    };
+    let output = compile_ir_files(&[broken]);
+    assert!(output.pack.is_none());
+    assert_eq!(output.diagnostics.len(), 1);
+    assert_eq!(output.diagnostics[0].path, "broken.bslir");
+    assert_eq!(output.diagnostics[0].diagnostic.code, "BSL2001");
+    assert_eq!(output.diagnostics[0].diagnostic.phase, "ir");
+    assert!(
+        output.diagnostics[0]
+            .diagnostic
+            .message
+            .starts_with("invalid .bslir: ")
+    );
 }
 
 #[test]

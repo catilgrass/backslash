@@ -1,13 +1,15 @@
-{check} <source> [--stdin-filename <path>] [--message-format <format>] "Check a backslash source snapshot without writing a data pack"
+{check} <source> [--stdin-filename <path>] [--message-format <format>] "Check a .bsl or .bslir snapshot without writing a data pack"
 ""
 :FLAGS
 (--stdin-filename <path>) "Logical source path used for diagnostics when <source> is `-`"
 (--message-format <format>) "Output format: `human` (default) or `json`"
 (--backend <version>) "Minecraft backend version; only `1.20.1` is implemented"
 (--optimize|-O) "Enable optional IR optimization passes; a single boolean switch with no -O1/-O2 levels"
+(--emit-ir) "Not supported by check; textual IR is written by build or direct compilation"
 (--no-log) "Disable runtime logs on stderr"
 (-v|--verbose) "Raise runtime logs to debug and trace"
 (-V|--version) "Print the bsc version"
 :
 "Use `-` as <source> to read UTF-8 bytes from standard input; `--stdin-filename` is required then."
+"check accepts .bsl and .bslir inputs; it never writes output files."
 "JSON mode writes JSON Lines to stdout: diagnostics first, then one summary. stderr is reserved for logs."

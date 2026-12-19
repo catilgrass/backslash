@@ -1,7 +1,9 @@
 //! Compile-session tests for the opt-in IR optimization pipeline.
 
 use bsc_analyzer::{
-    CompileOptions, SourceFile, compile, compile_files_with_options, compile_with_options,
+    CompileOptions, SourceFile, compile, compile_files_to_ir_with_options,
+    compile_files_with_options, compile_ir_files, compile_ir_files_with_options,
+    compile_with_options,
 };
 
 const SOURCE: &str = "\
@@ -163,6 +165,7 @@ fn place() {
     };
     anchor.destroy(spot);
 }
+
 fn main() {
     place();
 }";
@@ -192,4 +195,53 @@ fn main() {
             .iter()
             .any(|file| file.path.contains("__bs_block_0.mcfunction"))
     );
+}
+
+#[test]
+fn textual_ir_preserves_optimization_and_can_optimize_ir() {
+    let source = SourceFile {
+        path: "main.bsl".to_owned(),
+        source: SOURCE.to_owned(),
+    };
+    let files = [source];
+    let direct = compile_files_with_options(&files, CompileOptions { optimize: true });
+    assert!(direct.diagnostics.is_empty(), "{:?}", direct.diagnostics);
+    assert!(direct.pack.is_some());
+
+    let plain_ir = compile_files_to_ir_with_options(&files, CompileOptions::default());
+    assert!(
+        plain_ir.diagnostics.is_empty(),
+        "{:?}",
+        plain_ir.diagnostics
+    );
+    let plain_bundle = SourceFile {
+        path: "plain.bslir".to_owned(),
+        source: plain_ir.ir.unwrap_or_else(|| unreachable!()),
+    };
+    let optimized_from_ir =
+        compile_ir_files_with_options(&[plain_bundle], CompileOptions { optimize: true });
+    assert!(
+        optimized_from_ir.diagnostics.is_empty(),
+        "{:?}",
+        optimized_from_ir.diagnostics
+    );
+    assert_eq!(optimized_from_ir.pack, direct.pack);
+
+    let optimized_ir = compile_files_to_ir_with_options(&files, CompileOptions { optimize: true });
+    assert!(
+        optimized_ir.diagnostics.is_empty(),
+        "{:?}",
+        optimized_ir.diagnostics
+    );
+    let optimized_bundle = SourceFile {
+        path: "optimized.bslir".to_owned(),
+        source: optimized_ir.ir.unwrap_or_else(|| unreachable!()),
+    };
+    let compiled_optimized_ir = compile_ir_files(&[optimized_bundle]);
+    assert!(
+        compiled_optimized_ir.diagnostics.is_empty(),
+        "{:?}",
+        compiled_optimized_ir.diagnostics
+    );
+    assert_eq!(compiled_optimized_ir.pack, direct.pack);
 }

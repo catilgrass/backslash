@@ -19,8 +19,8 @@ pub struct BuildInfo {
     pub output_root: String,
     /// Pack-relative generated artifact paths.
     pub artifacts: Vec<String>,
-    /// Pack-relative path of the main function file.
-    pub entry: String,
+    /// Pack-relative path of the main function file, omitted for IR output.
+    pub entry: Option<String>,
 }
 
 /// Everything one command run will print, after all work has finished.
@@ -102,7 +102,9 @@ pub fn summary_json(
     if let Some(build) = build {
         fields.insert("outputRoot".to_owned(), json!(build.output_root));
         fields.insert("artifacts".to_owned(), json!(build.artifacts));
-        fields.insert("entry".to_owned(), json!(build.entry));
+        if let Some(entry) = &build.entry {
+            fields.insert("entry".to_owned(), json!(entry));
+        }
     }
     Value::Object(fields)
 }

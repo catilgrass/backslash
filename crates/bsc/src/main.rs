@@ -50,6 +50,7 @@ fn main() {
     program.with_setup(VersionSetup::new(&VERSION_FLAG_ARG));
     program.with_setup(setups::BackendChooseSetup);
     program.with_setup(setups::OptimizeSetup);
+    program.with_setup(setups::EmitIrSetup);
     program.with_setup(setups::LogSetup);
     program.with_setup(ExitCodeSetup);
     program.with_hook(ProgramHook::<ThisProgram>::empty().on_version(|info| {

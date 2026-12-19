@@ -376,12 +376,13 @@ mod tests {
                 "Options:\n",
                 "  --backend <VERSION>       Minecraft backend version; only `1.20.1` is implemented\n",
                 "  -O, --optimize            Enable optional IR optimization passes; a single boolean switch with no -O1/-O2 levels\n",
+                "  --emit-ir                 Write textual IR instead of a data pack for build and direct compilation\n",
                 "  --no-log                  Disable runtime logs on stderr\n",
                 "  -v, --verbose             Raise runtime logs to debug and trace\n",
                 "  -V, --version             Print the bsc version\n\n",
                 "Run `bsc check --help` or `bsc build --help` for command options.\n",
                 "A command word that names no built-in command is handed to a sibling `bsc-<word>` executable when one exists beside this binary.\n",
-                "`bsc file.bsl` is dispatched to the hidden `__compile` command before built-in and sibling command lookup."
+                "`bsc file.bsl` and `bsc file.bslir` are dispatched to the hidden `__compile` command before built-in and sibling command lookup."
             )
         );
     }
@@ -392,17 +393,19 @@ mod tests {
         assert_eq!(
             text,
             concat!(
-                "Check a backslash source snapshot without writing a data pack\n\n",
+                "Check a .bsl or .bslir snapshot without writing a data pack\n\n",
                 "Usage: bsc check <SOURCE> [--stdin-filename <PATH>] [--message-format <FORMAT>]\n\n",
                 "Flags:\n",
                 "  --stdin-filename <PATH>    Logical source path used for diagnostics when <source> is `-`\n",
                 "  --message-format <FORMAT>  Output format: `human` (default) or `json`\n",
                 "  --backend <VERSION>        Minecraft backend version; only `1.20.1` is implemented\n",
                 "  -O, --optimize             Enable optional IR optimization passes; a single boolean switch with no -O1/-O2 levels\n",
+                "  --emit-ir                  Not supported by check; textual IR is written by build or direct compilation\n",
                 "  --no-log                   Disable runtime logs on stderr\n",
                 "  -v, --verbose              Raise runtime logs to debug and trace\n",
                 "  -V, --version              Print the bsc version\n\n",
                 "Use `-` as <source> to read UTF-8 bytes from standard input; `--stdin-filename` is required then.\n",
+                "check accepts .bsl and .bslir inputs; it never writes output files.\n",
                 "JSON mode writes JSON Lines to stdout: diagnostics first, then one summary. stderr is reserved for logs."
             )
         );

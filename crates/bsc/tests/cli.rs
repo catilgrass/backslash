@@ -5,6 +5,7 @@
 #![allow(clippy::assert_is_empty)]
 
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -92,6 +93,28 @@ fn json_lines(output: &[u8]) -> Vec<Value> {
 
 fn argument(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+fn directory_snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn visit(root: &Path, current: &Path, snapshot: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in fs::read_dir(current).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                visit(root, &path, snapshot);
+            } else {
+                let relative = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                snapshot.insert(relative, fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut snapshot = BTreeMap::new();
+    visit(root, root, &mut snapshot);
+    snapshot
 }
 
 #[test]
@@ -322,6 +345,7 @@ fn main() { helper(); }
     let help = run_bsc(None, &["build", "--help"], None);
     assert!(help.status.success());
     assert!(text(&help.stdout).contains("-O, --optimize"));
+    assert!(text(&help.stdout).contains("--emit-ir"));
     let level = run_bsc(None, &["check", &source, "-O1", "--no-log"], None);
     assert_eq!(level.status.code(), Some(2));
     assert!(text(&level.stderr).contains("-O1"));
@@ -737,6 +761,282 @@ fn include_diagnostics_carry_the_included_file_path() {
 #[test]
 fn a_missing_bsl_file_is_treated_as_a_direct_compile_error() {
     let result = run_bsc(None, &["does-not-exist.bsl", "--no-log"], None);
+    assert_eq!(result.status.code(), Some(2));
+    assert!(text(&result.stderr).contains("failed to read"));
+    assert!(!text(&result.stderr).contains("unknown command"));
+}
+
+#[test]
+fn direct_compile_emit_ir_roundtrips_through_bslir_input() {
+    let temp = TempDir::new("emit-ir-direct");
+    fs::write(
+        temp.path().join("fine.bsl"),
+        "namespace fine;\nuse std.exe;\nfn main() { tellraw(@a, \"hi\"); }\n",
+    )
+    .unwrap();
+    let emitted = run_bsc(
+        Some(temp.path()),
+        &["fine.bsl", "--emit-ir", "--output", "irout", "--no-log"],
+        None,
+    );
+    assert!(emitted.status.success(), "{}", text(&emitted.stderr));
+    assert!(text(&emitted.stdout).contains("Emitted textual IR for `fine`"));
+    let ir_dir = temp.path().join("irout");
+    let ir_path = ir_dir.join("fine.bslir");
+    let ir = fs::read_to_string(&ir_path).unwrap();
+    assert!(ir.starts_with("bslir 1\n"));
+    assert!(ir.contains("program \"fine\" {"));
+    assert!(ir.contains("tellraw selector=\"@a\" text=\"hi\""));
+    assert_eq!(directory_snapshot(&ir_dir).len(), 1);
+
+    let flag_first = run_bsc(
+        Some(temp.path()),
+        &["--emit-ir", "fine.bsl", "--output", "irbefore", "--no-log"],
+        None,
+    );
+    assert!(flag_first.status.success(), "{}", text(&flag_first.stderr));
+    assert!(temp.path().join("irbefore/fine.bslir").is_file());
+
+    let machine = run_bsc(
+        Some(temp.path()),
+        &[
+            "fine.bsl",
+            "--emit-ir",
+            "--output",
+            "irjson",
+            "--message-format",
+            "json",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(machine.status.success(), "{}", text(&machine.stderr));
+    assert!(machine.stderr.is_empty());
+    let lines = json_lines(&machine.stdout);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["command"], "build");
+    assert_eq!(lines[0]["ok"], true);
+    assert_eq!(lines[0]["artifacts"][0], "fine.bslir");
+    assert!(lines[0].get("entry").is_none());
+    let expected_root = std::path::absolute(temp.path().join("irjson")).unwrap();
+    assert_eq!(lines[0]["outputRoot"], argument(&expected_root));
+
+    let direct = run_bsc(
+        Some(temp.path()),
+        &["fine.bsl", "--output", "pack-src", "--no-log"],
+        None,
+    );
+    assert!(direct.status.success(), "{}", text(&direct.stderr));
+    let rebuilt = run_bsc(
+        Some(temp.path()),
+        &["irout/fine.bslir", "--output", "pack-ir", "--no-log"],
+        None,
+    );
+    assert!(rebuilt.status.success(), "{}", text(&rebuilt.stderr));
+    assert_eq!(
+        directory_snapshot(&temp.path().join("pack-src")),
+        directory_snapshot(&temp.path().join("pack-ir"))
+    );
+
+    let check = run_bsc(
+        Some(temp.path()),
+        &["check", "irout/fine.bslir", "--no-log"],
+        None,
+    );
+    assert!(check.status.success(), "{}", text(&check.stderr));
+    assert!(text(&check.stdout).contains("Checked irout/fine.bslir"));
+}
+
+#[test]
+fn emit_ir_bundles_included_sources_in_one_file() {
+    let temp = TempDir::new("emit-ir-includes");
+    fs::write(
+        temp.path().join("root.bsl"),
+        "namespace rootns;\nuse std.exe;\nfn main() { tellraw(@a, \"root\"); }\n",
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("lib.bsl"),
+        "namespace libns;\nuse std.exe;\nfn main() { tellraw(@a, \"lib\"); }\n",
+    )
+    .unwrap();
+    let emitted = run_bsc(
+        Some(temp.path()),
+        &[
+            "root.bsl",
+            "--include",
+            "lib.bsl",
+            "--emit-ir",
+            "--output",
+            "ir",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(emitted.status.success(), "{}", text(&emitted.stderr));
+    assert!(temp.path().join("ir/root.bslir").is_file());
+    assert_eq!(directory_snapshot(&temp.path().join("ir")).len(), 1);
+    let ir = fs::read_to_string(temp.path().join("ir/root.bslir")).unwrap();
+    assert_eq!(ir.matches("program \"").count(), 2);
+    assert!(ir.contains("program \"rootns\" {"));
+    assert!(ir.contains("program \"libns\" {"));
+
+    let direct = run_bsc(
+        Some(temp.path()),
+        &[
+            "root.bsl",
+            "--include",
+            "lib.bsl",
+            "--output",
+            "pack-src",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(direct.status.success(), "{}", text(&direct.stderr));
+    let rebuilt = run_bsc(
+        Some(temp.path()),
+        &["build", "ir/root.bslir", "--output", "pack-ir", "--no-log"],
+        None,
+    );
+    assert!(rebuilt.status.success(), "{}", text(&rebuilt.stderr));
+    assert_eq!(
+        directory_snapshot(&temp.path().join("pack-src")),
+        directory_snapshot(&temp.path().join("pack-ir"))
+    );
+}
+
+#[test]
+fn build_emit_ir_uses_discovered_source_stem_in_default_output() {
+    let temp = TempDir::new("emit-ir-build");
+    fs::create_dir_all(temp.path().join("src")).unwrap();
+    fs::write(
+        temp.path().join("src/main.bsl"),
+        "namespace app;\nuse std.exe;\nfn main() { tellraw(@a, \"hi\"); }\n",
+    )
+    .unwrap();
+    let built = run_bsc(Some(temp.path()), &["build", "--emit-ir", "--no-log"], None);
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    assert!(text(&built.stdout).contains("Emitted textual IR for `app`"));
+    let output = temp.path().join("dist/app");
+    assert!(output.join("main.bslir").is_file());
+    assert!(!output.join("pack.mcmeta").exists());
+    assert!(!output.join(".bsc-pack.json").exists());
+}
+
+#[test]
+fn emit_ir_and_bslir_input_reject_invalid_flag_combinations() {
+    let temp = TempDir::new("emit-ir-invalid");
+    fs::write(
+        temp.path().join("fine.bsl"),
+        "namespace fine;\nfn main() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("lib.bsl"),
+        "namespace lib;\nfn main() {}\n",
+    )
+    .unwrap();
+    let emitted = run_bsc(
+        Some(temp.path()),
+        &["fine.bsl", "--emit-ir", "--output", "ir", "--no-log"],
+        None,
+    );
+    assert!(emitted.status.success(), "{}", text(&emitted.stderr));
+
+    let check = run_bsc(
+        Some(temp.path()),
+        &["check", "fine.bsl", "--emit-ir", "--no-log"],
+        None,
+    );
+    assert_eq!(check.status.code(), Some(2));
+    assert!(text(&check.stderr).contains("only valid with direct compilation"));
+
+    let ir_emit = run_bsc(
+        Some(temp.path()),
+        &["ir/fine.bslir", "--emit-ir", "--output", "out", "--no-log"],
+        None,
+    );
+    assert_eq!(ir_emit.status.code(), Some(2));
+    assert!(text(&ir_emit.stderr).contains("requires a `.bsl` source"));
+
+    let include = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "ir/fine.bslir",
+            "--include",
+            "lib.bsl",
+            "--output",
+            "out",
+            "--no-log",
+        ],
+        None,
+    );
+    assert_eq!(include.status.code(), Some(2));
+    assert!(text(&include.stderr).contains("`--include` cannot be combined"));
+
+    let level = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "fine.bsl",
+            "--emit-ir",
+            "--level",
+            "world",
+            "--no-log",
+        ],
+        None,
+    );
+    assert_eq!(level.status.code(), Some(2));
+    assert!(text(&level.stderr).contains("`--level` cannot be combined"));
+    assert!(!temp.path().join("out").exists());
+}
+
+#[test]
+fn malformed_bslir_input_reports_diagnostics() {
+    let temp = TempDir::new("bad-bslir");
+    fs::write(
+        temp.path().join("bad.bslir"),
+        "bslir 1\n\nprogram \"bad\" {\n",
+    )
+    .unwrap();
+    let machine = run_bsc(
+        Some(temp.path()),
+        &["bad.bslir", "--message-format", "json", "--no-log"],
+        None,
+    );
+    assert_eq!(machine.status.code(), Some(1));
+    assert!(machine.stderr.is_empty());
+    let lines = json_lines(&machine.stdout);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["kind"], "diagnostic");
+    assert_eq!(lines[0]["code"], "BSL2001");
+    assert_eq!(lines[0]["phase"], "ir");
+    assert_eq!(lines[0]["path"], "bad.bslir");
+    assert!(
+        lines[0]["message"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing message"))
+            .starts_with("invalid .bslir: ")
+    );
+    assert_eq!(lines[1]["ok"], false);
+    assert_eq!(lines[1]["errorCount"], 1);
+    assert!(!temp.path().join("dist").exists());
+
+    let human = run_bsc(Some(temp.path()), &["bad.bslir", "--no-log"], None);
+    assert_eq!(human.status.code(), Some(1));
+    assert!(text(&human.stderr).contains("error[BSL2001]"));
+    assert!(text(&human.stderr).contains("invalid .bslir"));
+
+    let check = run_bsc(Some(temp.path()), &["check", "bad.bslir", "--no-log"], None);
+    assert_eq!(check.status.code(), Some(1));
+    assert!(text(&check.stderr).contains("error[BSL2001]"));
+}
+
+#[test]
+fn a_missing_bslir_file_is_treated_as_a_direct_compile_error() {
+    let result = run_bsc(None, &["does-not-exist.bslir", "--no-log"], None);
     assert_eq!(result.status.code(), Some(2));
     assert!(text(&result.stderr).contains("failed to read"));
     assert!(!text(&result.stderr).contains("unknown command"));

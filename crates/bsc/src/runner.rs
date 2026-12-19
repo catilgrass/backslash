@@ -1,6 +1,9 @@
 //! File-system and session orchestration for one check or build invocation.
 
-use bsc_analyzer::{CompileOptions, SourceDiagnostic, SourceFile, compile_files_with_options};
+use bsc_analyzer::{
+    CompileOptions, SourceDiagnostic, SourceFile, compile_files_to_ir_with_options,
+    compile_files_with_options, compile_ir_files_with_options,
+};
 use lang_frontend::{Diagnostic, Severity};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -9,7 +12,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use crate::exit_codes::{COMPILE_ERROR, HOST_ERROR, SUCCESS};
-use crate::publish::publish_pack;
+use crate::publish::{publish_ir_file, publish_pack};
 use crate::report::{BuildInfo, RunReport, diagnostic_json, summary_json};
 use crate::setups;
 
@@ -47,6 +50,8 @@ pub struct BuildOptions<'a> {
     pub backend: Option<&'a str>,
     /// Whether to run optional IR optimization passes.
     pub optimize: bool,
+    /// Whether to emit textual IR instead of a data pack.
+    pub emit_ir: bool,
     /// Whether to emit JSON Lines.
     pub json_output: bool,
     /// Directory used for relative paths and default output.
@@ -68,10 +73,17 @@ pub fn run_check(
     json_output: bool,
     explicit_backend: Option<&str>,
     optimize: bool,
+    emit_ir: bool,
 ) -> RunReport {
     let selected_backend = explicit_backend.unwrap_or(setups::DEFAULT_BACKEND);
     if let Err(message) = setups::validate_backend_value(selected_backend) {
         return usage_error("check", &message);
+    }
+    if emit_ir {
+        return usage_error(
+            "check",
+            "`--emit-ir` is only valid with direct compilation or `bsc build`",
+        );
     }
     log::debug!("backend `{selected_backend}` selected");
     log::trace!("check source argument `{source_argument}`");
@@ -86,7 +98,11 @@ pub fn run_check(
     }];
     let compile_options = CompileOptions { optimize };
     log::debug!("optimization enabled: {}", compile_options.optimize);
-    let output = compile_files_with_options(&files, compile_options);
+    let output = if is_ir_path(&input.path) {
+        compile_ir_files_with_options(&files, compile_options)
+    } else {
+        compile_files_with_options(&files, compile_options)
+    };
     let mut report = RunReport::default();
     push_diagnostics(&mut report, &output.diagnostics, &files, json_output);
     let ok = !any_error(&output.diagnostics);
@@ -134,6 +150,27 @@ fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) 
         Ok(resolved) => resolved,
         Err(message) => return usage_error(command, &message),
     };
+    let source_path = if resolved.source == "-" {
+        resolved.stdin_filename.as_deref().unwrap_or("")
+    } else {
+        resolved.source.as_str()
+    };
+    let ir_input = is_ir_path(source_path);
+    if options.emit_ir && ir_input {
+        return usage_error(
+            command,
+            "`--emit-ir` requires a `.bsl` source; `.bslir` input already contains IR",
+        );
+    }
+    if ir_input && !resolved.includes.is_empty() {
+        return usage_error(
+            command,
+            "`--include` cannot be combined with `.bslir` input; a `.bslir` bundle already contains all programs",
+        );
+    }
+    if options.emit_ir && resolved.level.is_some() {
+        return usage_error(command, "`--level` cannot be combined with `--emit-ir`");
+    }
     log::debug!("backend `{selected_backend}` selected");
     log::debug!(
         "build source `{}`, output `{}`, {} include(s)",
@@ -164,7 +201,14 @@ fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) 
         optimize: options.optimize,
     };
     log::debug!("optimization enabled: {}", compile_options.optimize);
-    let output = compile_files_with_options(&files, compile_options);
+    if options.emit_ir {
+        return finish_ir_output(options, &resolved, &files[0].path, &files, compile_options);
+    }
+    let output = if ir_input {
+        compile_ir_files_with_options(&files, compile_options)
+    } else {
+        compile_files_with_options(&files, compile_options)
+    };
     let mut report = RunReport::default();
     push_diagnostics(
         &mut report,
@@ -186,6 +230,73 @@ fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) 
         return RunReport::host_error("internal compiler error: no pack was produced");
     };
     finish_build(options, &resolved, &pack, &diagnostics, report)
+}
+
+fn finish_ir_output(
+    options: &BuildOptions<'_>,
+    resolved: &ResolvedBuild,
+    source_path: &str,
+    files: &[SourceFile],
+    compile_options: CompileOptions,
+) -> RunReport {
+    let output = compile_files_to_ir_with_options(files, compile_options);
+    let mut report = RunReport::default();
+    push_diagnostics(&mut report, &output.diagnostics, files, options.json_output);
+    let diagnostics = diagnostics_for_summary(&output.diagnostics);
+    if any_error(&output.diagnostics) || output.ir.is_none() {
+        if options.json_output {
+            report
+                .stdout
+                .push(summary_json("build", false, &diagnostics, None).to_string());
+        }
+        report.exit_code = COMPILE_ERROR;
+        return report;
+    }
+    let Some(ir) = output.ir else {
+        return RunReport::host_error("internal compiler error: no IR was produced");
+    };
+    let Some(namespace) = output.namespace else {
+        return RunReport::host_error("internal compiler error: IR has no root namespace");
+    };
+    let target = resolved.output.as_deref().map_or_else(
+        || options.current_dir.join("dist").join(&namespace),
+        |output| resolve_path(options.current_dir, output),
+    );
+    let file_name = ir_output_name(source_path, &namespace);
+    let output_file = match publish_ir_file(&target, &file_name, &ir) {
+        Ok(path) => path,
+        Err(message) => return RunReport::host_error(message),
+    };
+    let output_root = match output_file.parent() {
+        Some(parent) => parent.to_path_buf(),
+        None => {
+            return RunReport::host_error(format!(
+                "internal compiler error: output file `{}` has no parent directory",
+                output_file.display()
+            ));
+        }
+    };
+    log::info!(
+        "emitted textual IR for `{namespace}` at {}",
+        output_file.display()
+    );
+    let info = BuildInfo {
+        output_root: output_root.to_string_lossy().into_owned(),
+        artifacts: vec![file_name],
+        entry: None,
+    };
+    if options.json_output {
+        report
+            .stdout
+            .push(summary_json("build", true, &diagnostics, Some(&info)).to_string());
+    } else {
+        report.stdout.push(format!(
+            "Emitted textual IR for `{namespace}` at {}",
+            output_file.display()
+        ));
+    }
+    report.exit_code = SUCCESS;
+    report
 }
 
 fn finish_build(
@@ -224,7 +335,7 @@ fn finish_build(
             .iter()
             .map(|artifact| artifact.path.clone())
             .collect(),
-        entry: pack.entry.clone(),
+        entry: Some(pack.entry.clone()),
     };
     if options.json_output {
         report
@@ -387,6 +498,22 @@ fn resolve_path(current_dir: &Path, path: &str) -> PathBuf {
     } else {
         current_dir.join(path)
     }
+}
+
+fn is_ir_path(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("bslir"))
+}
+
+fn ir_output_name(source_path: &str, namespace: &str) -> String {
+    let stem = Path::new(source_path)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or(namespace);
+    format!("{stem}.bslir")
 }
 
 fn install_into_level(

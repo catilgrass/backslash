@@ -1,0 +1,1820 @@
+//! Textual `.bslir` encoding and decoding for lowered IR programs.
+//!
+//! The format is line-oriented and deterministic. It contains one `bslir 1`
+//! header followed by one or more `program` blocks. Strings use JSON-style
+//! escapes, call syntax encodes runtime expressions, and block terminators must
+//! be the final line of their block. Source spans are not represented because
+//! they would refer to the original `.bsl` snapshot rather than this file.
+
+use crate::{Block, Function, Hook, HookState, Operation, Program, Terminator};
+use lang_frontend::{
+    AnalyzedCondition, AnalyzedDimensionFilter, AnalyzedHookPayloadSlot, AnalyzedIntExpr,
+    AnalyzedStatHook, AnalyzedTextPart, CompareOp, IntOp, Span,
+};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+/// The `.bslir` format version emitted by [`encode`].
+pub const VERSION: u32 = 1;
+
+/// A parse or structural error in a `.bslir` file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Error {
+    /// Byte offset in the input where the error was detected.
+    pub offset: usize,
+    /// Human-readable explanation.
+    pub message: String,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}", self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Encodes lowered IR programs as one canonical `.bslir` document.
+///
+/// The caller is responsible for validating the programs first. Encoding never
+/// fails; it writes the format header even for an empty program list.
+#[must_use]
+pub fn encode(programs: &[Program]) -> String {
+    let mut output = format!("bslir {VERSION}\n");
+    for program in programs {
+        let _ = writeln!(output);
+        write_program(&mut output, program);
+    }
+    output
+}
+
+fn write_program(output: &mut String, program: &Program) {
+    let _ = writeln!(output, "program {} {{", quote(&program.namespace));
+    write_string_list_field(
+        output,
+        1,
+        "entity_score_keys",
+        program.entity_score_keys.iter().map(String::as_str),
+    );
+    write_string_list_field(
+        output,
+        1,
+        "location_score_keys",
+        program.location_score_keys.iter().map(String::as_str),
+    );
+    write_string_list_field(
+        output,
+        1,
+        "global_score_keys",
+        program.global_score_keys.iter().map(String::as_str),
+    );
+    write_string_list_field(
+        output,
+        1,
+        "predicate_conditions",
+        program.predicate_conditions.iter().map(String::as_str),
+    );
+    for function in &program.functions {
+        let _ = writeln!(output);
+        write_function(output, 1, function);
+    }
+    for hook in &program.hooks {
+        let _ = writeln!(output);
+        write_hook(output, 1, hook);
+    }
+    let _ = writeln!(output, "}}");
+}
+
+fn write_string_list_field(
+    output: &mut String,
+    indent: usize,
+    name: &str,
+    values: impl IntoIterator<Item = impl AsRef<str>>,
+) {
+    let items = values
+        .into_iter()
+        .map(|value| quote(value.as_ref()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    write_line(output, indent, &format!("{name}=[{items}]"));
+}
+
+fn write_function(output: &mut String, indent: usize, function: &Function) {
+    let _ = writeln!(
+        output,
+        "{}function {} {{",
+        padding(indent),
+        quote(&function.name)
+    );
+    write_line(output, indent + 1, &format!("public={}", function.public));
+    write_line(
+        output,
+        indent + 1,
+        &format!("locals={}", function.local_count),
+    );
+    write_line(
+        output,
+        indent + 1,
+        &format!("params={}", function.parameter_count),
+    );
+    write_line(
+        output,
+        indent + 1,
+        &format!("anchors={}", function.anchor_count),
+    );
+    write_line(
+        output,
+        indent + 1,
+        &format!("returns_int={}", function.returns_int),
+    );
+    for (index, block) in function.blocks.iter().enumerate() {
+        write_block(output, indent + 1, index, block);
+    }
+    let _ = writeln!(output, "{}}}", padding(indent));
+}
+
+fn write_hook(output: &mut String, indent: usize, hook: &Hook) {
+    let _ = writeln!(output, "{}hook {} {{", padding(indent), quote(&hook.event));
+    write_line(output, indent + 1, &format!("period={}", hook.period));
+    write_line(
+        output,
+        indent + 1,
+        &format!(
+            "block_filter={}",
+            option_string(hook.block_filter.as_deref())
+        ),
+    );
+    write_line(
+        output,
+        indent + 1,
+        &format!(
+            "dimension_filter={}",
+            format_dimension_filter(hook.dimension_filter.as_ref())
+        ),
+    );
+    write_line(
+        output,
+        indent + 1,
+        &format!("stat={}", format_stat(hook.stat.as_ref())),
+    );
+    let payloads = hook
+        .payloads
+        .iter()
+        .map(|payload| format!("[{}, {}]", payload.index, payload.slot))
+        .collect::<Vec<_>>()
+        .join(", ");
+    write_line(output, indent + 1, &format!("payloads=[{payloads}]"));
+    let states = hook
+        .states
+        .iter()
+        .map(|state| format!("[{}, {}]", state.slot, state.initial))
+        .collect::<Vec<_>>()
+        .join(", ");
+    write_line(output, indent + 1, &format!("states=[{states}]"));
+    write_function(output, indent + 1, &hook.function);
+    let _ = writeln!(output, "{}}}", padding(indent));
+}
+
+fn write_block(output: &mut String, indent: usize, index: usize, block: &Block) {
+    let _ = writeln!(output, "{}block {index} {{", padding(indent));
+    for operation in &block.operations {
+        write_line(output, indent + 1, &format_operation(operation));
+    }
+    write_line(output, indent + 1, &format_terminator(&block.terminator));
+    let _ = writeln!(output, "{}}}", padding(indent));
+}
+
+fn write_line(output: &mut String, indent: usize, content: &str) {
+    let _ = writeln!(output, "{}{content}", padding(indent));
+}
+
+fn padding(indent: usize) -> String {
+    "  ".repeat(indent)
+}
+
+#[allow(clippy::too_many_lines)]
+fn format_operation(operation: &Operation) -> String {
+    match operation {
+        Operation::Tellraw { selector, text } => {
+            format!("tellraw selector={} text={}", quote(selector), quote(text))
+        }
+        Operation::TellrawParts { selector, parts } => format!(
+            "tellraw_parts selector={} parts={}",
+            quote(selector),
+            format_text_parts(parts)
+        ),
+        Operation::Raw { command } => format!("raw command={}", quote(command)),
+        Operation::FillRelative { from, to, block } => format!(
+            "fill_relative from={} to={} block={}",
+            format_position(from),
+            format_position(to),
+            quote(block)
+        ),
+        Operation::Translate { offset } => {
+            format!("translate offset={}", format_position(offset))
+        }
+        Operation::SetLocationScore { key, value } => format!(
+            "set_location_score key={} value={}",
+            quote(key),
+            format_expr(value)
+        ),
+        Operation::SetEntityScore { key, value } => format!(
+            "set_entity_score key={} value={}",
+            quote(key),
+            format_expr(value)
+        ),
+        Operation::SetGlobalScore { key, value } => format!(
+            "set_global_score key={} value={}",
+            quote(key),
+            format_expr(value)
+        ),
+        Operation::Actionbar { selector, parts } => format!(
+            "actionbar selector={} parts={}",
+            quote(selector),
+            format_text_parts(parts)
+        ),
+        Operation::PlaySound {
+            selector,
+            sound,
+            source,
+            volume,
+            pitch,
+        } => format!(
+            "play_sound selector={} sound={} source={} volume={volume} pitch={pitch}",
+            quote(selector),
+            quote(sound),
+            quote(source)
+        ),
+        Operation::ExecuteAtNearestBlock {
+            block,
+            radius,
+            function,
+        } => format!(
+            "execute_at_nearest_block block={} radius={radius} function={}",
+            quote(block),
+            quote(function)
+        ),
+        Operation::ExecuteAtEachBlock {
+            block,
+            radius,
+            function,
+        } => format!(
+            "execute_at_each_block block={} radius={radius} function={}",
+            quote(block),
+            quote(function)
+        ),
+        Operation::Call {
+            function,
+            arguments,
+        } => format!(
+            "call function={} arguments={}",
+            quote(function),
+            format_expr_list(arguments)
+        ),
+        Operation::ExecuteBlock {
+            selector,
+            position,
+            dimension,
+            at_anchor,
+            at_selector,
+            function,
+        } => format!(
+            "execute_block selector={} position={} dimension={} at_anchor={} at_selector={} function={}",
+            option_string(selector.as_deref()),
+            option_position(*position),
+            option_string(dimension.as_deref()),
+            at_anchor.map_or_else(|| "none".to_owned(), |slot| slot.to_string()),
+            option_string(at_selector.as_deref()),
+            quote(function)
+        ),
+        Operation::AnchorSpawn { slot, position } => format!(
+            "anchor_spawn slot={slot} position={}",
+            format_position(position)
+        ),
+        Operation::AnchorDestroy { slot } => format!("anchor_destroy slot={slot}"),
+        Operation::Let { slot, value } => {
+            format!("let slot={slot} value={}", format_expr(value))
+        }
+        Operation::Assign { slot, value } => {
+            format!("assign slot={slot} value={}", format_expr(value))
+        }
+        Operation::ResetLoopCounter { slot, limit } => {
+            format!("reset_loop_counter slot={slot} limit={limit}")
+        }
+        Operation::DecrementLoopCounter { slot } => {
+            format!("decrement_loop_counter slot={slot}")
+        }
+    }
+}
+
+fn format_terminator(terminator: &Terminator) -> String {
+    match terminator {
+        Terminator::Suspend { ticks, next } => {
+            format!("suspend ticks={ticks} next={next}")
+        }
+        Terminator::Jump { target } => format!("jump target={target}"),
+        Terminator::Branch {
+            condition,
+            then_block,
+            else_block,
+        } => format!(
+            "branch condition={} then_block={then_block} else_block={else_block}",
+            format_condition(condition)
+        ),
+        Terminator::LoopBranch {
+            condition,
+            body_block,
+            exit_block,
+            remaining_slot,
+            exit_slot,
+        } => format!(
+            "loop_branch condition={} body_block={body_block} exit_block={exit_block} remaining_slot={remaining_slot} exit_slot={exit_slot}",
+            format_condition(condition)
+        ),
+        Terminator::ReturnValue { value } => {
+            format!("return_value value={}", format_expr(value))
+        }
+        Terminator::Return => "return".to_owned(),
+    }
+}
+
+fn format_expr(expression: &AnalyzedIntExpr) -> String {
+    match expression {
+        AnalyzedIntExpr::Literal(value) => value.to_string(),
+        AnalyzedIntExpr::Local(slot) => format!("local({slot})"),
+        AnalyzedIntExpr::PlayerHealth => "player_health()".to_owned(),
+        AnalyzedIntExpr::PlayerY => "player_y()".to_owned(),
+        AnalyzedIntExpr::EntityNbtInt { path } => {
+            format!("entity_nbt_int({})", quote(path))
+        }
+        AnalyzedIntExpr::BlockNbtInt { path } => {
+            format!("block_nbt_int({})", quote(path))
+        }
+        AnalyzedIntExpr::EntityScore { key } => format!("entity_score({})", quote(key)),
+        AnalyzedIntExpr::EntityCount { selector } => {
+            format!("entity_count({})", quote(selector))
+        }
+        AnalyzedIntExpr::BlockMatches { block } => {
+            format!("block_matches({})", quote(block))
+        }
+        AnalyzedIntExpr::PositionInt { axis } => format!("position_int({axis})"),
+        AnalyzedIntExpr::LocationScore { key } => format!("location_score({})", quote(key)),
+        AnalyzedIntExpr::GlobalScore { key } => format!("global_score({})", quote(key)),
+        AnalyzedIntExpr::PredicateMatches { index } => format!("predicate_matches({index})"),
+        AnalyzedIntExpr::GameTime => "game_time()".to_owned(),
+        AnalyzedIntExpr::GameRule { rule } => format!("gamerule_int({})", quote(rule)),
+        AnalyzedIntExpr::Neg(operand) => format!("neg({})", format_expr(operand)),
+        AnalyzedIntExpr::Binary { op, left, right } => {
+            let name = match op {
+                IntOp::Add => "add",
+                IntOp::Sub => "sub",
+                IntOp::Mul => "mul",
+                IntOp::Div => "div",
+                IntOp::Rem => "rem",
+            };
+            format!("{name}({}, {})", format_expr(left), format_expr(right))
+        }
+        AnalyzedIntExpr::Call {
+            function,
+            arguments,
+            ..
+        } => format!("call({}, {})", quote(function), format_expr_list(arguments)),
+    }
+}
+
+fn format_expr_list(expressions: &[AnalyzedIntExpr]) -> String {
+    let items = expressions
+        .iter()
+        .map(format_expr)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("[{items}]")
+}
+
+fn format_condition(condition: &AnalyzedCondition) -> String {
+    match condition {
+        AnalyzedCondition::Bool(value) => value.to_string(),
+        AnalyzedCondition::Compare { op, left, right } => {
+            let name = match op {
+                CompareOp::Lt => "lt",
+                CompareOp::Le => "le",
+                CompareOp::Gt => "gt",
+                CompareOp::Ge => "ge",
+                CompareOp::Eq => "eq",
+                CompareOp::Ne => "ne",
+            };
+            format!("{name}({}, {})", format_expr(left), format_expr(right))
+        }
+    }
+}
+
+fn format_text_parts(parts: &[AnalyzedTextPart]) -> String {
+    let items = parts
+        .iter()
+        .map(|part| match part {
+            AnalyzedTextPart::Text(text) => format!("text({})", quote(text)),
+            AnalyzedTextPart::Score(value) => format!("score({})", format_expr(value)),
+            AnalyzedTextPart::EntityNbtText { path } => {
+                format!("entity_nbt_text({})", quote(path))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("[{items}]")
+}
+
+fn format_position(position: &[i32; 3]) -> String {
+    format!("[{}, {}, {}]", position[0], position[1], position[2])
+}
+
+fn option_position(position: Option<[i32; 3]>) -> String {
+    position.map_or_else(|| "none".to_owned(), |value| format_position(&value))
+}
+
+fn format_dimension_filter(filter: Option<&AnalyzedDimensionFilter>) -> String {
+    filter.map_or_else(
+        || "none".to_owned(),
+        |filter| {
+            format!(
+                "[{}, {}]",
+                option_string(filter.from.as_deref()),
+                option_string(filter.to.as_deref())
+            )
+        },
+    )
+}
+
+fn format_stat(stat: Option<&AnalyzedStatHook>) -> String {
+    stat.map_or_else(
+        || "none".to_owned(),
+        |stat| {
+            format!(
+                "[{}, {}, {}]",
+                quote(&stat.stat_id),
+                stat.threshold,
+                stat.rearm
+            )
+        },
+    )
+}
+
+fn option_string(value: Option<&str>) -> String {
+    value.map_or_else(|| "none".to_owned(), quote)
+}
+
+fn quote(value: &str) -> String {
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('"');
+    for character in value.chars() {
+        match character {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\n' => quoted.push_str("\\n"),
+            '\r' => quoted.push_str("\\r"),
+            '\t' => quoted.push_str("\\t"),
+            character if character.is_control() => {
+                let _ = write!(quoted, "\\u{:04x}", u32::from(character));
+            }
+            character => quoted.push(character),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+/// Parses one textual `.bslir` document into its IR programs.
+///
+/// # Errors
+///
+/// Returns the first malformed line, unsupported version, or structurally
+/// invalid IR program with its byte offset.
+pub fn decode(source: &str) -> Result<Vec<Program>, Error> {
+    let mut parser = Parser::new(source);
+    let Some(header) = parser.next() else {
+        return Err(Error {
+            offset: 0,
+            message: "missing `bslir` header".to_owned(),
+        });
+    };
+    parse_document_header(header)?;
+    let mut programs = Vec::new();
+    while let Some(line) = parser.next() {
+        let mut cursor = LineCursor::new(line.text);
+        let keyword = cursor
+            .parse_identifier()
+            .map_err(|message| Parser::error(line.offset, message))?;
+        if keyword != "program" {
+            return Err(Parser::error(
+                line.offset,
+                format!("expected `program`, found `{keyword}`"),
+            ));
+        }
+        let namespace = cursor
+            .parse_string()
+            .map_err(|message| Parser::error(line.offset, message))?;
+        cursor
+            .expect_char('{')
+            .map_err(|message| Parser::error(line.offset, message))?;
+        cursor
+            .finish()
+            .map_err(|message| Parser::error(line.offset, message))?;
+        programs.push(parser.parse_program_body(namespace, line.offset)?);
+    }
+    if programs.is_empty() {
+        return Err(Error {
+            offset: parser.source_len,
+            message: "expected at least one `program` block".to_owned(),
+        });
+    }
+    Ok(programs)
+}
+
+#[derive(Debug)]
+enum Value {
+    Integer(i64),
+    Bool(bool),
+    None,
+    String(String),
+    List(Vec<Self>),
+    Call { name: String, arguments: Vec<Self> },
+}
+
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    offset: usize,
+    text: &'a str,
+}
+
+struct Parser<'a> {
+    lines: Vec<Line<'a>>,
+    index: usize,
+    source_len: usize,
+}
+
+fn parse_document_header(line: Line<'_>) -> Result<(), Error> {
+    let error = |message: String| Error {
+        offset: line.offset,
+        message,
+    };
+    let mut cursor = LineCursor::new(line.text);
+    let keyword = cursor.parse_identifier().map_err(&error)?;
+    if keyword != "bslir" {
+        return Err(error(format!("expected `bslir`, found `{keyword}`")));
+    }
+    let version = cursor.parse_integer().map_err(&error)?;
+    cursor.finish().map_err(&error)?;
+    if version != i64::from(VERSION) {
+        return Err(error(format!(
+            "unsupported bslir version `{version}`; expected `{VERSION}`"
+        )));
+    }
+    Ok(())
+}
+
+impl<'a> Parser<'a> {
+    fn new(source: &'a str) -> Self {
+        Self {
+            lines: source_lines(source),
+            index: 0,
+            source_len: source.len(),
+        }
+    }
+
+    fn next(&mut self) -> Option<Line<'a>> {
+        let line = self.lines.get(self.index).copied();
+        self.index += usize::from(line.is_some());
+        line
+    }
+
+    fn error(offset: usize, message: impl Into<String>) -> Error {
+        Error {
+            offset,
+            message: message.into(),
+        }
+    }
+
+    fn parse_program_body(
+        &mut self,
+        namespace: String,
+        program_offset: usize,
+    ) -> Result<Program, Error> {
+        let mut fields = BTreeMap::new();
+        let mut functions = Vec::new();
+        let mut hooks = Vec::new();
+        loop {
+            let Some(line) = self.next() else {
+                return Err(Self::error(
+                    self.source_len,
+                    "program body is missing its closing `}`",
+                ));
+            };
+            if line.text == "}" {
+                break;
+            }
+            let mut cursor = LineCursor::new(line.text);
+            let keyword = cursor
+                .parse_identifier()
+                .map_err(|message| Self::error(line.offset, message))?;
+            match keyword.as_str() {
+                "function" => {
+                    let header_offset = line.offset;
+                    let name = parse_name_and_brace(&mut cursor)
+                        .map_err(|message| Self::error(line.offset, message))?;
+                    functions.push(self.parse_function_body(name, header_offset)?);
+                }
+                "hook" => {
+                    let header_offset = line.offset;
+                    let event = parse_name_and_brace(&mut cursor)
+                        .map_err(|message| Self::error(line.offset, message))?;
+                    hooks.push(self.parse_hook_body(event, header_offset)?);
+                }
+                _ => {
+                    let value = parse_field_value(&mut cursor)
+                        .map_err(|message| Self::error(line.offset, message))?;
+                    cursor
+                        .finish()
+                        .map_err(|message| Self::error(line.offset, message))?;
+                    insert_field(&mut fields, &keyword, value)
+                        .map_err(|message| Self::error(line.offset, message))?;
+                }
+            }
+        }
+        let mut fields = Fields::new(fields);
+        let program = Program {
+            namespace,
+            functions,
+            hooks,
+            entity_score_keys: fields
+                .take_string_set("entity_score_keys")
+                .map_err(|message| Self::error(program_offset, message))?,
+            location_score_keys: fields
+                .take_string_set("location_score_keys")
+                .map_err(|message| Self::error(program_offset, message))?,
+            global_score_keys: fields
+                .take_string_set("global_score_keys")
+                .map_err(|message| Self::error(program_offset, message))?,
+            predicate_conditions: fields
+                .take_string_list("predicate_conditions")
+                .map_err(|message| Self::error(program_offset, message))?,
+        };
+        fields
+            .finish()
+            .map_err(|message| Self::error(program_offset, message))?;
+        program
+            .validate()
+            .map_err(|error| Self::error(program_offset, format!("invalid IR: {error}")))?;
+        Ok(program)
+    }
+
+    fn parse_function_body(
+        &mut self,
+        name: String,
+        header_offset: usize,
+    ) -> Result<Function, Error> {
+        let mut fields = BTreeMap::new();
+        let mut blocks = Vec::new();
+        loop {
+            let Some(line) = self.next() else {
+                return Err(Self::error(
+                    self.source_len,
+                    format!("function `{name}` is missing its closing `}}`"),
+                ));
+            };
+            if line.text == "}" {
+                break;
+            }
+            let mut cursor = LineCursor::new(line.text);
+            let keyword = cursor
+                .parse_identifier()
+                .map_err(|message| Self::error(line.offset, message))?;
+            if keyword == "block" {
+                let label = parse_unsigned_integer(&mut cursor)
+                    .map_err(|message| Self::error(line.offset, message))?;
+                cursor
+                    .expect_char('{')
+                    .map_err(|message| Self::error(line.offset, message))?;
+                cursor
+                    .finish()
+                    .map_err(|message| Self::error(line.offset, message))?;
+                if label != blocks.len() {
+                    return Err(Self::error(
+                        line.offset,
+                        format!(
+                            "block label {label} is out of order; expected {}",
+                            blocks.len()
+                        ),
+                    ));
+                }
+                blocks.push(self.parse_block_body()?);
+            } else {
+                let value = parse_field_value(&mut cursor)
+                    .map_err(|message| Self::error(line.offset, message))?;
+                cursor
+                    .finish()
+                    .map_err(|message| Self::error(line.offset, message))?;
+                insert_field(&mut fields, &keyword, value)
+                    .map_err(|message| Self::error(line.offset, message))?;
+            }
+        }
+        let mut fields = Fields::new(fields);
+        let function = Function {
+            name,
+            public: fields
+                .take_bool("public")
+                .map_err(|message| Self::error(header_offset, message))?,
+            local_count: fields
+                .take_u32("locals")
+                .map_err(|message| Self::error(header_offset, message))?,
+            parameter_count: fields
+                .take_u32("params")
+                .map_err(|message| Self::error(header_offset, message))?,
+            anchor_count: fields
+                .take_u32("anchors")
+                .map_err(|message| Self::error(header_offset, message))?,
+            returns_int: fields
+                .take_bool("returns_int")
+                .map_err(|message| Self::error(header_offset, message))?,
+            blocks,
+        };
+        fields
+            .finish()
+            .map_err(|message| Self::error(header_offset, message))?;
+        Ok(function)
+    }
+
+    fn parse_hook_body(&mut self, event: String, header_offset: usize) -> Result<Hook, Error> {
+        let mut fields = BTreeMap::new();
+        let mut function = None;
+        loop {
+            let Some(line) = self.next() else {
+                return Err(Self::error(
+                    self.source_len,
+                    format!("hook `{event}` is missing its closing `}}`"),
+                ));
+            };
+            if line.text == "}" {
+                break;
+            }
+            let mut cursor = LineCursor::new(line.text);
+            let keyword = cursor
+                .parse_identifier()
+                .map_err(|message| Self::error(line.offset, message))?;
+            if keyword == "function" {
+                if function.is_some() {
+                    return Err(Self::error(
+                        line.offset,
+                        "a hook may declare only one function",
+                    ));
+                }
+                let name = parse_name_and_brace(&mut cursor)
+                    .map_err(|message| Self::error(line.offset, message))?;
+                function = Some(self.parse_function_body(name, line.offset)?);
+            } else {
+                let value = parse_field_value(&mut cursor)
+                    .map_err(|message| Self::error(line.offset, message))?;
+                cursor
+                    .finish()
+                    .map_err(|message| Self::error(line.offset, message))?;
+                insert_field(&mut fields, &keyword, value)
+                    .map_err(|message| Self::error(line.offset, message))?;
+            }
+        }
+        let mut fields = Fields::new(fields);
+        let hook = Hook {
+            event,
+            period: fields
+                .take_u32("period")
+                .map_err(|message| Self::error(header_offset, message))?,
+            block_filter: fields
+                .take_optional_string("block_filter")
+                .map_err(|message| Self::error(header_offset, message))?,
+            dimension_filter: fields
+                .take_dimension_filter("dimension_filter")
+                .map_err(|message| Self::error(header_offset, message))?,
+            stat: fields
+                .take_stat("stat")
+                .map_err(|message| Self::error(header_offset, message))?,
+            payloads: fields
+                .take_payloads("payloads")
+                .map_err(|message| Self::error(header_offset, message))?,
+            states: fields
+                .take_states("states")
+                .map_err(|message| Self::error(header_offset, message))?,
+            function: function
+                .ok_or_else(|| Self::error(header_offset, "hook is missing a `function` block"))?,
+        };
+        fields
+            .finish()
+            .map_err(|message| Self::error(header_offset, message))?;
+        Ok(hook)
+    }
+
+    fn parse_block_body(&mut self) -> Result<Block, Error> {
+        let mut operations = Vec::new();
+        let mut terminator = None;
+        loop {
+            let Some(line) = self.next() else {
+                return Err(Self::error(
+                    self.source_len,
+                    "block is missing its closing `}`",
+                ));
+            };
+            if line.text == "}" {
+                if terminator.is_none() {
+                    return Err(Self::error(
+                        line.offset,
+                        "block is missing a terminator such as `return`",
+                    ));
+                }
+                break;
+            }
+            let mut cursor = LineCursor::new(line.text);
+            let keyword = cursor
+                .parse_identifier()
+                .map_err(|message| Self::error(line.offset, message))?;
+            let fields = cursor
+                .parse_fields()
+                .map_err(|message| Self::error(line.offset, message))?;
+            cursor
+                .finish()
+                .map_err(|message| Self::error(line.offset, message))?;
+            if is_terminator(&keyword) {
+                if terminator.is_some() {
+                    return Err(Self::error(
+                        line.offset,
+                        "a block may have only one terminator",
+                    ));
+                }
+                terminator = Some(
+                    terminator_from(&keyword, Fields::new(fields))
+                        .map_err(|message| Self::error(line.offset, message))?,
+                );
+            } else {
+                if terminator.is_some() {
+                    return Err(Self::error(
+                        line.offset,
+                        "operations may not follow the terminator",
+                    ));
+                }
+                operations.push(
+                    operation_from(&keyword, Fields::new(fields))
+                        .map_err(|message| Self::error(line.offset, message))?,
+                );
+            }
+        }
+        let Some(terminator) = terminator else {
+            return Err(Self::error(
+                self.source_len,
+                "block is missing a terminator such as `return`",
+            ));
+        };
+        Ok(Block {
+            operations,
+            terminator,
+        })
+    }
+}
+
+fn insert_field(
+    fields: &mut BTreeMap<String, Value>,
+    name: &str,
+    value: Value,
+) -> Result<(), String> {
+    if fields.insert(name.to_owned(), value).is_some() {
+        Err(format!("duplicate field `{name}`"))
+    } else {
+        Ok(())
+    }
+}
+
+fn source_lines(source: &str) -> Vec<Line<'_>> {
+    let mut lines = Vec::new();
+    let mut offset: usize = 0;
+    for raw in source.split_inclusive('\n') {
+        let content = raw.strip_suffix('\n').unwrap_or(raw);
+        let content = content.strip_suffix('\r').unwrap_or(content);
+        let (content, bom_len) = if offset == 0
+            && let Some(rest) = content.strip_prefix('\u{feff}')
+        {
+            (rest, '\u{feff}'.len_utf8())
+        } else {
+            (content, 0)
+        };
+        let content = strip_comment(content);
+        let trimmed = content.trim();
+        if !trimmed.is_empty() {
+            let leading = content.len().saturating_sub(content.trim_start().len());
+            lines.push(Line {
+                offset: offset.saturating_add(bom_len).saturating_add(leading),
+                text: trimmed,
+            });
+        }
+        offset = offset.saturating_add(raw.len());
+    }
+    lines
+}
+
+fn strip_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut index = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+        } else if byte == b'"' {
+            in_string = true;
+        } else if byte == b'/' && bytes.get(index + 1) == Some(&b'/') {
+            return &line[..index];
+        }
+        index += 1;
+    }
+    line
+}
+
+struct LineCursor {
+    characters: Vec<char>,
+    position: usize,
+}
+
+impl LineCursor {
+    fn new(text: &str) -> Self {
+        Self {
+            characters: text.chars().collect(),
+            position: 0,
+        }
+    }
+
+    fn skip_whitespace(&mut self) {
+        while self
+            .characters
+            .get(self.position)
+            .is_some_and(|character| character.is_whitespace())
+        {
+            self.position += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.characters.get(self.position).copied()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let character = self.peek();
+        self.position += usize::from(character.is_some());
+        character
+    }
+
+    fn expect_char(&mut self, expected: char) -> Result<(), String> {
+        self.skip_whitespace();
+        match self.bump() {
+            Some(actual) if actual == expected => Ok(()),
+            Some(actual) => Err(format!("expected `{expected}`, found `{actual}`")),
+            None => Err(format!("expected `{expected}`, found end of line")),
+        }
+    }
+
+    fn parse_identifier(&mut self) -> Result<String, String> {
+        self.skip_whitespace();
+        let start = self.position;
+        let Some(first) = self.peek() else {
+            return Err("expected an identifier, found end of line".to_owned());
+        };
+        if !first.is_ascii_alphabetic() && first != '_' {
+            return Err(format!("expected an identifier, found `{first}`"));
+        }
+        self.position += 1;
+        while self
+            .peek()
+            .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_')
+        {
+            self.position += 1;
+        }
+        Ok(self.characters[start..self.position].iter().collect())
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        self.skip_whitespace();
+        if self.bump() != Some('"') {
+            return Err("expected a quoted string".to_owned());
+        }
+        let mut value = String::new();
+        loop {
+            let Some(character) = self.bump() else {
+                return Err("unterminated string".to_owned());
+            };
+            match character {
+                '"' => return Ok(value),
+                '\\' => value.push(self.parse_escape()?),
+                character if character < ' ' => {
+                    return Err("string contains an unescaped control character".to_owned());
+                }
+                character => value.push(character),
+            }
+        }
+    }
+
+    fn parse_escape(&mut self) -> Result<char, String> {
+        let Some(escaped) = self.bump() else {
+            return Err("unterminated escape sequence".to_owned());
+        };
+        match escaped {
+            '"' => Ok('"'),
+            '\\' => Ok('\\'),
+            '/' => Ok('/'),
+            'b' => Ok('\u{0008}'),
+            'f' => Ok('\u{000c}'),
+            'n' => Ok('\n'),
+            'r' => Ok('\r'),
+            't' => Ok('\t'),
+            'u' => self.parse_unicode_escape(),
+            other => Err(format!("unsupported escape sequence `\\{other}`")),
+        }
+    }
+
+    fn parse_unicode_escape(&mut self) -> Result<char, String> {
+        let first = self.parse_hex_quad()?;
+        let scalar = if (0xd800..=0xdbff).contains(&first) {
+            if self.bump() != Some('\\') || self.bump() != Some('u') {
+                return Err("high surrogate must be followed by a low surrogate".to_owned());
+            }
+            let second = self.parse_hex_quad()?;
+            if !(0xdc00..=0xdfff).contains(&second) {
+                return Err("high surrogate must be followed by a low surrogate".to_owned());
+            }
+            0x1_0000 + ((first - 0xd800) << 10) + (second - 0xdc00)
+        } else if (0xdc00..=0xdfff).contains(&first) {
+            return Err("unexpected low surrogate in string".to_owned());
+        } else {
+            first
+        };
+        char::from_u32(scalar).ok_or_else(|| "invalid Unicode scalar value".to_owned())
+    }
+
+    fn parse_hex_quad(&mut self) -> Result<u32, String> {
+        let mut value = 0_u32;
+        for _ in 0..4 {
+            let Some(character) = self.bump() else {
+                return Err("incomplete Unicode escape".to_owned());
+            };
+            let Some(digit) = character.to_digit(16) else {
+                return Err(format!("invalid hexadecimal digit `{character}`"));
+            };
+            value = (value << 4) | digit;
+        }
+        Ok(value)
+    }
+
+    fn parse_integer(&mut self) -> Result<i64, String> {
+        self.skip_whitespace();
+        let start = self.position;
+        if self.peek() == Some('-') {
+            self.position += 1;
+        }
+        let digit_start = self.position;
+        while self
+            .peek()
+            .is_some_and(|character| character.is_ascii_digit())
+        {
+            self.position += 1;
+        }
+        if self.position == digit_start {
+            return Err("expected an integer".to_owned());
+        }
+        let text = self.characters[start..self.position]
+            .iter()
+            .collect::<String>();
+        text.parse::<i64>()
+            .map_err(|_| format!("integer `{text}` is out of range"))
+    }
+
+    fn parse_value(&mut self) -> Result<Value, String> {
+        self.skip_whitespace();
+        let Some(character) = self.peek() else {
+            return Err("expected a value, found end of line".to_owned());
+        };
+        match character {
+            '"' => Ok(Value::String(self.parse_string()?)),
+            '[' => self.parse_list(),
+            '-' | '0'..='9' => Ok(Value::Integer(self.parse_integer()?)),
+            _ if character.is_ascii_alphabetic() || character == '_' => {
+                let name = self.parse_identifier()?;
+                if self.peek() == Some('(') {
+                    self.position += 1;
+                    let arguments = self.parse_call_arguments()?;
+                    Ok(Value::Call { name, arguments })
+                } else {
+                    match name.as_str() {
+                        "true" => Ok(Value::Bool(true)),
+                        "false" => Ok(Value::Bool(false)),
+                        "none" => Ok(Value::None),
+                        _ => Err(format!("unknown bare value `{name}`")),
+                    }
+                }
+            }
+            _ => Err(format!("expected a value, found `{character}`")),
+        }
+    }
+
+    fn parse_list(&mut self) -> Result<Value, String> {
+        self.expect_char('[')?;
+        let mut values = Vec::new();
+        self.skip_whitespace();
+        if self.peek() == Some(']') {
+            self.position += 1;
+            return Ok(Value::List(values));
+        }
+        loop {
+            values.push(self.parse_value()?);
+            self.skip_whitespace();
+            match self.bump() {
+                Some(',') => self.skip_whitespace(),
+                Some(']') => return Ok(Value::List(values)),
+                Some(other) => {
+                    return Err(format!("expected `,` or `]`, found `{other}`"));
+                }
+                None => return Err("unterminated list".to_owned()),
+            }
+        }
+    }
+
+    fn parse_call_arguments(&mut self) -> Result<Vec<Value>, String> {
+        let mut arguments = Vec::new();
+        self.skip_whitespace();
+        if self.peek() == Some(')') {
+            self.position += 1;
+            return Ok(arguments);
+        }
+        loop {
+            arguments.push(self.parse_value()?);
+            self.skip_whitespace();
+            match self.bump() {
+                Some(',') => self.skip_whitespace(),
+                Some(')') => return Ok(arguments),
+                Some(other) => {
+                    return Err(format!("expected `,` or `)`, found `{other}`"));
+                }
+                None => return Err("unterminated call".to_owned()),
+            }
+        }
+    }
+
+    fn parse_fields(&mut self) -> Result<BTreeMap<String, Value>, String> {
+        let mut fields = BTreeMap::new();
+        loop {
+            self.skip_whitespace();
+            if self.position == self.characters.len() {
+                return Ok(fields);
+            }
+            let name = self.parse_identifier()?;
+            self.skip_whitespace();
+            self.expect_char('=')?;
+            self.skip_whitespace();
+            let value = self.parse_value()?;
+            if fields.insert(name.clone(), value).is_some() {
+                return Err(format!("duplicate field `{name}`"));
+            }
+            if self.position < self.characters.len()
+                && !self.peek().is_some_and(char::is_whitespace)
+            {
+                return Err(format!("expected whitespace after field `{name}`"));
+            }
+        }
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        self.skip_whitespace();
+        if self.position != self.characters.len() {
+            return Err("unexpected trailing text".to_owned());
+        }
+        Ok(())
+    }
+}
+
+fn parse_name_and_brace(cursor: &mut LineCursor) -> Result<String, String> {
+    let name = cursor.parse_string()?;
+    cursor.expect_char('{')?;
+    cursor.finish()?;
+    Ok(name)
+}
+
+fn parse_unsigned_integer(cursor: &mut LineCursor) -> Result<usize, String> {
+    let value = cursor.parse_integer()?;
+    usize::try_from(value).map_err(|_| format!("integer `{value}` is out of range"))
+}
+
+fn parse_field_value(cursor: &mut LineCursor) -> Result<Value, String> {
+    cursor.expect_char('=')?;
+    cursor.parse_value()
+}
+
+struct Fields {
+    values: BTreeMap<String, Value>,
+}
+
+impl Fields {
+    const fn new(values: BTreeMap<String, Value>) -> Self {
+        Self { values }
+    }
+
+    fn take(&mut self, name: &str) -> Result<Value, String> {
+        self.values
+            .remove(name)
+            .ok_or_else(|| format!("missing field `{name}`"))
+    }
+
+    fn finish(self) -> Result<(), String> {
+        self.values
+            .keys()
+            .next()
+            .map_or(Ok(()), |name| Err(format!("unknown field `{name}`")))
+    }
+
+    fn take_string(&mut self, name: &str) -> Result<String, String> {
+        let value = self.take(name)?;
+        string_value(value, &format!("field `{name}`"))
+    }
+
+    fn take_string_list(&mut self, name: &str) -> Result<Vec<String>, String> {
+        let value = self.take(name)?;
+        let values = list_value(value, &format!("field `{name}`"))?;
+        values
+            .into_iter()
+            .map(|item| string_value(item, &format!("field `{name}`")))
+            .collect()
+    }
+
+    fn take_string_set(
+        &mut self,
+        name: &str,
+    ) -> Result<std::collections::BTreeSet<String>, String> {
+        self.take_string_list(name)
+            .map(|values| values.into_iter().collect())
+    }
+
+    fn take_bool(&mut self, name: &str) -> Result<bool, String> {
+        let value = self.take(name)?;
+        bool_value(value, &format!("field `{name}`"))
+    }
+
+    fn take_u32(&mut self, name: &str) -> Result<u32, String> {
+        let value = self.take(name)?;
+        u32_value(value, &format!("field `{name}`"))
+    }
+
+    fn take_optional_string(&mut self, name: &str) -> Result<Option<String>, String> {
+        let value = self.take(name)?;
+        optional_string_value(value, &format!("field `{name}`"))
+    }
+
+    fn take_dimension_filter(
+        &mut self,
+        name: &str,
+    ) -> Result<Option<AnalyzedDimensionFilter>, String> {
+        let value = self.take(name)?;
+        dimension_filter_value(value, &format!("field `{name}`"))
+    }
+
+    fn take_stat(&mut self, name: &str) -> Result<Option<AnalyzedStatHook>, String> {
+        let value = self.take(name)?;
+        stat_value(value, &format!("field `{name}`"))
+    }
+
+    fn take_payloads(&mut self, name: &str) -> Result<Vec<AnalyzedHookPayloadSlot>, String> {
+        let value = self.take(name)?;
+        payloads_value(value, &format!("field `{name}`"))
+    }
+
+    fn take_states(&mut self, name: &str) -> Result<Vec<HookState>, String> {
+        let value = self.take(name)?;
+        states_value(value, &format!("field `{name}`"))
+    }
+}
+
+fn list_value(value: Value, context: &str) -> Result<Vec<Value>, String> {
+    match value {
+        Value::List(values) => Ok(values),
+        _ => Err(format!("expected a list for {context}")),
+    }
+}
+
+fn string_value(value: Value, context: &str) -> Result<String, String> {
+    match value {
+        Value::String(value) => Ok(value),
+        _ => Err(format!("expected a string for {context}")),
+    }
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn bool_value(value: Value, context: &str) -> Result<bool, String> {
+    match value {
+        Value::Bool(value) => Ok(value),
+        _ => Err(format!("expected a boolean for {context}")),
+    }
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn integer_value(value: Value, context: &str) -> Result<i64, String> {
+    match value {
+        Value::Integer(value) => Ok(value),
+        _ => Err(format!("expected an integer for {context}")),
+    }
+}
+
+fn i32_value(value: Value, context: &str) -> Result<i32, String> {
+    let value = integer_value(value, context)?;
+    i32::try_from(value).map_err(|_| format!("integer `{value}` is out of range for {context}"))
+}
+
+fn u32_value(value: Value, context: &str) -> Result<u32, String> {
+    let value = integer_value(value, context)?;
+    u32::try_from(value).map_err(|_| format!("integer `{value}` is out of range for {context}"))
+}
+
+fn usize_value(value: Value, context: &str) -> Result<usize, String> {
+    let value = integer_value(value, context)?;
+    usize::try_from(value).map_err(|_| format!("integer `{value}` is out of range for {context}"))
+}
+
+fn optional_string_value(value: Value, context: &str) -> Result<Option<String>, String> {
+    match value {
+        Value::None => Ok(None),
+        Value::String(value) => Ok(Some(value)),
+        _ => Err(format!("expected a string or `none` for {context}")),
+    }
+}
+
+fn position_value(value: Value, context: &str) -> Result<[i32; 3], String> {
+    let values = list_value(value, context)?;
+    if values.len() != 3 {
+        return Err(format!("expected three coordinates for {context}"));
+    }
+    let mut position = [0_i32; 3];
+    for (index, item) in values.into_iter().enumerate() {
+        position[index] = i32_value(item, context)?;
+    }
+    Ok(position)
+}
+
+fn optional_position_value(value: Value, context: &str) -> Result<Option<[i32; 3]>, String> {
+    match value {
+        Value::None => Ok(None),
+        Value::List(_) => position_value(value, context).map(Some),
+        _ => Err(format!("expected a position or `none` for {context}")),
+    }
+}
+
+fn dimension_filter_value(
+    value: Value,
+    context: &str,
+) -> Result<Option<AnalyzedDimensionFilter>, String> {
+    match value {
+        Value::None => Ok(None),
+        Value::List(values) if values.len() == 2 => {
+            let mut values = values.into_iter();
+            let first = values.next().unwrap_or(Value::None);
+            let second = values.next().unwrap_or(Value::None);
+            Ok(Some(AnalyzedDimensionFilter {
+                from: optional_string_value(first, context)?,
+                to: optional_string_value(second, context)?,
+            }))
+        }
+        _ => Err(format!(
+            "expected `none` or a two-item filter list for {context}"
+        )),
+    }
+}
+
+fn stat_value(value: Value, context: &str) -> Result<Option<AnalyzedStatHook>, String> {
+    match value {
+        Value::None => Ok(None),
+        Value::List(values) if values.len() == 3 => {
+            let mut values = values.into_iter();
+            let stat_id = string_value(values.next().unwrap_or(Value::None), context)?;
+            let threshold = i32_value(values.next().unwrap_or(Value::None), context)?;
+            let rearm = bool_value(values.next().unwrap_or(Value::None), context)?;
+            Ok(Some(AnalyzedStatHook {
+                stat_id,
+                threshold,
+                rearm,
+            }))
+        }
+        _ => Err(format!(
+            "expected `none` or a three-item stat list for {context}"
+        )),
+    }
+}
+
+fn payloads_value(value: Value, context: &str) -> Result<Vec<AnalyzedHookPayloadSlot>, String> {
+    list_value(value, context)?
+        .into_iter()
+        .map(|item| {
+            let values = list_value(item, context)?;
+            if values.len() != 2 {
+                return Err(format!("expected a two-item payload list for {context}"));
+            }
+            let mut values = values.into_iter();
+            let index = usize_value(values.next().unwrap_or(Value::None), context)?;
+            let slot = u32_value(values.next().unwrap_or(Value::None), context)?;
+            Ok(AnalyzedHookPayloadSlot { index, slot })
+        })
+        .collect()
+}
+
+fn states_value(value: Value, context: &str) -> Result<Vec<HookState>, String> {
+    list_value(value, context)?
+        .into_iter()
+        .map(|item| {
+            let values = list_value(item, context)?;
+            if values.len() != 2 {
+                return Err(format!("expected a two-item state list for {context}"));
+            }
+            let mut values = values.into_iter();
+            let slot = u32_value(values.next().unwrap_or(Value::None), context)?;
+            let initial = i32_value(values.next().unwrap_or(Value::None), context)?;
+            Ok(HookState { slot, initial })
+        })
+        .collect()
+}
+
+fn operation_from(name: &str, mut fields: Fields) -> Result<Operation, String> {
+    let operation = match name {
+        "tellraw" => Operation::Tellraw {
+            selector: fields.take_string("selector")?,
+            text: fields.take_string("text")?,
+        },
+        "tellraw_parts" => Operation::TellrawParts {
+            selector: fields.take_string("selector")?,
+            parts: text_parts_value(fields.take("parts")?, "field `parts`")?,
+        },
+        "raw" => Operation::Raw {
+            command: fields.take_string("command")?,
+        },
+        "fill_relative" => Operation::FillRelative {
+            from: position_value(fields.take("from")?, "field `from`")?,
+            to: position_value(fields.take("to")?, "field `to`")?,
+            block: fields.take_string("block")?,
+        },
+        "translate" => Operation::Translate {
+            offset: position_value(fields.take("offset")?, "field `offset`")?,
+        },
+        "set_location_score" => Operation::SetLocationScore {
+            key: fields.take_string("key")?,
+            value: expression_value(fields.take("value")?, "field `value`")?,
+        },
+        "set_entity_score" => Operation::SetEntityScore {
+            key: fields.take_string("key")?,
+            value: expression_value(fields.take("value")?, "field `value`")?,
+        },
+        "set_global_score" => Operation::SetGlobalScore {
+            key: fields.take_string("key")?,
+            value: expression_value(fields.take("value")?, "field `value`")?,
+        },
+        "actionbar" => Operation::Actionbar {
+            selector: fields.take_string("selector")?,
+            parts: text_parts_value(fields.take("parts")?, "field `parts`")?,
+        },
+        "play_sound" => Operation::PlaySound {
+            selector: fields.take_string("selector")?,
+            sound: fields.take_string("sound")?,
+            source: fields.take_string("source")?,
+            volume: i32_value(fields.take("volume")?, "field `volume`")?,
+            pitch: i32_value(fields.take("pitch")?, "field `pitch`")?,
+        },
+        "execute_at_nearest_block" => Operation::ExecuteAtNearestBlock {
+            block: fields.take_string("block")?,
+            radius: i32_value(fields.take("radius")?, "field `radius`")?,
+            function: fields.take_string("function")?,
+        },
+        "execute_at_each_block" => Operation::ExecuteAtEachBlock {
+            block: fields.take_string("block")?,
+            radius: i32_value(fields.take("radius")?, "field `radius`")?,
+            function: fields.take_string("function")?,
+        },
+        "call" => Operation::Call {
+            function: fields.take_string("function")?,
+            arguments: expression_list_value(fields.take("arguments")?, "field `arguments`")?,
+        },
+        "execute_block" => Operation::ExecuteBlock {
+            selector: optional_string_value(fields.take("selector")?, "field `selector`")?,
+            position: optional_position_value(fields.take("position")?, "field `position`")?,
+            dimension: optional_string_value(fields.take("dimension")?, "field `dimension`")?,
+            at_anchor: optional_u32_value(fields.take("at_anchor")?, "field `at_anchor`")?,
+            at_selector: optional_string_value(fields.take("at_selector")?, "field `at_selector`")?,
+            function: fields.take_string("function")?,
+        },
+        "anchor_spawn" => Operation::AnchorSpawn {
+            slot: u32_value(fields.take("slot")?, "field `slot`")?,
+            position: position_value(fields.take("position")?, "field `position`")?,
+        },
+        "anchor_destroy" => Operation::AnchorDestroy {
+            slot: u32_value(fields.take("slot")?, "field `slot`")?,
+        },
+        "let" => Operation::Let {
+            slot: u32_value(fields.take("slot")?, "field `slot`")?,
+            value: expression_value(fields.take("value")?, "field `value`")?,
+        },
+        "assign" => Operation::Assign {
+            slot: u32_value(fields.take("slot")?, "field `slot`")?,
+            value: expression_value(fields.take("value")?, "field `value`")?,
+        },
+        "reset_loop_counter" => Operation::ResetLoopCounter {
+            slot: u32_value(fields.take("slot")?, "field `slot`")?,
+            limit: u32_value(fields.take("limit")?, "field `limit`")?,
+        },
+        "decrement_loop_counter" => Operation::DecrementLoopCounter {
+            slot: u32_value(fields.take("slot")?, "field `slot`")?,
+        },
+        _ => return Err(format!("unknown block operation `{name}`")),
+    };
+    fields.finish()?;
+    Ok(operation)
+}
+
+fn is_terminator(name: &str) -> bool {
+    matches!(
+        name,
+        "suspend" | "jump" | "branch" | "loop_branch" | "return_value" | "return"
+    )
+}
+
+fn terminator_from(name: &str, mut fields: Fields) -> Result<Terminator, String> {
+    let terminator = match name {
+        "suspend" => Terminator::Suspend {
+            ticks: u32_value(fields.take("ticks")?, "field `ticks`")?,
+            next: usize_value(fields.take("next")?, "field `next`")?,
+        },
+        "jump" => Terminator::Jump {
+            target: usize_value(fields.take("target")?, "field `target`")?,
+        },
+        "branch" => Terminator::Branch {
+            condition: condition_value(fields.take("condition")?, "field `condition`")?,
+            then_block: usize_value(fields.take("then_block")?, "field `then_block`")?,
+            else_block: usize_value(fields.take("else_block")?, "field `else_block`")?,
+        },
+        "loop_branch" => Terminator::LoopBranch {
+            condition: condition_value(fields.take("condition")?, "field `condition`")?,
+            body_block: usize_value(fields.take("body_block")?, "field `body_block`")?,
+            exit_block: usize_value(fields.take("exit_block")?, "field `exit_block`")?,
+            remaining_slot: u32_value(fields.take("remaining_slot")?, "field `remaining_slot`")?,
+            exit_slot: u32_value(fields.take("exit_slot")?, "field `exit_slot`")?,
+        },
+        "return_value" => Terminator::ReturnValue {
+            value: expression_value(fields.take("value")?, "field `value`")?,
+        },
+        "return" => Terminator::Return,
+        _ => return Err(format!("unknown terminator `{name}`")),
+    };
+    fields.finish()?;
+    Ok(terminator)
+}
+
+fn expression_value(value: Value, context: &str) -> Result<AnalyzedIntExpr, String> {
+    match value {
+        Value::Integer(value) => i32::try_from(value)
+            .map(AnalyzedIntExpr::Literal)
+            .map_err(|_| format!("integer `{value}` is out of range for {context}")),
+        Value::Call { name, arguments } => expression_call(&name, arguments, context),
+        _ => Err(format!("expected an integer expression for {context}")),
+    }
+}
+
+fn expression_list_value(value: Value, context: &str) -> Result<Vec<AnalyzedIntExpr>, String> {
+    list_value(value, context)?
+        .into_iter()
+        .map(|item| expression_value(item, context))
+        .collect()
+}
+
+#[allow(clippy::too_many_lines)]
+fn expression_call(
+    name: &str,
+    arguments: Vec<Value>,
+    context: &str,
+) -> Result<AnalyzedIntExpr, String> {
+    let argument_count = arguments.len();
+    let mut arguments = arguments.into_iter();
+    let mut one_argument = || {
+        if argument_count != 1 {
+            return Err(format!(
+                "`{name}` expects one argument in {context}, found {argument_count}"
+            ));
+        }
+        arguments
+            .next()
+            .ok_or_else(|| format!("`{name}` is missing its argument in {context}"))
+    };
+    match name {
+        "local" => Ok(AnalyzedIntExpr::Local(u32_value(one_argument()?, context)?)),
+        "player_health" => no_argument_expression(
+            "player_health",
+            argument_count,
+            context,
+            AnalyzedIntExpr::PlayerHealth,
+        ),
+        "player_y" => no_argument_expression(
+            "player_y",
+            argument_count,
+            context,
+            AnalyzedIntExpr::PlayerY,
+        ),
+        "entity_nbt_int" => Ok(AnalyzedIntExpr::EntityNbtInt {
+            path: string_value(one_argument()?, context)?,
+        }),
+        "block_nbt_int" => Ok(AnalyzedIntExpr::BlockNbtInt {
+            path: string_value(one_argument()?, context)?,
+        }),
+        "entity_score" => Ok(AnalyzedIntExpr::EntityScore {
+            key: string_value(one_argument()?, context)?,
+        }),
+        "entity_count" => Ok(AnalyzedIntExpr::EntityCount {
+            selector: string_value(one_argument()?, context)?,
+        }),
+        "block_matches" => Ok(AnalyzedIntExpr::BlockMatches {
+            block: string_value(one_argument()?, context)?,
+        }),
+        "position_int" => Ok(AnalyzedIntExpr::PositionInt {
+            axis: u8::try_from(u32_value(one_argument()?, context)?)
+                .map_err(|_| format!("position axis is out of range in {context}"))?,
+        }),
+        "location_score" => Ok(AnalyzedIntExpr::LocationScore {
+            key: string_value(one_argument()?, context)?,
+        }),
+        "global_score" => Ok(AnalyzedIntExpr::GlobalScore {
+            key: string_value(one_argument()?, context)?,
+        }),
+        "predicate_matches" => Ok(AnalyzedIntExpr::PredicateMatches {
+            index: usize_value(one_argument()?, context)?,
+        }),
+        "game_time" => no_argument_expression(
+            "game_time",
+            argument_count,
+            context,
+            AnalyzedIntExpr::GameTime,
+        ),
+        "gamerule_int" => Ok(AnalyzedIntExpr::GameRule {
+            rule: string_value(one_argument()?, context)?,
+        }),
+        "neg" => Ok(AnalyzedIntExpr::Neg(Box::new(expression_value(
+            one_argument()?,
+            context,
+        )?))),
+        "add" | "sub" | "mul" | "div" | "rem" => {
+            if argument_count != 2 {
+                return Err(format!(
+                    "`{name}` expects two arguments in {context}, found {argument_count}"
+                ));
+            }
+            let left = expression_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing left operand".to_owned())?,
+                context,
+            )?;
+            let right = expression_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing right operand".to_owned())?,
+                context,
+            )?;
+            let op = match name {
+                "add" => IntOp::Add,
+                "sub" => IntOp::Sub,
+                "mul" => IntOp::Mul,
+                "div" => IntOp::Div,
+                _ => IntOp::Rem,
+            };
+            Ok(AnalyzedIntExpr::Binary {
+                op,
+                left: Box::new(left),
+                right: Box::new(right),
+            })
+        }
+        "call" => {
+            if argument_count != 2 {
+                return Err(format!(
+                    "`call` expects a function name and argument list in {context}"
+                ));
+            }
+            let function = string_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing function name".to_owned())?,
+                context,
+            )?;
+            let arguments = expression_list_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing call arguments".to_owned())?,
+                context,
+            )?;
+            Ok(AnalyzedIntExpr::Call {
+                function,
+                arguments,
+                span: Span::default(),
+            })
+        }
+        _ => Err(format!("unknown expression function `{name}` in {context}")),
+    }
+}
+
+fn no_argument_expression(
+    name: &str,
+    argument_count: usize,
+    context: &str,
+    expression: AnalyzedIntExpr,
+) -> Result<AnalyzedIntExpr, String> {
+    if argument_count == 0 {
+        Ok(expression)
+    } else {
+        Err(format!(
+            "`{name}` expects no arguments in {context}, found {argument_count}"
+        ))
+    }
+}
+
+fn condition_value(value: Value, context: &str) -> Result<AnalyzedCondition, String> {
+    match value {
+        Value::Bool(value) => Ok(AnalyzedCondition::Bool(value)),
+        Value::Call { name, arguments } => {
+            let op = match name.as_str() {
+                "lt" => CompareOp::Lt,
+                "le" => CompareOp::Le,
+                "gt" => CompareOp::Gt,
+                "ge" => CompareOp::Ge,
+                "eq" => CompareOp::Eq,
+                "ne" => CompareOp::Ne,
+                _ => return Err(format!("unknown comparison `{name}` in {context}")),
+            };
+            if arguments.len() != 2 {
+                return Err(format!(
+                    "comparison `{name}` expects two operands in {context}"
+                ));
+            }
+            let mut arguments = arguments.into_iter();
+            Ok(AnalyzedCondition::Compare {
+                op,
+                left: expression_value(
+                    arguments
+                        .next()
+                        .ok_or_else(|| "missing left operand".to_owned())?,
+                    context,
+                )?,
+                right: expression_value(
+                    arguments
+                        .next()
+                        .ok_or_else(|| "missing right operand".to_owned())?,
+                    context,
+                )?,
+            })
+        }
+        _ => Err(format!(
+            "expected `true`, `false`, or a comparison for {context}"
+        )),
+    }
+}
+
+fn text_parts_value(value: Value, context: &str) -> Result<Vec<AnalyzedTextPart>, String> {
+    list_value(value, context)?
+        .into_iter()
+        .map(|item| {
+            let Value::Call { name, arguments } = item else {
+                return Err(format!("text parts must be calls in {context}"));
+            };
+            if arguments.len() != 1 {
+                return Err(format!(
+                    "text part `{name}` expects one argument in {context}"
+                ));
+            }
+            let argument = arguments.into_iter().next().unwrap_or(Value::None);
+            match name.as_str() {
+                "text" => Ok(AnalyzedTextPart::Text(string_value(argument, context)?)),
+                "score" => Ok(AnalyzedTextPart::Score(expression_value(
+                    argument, context,
+                )?)),
+                "entity_nbt_text" => Ok(AnalyzedTextPart::EntityNbtText {
+                    path: string_value(argument, context)?,
+                }),
+                _ => Err(format!("unknown text part `{name}` in {context}")),
+            }
+        })
+        .collect()
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn optional_u32_value(value: Value, context: &str) -> Result<Option<u32>, String> {
+    match value {
+        Value::None => Ok(None),
+        Value::Integer(value) => u32::try_from(value)
+            .map(Some)
+            .map_err(|_| format!("integer `{value}` is out of range for {context}")),
+        _ => Err(format!("expected an integer or `none` for {context}")),
+    }
+}

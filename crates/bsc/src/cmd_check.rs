@@ -15,7 +15,7 @@ use crate::args::{
     protect_stdin_marker,
 };
 use crate::runner::{run_check, usage_error};
-use crate::setups::{ResOptimizeEnabled, ResSelectedBackend};
+use crate::setups::{ResEmitIrEnabled, ResOptimizeEnabled, ResSelectedBackend};
 use crate::usage;
 
 /// Raw arguments passed after `bsc check`.
@@ -61,7 +61,7 @@ pub fn check(args: EntryCheck) -> Next {
 /// Describes the command for the top-level help.
 #[metadata(EntryCheck)]
 pub fn desc_check() -> Description {
-    Description::from("Check a backslash source snapshot without writing files")
+    Description::from("Check a .bsl or .bslir snapshot without writing files")
 }
 
 /// Renders `bsc check --help` from the usage-language document.
@@ -90,6 +90,7 @@ pub struct StateCheck {
 pub fn handle_check(
     state: StateCheck,
     optimize: &ResOptimizeEnabled,
+    emit_ir: &ResEmitIrEnabled,
     backend: &ResSelectedBackend,
 ) -> Next {
     let StateCheck {
@@ -103,6 +104,7 @@ pub fn handle_check(
         json_output,
         backend.explicit(),
         optimize.enabled(),
+        emit_ir.enabled(),
     )
     .into()
 }
