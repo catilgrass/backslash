@@ -3642,3 +3642,68 @@ fn pillager_patrol_captain_alert_uses_leader_nbt_and_entity_dedup() {
         );
     }
 }
+
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn anvil_repair_penalty_check_reads_selected_main_hand_and_computes_next_penalty() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/anvil_repair_penalty_check.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing anvil penalty example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for block in [
+        "minecraft:anvil",
+        "minecraft:chipped_anvil",
+        "minecraft:damaged_anvil",
+    ] {
+        assert!(
+            all.contains(&format!("\"blocks\":[\"{block}\"]")),
+            "missing anvil hook filter for {block}"
+        );
+    }
+    assert_eq!(all.matches("minecraft:item_used_on_block").count(), 3);
+    for expected in [
+        "run data get entity @s SelectedItemSlot",
+        "if entity @s[gamemode=!spectator]",
+        "\"text\":\"Anvil check: \"",
+        "\"text\":\" | current penalty: \"",
+        "\"text\":\" | after next use: \"",
+        "tellraw @s",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+    for slot in 0..=8 {
+        assert!(
+            all.contains(&format!(
+                "run data get entity @s Inventory[{{Slot:{slot}b}}].Count"
+            )),
+            "missing count query for hotbar slot {slot}"
+        );
+        assert!(
+            all.contains(&format!(
+                "run data get entity @s Inventory[{{Slot:{slot}b}}].tag.RepairCost"
+            )),
+            "missing RepairCost query for hotbar slot {slot}"
+        );
+        assert!(
+            all.contains(&format!("\"nbt\":\"Inventory[{{Slot:{slot}b}}].id\"")),
+            "missing item id text component for hotbar slot {slot}"
+        );
+    }
+    assert!(
+        !all.contains("Inventory[{Slot:98b}]") && !all.contains("weapon.offhand"),
+        "off-hand item data must not be read"
+    );
+}
