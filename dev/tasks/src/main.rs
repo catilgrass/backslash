@@ -10,8 +10,10 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs;
+use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const TASKS: [&str; 10] = [
@@ -129,6 +131,72 @@ impl Session {
         let program = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
         let owned: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
         self.run(name, &program, &owned)
+    }
+
+    fn cargo_streaming(&mut self, name: &str, args: &[&str]) -> i32 {
+        let program = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+        let owned: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        self.run_streaming(name, &program, &owned)
+    }
+
+    fn run_streaming(&mut self, name: &str, program: &OsStr, args: &[String]) -> i32 {
+        let command = format_command(program, args);
+        // A shared system TEMP can reject MSVC link.exe's lnk{GUID}.tmp file
+        // even when ordinary writes succeed; isolate it per task run instead.
+        let temp_dir = self.tmp_dir().join("process-temp");
+        let result = fs::create_dir_all(&temp_dir).and_then(|()| {
+            let mut child = Command::new(program);
+            child
+                .args(args)
+                .current_dir(&self.root)
+                .env("TEMP", &temp_dir)
+                .env("TMP", &temp_dir)
+                .env("TMPDIR", &temp_dir)
+                // Piped output disables child TTY detection, so request color
+                // explicitly for cargo and pnpm while still teeing the output.
+                .env("CARGO_TERM_COLOR", "always")
+                .env("FORCE_COLOR", "1")
+                .env("CLICOLOR_FORCE", "1")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut spawned = child.spawn()?;
+            let Some(stdout) = spawned.stdout.take() else {
+                let _ = spawned.kill();
+                let _ = spawned.wait();
+                return Err(io::Error::other("child stdout was not piped"));
+            };
+            let Some(stderr) = spawned.stderr.take() else {
+                let _ = spawned.kill();
+                let _ = spawned.wait();
+                return Err(io::Error::other("child stderr was not piped"));
+            };
+            let stdout_handle = thread::spawn(move || pump_output(stdout, OutputStream::Stdout));
+            let stderr_handle = thread::spawn(move || pump_output(stderr, OutputStream::Stderr));
+            let status = spawned.wait()?;
+            let stdout = stdout_handle
+                .join()
+                .map_err(|_| io::Error::other("stdout reader panicked"))??;
+            let stderr = stderr_handle
+                .join()
+                .map_err(|_| io::Error::other("stderr reader panicked"))??;
+            Ok((status.code().unwrap_or(1), stdout, stderr))
+        });
+        let (exit_code, stdout, stderr) = match result {
+            Ok(result) => result,
+            Err(error) => {
+                let message = format!("cannot run `{command}`: {error}\n");
+                eprint!("{message}");
+                (2, Vec::new(), message.into_bytes())
+            }
+        };
+        self.steps.push(Step {
+            name: name.to_owned(),
+            command,
+            exit_code,
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        });
+        exit_code
     }
 
     fn bsc_binary(&self) -> PathBuf {
@@ -584,6 +652,38 @@ fn copy_export_tree(source: &Path, destination: &Path, skip: &[&str]) -> Result<
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum OutputStream {
+    Stdout,
+    Stderr,
+}
+
+fn pump_output<R: Read>(mut reader: R, stream: OutputStream) -> io::Result<Vec<u8>> {
+    let mut captured = Vec::new();
+    let mut buffer = [0_u8; 8192];
+    loop {
+        let count = reader.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        let chunk = &buffer[..count];
+        captured.extend_from_slice(chunk);
+        match stream {
+            OutputStream::Stdout => {
+                let mut output = io::stdout().lock();
+                let _ = output.write_all(chunk);
+                let _ = output.flush();
+            }
+            OutputStream::Stderr => {
+                let mut output = io::stderr().lock();
+                let _ = output.write_all(chunk);
+                let _ = output.flush();
+            }
+        }
+    }
+    Ok(captured)
+}
+
 #[allow(clippy::too_many_lines)]
 fn export_task(session: &mut Session) -> i32 {
     let root = session.root.clone();
@@ -600,7 +700,7 @@ fn export_task(session: &mut Session) -> i32 {
         eprintln!("error: cannot create export directories: {error}");
         return 2;
     }
-    let code = session.cargo(
+    let code = session.cargo_streaming(
         "cargo build --release bsc",
         &[
             "build",
@@ -615,7 +715,7 @@ fn export_task(session: &mut Session) -> i32 {
     if code != 0 {
         return code;
     }
-    let code = session.cargo(
+    let code = session.cargo_streaming(
         "cargo build --release bsc-lsp",
         &[
             "build",
@@ -650,7 +750,7 @@ fn export_task(session: &mut Session) -> i32 {
         eprintln!("error: cannot clear old VSIX staging: {error}");
         return 2;
     }
-    let code = session.run(
+    let code = session.run_streaming(
         "pnpm run package",
         &pnpm_program(),
         &[
