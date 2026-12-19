@@ -1616,6 +1616,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "effect_interval" {
                     return self.parse_effect_interval(&callee);
                 }
+                if callee.joined() == "total_xp_for_level" {
+                    return self.parse_total_xp_for_level(&callee);
+                }
                 let mut args = Vec::new();
                 if !self.check_kind(&TokenKind::RParen) {
                     loop {
@@ -1923,6 +1926,17 @@ impl<'tokens> Parser<'tokens> {
         Some(IntExpr::EffectInterval {
             effect,
             amplifier: Box::new(amplifier),
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_total_xp_for_level(&mut self, callee: &Path) -> Option<IntExpr> {
+        let level = self.parse_int_expr()?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after total_xp_for_level level") {
+            return None;
+        }
+        Some(IntExpr::TotalXpForLevel {
+            level: Box::new(level),
             span: callee.span.join(self.previous_span()),
         })
     }

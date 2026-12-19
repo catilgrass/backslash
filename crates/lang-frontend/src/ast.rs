@@ -610,6 +610,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Cumulative experience required to reach an experience level.
+    TotalXpForLevel {
+        /// Target experience level.
+        level: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl IntExpr {
@@ -629,7 +636,8 @@ impl IntExpr {
             | Self::BeaconLevel { span, .. }
             | Self::StorageSignal { span, .. }
             | Self::VillagerLevel { span, .. }
-            | Self::EffectInterval { span, .. } => *span,
+            | Self::EffectInterval { span, .. }
+            | Self::TotalXpForLevel { span, .. } => *span,
             Self::Constant(path) => path.span,
             Self::Gossip(expression) => expression.span,
         }

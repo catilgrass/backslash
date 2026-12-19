@@ -211,6 +211,9 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         IntExpr::EffectInterval { amplifier, .. } => {
             collect_expression(amplifier, program, candidates);
         }
+        IntExpr::TotalXpForLevel { level, .. } => {
+            collect_expression(level, program, candidates);
+        }
         IntExpr::Call { callee, args, span } => {
             if let Some((label, parameters)) = signature_for_path(callee, program) {
                 candidates.push(Candidate {

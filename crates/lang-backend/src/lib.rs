@@ -769,7 +769,8 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::Neg(inner)
         | AnalyzedIntExpr::EffectInterval {
             amplifier: inner, ..
-        } => uses_player_health(inner),
+        }
+        | AnalyzedIntExpr::TotalXpForLevel(inner) => uses_player_health(inner),
         AnalyzedIntExpr::Binary { left, right, .. } => {
             uses_player_health(left) || uses_player_health(right)
         }
@@ -1128,6 +1129,9 @@ fn emit_int_expression(
         AnalyzedIntExpr::EffectInterval { base, amplifier } => emit_effect_interval(
             lines, *base, amplifier, program, function, objective, next_temp,
         ),
+        AnalyzedIntExpr::TotalXpForLevel(level) => {
+            emit_total_xp_for_level(lines, program, level, function, objective, next_temp)
+        }
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1283,6 +1287,92 @@ fn emit_beacon_level(
     lines.push(format!(
         "execute unless block {x} {y} {z} minecraft:beacon run scoreboard players set {result} {objective} 0"
     ));
+    Operand::Holder(result)
+}
+
+fn emit_total_xp_for_level(
+    lines: &mut Vec<String>,
+    program: &Program,
+    level: &AnalyzedIntExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let level = emit_int_expression(lines, program, level, function, objective, next_temp);
+    let level = materialize(lines, level, function, objective, next_temp);
+    let square = allocate_temp(next_temp, function);
+    let result = allocate_temp(next_temp, function);
+    let work = allocate_temp(next_temp, function);
+    let constant = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players operation {square} {objective} = {level} {objective}"
+    ));
+    lines.push(format!(
+        "scoreboard players operation {square} {objective} *= {level} {objective}"
+    ));
+    lines.push(format!("scoreboard players set {result} {objective} 0"));
+    for (range, multiply, subtract, add, divisor, linear_add) in [
+        ("0..16", 1, 0, 0, 1, 6),
+        ("17..31", 5, 81, 720, 2, 0),
+        ("32..", 9, 325, 4440, 2, 0),
+    ] {
+        let guard = format!("execute if score {level} {objective} matches {range} run ");
+        lines.push(format!(
+            "{guard}scoreboard players operation {result} {objective} = {square} {objective}"
+        ));
+        if multiply != 1 {
+            lines.push(format!(
+                "{guard}scoreboard players set {constant} {objective} {multiply}"
+            ));
+            lines.push(format!(
+                "{guard}scoreboard players operation {result} {objective} *= {constant} {objective}"
+            ));
+        }
+        if subtract != 0 {
+            lines.push(format!(
+                "{guard}scoreboard players set {constant} {objective} {subtract}"
+            ));
+            lines.push(format!(
+                "{guard}scoreboard players operation {work} {objective} = {level} {objective}"
+            ));
+            lines.push(format!(
+                "{guard}scoreboard players operation {work} {objective} *= {constant} {objective}"
+            ));
+            lines.push(format!(
+                "{guard}scoreboard players operation {result} {objective} -= {work} {objective}"
+            ));
+        }
+        if add != 0 {
+            lines.push(format!(
+                "{guard}scoreboard players set {constant} {objective} {add}"
+            ));
+            lines.push(format!(
+                "{guard}scoreboard players operation {result} {objective} += {constant} {objective}"
+            ));
+        }
+        if linear_add != 0 {
+            lines.push(format!(
+                "{guard}scoreboard players set {constant} {objective} {linear_add}"
+            ));
+            lines.push(format!(
+                "{guard}scoreboard players operation {work} {objective} = {level} {objective}"
+            ));
+            lines.push(format!(
+                "{guard}scoreboard players operation {work} {objective} *= {constant} {objective}"
+            ));
+            lines.push(format!(
+                "{guard}scoreboard players operation {result} {objective} += {work} {objective}"
+            ));
+        }
+        if divisor != 1 {
+            lines.push(format!(
+                "{guard}scoreboard players set {constant} {objective} {divisor}"
+            ));
+            lines.push(format!(
+                "{guard}scoreboard players operation {result} {objective} /= {constant} {objective}"
+            ));
+        }
+    }
     Operand::Holder(result)
 }
 

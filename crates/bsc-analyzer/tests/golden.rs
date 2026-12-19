@@ -2552,6 +2552,64 @@ fn max_durability_folds_official_item_values() {
 }
 
 #[test]
+fn total_xp_for_level_folds_piecewise_curve_and_lowers_runtime_branches() {
+    for (level, total) in [
+        (0, 0),
+        (1, 7),
+        (2, 16),
+        (15, 315),
+        (16, 352),
+        (17, 394),
+        (30, 1395),
+        (31, 1507),
+        (32, 1628),
+        (33, 1758),
+        (100, 30970),
+    ] {
+        let source = format!(
+            "namespace xpcheck; use std.exe; fn main() {{ tellraw(@a, \"xp=\" + total_xp_for_level({level})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{level}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/xpcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"xp={total}\"}}")),
+            "{level}: {}",
+            main.contents
+        );
+    }
+    let negative =
+        compile("namespace xpcheck; use std.exe; fn main() { let xp = total_xp_for_level(-1); }");
+    assert!(negative.pack.is_none());
+    let runtime = compile(
+        "namespace xpcheck; use std.exe; fn main() { let level = 31; let total = total_xp_for_level(level); tellraw(@a, \"xp=\" + total); }",
+    );
+    assert!(runtime.diagnostics.is_empty(), "{:?}", runtime.diagnostics);
+    let pack = runtime.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/xpcheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing runtime main"));
+    for range in ["0..16", "17..31", "32.."] {
+        assert!(main.contents.contains(&format!(
+            "execute if score #main.__local.0 bs.xpcheck.vars matches {range} run scoreboard players operation #main.__tmp.1 bs.xpcheck.vars = #main.__tmp.0 bs.xpcheck.vars"
+        )));
+    }
+    assert!(main.contents.contains("execute if score #main.__local.0 bs.xpcheck.vars matches 17..31 run scoreboard players operation #main.__tmp.1 bs.xpcheck.vars /= #main.__tmp.3 bs.xpcheck.vars"));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

@@ -239,3 +239,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/113-status-effect-interval-expression.md` | effect_interval(effect,amplifier): regen/poison/wither ticks via guarded shift, runtime piecewise comparisons; 21 rows golden |
 
 | `docs/114-item-max-durability-lookup.md` | max_durability(item): official 1255-item getMaxDamage table, compile-time Int lookup, zero for non-damageable items |
+
+| `docs/115-total-xp-for-level-expression.md` | total_xp_for_level(level): exact 1.20.1 piecewise cumulative XP, const folding and runtime scoreboard branches; negative constant rejected |

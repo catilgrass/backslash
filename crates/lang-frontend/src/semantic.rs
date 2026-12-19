@@ -327,6 +327,8 @@ pub enum AnalyzedIntExpr {
         /// Amplifier expression (0 = level I).
         amplifier: Box<Self>,
     },
+    /// Runtime cumulative experience required to reach an experience level.
+    TotalXpForLevel(Box<Self>),
     /// Wrapping unary minus.
     Neg(Box<Self>),
     /// Wrapping arithmetic or guarded floor division/remainder.
@@ -1754,6 +1756,7 @@ impl Analyzer {
             IntExpr::EffectInterval { amplifier, .. } => {
                 self.selector_bound_uses_runtime_local(amplifier)
             }
+            IntExpr::TotalXpForLevel { level, .. } => self.selector_bound_uses_runtime_local(level),
             IntExpr::Literal { .. }
             | IntExpr::Call { .. }
             | IntExpr::Gossip(_)
@@ -2031,6 +2034,38 @@ impl Analyzer {
         })
     }
 
+    fn analyze_total_xp_for_level(
+        &mut self,
+        level: &IntExpr,
+        span: Span,
+    ) -> Option<AnalyzedIntExpr> {
+        let level = self.analyze_runtime_expr(level)?;
+        match level {
+            AnalyzedIntExpr::Literal(value) => {
+                if value < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        span,
+                        "total_xp_for_level requires a nonnegative level",
+                    );
+                    return None;
+                }
+                let Some(total) = total_xp_for_level_value(value) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        span,
+                        "total_xp_for_level result overflows a 32-bit integer",
+                    );
+                    return None;
+                };
+                Some(AnalyzedIntExpr::Literal(total))
+            }
+            other => Some(AnalyzedIntExpr::TotalXpForLevel(Box::new(other))),
+        }
+    }
+
     fn analyze_effect_interval(
         &mut self,
         effect: &str,
@@ -2143,6 +2178,9 @@ impl Analyzer {
                 amplifier,
                 span,
             } => self.analyze_effect_interval(effect, amplifier, *span),
+            IntExpr::TotalXpForLevel { level, span } => {
+                self.analyze_total_xp_for_level(level, *span)
+            }
             IntExpr::Binary {
                 op,
                 left,
@@ -2602,6 +2640,7 @@ impl Analyzer {
             | IntExpr::MaxDurability { .. } => false,
             IntExpr::VillagerLevel { xp, .. } => self.int_expr_has_runtime_value(xp),
             IntExpr::EffectInterval { amplifier, .. } => self.int_expr_has_runtime_value(amplifier),
+            IntExpr::TotalXpForLevel { level, .. } => self.int_expr_has_runtime_value(level),
             IntExpr::Constant(path) => {
                 if path.segments.len() == 1 {
                     let name = path.segments[0].text.as_str();
@@ -2901,6 +2940,20 @@ impl Analyzer {
                     Some(effect_interval_value(base, amplifier))
                 }
             }
+            IntExpr::TotalXpForLevel { level, span } => {
+                let level = self.evaluate(level)?;
+                if level < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "total_xp_for_level requires a nonnegative level",
+                    );
+                    return None;
+                }
+                let total = total_xp_for_level_value(level)?;
+                Some(total)
+            }
             IntExpr::Call { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -3088,7 +3141,8 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::Neg(inner)
         | AnalyzedIntExpr::EffectInterval {
             amplifier: inner, ..
-        } => {
+        }
+        | AnalyzedIntExpr::TotalXpForLevel(inner) => {
             collect_expression_call(caller, inner, calls);
         }
         AnalyzedIntExpr::Binary { left, right, .. } => {
@@ -3403,6 +3457,23 @@ const fn effect_interval_value(base: i32, amplifier: i32) -> i32 {
         let shifted = base >> amplifier;
         if shifted < 1 { 1 } else { shifted }
     }
+}
+
+// The formulas are the exact piecewise XP curve; integer division is intentional.
+#[allow(clippy::manual_midpoint)]
+fn total_xp_for_level_value(level: i32) -> Option<i32> {
+    let level = i64::from(level);
+    if level < 0 {
+        return None;
+    }
+    let total = if level <= 16 {
+        level * level + 6 * level
+    } else if level <= 31 {
+        (5 * level * level - 81 * level + 720) / 2
+    } else {
+        (9 * level * level - 325 * level + 4440) / 2
+    };
+    i32::try_from(total).ok()
 }
 
 fn floor_division(left: i32, right: i32) -> i32 {
