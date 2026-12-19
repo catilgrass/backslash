@@ -2733,3 +2733,73 @@ fn armor_durability_warning_uses_general_equipment_and_item_state() {
         assert!(all.contains(&query), "missing item query: {query}");
     }
 }
+
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn gamerule_queries_and_entity_score_selectors_lower_to_commands() {
+    let source = r#"namespace sleepsupport; use std.exe; hook tick(period = 5) { execute as @a at @s { let count = entity_count(select(@a, p => p.entity_score.sleeping == 1)); let percentage = gamerule_int("playersSleepingPercentage"); }; } fn main() {}"#;
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "scores={bs.sleepsupport.u.sleeping=1}",
+        "scoreboard objectives add bs.sleepsupport.u.sleeping dummy",
+        "run gamerule playersSleepingPercentage",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+    for invalid in [
+        r#"namespace badrule; use std.exe; hook tick(period = 5) { let percentage = gamerule_int("bad rule"); } fn main() {}"#,
+        r#"namespace badrule; use std.exe; hook tick(period = 5) { let percentage = gamerule_int("players;Sleeping"); } fn main() {}"#,
+        r"namespace badstate; use std.exe; hook tick(period = 5) { execute as @a at @s { let count = entity_count(select(@a, p => p.entity_score.Sleeping == 1)); }; } fn main() {}",
+        r"namespace badstate; use std.exe; hook tick(period = 5) { execute as @a at @s { let count = entity_count(select(@a, p => p.entity_score.bad-key == 1)); }; } fn main() {}",
+    ] {
+        let output = compile(invalid);
+        assert!(output.pack.is_none(), "{invalid}");
+    }
+}
+
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn sleep_vote_progress_uses_dimension_scoped_current_state() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/sleep_vote_progress.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing sleep vote example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "execute in minecraft:overworld run function sleepvoteprogress:__bs/internal/__bs_block_0",
+        "execute as @a[distance=..2147483647,gamemode=!spectator] at @s run function sleepvoteprogress:__bs/internal/__bs_block_1",
+        "data get entity @s SleepTimer",
+        "scoreboard objectives add bs.sleepvoteprogress.u.sleeping dummy",
+        "if entity @a[distance=..2147483647,gamemode=!spectator]",
+        "if entity @a[scores={bs.sleepvoteprogress.u.sleeping=1},distance=..2147483647,gamemode=!spectator]",
+        "run gamerule playersSleepingPercentage",
+        "title @a[distance=..2147483647,gamemode=!spectator] actionbar",
+        "\"Sleep vote: \"",
+        "\" sleeping | need \"",
+        "scoreboard players set #__bs_hook_0.timer bs.sleepvoteprogress.vars 5",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+}

@@ -274,6 +274,19 @@ pub enum PredicateExpr {
         /// Source span.
         span: Span,
     },
+    /// `p.entity_score.key <op> constant`
+    EntityScore {
+        /// Compiler-managed entity state key.
+        key: String,
+        /// Key span.
+        key_span: Span,
+        /// Comparison operator.
+        op: CompareOp,
+        /// Compile-time integer boundary.
+        value: IntExpr,
+        /// Source span.
+        span: Span,
+    },
     /// `p.distance <= constant` or `p.distance >= constant`
     Distance {
         /// Comparison operator.
@@ -623,6 +636,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Runtime numeric query for a game rule.
+    GameRule {
+        /// Game rule name, such as `playersSleepingPercentage`.
+        rule: String,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl IntExpr {
@@ -642,6 +662,7 @@ impl IntExpr {
             | Self::PositionInt { span, .. }
             | Self::LocationScore { span, .. }
             | Self::GameTime { span }
+            | Self::GameRule { span, .. }
             | Self::Call { span, .. } => *span,
             Self::Constant(path) => path.span,
         }

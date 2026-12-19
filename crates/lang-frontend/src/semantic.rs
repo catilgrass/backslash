@@ -420,6 +420,11 @@ pub enum AnalyzedIntExpr {
     },
     /// Current vanilla world game time in ticks.
     GameTime,
+    /// Runtime numeric query for a game rule.
+    GameRule {
+        /// Game rule name.
+        rule: String,
+    },
     /// Wrapping unary minus.
     Neg(Box<Self>),
     /// Wrapping arithmetic or guarded floor division/remainder.
@@ -551,6 +556,7 @@ struct Analyzer {
     hook_capabilities: HookCapabilities,
     hook_self_available: bool,
     hook_entity_bindings: BTreeSet<String>,
+    namespace: String,
     entity_score_keys: BTreeSet<String>,
     location_score_keys: BTreeSet<String>,
 }
@@ -595,6 +601,13 @@ fn is_safe_objective_name(value: &str) -> bool {
     !value.is_empty()
         && value.chars().all(|character| {
             character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.' | '+' | ':')
+        })
+}
+
+fn is_valid_gamerule_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | '-' | ':')
         })
 }
 
@@ -688,6 +701,7 @@ impl Analyzer {
             hook_capabilities,
             hook_self_available: false,
             hook_entity_bindings: BTreeSet::new(),
+            namespace: String::new(),
             entity_score_keys: BTreeSet::new(),
             location_score_keys: BTreeSet::new(),
         }
@@ -706,6 +720,9 @@ impl Analyzer {
 
     fn run(&mut self, program: &Program) -> AnalyzeOutput {
         let namespace = self.check_namespace(program.namespace.as_ref());
+        if let Some(namespace) = &namespace {
+            self.namespace.clone_from(namespace);
+        }
         self.collect_imports(program);
         let declared = self.collect_functions(&program.functions, program.namespace.as_ref());
         self.signatures = program
@@ -1790,6 +1807,26 @@ impl Analyzer {
             PredicateExpr::GamemodeNe { value, span } => {
                 self.apply_gamemode_predicate(value, true, *span, parts)?;
             }
+            PredicateExpr::EntityScore {
+                key,
+                key_span,
+                op,
+                value,
+                span,
+            } => {
+                if !is_valid_state_key(key) {
+                    self.error(
+                        codes::SELECT_UNSUPPORTED,
+                        "type",
+                        *key_span,
+                        "entity score key must be lowercase letters, digits, or `_`",
+                    );
+                    return None;
+                }
+                self.entity_score_keys.insert(key.clone());
+                let objective = format!("bs.{}.u.{}", self.namespace, key);
+                self.apply_score_predicate(&objective, *key_span, *op, value, *span, parts)?;
+            }
             PredicateExpr::And { left, right, .. } => {
                 self.apply_selector_predicate(left, parts)?;
                 self.apply_selector_predicate(right, parts)?;
@@ -2059,7 +2096,8 @@ impl Analyzer {
             | IntExpr::BlockMatches { .. }
             | IntExpr::PositionInt { .. }
             | IntExpr::LocationScore { .. }
-            | IntExpr::GameTime { .. } => false,
+            | IntExpr::GameTime { .. }
+            | IntExpr::GameRule { .. } => false,
         }
     }
 
@@ -2436,6 +2474,18 @@ impl Analyzer {
                 Some(AnalyzedIntExpr::LocationScore { key: key.clone() })
             }
             IntExpr::GameTime { .. } => Some(AnalyzedIntExpr::GameTime),
+            IntExpr::GameRule { rule, span } => {
+                if !is_valid_gamerule_name(rule) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        "gamerule_int expects a nonempty rule name using letters, digits, `_`, `.`, `-`, and `:`",
+                    );
+                    return None;
+                }
+                Some(AnalyzedIntExpr::GameRule { rule: rule.clone() })
+            }
             IntExpr::Call { callee, args, span } => self.analyze_int_call(callee, args, *span),
             IntExpr::Binary {
                 op,
@@ -3215,7 +3265,8 @@ impl Analyzer {
             | IntExpr::BlockMatches { .. }
             | IntExpr::PositionInt { .. }
             | IntExpr::LocationScore { .. }
-            | IntExpr::GameTime { .. } => true,
+            | IntExpr::GameTime { .. }
+            | IntExpr::GameRule { .. } => true,
         }
     }
 
@@ -3496,6 +3547,7 @@ impl Analyzer {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn evaluate(&mut self, expression: &IntExpr) -> Option<i32> {
         match expression {
             IntExpr::Literal { value, .. } => Some(*value),
@@ -3562,6 +3614,15 @@ impl Analyzer {
                     "const",
                     *span,
                     "`game_time()` is a runtime query and cannot be used in compile-time expressions",
+                );
+                None
+            }
+            IntExpr::GameRule { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    "`gamerule_int(...)` is a runtime query and cannot be used in compile-time expressions",
                 );
                 None
             }
@@ -3771,7 +3832,8 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::BlockMatches { .. }
         | AnalyzedIntExpr::PositionInt { .. }
         | AnalyzedIntExpr::LocationScore { .. }
-        | AnalyzedIntExpr::GameTime => {}
+        | AnalyzedIntExpr::GameTime
+        | AnalyzedIntExpr::GameRule { .. } => {}
         AnalyzedIntExpr::Neg(inner) => collect_expression_call(caller, inner, calls),
         AnalyzedIntExpr::Binary { left, right, .. } => {
             collect_expression_call(caller, left, calls);

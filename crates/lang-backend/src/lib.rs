@@ -736,7 +736,8 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::BlockMatches { .. }
         | AnalyzedIntExpr::PositionInt { .. }
         | AnalyzedIntExpr::LocationScore { .. }
-        | AnalyzedIntExpr::GameTime => true,
+        | AnalyzedIntExpr::GameTime
+        | AnalyzedIntExpr::GameRule { .. } => true,
         AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) => false,
         AnalyzedIntExpr::Neg(inner) => uses_player_health(inner),
         AnalyzedIntExpr::Binary { left, right, .. } => {
@@ -1439,6 +1440,9 @@ fn emit_int_expression(
             next_temp,
         ),
         AnalyzedIntExpr::GameTime => emit_game_time(lines, function, objective, next_temp),
+        AnalyzedIntExpr::GameRule { rule } => {
+            emit_gamerule_int(lines, rule, function, objective, next_temp)
+        }
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1647,6 +1651,21 @@ fn emit_game_time(
     lines.push(format!("scoreboard players set {result} {objective} 0"));
     lines.push(format!(
         "execute store result score {result} {objective} run time query gametime"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_gamerule_int(
+    lines: &mut Vec<String>,
+    rule: &str,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let result = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} 0"));
+    lines.push(format!(
+        "execute store result score {result} {objective} run gamerule {rule}"
     ));
     Operand::Holder(result)
 }

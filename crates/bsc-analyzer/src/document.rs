@@ -873,7 +873,8 @@ impl<'a> Resolver<'a> {
             | IntExpr::BlockMatches { .. }
             | IntExpr::PositionInt { .. }
             | IntExpr::LocationScore { .. }
-            | IntExpr::GameTime { .. } => {}
+            | IntExpr::GameTime { .. }
+            | IntExpr::GameRule { .. } => {}
             IntExpr::EntityCount { selector, .. } => self.walk_selector(selector),
             IntExpr::Constant(path) => self.reference_constant(path),
             IntExpr::Call { callee, args, .. } => {
@@ -1069,7 +1070,9 @@ impl<'a> Resolver<'a> {
             | PredicateExpr::TagNe { .. }
             | PredicateExpr::GamemodeEq { .. }
             | PredicateExpr::GamemodeNe { .. } => {}
-            PredicateExpr::Score { value, .. } | PredicateExpr::Distance { value, .. } => {
+            PredicateExpr::Score { value, .. }
+            | PredicateExpr::EntityScore { value, .. }
+            | PredicateExpr::Distance { value, .. } => {
                 self.walk_int_expr(value);
             }
             PredicateExpr::And { left, right, .. } => {

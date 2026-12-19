@@ -199,7 +199,8 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         | IntExpr::BlockMatches { .. }
         | IntExpr::PositionInt { .. }
         | IntExpr::LocationScore { .. }
-        | IntExpr::GameTime { .. } => {}
+        | IntExpr::GameTime { .. }
+        | IntExpr::GameRule { .. } => {}
         IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
             collect_expression(operand, program, candidates);
         }
@@ -253,7 +254,9 @@ fn collect_predicate(
         | PredicateExpr::TagNe { .. }
         | PredicateExpr::GamemodeEq { .. }
         | PredicateExpr::GamemodeNe { .. } => {}
-        PredicateExpr::Score { value, .. } | PredicateExpr::Distance { value, .. } => {
+        PredicateExpr::Score { value, .. }
+        | PredicateExpr::EntityScore { value, .. }
+        | PredicateExpr::Distance { value, .. } => {
             collect_expression(value, program, candidates);
         }
         PredicateExpr::And { left, right, .. } => {

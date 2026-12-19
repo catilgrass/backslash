@@ -1237,6 +1237,35 @@ impl<'tokens> Parser<'tokens> {
         }
         let field = self.expect_name("a predicate field")?;
         match field.text.as_str() {
+            "entity_score" => {
+                if !self.expect_kind(&TokenKind::Dot, "`.` after `entity_score`") {
+                    return None;
+                }
+                let key = self.expect_name("an entity state key after `entity_score.`")?;
+                let op = match self.current().kind {
+                    TokenKind::Lt => CompareOp::Lt,
+                    TokenKind::Le => CompareOp::Le,
+                    TokenKind::Gt => CompareOp::Gt,
+                    TokenKind::Ge => CompareOp::Ge,
+                    TokenKind::EqEq => CompareOp::Eq,
+                    TokenKind::NotEq => CompareOp::Ne,
+                    _ => {
+                        let span = self.current().span;
+                        self.error(codes::SYNTAX, span, "expected a score comparison operator");
+                        return None;
+                    }
+                };
+                self.bump();
+                let value = self.parse_int_expr()?;
+                let span = start.join(value.span());
+                Some(PredicateExpr::EntityScore {
+                    key: key.text,
+                    key_span: key.span,
+                    op,
+                    value,
+                    span,
+                })
+            }
             "type" | "tag" | "gamemode" => {
                 let negated = match self.current().kind {
                     TokenKind::EqEq => {
@@ -1761,6 +1790,16 @@ impl<'tokens> Parser<'tokens> {
                         span: callee.span.join(self.previous_span()),
                     });
                 }
+                if callee.joined() == "gamerule_int" {
+                    let (rule, _rule_span) = self.parse_text_literal()?;
+                    if !self.expect_kind(&TokenKind::RParen, "`)` after gamerule_int rule name") {
+                        return None;
+                    }
+                    return Some(IntExpr::GameRule {
+                        rule,
+                        span: callee.span.join(self.previous_span()),
+                    });
+                }
                 let mut args = Vec::new();
                 if !self.check_kind(&TokenKind::RParen) {
                     loop {
@@ -1961,6 +2000,7 @@ const fn predicate_span(predicate: &PredicateExpr) -> Span {
         | PredicateExpr::GamemodeNe { span, .. }
         | PredicateExpr::Score { span, .. }
         | PredicateExpr::Distance { span, .. }
+        | PredicateExpr::EntityScore { span, .. }
         | PredicateExpr::And { span, .. } => *span,
     }
 }
