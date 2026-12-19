@@ -301,3 +301,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/144-is-arthropod-condition.md` | is_arthropod(type): compile-time condition for 5 arthropod entity types, 124-entity registry validation |
 
 | `docs/145-is-profession-workstation-condition.md` | is_profession_workstation(profession,block): compile-time condition for official villager job-site pairs and block validation |
+
+| `docs/146-totem-effect-duration-lookup.md` | totem_effect_duration(effect): 900/800/100/0 lookup, 33-effect registry validation |

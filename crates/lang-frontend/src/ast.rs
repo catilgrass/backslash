@@ -747,6 +747,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Duration in ticks of a status effect granted by a totem of undying.
+    TotemEffectDuration {
+        /// Status effect id.
+        effect: String,
+        /// Source span.
+        span: Span,
+    },
     /// Sleeping players needed to skip the night at a percentage threshold.
     SleepersNeeded {
         /// Eligible player count expression.
@@ -885,6 +892,7 @@ impl IntExpr {
             | Self::MendingXpCost { span, .. }
             | Self::ToolTierLevel { span, .. }
             | Self::MoonPhase { span, .. }
+            | Self::TotemEffectDuration { span, .. }
             | Self::SleepersNeeded { span, .. }
             | Self::AnvilMaterialRepair { span, .. }
             | Self::XpDroppedOnDeath { span, .. }

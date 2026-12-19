@@ -1866,6 +1866,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "moon_phase" {
                     return self.parse_moon_phase(&callee);
                 }
+                if callee.joined() == "totem_effect_duration" {
+                    return self.parse_totem_effect_duration(&callee);
+                }
                 if callee.joined() == "sleepers_needed" {
                     return self.parse_sleepers_needed(&callee);
                 }
@@ -2569,6 +2572,20 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(IntExpr::MoonPhase {
             day_index: Box::new(day_index),
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_totem_effect_duration(&mut self, callee: &Path) -> Option<IntExpr> {
+        let effect = self.parse_effect_id("status effect id")?;
+        if !self.expect_kind(
+            &TokenKind::RParen,
+            "`)` after totem_effect_duration effect id",
+        ) {
+            return None;
+        }
+        Some(IntExpr::TotemEffectDuration {
+            effect,
             span: callee.span.join(self.previous_span()),
         })
     }

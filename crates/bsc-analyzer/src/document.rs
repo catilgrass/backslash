@@ -872,7 +872,8 @@ impl<'a> Resolver<'a> {
             | IntExpr::MaxEnchantmentLevel { .. }
             | IntExpr::BrewablePotionDuration { .. }
             | IntExpr::MaxStackSize { .. }
-            | IntExpr::ToolTierLevel { .. } => {}
+            | IntExpr::ToolTierLevel { .. }
+            | IntExpr::TotemEffectDuration { .. } => {}
             IntExpr::SleepersNeeded {
                 player_count,
                 percentage,

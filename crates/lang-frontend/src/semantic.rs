@@ -1910,6 +1910,7 @@ impl Analyzer {
             | IntExpr::BrewablePotionDuration { .. }
             | IntExpr::MaxStackSize { .. }
             | IntExpr::ToolTierLevel { .. }
+            | IntExpr::TotemEffectDuration { .. }
             | IntExpr::EnchantingPower { .. }
             | IntExpr::BeaconLevel { .. }
             | IntExpr::StorageSignal { .. } => false,
@@ -2857,7 +2858,8 @@ impl Analyzer {
             | IntExpr::MaxEnchantmentLevel { .. }
             | IntExpr::BrewablePotionDuration { .. }
             | IntExpr::MaxStackSize { .. }
-            | IntExpr::ToolTierLevel { .. } => {
+            | IntExpr::ToolTierLevel { .. }
+            | IntExpr::TotemEffectDuration { .. } => {
                 self.evaluate(expression).map(AnalyzedIntExpr::Literal)
             }
             IntExpr::EnchantingPower { x, y, z, .. } => {
@@ -3403,7 +3405,8 @@ impl Analyzer {
             | IntExpr::MaxEnchantmentLevel { .. }
             | IntExpr::BrewablePotionDuration { .. }
             | IntExpr::MaxStackSize { .. }
-            | IntExpr::ToolTierLevel { .. } => false,
+            | IntExpr::ToolTierLevel { .. }
+            | IntExpr::TotemEffectDuration { .. } => false,
             IntExpr::VillagerLevel { xp, .. } => self.int_expr_has_runtime_value(xp),
             IntExpr::EffectInterval { amplifier, .. }
             | IntExpr::InstantEffectDelta { amplifier, .. } => {
@@ -3818,6 +3821,18 @@ impl Analyzer {
                     return None;
                 };
                 Some(level)
+            }
+            IntExpr::TotemEffectDuration { effect, span } => {
+                let Some(duration) = totem_effect_duration(effect) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        format!("unknown vanilla Minecraft 1.20.1 status effect `{effect}`"),
+                    );
+                    return None;
+                };
+                Some(duration)
             }
             IntExpr::EnchantingPower { span, .. } => {
                 self.error(
@@ -5061,6 +5076,19 @@ fn tool_tier_level(item: &str) -> Option<i32> {
         _ => -1,
     };
     Some(level)
+}
+
+fn totem_effect_duration(effect: &str) -> Option<i32> {
+    let short = effect.strip_prefix("minecraft:").unwrap_or(effect);
+    if !crate::items::STATUS_EFFECTS.contains(&short) {
+        return None;
+    }
+    Some(match short {
+        "regeneration" => 900,
+        "fire_resistance" => 800,
+        "absorption" => 100,
+        _ => 0,
+    })
 }
 
 fn required_slots_value(amount: i32, stack: i32) -> Option<i32> {

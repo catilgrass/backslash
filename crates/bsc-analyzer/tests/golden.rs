@@ -4466,6 +4466,75 @@ fn is_profession_workstation_folds_official_job_site_pairs() {
 }
 
 #[test]
+fn totem_effect_duration_folds_totem_effects_and_zero_for_others() {
+    let cases = [
+        ("absorption", 100),
+        ("bad_omen", 0),
+        ("blindness", 0),
+        ("conduit_power", 0),
+        ("darkness", 0),
+        ("dolphins_grace", 0),
+        ("fire_resistance", 800),
+        ("glowing", 0),
+        ("haste", 0),
+        ("health_boost", 0),
+        ("hero_of_the_village", 0),
+        ("hunger", 0),
+        ("instant_damage", 0),
+        ("instant_health", 0),
+        ("invisibility", 0),
+        ("jump_boost", 0),
+        ("levitation", 0),
+        ("luck", 0),
+        ("mining_fatigue", 0),
+        ("nausea", 0),
+        ("night_vision", 0),
+        ("poison", 0),
+        ("regeneration", 900),
+        ("resistance", 0),
+        ("saturation", 0),
+        ("slow_falling", 0),
+        ("slowness", 0),
+        ("speed", 0),
+        ("strength", 0),
+        ("unluck", 0),
+        ("water_breathing", 0),
+        ("weakness", 0),
+        ("wither", 0),
+    ];
+    for (effect, expected) in cases {
+        let source = format!(
+            "namespace totemcheck; use std.exe; fn main() {{ tellraw(@a, \"t=\" + totem_effect_duration(minecraft:{effect})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{effect}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/totemcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"t={expected}\"}}")),
+            "{effect}: {}",
+            main.contents
+        );
+    }
+    for invalid in ["minecraft:not_an_effect", "minecraft:stone"] {
+        let source = format!(
+            "namespace totemcheck; use std.exe; fn main() {{ let t = totem_effect_duration({invalid}); }}"
+        );
+        let output = compile(&source);
+        assert!(output.pack.is_none(), "{invalid} should be rejected");
+    }
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);
