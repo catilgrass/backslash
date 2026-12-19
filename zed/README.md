@@ -30,5 +30,6 @@ then beside `bsc` if `bsc` is on `PATH`. For a local build that is not on
 ## Boundary
 
 This extension does not compile data packs or invoke `bsc` directly. Syntax
-highlighting comes from the bundled tree-sitter grammar; `bsc-lsp` supplies
-semantics, diagnostics, completion, navigation, and formatting.
+highlighting comes from the tree-sitter grammar at the repository root
+(`tree-sitter-backslash/`); `bsc-lsp` supplies semantics, diagnostics,
+completion, navigation, and formatting.
