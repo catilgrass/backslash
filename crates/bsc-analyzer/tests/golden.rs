@@ -4055,6 +4055,95 @@ fn max_stack_size_folds_official_stack_limits() {
 }
 
 #[test]
+fn is_repair_material_folds_official_anvil_material_pairs() {
+    let cases = [
+        ("iron_pickaxe", "iron_ingot", true),
+        ("diamond_sword", "diamond", true),
+        ("netherite_axe", "netherite_ingot", true),
+        ("golden_helmet", "gold_ingot", true),
+        ("leather_boots", "leather", true),
+        ("chainmail_leggings", "iron_ingot", true),
+        ("wooden_pickaxe", "oak_planks", true),
+        ("wooden_pickaxe", "birch_planks", true),
+        ("stone_pickaxe", "cobblestone", true),
+        ("turtle_helmet", "scute", true),
+        ("elytra", "phantom_membrane", true),
+        ("iron_pickaxe", "gold_ingot", false),
+        ("iron_pickaxe", "iron_block", false),
+        ("diamond_sword", "iron_ingot", false),
+        ("diamond_helmet", "diamond_block", false),
+        ("wooden_sword", "cobblestone", false),
+        ("leather_helmet", "iron_ingot", false),
+        ("turtle_helmet", "iron_ingot", false),
+        ("elytra", "leather", false),
+        ("stone_sword", "iron_ingot", false),
+        ("wooden_pickaxe", "crimson_planks", true),
+        ("stone_pickaxe", "blackstone", true),
+        ("stone_pickaxe", "cobbled_deepslate", true),
+        ("shield", "oak_planks", true),
+        ("shears", "iron_ingot", false),
+    ];
+    for (item, material, expected) in cases {
+        let source = format!(
+            "namespace repaircheck; use std.exe; fn main() {{ if is_repair_material(minecraft:{item}, minecraft:{material}) {{ tellraw(@a, \"yes\"); }} else {{ tellraw(@a, \"no\"); }} }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{item}/{material}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/repaircheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        let mut called = Vec::new();
+        for line in main.contents.lines() {
+            let Some(id) = line.strip_prefix("function ") else {
+                continue;
+            };
+            let Some((namespace, path)) = id.split_once(':') else {
+                continue;
+            };
+            let file_path = format!("data/{namespace}/functions/{path}.mcfunction");
+            let Some(file) = pack.files.iter().find(|file| file.path == file_path) else {
+                continue;
+            };
+            called.push(file.contents.clone());
+        }
+        let expected_text = if expected { "\"yes\"" } else { "\"no\"" };
+        let other_text = if expected { "\"no\"" } else { "\"yes\"" };
+        assert!(
+            called
+                .iter()
+                .any(|contents| contents.contains(expected_text)),
+            "{item}/{material}: expected {expected_text}, main={}",
+            main.contents
+        );
+        assert!(
+            !called.iter().any(|contents| contents.contains(other_text)),
+            "{item}/{material}: unexpected {other_text}"
+        );
+    }
+    for (item, material) in [
+        ("minecraft:not_an_item", "minecraft:iron_ingot"),
+        ("minecraft:iron_pickaxe", "minecraft:not_a_material"),
+        ("minecraft:zombie", "minecraft:iron_ingot"),
+    ] {
+        let source = format!(
+            "namespace repaircheck; use std.exe; fn main() {{ if is_repair_material({item}, {material}) {{ tellraw(@a, \"yes\"); }} }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.pack.is_none(),
+            "{item}/{material} should be rejected"
+        );
+    }
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

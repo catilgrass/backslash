@@ -1251,6 +1251,17 @@ impl<'tokens> Parser<'tokens> {
         {
             return self.parse_treasure_enchantment_condition();
         }
+        if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "is_repair_material")
+            && matches!(
+                self.tokens.get(self.position + 1),
+                Some(Token {
+                    kind: TokenKind::LParen,
+                    ..
+                })
+            )
+        {
+            return self.parse_is_repair_material_condition();
+        }
         let left = self.parse_int_expr()?;
         let op = match self.current().kind {
             TokenKind::Lt => CompareOp::Lt,
@@ -1375,6 +1386,54 @@ impl<'tokens> Parser<'tokens> {
             enchantment,
             span: callee.span.join(self.previous_span()),
         })
+    }
+
+    fn parse_is_repair_material_condition(&mut self) -> Option<Condition> {
+        let callee = self.parse_path("a condition name")?;
+        if !self.expect_kind(&TokenKind::LParen, "`(` after is_repair_material") {
+            return None;
+        }
+        let item = self.parse_item_id_argument()?;
+        if !self.expect_kind(&TokenKind::Comma, "`,` after is_repair_material item id") {
+            return None;
+        }
+        let material = self.parse_item_id_argument()?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after is_repair_material arguments") {
+            return None;
+        }
+        Some(Condition::IsRepairMaterial {
+            item,
+            material,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_item_id_argument(&mut self) -> Option<String> {
+        match &self.current().kind {
+            TokenKind::Text(text) => {
+                let item = text.clone();
+                self.bump();
+                Some(item)
+            }
+            TokenKind::Identifier(namespace) => {
+                let namespace = namespace.clone();
+                self.bump();
+                if !self.expect_kind(&TokenKind::Colon, "`:` after the item namespace") {
+                    return None;
+                }
+                let path = self.expect_name("an item path after `:`")?;
+                Some(format!("{namespace}:{}", path.text))
+            }
+            _ => {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "expected an item id such as `minecraft:stone` as a string, or a namespaced id",
+                );
+                None
+            }
+        }
     }
 
     fn parse_await(&mut self) -> Option<AwaitStmt> {

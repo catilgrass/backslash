@@ -3240,3 +3240,21 @@ pub const BREWABLE_POTION_DURATIONS: &[(&str, i32)] = &[
     ("water_breathing", 3600),
     ("weakness", 1800),
 ];
+
+/// Vanilla 1.20.1 `minecraft:planks` item tag values.
+pub const PLANK_ITEMS: &[&str] = &[
+    "acacia_planks",
+    "bamboo_planks",
+    "birch_planks",
+    "cherry_planks",
+    "crimson_planks",
+    "dark_oak_planks",
+    "jungle_planks",
+    "mangrove_planks",
+    "oak_planks",
+    "spruce_planks",
+    "warped_planks",
+];
+
+/// Vanilla 1.20.1 `minecraft:stone_tool_materials` item tag values.
+pub const STONE_TOOL_MATERIAL_ITEMS: &[&str] = &["blackstone", "cobbled_deepslate", "cobblestone"];

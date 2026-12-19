@@ -1945,6 +1945,24 @@ impl Analyzer {
                 };
                 Some(AnalyzedCondition::Bool(treasure))
             }
+            Condition::IsRepairMaterial {
+                item,
+                material,
+                span,
+            } => {
+                let Some(valid) = is_repair_material(item, material) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        format!(
+                            "unknown vanilla Minecraft 1.20.1 item in repair material pair `{item}`, `{material}`"
+                        ),
+                    );
+                    return None;
+                };
+                Some(AnalyzedCondition::Bool(valid))
+            }
             Condition::Compare {
                 left,
                 op,
@@ -4599,6 +4617,74 @@ fn is_treasure_enchantment(enchantment: &str) -> Option<bool> {
             | "soul_speed"
             | "swift_sneak"
     ))
+}
+
+fn is_repair_material(item: &str, material: &str) -> Option<bool> {
+    let item = item.strip_prefix("minecraft:").unwrap_or(item);
+    let material = material.strip_prefix("minecraft:").unwrap_or(material);
+    let item_exists = crate::items::ENCHANTABILITY_ITEMS
+        .iter()
+        .any(|(name, _)| *name == item);
+    let material_exists = crate::items::ENCHANTABILITY_ITEMS
+        .iter()
+        .any(|(name, _)| *name == material);
+    if !item_exists || !material_exists {
+        return None;
+    }
+    if matches!(
+        item,
+        "wooden_sword"
+            | "wooden_shovel"
+            | "wooden_pickaxe"
+            | "wooden_axe"
+            | "wooden_hoe"
+            | "shield"
+    ) {
+        return Some(crate::items::PLANK_ITEMS.contains(&material));
+    }
+    if matches!(
+        item,
+        "stone_sword" | "stone_shovel" | "stone_pickaxe" | "stone_axe" | "stone_hoe"
+    ) {
+        return Some(crate::items::STONE_TOOL_MATERIAL_ITEMS.contains(&material));
+    }
+    let expected = match item {
+        "iron_sword"
+        | "iron_shovel"
+        | "iron_pickaxe"
+        | "iron_axe"
+        | "iron_hoe"
+        | "iron_helmet"
+        | "iron_chestplate"
+        | "iron_leggings"
+        | "iron_boots"
+        | "chainmail_helmet"
+        | "chainmail_chestplate"
+        | "chainmail_leggings"
+        | "chainmail_boots" => "iron_ingot",
+        "golden_sword" | "golden_shovel" | "golden_pickaxe" | "golden_axe" | "golden_hoe"
+        | "golden_helmet" | "golden_chestplate" | "golden_leggings" | "golden_boots" => {
+            "gold_ingot"
+        }
+        "diamond_sword" | "diamond_shovel" | "diamond_pickaxe" | "diamond_axe" | "diamond_hoe"
+        | "diamond_helmet" | "diamond_chestplate" | "diamond_leggings" | "diamond_boots" => {
+            "diamond"
+        }
+        "netherite_sword"
+        | "netherite_shovel"
+        | "netherite_pickaxe"
+        | "netherite_axe"
+        | "netherite_hoe"
+        | "netherite_helmet"
+        | "netherite_chestplate"
+        | "netherite_leggings"
+        | "netherite_boots" => "netherite_ingot",
+        "leather_helmet" | "leather_chestplate" | "leather_leggings" | "leather_boots" => "leather",
+        "turtle_helmet" => "scute",
+        "elytra" => "phantom_membrane",
+        _ => return Some(false),
+    };
+    Some(material == expected)
 }
 
 fn suspicious_stew_effect(flower: &str) -> Option<&'static str> {

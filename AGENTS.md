@@ -289,3 +289,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/138-villager-restocks-today-query.md` | villager_restocks_today(selector): runtime RestocksToday query with villager type and uniqueness checks, real-server probe verified |
 
 | `docs/139-max-stack-size-lookup.md` | max_stack_size(item): official 1/16/64 item stack table, compile-time lookup |
+
+| `docs/140-is-repair-material-condition.md` | is_repair_material(item,material): compile-time condition for official anvil repair material pairs and item tags |

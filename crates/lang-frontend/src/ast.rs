@@ -335,6 +335,15 @@ pub enum Condition {
         /// Source span.
         span: Span,
     },
+    /// A compile-time check for valid anvil repair material pairs.
+    IsRepairMaterial {
+        /// Item to repair.
+        item: String,
+        /// Candidate repair material.
+        material: String,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl Condition {
@@ -346,7 +355,8 @@ impl Condition {
             | Self::Compare { span, .. }
             | Self::PistonPushable { span, .. }
             | Self::PotionCanBeUpgraded { span, .. }
-            | Self::TreasureEnchantment { span, .. } => *span,
+            | Self::TreasureEnchantment { span, .. }
+            | Self::IsRepairMaterial { span, .. } => *span,
         }
     }
 }
