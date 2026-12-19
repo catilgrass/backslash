@@ -1240,6 +1240,17 @@ impl<'tokens> Parser<'tokens> {
         {
             return self.parse_potion_can_be_upgraded_condition();
         }
+        if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "is_treasure_enchantment")
+            && matches!(
+                self.tokens.get(self.position + 1),
+                Some(Token {
+                    kind: TokenKind::LParen,
+                    ..
+                })
+            )
+        {
+            return self.parse_treasure_enchantment_condition();
+        }
         let left = self.parse_int_expr()?;
         let op = match self.current().kind {
             TokenKind::Lt => CompareOp::Lt,
@@ -1323,6 +1334,45 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(Condition::PotionCanBeUpgraded {
             effect,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_treasure_enchantment_condition(&mut self) -> Option<Condition> {
+        let callee = self.parse_path("a condition name")?;
+        if !self.expect_kind(&TokenKind::LParen, "`(` after is_treasure_enchantment") {
+            return None;
+        }
+        let enchantment = match &self.current().kind {
+            TokenKind::Text(text) => {
+                let enchantment = text.clone();
+                self.bump();
+                enchantment
+            }
+            TokenKind::Identifier(namespace) => {
+                let namespace = namespace.clone();
+                self.bump();
+                if !self.expect_kind(&TokenKind::Colon, "`:` after the enchantment namespace") {
+                    return None;
+                }
+                let path = self.expect_name("an enchantment path after `:`")?;
+                format!("{namespace}:{}", path.text)
+            }
+            _ => {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "expected an enchantment id such as `minecraft:mending` as a string, or a namespaced id",
+                );
+                return None;
+            }
+        };
+        if !self.expect_kind(&TokenKind::RParen, "`)` after is_treasure_enchantment id") {
+            return None;
+        }
+        Some(Condition::TreasureEnchantment {
+            enchantment,
             span: callee.span.join(self.previous_span()),
         })
     }

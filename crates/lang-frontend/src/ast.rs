@@ -328,6 +328,13 @@ pub enum Condition {
         /// Source span.
         span: Span,
     },
+    /// A compile-time check for whether an enchantment is treasure-only.
+    TreasureEnchantment {
+        /// Enchantment resource location.
+        enchantment: String,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl Condition {
@@ -338,7 +345,8 @@ impl Condition {
             Self::Bool { span, .. }
             | Self::Compare { span, .. }
             | Self::PistonPushable { span, .. }
-            | Self::PotionCanBeUpgraded { span, .. } => *span,
+            | Self::PotionCanBeUpgraded { span, .. }
+            | Self::TreasureEnchantment { span, .. } => *span,
         }
     }
 }

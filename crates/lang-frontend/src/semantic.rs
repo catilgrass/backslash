@@ -1926,6 +1926,18 @@ impl Analyzer {
                 };
                 Some(AnalyzedCondition::Bool(upgradeable))
             }
+            Condition::TreasureEnchantment { enchantment, span } => {
+                let Some(treasure) = is_treasure_enchantment(enchantment) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        format!("unknown vanilla Minecraft 1.20.1 enchantment `{enchantment}`"),
+                    );
+                    return None;
+                };
+                Some(AnalyzedCondition::Bool(treasure))
+            }
             Condition::Compare {
                 left,
                 op,
@@ -4529,6 +4541,27 @@ fn potion_can_be_upgraded(effect: &str) -> Option<bool> {
             | "poison"
             | "regeneration"
             | "strength"
+    ))
+}
+
+fn is_treasure_enchantment(enchantment: &str) -> Option<bool> {
+    let short = enchantment
+        .strip_prefix("minecraft:")
+        .unwrap_or(enchantment);
+    if !crate::items::ENCHANTMENT_MAX_LEVEL_ITEMS
+        .iter()
+        .any(|(name, _)| *name == short)
+    {
+        return None;
+    }
+    Some(matches!(
+        short,
+        "mending"
+            | "frost_walker"
+            | "binding_curse"
+            | "vanishing_curse"
+            | "soul_speed"
+            | "swift_sneak"
     ))
 }
 

@@ -3886,6 +3886,81 @@ fn potion_can_be_upgraded_folds_glowstone_upgrade_table() {
 }
 
 #[test]
+fn is_treasure_enchantment_folds_official_treasure_flags() {
+    let cases = [
+        ("mending", true),
+        ("frost_walker", true),
+        ("binding_curse", true),
+        ("vanishing_curse", true),
+        ("soul_speed", true),
+        ("swift_sneak", true),
+        ("protection", false),
+        ("sharpness", false),
+        ("efficiency", false),
+        ("unbreaking", false),
+        ("infinity", false),
+        ("silk_touch", false),
+        ("fortune", false),
+        ("looting", false),
+    ];
+    for (enchantment, expected) in cases {
+        let source = format!(
+            "namespace treasurecheck; use std.exe; fn main() {{ if is_treasure_enchantment(minecraft:{enchantment}) {{ tellraw(@a, \"yes\"); }} else {{ tellraw(@a, \"no\"); }} }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{enchantment}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/treasurecheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        let mut called = Vec::new();
+        for line in main.contents.lines() {
+            let Some(id) = line.strip_prefix("function ") else {
+                continue;
+            };
+            let Some((namespace, path)) = id.split_once(':') else {
+                continue;
+            };
+            let file_path = format!("data/{namespace}/functions/{path}.mcfunction");
+            let Some(file) = pack.files.iter().find(|file| file.path == file_path) else {
+                continue;
+            };
+            called.push(file.contents.clone());
+        }
+        let expected_text = if expected { "\"yes\"" } else { "\"no\"" };
+        let other_text = if expected { "\"no\"" } else { "\"yes\"" };
+        assert!(
+            called
+                .iter()
+                .any(|contents| contents.contains(expected_text)),
+            "{enchantment}: expected {expected_text}, main={}",
+            main.contents
+        );
+        assert!(
+            !called.iter().any(|contents| contents.contains(other_text)),
+            "{enchantment}: unexpected {other_text}"
+        );
+    }
+    for invalid in [
+        "minecraft:not_an_enchantment",
+        "minecraft:stone",
+        "minecraft:night_vision",
+    ] {
+        let source = format!(
+            "namespace treasurecheck; use std.exe; fn main() {{ if is_treasure_enchantment({invalid}) {{ tellraw(@a, \"yes\"); }} }}"
+        );
+        let output = compile(&source);
+        assert!(output.pack.is_none(), "{invalid} should be rejected");
+    }
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);
