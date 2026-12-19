@@ -587,6 +587,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// A villager trading level derived from cumulative Xp.
+    VillagerLevel {
+        /// Cumulative villager trading experience.
+        xp: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl IntExpr {
@@ -603,7 +610,8 @@ impl IntExpr {
             | Self::Enchantability { span, .. }
             | Self::EnchantingPower { span, .. }
             | Self::BeaconLevel { span, .. }
-            | Self::StorageSignal { span, .. } => *span,
+            | Self::StorageSignal { span, .. }
+            | Self::VillagerLevel { span, .. } => *span,
             Self::Constant(path) => path.span,
             Self::Gossip(expression) => expression.span,
         }

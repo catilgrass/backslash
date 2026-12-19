@@ -318,6 +318,8 @@ pub enum AnalyzedIntExpr {
         /// Z coordinate.
         z: i32,
     },
+    /// A runtime villager trading level derived from cumulative Xp.
+    VillagerLevel(Box<Self>),
     /// Wrapping unary minus.
     Neg(Box<Self>),
     /// Wrapping arithmetic or guarded floor division/remainder.
@@ -1741,6 +1743,7 @@ impl Analyzer {
                 self.selector_bound_uses_runtime_local(left)
                     || self.selector_bound_uses_runtime_local(right)
             }
+            IntExpr::VillagerLevel { xp, .. } => self.selector_bound_uses_runtime_local(xp),
             IntExpr::Literal { .. }
             | IntExpr::Call { .. }
             | IntExpr::Gossip(_)
@@ -2017,6 +2020,16 @@ impl Analyzer {
         })
     }
 
+    fn analyze_villager_level(&mut self, xp: &IntExpr) -> Option<AnalyzedIntExpr> {
+        let xp = self.analyze_runtime_expr(xp)?;
+        match xp {
+            AnalyzedIntExpr::Literal(value) => {
+                Some(AnalyzedIntExpr::Literal(villager_level_value(value)))
+            }
+            other => Some(AnalyzedIntExpr::VillagerLevel(Box::new(other))),
+        }
+    }
+
     fn analyze_runtime_expr(&mut self, expression: &IntExpr) -> Option<AnalyzedIntExpr> {
         match expression {
             IntExpr::Literal { value, .. } => Some(AnalyzedIntExpr::Literal(*value)),
@@ -2078,6 +2091,7 @@ impl Analyzer {
                 let (x, y, z) = self.analyze_coordinates(x, y, z)?;
                 Some(AnalyzedIntExpr::StorageSignal { x, y, z })
             }
+            IntExpr::VillagerLevel { xp, .. } => self.analyze_villager_level(xp),
             IntExpr::Binary {
                 op,
                 left,
@@ -2534,6 +2548,7 @@ impl Analyzer {
             IntExpr::Literal { .. }
             | IntExpr::VibrationFrequency { .. }
             | IntExpr::Enchantability { .. } => false,
+            IntExpr::VillagerLevel { xp, .. } => self.int_expr_has_runtime_value(xp),
             IntExpr::Constant(path) => {
                 if path.segments.len() == 1 {
                     let name = path.segments[0].text.as_str();
@@ -2784,6 +2799,19 @@ impl Analyzer {
                 );
                 None
             }
+            IntExpr::VillagerLevel { xp, span } => {
+                let value = self.evaluate(xp)?;
+                if value < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "villager_level requires nonnegative cumulative xp",
+                    );
+                    return None;
+                }
+                Some(villager_level_value(value))
+            }
             IntExpr::Call { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -2967,7 +2995,9 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::EnchantingPower { .. }
         | AnalyzedIntExpr::BeaconLevel { .. }
         | AnalyzedIntExpr::StorageSignal { .. } => {}
-        AnalyzedIntExpr::Neg(inner) => collect_expression_call(caller, inner, calls),
+        AnalyzedIntExpr::VillagerLevel(inner) | AnalyzedIntExpr::Neg(inner) => {
+            collect_expression_call(caller, inner, calls);
+        }
         AnalyzedIntExpr::Binary { left, right, .. } => {
             collect_expression_call(caller, left, calls);
             collect_expression_call(caller, right, calls);
@@ -3241,6 +3271,20 @@ fn suspicious_stew_effect(flower: &str) -> Option<&'static str> {
         "wither_rose" => "minecraft:wither",
         _ => "none",
     })
+}
+
+const fn villager_level_value(xp: i32) -> i32 {
+    if xp >= 250 {
+        5
+    } else if xp >= 150 {
+        4
+    } else if xp >= 70 {
+        3
+    } else if xp >= 10 {
+        2
+    } else {
+        1
+    }
 }
 
 fn floor_division(left: i32, right: i32) -> i32 {

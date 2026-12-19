@@ -1607,6 +1607,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "storage_signal" {
                     return self.parse_storage_signal(&callee);
                 }
+                if callee.joined() == "villager_level" {
+                    return self.parse_villager_level(&callee);
+                }
                 let mut args = Vec::new();
                 if !self.check_kind(&TokenKind::RParen) {
                     loop {
@@ -1828,6 +1831,17 @@ impl<'tokens> Parser<'tokens> {
             x: Box::new(x),
             y: Box::new(y),
             z: Box::new(z),
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_villager_level(&mut self, callee: &Path) -> Option<IntExpr> {
+        let xp = self.parse_int_expr()?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after villager_level xp") {
+            return None;
+        }
+        Some(IntExpr::VillagerLevel {
+            xp: Box::new(xp),
             span: callee.span.join(self.previous_span()),
         })
     }

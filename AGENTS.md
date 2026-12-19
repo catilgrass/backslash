@@ -233,3 +233,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/110-bee-nest-destroyed-count-payload-hook.md` | block.bee_nest_destroyed second payload bees 1..3 via three num_bees_inside advancements; real three-bee destruction verified |
 
 | `docs/111-suspicious-stew-flower-effect-lookup.md` | suspicious_stew_effect(flower): compile-time text query for 1.20.1 flower effect IDs or none; no text comparison |
+
+| `docs/112-villager-level-xp-threshold-expression.md` | villager_level(xp): integer thresholds 10/70/150/250 to 1..5, const folding and runtime comparisons; real villager probe pending |

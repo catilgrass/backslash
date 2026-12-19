@@ -765,7 +765,9 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::EnchantingPower { .. }
         | AnalyzedIntExpr::BeaconLevel { .. }
         | AnalyzedIntExpr::StorageSignal { .. } => false,
-        AnalyzedIntExpr::Neg(inner) => uses_player_health(inner),
+        AnalyzedIntExpr::VillagerLevel(inner) | AnalyzedIntExpr::Neg(inner) => {
+            uses_player_health(inner)
+        }
         AnalyzedIntExpr::Binary { left, right, .. } => {
             uses_player_health(left) || uses_player_health(right)
         }
@@ -1118,6 +1120,9 @@ fn emit_int_expression(
         AnalyzedIntExpr::StorageSignal { x, y, z } => {
             emit_storage_signal(lines, *x, *y, *z, function, objective, next_temp)
         }
+        AnalyzedIntExpr::VillagerLevel(xp) => {
+            emit_villager_level(lines, program, xp, function, objective, next_temp)
+        }
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1273,6 +1278,26 @@ fn emit_beacon_level(
     lines.push(format!(
         "execute unless block {x} {y} {z} minecraft:beacon run scoreboard players set {result} {objective} 0"
     ));
+    Operand::Holder(result)
+}
+
+fn emit_villager_level(
+    lines: &mut Vec<String>,
+    program: &Program,
+    xp: &AnalyzedIntExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let xp = emit_int_expression(lines, program, xp, function, objective, next_temp);
+    let xp = materialize(lines, xp, function, objective, next_temp);
+    let result = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} 1"));
+    for (threshold, level) in [(10, 2), (70, 3), (150, 4), (250, 5)] {
+        lines.push(format!(
+            "execute if score {xp} {objective} matches {threshold}.. run scoreboard players set {result} {objective} {level}"
+        ));
+    }
     Operand::Holder(result)
 }
 

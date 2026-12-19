@@ -2355,6 +2355,66 @@ fn suspicious_stew_effect_folds_official_flower_mapping() {
 }
 
 #[test]
+fn villager_level_folds_thresholds_and_lowers_runtime_comparisons() {
+    for (xp, level) in [
+        (0, 1),
+        (9, 1),
+        (10, 2),
+        (69, 2),
+        (70, 3),
+        (149, 3),
+        (150, 4),
+        (249, 4),
+        (250, 5),
+        (1000, 5),
+    ] {
+        let source = format!(
+            "namespace vlcheck; use std.exe; fn main() {{ tellraw(@a, \"level=\" + villager_level({xp})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{xp}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/vlcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"level={level}\"}}"))
+        );
+    }
+    let runtime = compile(
+        "namespace vlcheck; use std.exe; fn main() { let xp = 70; let l = villager_level(xp); tellraw(@a, \"level=\" + l); }",
+    );
+    assert!(runtime.diagnostics.is_empty(), "{:?}", runtime.diagnostics);
+    let pack = runtime.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/vlcheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing runtime main"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.0 bs.vlcheck.vars 1")
+    );
+    for (threshold, level) in [(10, 2), (70, 3), (150, 4), (250, 5)] {
+        assert!(main.contents.contains(&format!(
+            "execute if score #main.__local.0 bs.vlcheck.vars matches {threshold}.. run scoreboard players set #main.__tmp.0 bs.vlcheck.vars {level}"
+        )));
+    }
+    assert!(
+        main.contents.contains(
+            "{\"score\":{\"name\":\"#main.__local.1\",\"objective\":\"bs.vlcheck.vars\"}}"
+        )
+    );
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);
