@@ -2891,3 +2891,48 @@ fn death_location_receipt_uses_exact_health_and_last_death_location() {
         );
     }
 }
+
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn bell_restock_report_counts_current_villagers_around_the_ringing_bell() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/bell_restock_report.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing bell restock example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "\"trigger\":\"minecraft:item_used_on_block\"",
+        "execute store result score #__bs_hook_0.__tmp.0 bs.bellrestock.vars if entity @s[gamemode=!spectator]",
+        "minecraft:bell run summon minecraft:marker",
+        "execute at @e[type=minecraft:marker,tag=bsnb_bellrestock___bs_block_0,limit=1,sort=nearest,distance=..5] run function bellrestock:__bs/internal/__bs_block_0",
+        "kill @e[type=minecraft:marker,tag=bsnb_bellrestock___bs_block_0]",
+        "execute store result score #__bs_block_0.__tmp.0 bs.bellrestock.vars if block ~ ~ ~ minecraft:bell[powered=false]",
+        "if entity @e[type=minecraft:villager,nbt={Age:0},distance=..32]",
+        "if entity @e[type=minecraft:villager,nbt={Age:0,VillagerData:{profession:\"minecraft:none\"}},distance=..32]",
+        "if entity @e[type=minecraft:villager,nbt={Age:0,VillagerData:{profession:\"minecraft:nitwit\"}},distance=..32]",
+        "if entity @e[type=minecraft:villager,nbt={Age:0,RestocksToday:0},distance=..32]",
+        "if entity @e[type=minecraft:villager,nbt={Age:0,RestocksToday:1},distance=..32]",
+        "if entity @e[type=minecraft:villager,nbt={Age:0,VillagerData:{profession:\"minecraft:none\"},RestocksToday:0},distance=..32]",
+        "if entity @e[type=minecraft:villager,nbt={Age:0,VillagerData:{profession:\"minecraft:none\"},RestocksToday:1},distance=..32]",
+        "if entity @e[type=minecraft:villager,nbt={Age:0,VillagerData:{profession:\"minecraft:nitwit\"},RestocksToday:0},distance=..32]",
+        "if entity @e[type=minecraft:villager,nbt={Age:0,VillagerData:{profession:\"minecraft:nitwit\"},RestocksToday:1},distance=..32]",
+        "tellraw @s [{\"text\":\"Restock report: \"}",
+        "{\"text\":\" ready, \"}",
+        "{\"text\":\" done\"}",
+        "scoreboard players operation #__bs_block_0.__tmp.15 bs.bellrestock.vars -= #__bs_block_0.__local.1 bs.bellrestock.vars",
+        "scoreboard players operation #__bs_block_0.__tmp.19 bs.bellrestock.vars -= #__bs_block_0.__local.7 bs.bellrestock.vars",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+}
