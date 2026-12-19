@@ -224,4 +224,4 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 - Leave the working tree free of stray temporary files and generated output. Do not revert other people's changes.
 - The user reviews the diff, runs the final gate, and commits. Do not commit or push on your own.
 
-| `docs/107-storage-container-comparator-signal.md` | storage_signal(x,y,z): official item max-stack arrays, weighted slot scanning, double-chest 54; implementation pending real-server probe |
+| `docs/107-storage-container-comparator-signal.md` | storage_signal(x,y,z): official item max-stack arrays, weighted slot scanning, double-chest 54; verified with eight real-server acceptance cases |
