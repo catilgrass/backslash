@@ -2610,6 +2610,63 @@ fn total_xp_for_level_folds_piecewise_curve_and_lowers_runtime_branches() {
 }
 
 #[test]
+fn fuel_burn_time_folds_official_fuel_table() {
+    let cases = [
+        ("coal", 1600),
+        ("charcoal", 1600),
+        ("coal_block", 16000),
+        ("blaze_rod", 2400),
+        ("lava_bucket", 20000),
+        ("dried_kelp_block", 4001),
+        ("oak_planks", 300),
+        ("oak_log", 300),
+        ("stick", 100),
+        ("bowl", 100),
+        ("oak_sapling", 100),
+        ("oak_slab", 150),
+        ("wooden_sword", 200),
+        ("oak_boat", 1200),
+        ("white_wool", 100),
+        ("white_carpet", 67),
+        ("stone", 0),
+        ("iron_ingot", 0),
+        ("apple", 0),
+    ];
+    for (item, expected) in cases {
+        let source = format!(
+            "namespace fuelcheck; use std.exe; fn main() {{ tellraw(@a, \"f=\" + fuel_burn_time(minecraft:{item})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{item}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/fuelcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"f={expected}\"}}")),
+            "{item}: {}",
+            main.contents
+        );
+    }
+    let unknown = compile(
+        "namespace fuelcheck; use std.exe; fn main() { let f = fuel_burn_time(\"minecraft:not_an_item\"); }",
+    );
+    assert!(unknown.pack.is_none());
+    assert!(unknown.diagnostics.iter().any(|diagnostic| {
+        diagnostic
+            .message
+            .contains("unknown vanilla Minecraft 1.20.1 item")
+    }));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

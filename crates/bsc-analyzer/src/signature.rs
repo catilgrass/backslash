@@ -192,7 +192,8 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         | IntExpr::Gossip(_)
         | IntExpr::VibrationFrequency { .. }
         | IntExpr::Enchantability { .. }
-        | IntExpr::MaxDurability { .. } => {}
+        | IntExpr::MaxDurability { .. }
+        | IntExpr::FuelBurnTime { .. } => {}
         IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
             collect_expression(operand, program, candidates);
         }

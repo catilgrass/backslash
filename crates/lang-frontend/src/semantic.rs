@@ -1763,6 +1763,7 @@ impl Analyzer {
             | IntExpr::VibrationFrequency { .. }
             | IntExpr::Enchantability { .. }
             | IntExpr::MaxDurability { .. }
+            | IntExpr::FuelBurnTime { .. }
             | IntExpr::EnchantingPower { .. }
             | IntExpr::BeaconLevel { .. }
             | IntExpr::StorageSignal { .. } => false,
@@ -2157,7 +2158,8 @@ impl Analyzer {
             }
             IntExpr::VibrationFrequency { .. }
             | IntExpr::Enchantability { .. }
-            | IntExpr::MaxDurability { .. } => {
+            | IntExpr::MaxDurability { .. }
+            | IntExpr::FuelBurnTime { .. } => {
                 self.evaluate(expression).map(AnalyzedIntExpr::Literal)
             }
             IntExpr::EnchantingPower { x, y, z, .. } => {
@@ -2637,7 +2639,8 @@ impl Analyzer {
             IntExpr::Literal { .. }
             | IntExpr::VibrationFrequency { .. }
             | IntExpr::Enchantability { .. }
-            | IntExpr::MaxDurability { .. } => false,
+            | IntExpr::MaxDurability { .. }
+            | IntExpr::FuelBurnTime { .. } => false,
             IntExpr::VillagerLevel { xp, .. } => self.int_expr_has_runtime_value(xp),
             IntExpr::EffectInterval { amplifier, .. } => self.int_expr_has_runtime_value(amplifier),
             IntExpr::TotalXpForLevel { level, .. } => self.int_expr_has_runtime_value(level),
@@ -2868,6 +2871,18 @@ impl Analyzer {
             }
             IntExpr::MaxDurability { item, span } => {
                 let Some(value) = max_durability(item) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        format!("unknown vanilla Minecraft 1.20.1 item `{item}`"),
+                    );
+                    return None;
+                };
+                Some(value)
+            }
+            IntExpr::FuelBurnTime { item, span } => {
+                let Some(value) = fuel_burn_time(item) else {
                     self.error(
                         codes::INVALID_ARGUMENT,
                         "const",
@@ -3403,6 +3418,22 @@ fn max_durability(item: &str) -> Option<i32> {
     crate::items::MAX_DURABILITY_ITEMS
         .iter()
         .find_map(|(name, value)| (*name == short).then_some(*value))
+}
+
+fn fuel_burn_time(item: &str) -> Option<i32> {
+    let short = item.strip_prefix("minecraft:").unwrap_or(item);
+    if !crate::items::ENCHANTABILITY_ITEMS
+        .iter()
+        .any(|(name, _)| *name == short)
+    {
+        return None;
+    }
+    Some(
+        crate::items::FUEL_BURN_ITEMS
+            .iter()
+            .find_map(|(name, value)| (*name == short).then_some(*value))
+            .unwrap_or(0),
+    )
 }
 
 fn suspicious_stew_effect(flower: &str) -> Option<&'static str> {

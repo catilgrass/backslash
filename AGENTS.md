@@ -241,3 +241,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/114-item-max-durability-lookup.md` | max_durability(item): official 1255-item getMaxDamage table, compile-time Int lookup, zero for non-damageable items |
 
 | `docs/115-total-xp-for-level-expression.md` | total_xp_for_level(level): exact 1.20.1 piecewise cumulative XP, const folding and runtime scoreboard branches; negative constant rejected |
+
+| `docs/116-item-fuel-burn-time-lookup.md` | fuel_burn_time(item): official furnace fuel table (41 direct + 18 tags = 278 fuels), compile-time lookup, dried_kelp_block 4001 |
