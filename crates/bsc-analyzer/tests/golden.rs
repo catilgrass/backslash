@@ -3096,6 +3096,48 @@ fn natural_regen_interval_folds_food_saturation_and_hurt_rules() {
 }
 
 #[test]
+fn fluid_tick_delay_folds_water_lava_and_dimension_rules() {
+    let cases = [
+        ("water", "overworld", 5),
+        ("water", "the_nether", 5),
+        ("water", "the_end", 5),
+        ("lava", "overworld", 30),
+        ("lava", "the_nether", 10),
+        ("lava", "the_end", 30),
+    ];
+    for (fluid, dimension, expected) in cases {
+        let source = format!(
+            "namespace fluidcheck; use std.exe; fn main() {{ tellraw(@a, \"d=\" + fluid_tick_delay(minecraft:{fluid}, minecraft:{dimension})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{fluid}/{dimension}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/fluidcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"d={expected}\"}}")),
+            "{fluid}/{dimension}: {}",
+            main.contents
+        );
+    }
+    for source in [
+        "namespace fluidcheck; use std.exe; fn main() { let d = fluid_tick_delay(\"minecraft:air\", minecraft:overworld); }",
+        "namespace fluidcheck; use std.exe; fn main() { let d = fluid_tick_delay(minecraft:water, minecraft:the_nether_end); }",
+    ] {
+        let output = compile(source);
+        assert!(output.pack.is_none());
+    }
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

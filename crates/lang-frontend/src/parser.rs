@@ -1621,6 +1621,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "natural_regen_interval" {
                     return self.parse_natural_regen_interval(&callee);
                 }
+                if callee.joined() == "fluid_tick_delay" {
+                    return self.parse_fluid_tick_delay(&callee);
+                }
                 if callee.joined() == "anvil_prior_work_penalty" {
                     return self.parse_anvil_prior_work_penalty(&callee);
                 }
@@ -2053,6 +2056,22 @@ impl<'tokens> Parser<'tokens> {
             );
             None
         }
+    }
+
+    fn parse_fluid_tick_delay(&mut self, callee: &Path) -> Option<IntExpr> {
+        let fluid = self.parse_effect_id("fluid id")?;
+        if !self.expect_kind(&TokenKind::Comma, "`,` after the fluid id") {
+            return None;
+        }
+        let dimension = self.parse_effect_id("dimension id")?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after fluid_tick_delay arguments") {
+            return None;
+        }
+        Some(IntExpr::FluidTickDelay {
+            fluid,
+            dimension,
+            span: callee.span.join(self.previous_span()),
+        })
     }
 
     fn parse_anvil_prior_work_penalty(&mut self, callee: &Path) -> Option<IntExpr> {

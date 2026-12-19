@@ -615,6 +615,15 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Fluid tick delay for a compile-time fluid and dimension id.
+    FluidTickDelay {
+        /// Fluid resource location.
+        fluid: String,
+        /// Dimension resource location.
+        dimension: String,
+        /// Source span.
+        span: Span,
+    },
     /// Anvil prior-work penalty (`RepairCost`) accumulated after operations.
     AnvilPriorWorkPenalty {
         /// Number of prior anvil operations.
@@ -710,6 +719,7 @@ impl IntExpr {
             | Self::WeightedPlateSignal { span, .. }
             | Self::RequiredSlots { span, .. }
             | Self::NaturalRegenInterval { span, .. }
+            | Self::FluidTickDelay { span, .. }
             | Self::AnvilPriorWorkPenalty { span, .. }
             | Self::GrindstoneDurability { span, .. }
             | Self::EnchantingPower { span, .. }

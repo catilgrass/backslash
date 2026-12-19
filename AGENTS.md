@@ -257,3 +257,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/122-required-slots-expression.md` | required_slots(item,amount): ceil division by official max stack size 1/16/64; compile-time item lookup and runtime scoreboard |
 
 | `docs/123-natural-regen-interval-expression.md` | natural_regen_interval(food,saturation,hurt): 10 when saturation and food>=20, 80 when food>=18, else 0 |
+
+| `docs/124-fluid-tick-delay-lookup.md` | fluid_tick_delay(fluid,dimension): water 5, lava nether 10 otherwise 30; compile-time validated lookup |

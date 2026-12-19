@@ -1825,6 +1825,7 @@ impl Analyzer {
             | IntExpr::MaxDurability { .. }
             | IntExpr::FuelBurnTime { .. }
             | IntExpr::CompostChance { .. }
+            | IntExpr::FluidTickDelay { .. }
             | IntExpr::EnchantingPower { .. }
             | IntExpr::BeaconLevel { .. }
             | IntExpr::StorageSignal { .. } => false,
@@ -2445,7 +2446,8 @@ impl Analyzer {
             | IntExpr::Enchantability { .. }
             | IntExpr::MaxDurability { .. }
             | IntExpr::FuelBurnTime { .. }
-            | IntExpr::CompostChance { .. } => {
+            | IntExpr::CompostChance { .. }
+            | IntExpr::FluidTickDelay { .. } => {
                 self.evaluate(expression).map(AnalyzedIntExpr::Literal)
             }
             IntExpr::EnchantingPower { x, y, z, .. } => {
@@ -2954,7 +2956,8 @@ impl Analyzer {
             | IntExpr::Enchantability { .. }
             | IntExpr::MaxDurability { .. }
             | IntExpr::FuelBurnTime { .. }
-            | IntExpr::CompostChance { .. } => false,
+            | IntExpr::CompostChance { .. }
+            | IntExpr::FluidTickDelay { .. } => false,
             IntExpr::VillagerLevel { xp, .. } => self.int_expr_has_runtime_value(xp),
             IntExpr::EffectInterval { amplifier, .. }
             | IntExpr::InstantEffectDelta { amplifier, .. } => {
@@ -3235,6 +3238,22 @@ impl Analyzer {
                         "const",
                         *span,
                         format!("unknown vanilla Minecraft 1.20.1 item `{item}`"),
+                    );
+                    return None;
+                };
+                Some(value)
+            }
+            IntExpr::FluidTickDelay {
+                fluid,
+                dimension,
+                span,
+            } => {
+                let Some(value) = fluid_tick_delay(fluid, dimension) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "fluid_tick_delay requires water/lava and overworld/the_nether/the_end",
                     );
                     return None;
                 };
@@ -3928,6 +3947,20 @@ fn compost_chance(item: &str) -> Option<i32> {
             .find_map(|(name, value)| (*name == short).then_some(*value))
             .unwrap_or(0),
     )
+}
+
+fn fluid_tick_delay(fluid: &str, dimension: &str) -> Option<i32> {
+    let fluid = fluid.strip_prefix("minecraft:").unwrap_or(fluid);
+    let dimension = dimension.strip_prefix("minecraft:").unwrap_or(dimension);
+    if !matches!(dimension, "overworld" | "the_nether" | "the_end") {
+        return None;
+    }
+    match fluid {
+        "water" => Some(5),
+        "lava" if dimension == "the_nether" => Some(10),
+        "lava" => Some(30),
+        _ => None,
+    }
 }
 
 fn suspicious_stew_effect(flower: &str) -> Option<&'static str> {
