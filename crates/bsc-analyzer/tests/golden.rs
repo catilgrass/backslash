@@ -3605,3 +3605,40 @@ fn every_minecraft_command_wrapper_root_compiles() {
         assert!(output.pack.is_some(), "wrapper mc_{root} produced no pack");
     }
 }
+
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn pillager_patrol_captain_alert_uses_leader_nbt_and_entity_dedup() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/pillager_patrol_captain_alert.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing pillager patrol captain example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "execute as @e[type=minecraft:pillager,nbt={PatrolLeader:1b}] at @s run function",
+        "scoreboard objectives add bs.pillagerpatrolalert.u.patrol_alerted dummy",
+        "if entity @a[distance=..64,gamemode=!spectator]",
+        "data get entity @s Pos[0]",
+        "data get entity @s Pos[1]",
+        "data get entity @s Pos[2]",
+        "scoreboard players set @s bs.pillagerpatrolalert.u.patrol_alerted 1",
+        "scoreboard players set #__bs_hook_0.timer bs.pillagerpatrolalert.vars 10",
+        "\"Pillager patrol captain spotted at \"",
+        "tellraw @a[distance=..64,gamemode=!spectator]",
+        "playsound minecraft:event.raid.horn master @a[distance=..64,gamemode=!spectator] ~ ~ ~ 5 1",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+}
