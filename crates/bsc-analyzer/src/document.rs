@@ -3,7 +3,7 @@
 use crate::{CompileOutput, compile};
 use lang_frontend::{
     Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, ConstExpr, Diagnostic,
-    ExecuteStmt, FnDecl, HookDecl, IntExpr, Path, PredicateExpr, Program, SelectExpr,
+    ExecuteStmt, FnDecl, HookDecl, IntExpr, NbtExpr, Path, PredicateExpr, Program, SelectExpr,
     SelectorValue, Span, StateDecl, Stmt, TextExpr, TokenKind, ValueType, WhileStmt, codes, lex,
     parse,
 };
@@ -109,8 +109,10 @@ pub fn completion_context(source: &str, offset: usize) -> CompletionContext {
     let offset = offset.min(source.len());
     let lexed = lex(source);
     for token in &lexed.tokens {
-        if matches!(token.kind, TokenKind::Text(_) | TokenKind::Selector(_))
-            && token.span.start < offset
+        if matches!(
+            token.kind,
+            TokenKind::Text(_) | TokenKind::NbtText(_) | TokenKind::Selector(_)
+        ) && token.span.start < offset
             && offset < token.span.end
         {
             return CompletionContext::String;
@@ -880,6 +882,7 @@ impl<'a> Resolver<'a> {
             | IntExpr::GlobalScore { .. }
             | IntExpr::GameTime { .. }
             | IntExpr::GameRule { .. } => {}
+            IntExpr::BlockNbtMatches { nbt, .. } => self.walk_nbt_expr(nbt),
             IntExpr::EntityCount { selector, .. } => self.walk_selector(selector),
             IntExpr::PredicateMatches { condition, .. } => self.walk_text_expr(condition),
             IntExpr::Constant(path) => self.reference_constant(path),
@@ -1010,6 +1013,7 @@ impl<'a> Resolver<'a> {
     fn walk_call_arg(&mut self, argument: &CallArg, selector_position: bool) {
         match &argument.value {
             CallArgValue::Selector(_) | CallArgValue::Text(_) => {}
+            CallArgValue::Nbt(expression) => self.walk_nbt_expr(expression),
             CallArgValue::TextExpr(expression) => self.walk_text_expr(expression),
             CallArgValue::SelfValue => {
                 if self.execute_depth > 0 {
@@ -1073,6 +1077,33 @@ impl<'a> Resolver<'a> {
         match value {
             ConstExpr::Int(expression) => self.walk_int_expr(expression),
             ConstExpr::Selector(selector) => self.walk_selector(selector),
+            ConstExpr::Nbt(expression) => self.walk_nbt_expr(expression),
+        }
+    }
+
+    fn walk_nbt_expr(&mut self, expression: &NbtExpr) {
+        match expression {
+            NbtExpr::Byte { .. }
+            | NbtExpr::Short { .. }
+            | NbtExpr::Int { .. }
+            | NbtExpr::Long { .. }
+            | NbtExpr::Float { .. }
+            | NbtExpr::Double { .. }
+            | NbtExpr::String { .. } => {}
+            NbtExpr::ByteArray { values, .. }
+            | NbtExpr::IntArray { values, .. }
+            | NbtExpr::LongArray { values, .. }
+            | NbtExpr::List { values, .. } => {
+                for value in values {
+                    self.walk_nbt_expr(value);
+                }
+            }
+            NbtExpr::Compound { entries, .. } => {
+                for entry in entries {
+                    self.walk_nbt_expr(&entry.value);
+                }
+            }
+            NbtExpr::Reference(path) => self.reference_constant(path),
         }
     }
 

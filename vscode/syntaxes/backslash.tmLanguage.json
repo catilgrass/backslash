@@ -30,11 +30,30 @@
               "match": "\\\\[\"\\\\]"
             }
           ]
+        },
+        {
+          "name": "string.quoted.single.backslash",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.backslash",
+              "match": "\\\\['\"\\\\]"
+            }
+          ]
         }
       ]
     },
     "numbers": {
       "patterns": [
+        {
+          "name": "constant.numeric.decimal.backslash",
+          "match": "\\b[0-9]+\\.[0-9]+(?:[eE][+-]?[0-9]+)?[bBsSlLfFdD]?\\b"
+        },
+        {
+          "name": "constant.numeric.suffixed.backslash",
+          "match": "\\b[0-9]+[bBsSlLfFdD]\\b"
+        },
         {
           "name": "constant.numeric.integer.backslash",
           "match": "\\b[0-9]+\\b"

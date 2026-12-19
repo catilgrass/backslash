@@ -74,6 +74,8 @@ pub enum ConstExpr {
     Int(IntExpr),
     /// A selector literal or restricted `select` refinement.
     Selector(SelectorValue),
+    /// An NBT literal.
+    Nbt(NbtExpr),
 }
 
 impl ConstExpr {
@@ -83,9 +85,266 @@ impl ConstExpr {
         match self {
             Self::Int(expression) => expression.span(),
             Self::Selector(selector) => selector.span(),
+            Self::Nbt(value) => value.span(),
         }
     }
 }
+
+/// A source-level NBT value.
+#[derive(Clone, Debug)]
+pub enum NbtExpr {
+    /// A byte tag.
+    Byte {
+        /// Decoded signed value.
+        value: i8,
+        /// Source span of the numeric literal.
+        span: Span,
+    },
+    /// A short tag.
+    Short {
+        /// Decoded signed value.
+        value: i16,
+        /// Source span of the numeric literal.
+        span: Span,
+    },
+    /// An int tag.
+    Int {
+        /// Decoded signed value.
+        value: i32,
+        /// Source span of the numeric literal.
+        span: Span,
+    },
+    /// A long tag.
+    Long {
+        /// Decoded signed value.
+        value: i64,
+        /// Source span of the numeric literal.
+        span: Span,
+    },
+    /// A float tag.
+    Float {
+        /// Decoded finite value.
+        value: f32,
+        /// Source span of the numeric literal.
+        span: Span,
+    },
+    /// A double tag.
+    Double {
+        /// Decoded finite value.
+        value: f64,
+        /// Source span of the numeric literal.
+        span: Span,
+    },
+    /// A string tag.
+    String {
+        /// Decoded string value.
+        value: String,
+        /// Source span of the quoted literal.
+        span: Span,
+    },
+    /// A byte array tag.
+    ByteArray {
+        /// Array elements.
+        values: Vec<Self>,
+        /// Source span including the brackets.
+        span: Span,
+    },
+    /// An int array tag.
+    IntArray {
+        /// Array elements.
+        values: Vec<Self>,
+        /// Source span including the brackets.
+        span: Span,
+    },
+    /// A long array tag.
+    LongArray {
+        /// Array elements.
+        values: Vec<Self>,
+        /// Source span including the brackets.
+        span: Span,
+    },
+    /// A heterogeneous NBT list; semantic checks enforce one element tag kind.
+    List {
+        /// List elements.
+        values: Vec<Self>,
+        /// Source span including the brackets.
+        span: Span,
+    },
+    /// An NBT compound.
+    Compound {
+        /// Entries in source order.
+        entries: Vec<NbtEntry>,
+        /// Source span including the braces.
+        span: Span,
+    },
+    /// A reference to another NBT constant.
+    Reference(Path),
+}
+
+/// One key and value inside an NBT compound.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NbtEntry {
+    /// Decoded key.
+    pub key: String,
+    /// Source span of the key.
+    pub key_span: Span,
+    /// Entry value.
+    pub value: NbtExpr,
+}
+
+impl NbtExpr {
+    /// Returns the source span of the value.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Byte { span, .. }
+            | Self::Short { span, .. }
+            | Self::Int { span, .. }
+            | Self::Long { span, .. }
+            | Self::Float { span, .. }
+            | Self::Double { span, .. }
+            | Self::String { span, .. }
+            | Self::ByteArray { span, .. }
+            | Self::IntArray { span, .. }
+            | Self::LongArray { span, .. }
+            | Self::List { span, .. }
+            | Self::Compound { span, .. } => *span,
+            Self::Reference(path) => path.span,
+        }
+    }
+}
+
+impl PartialEq for NbtExpr {
+    #[allow(clippy::too_many_lines)]
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Byte {
+                    value: left,
+                    span: left_span,
+                },
+                Self::Byte {
+                    value: right,
+                    span: right_span,
+                },
+            ) => left == right && left_span == right_span,
+            (
+                Self::Short {
+                    value: left,
+                    span: left_span,
+                },
+                Self::Short {
+                    value: right,
+                    span: right_span,
+                },
+            ) => left == right && left_span == right_span,
+            (
+                Self::Int {
+                    value: left,
+                    span: left_span,
+                },
+                Self::Int {
+                    value: right,
+                    span: right_span,
+                },
+            ) => left == right && left_span == right_span,
+            (
+                Self::Long {
+                    value: left,
+                    span: left_span,
+                },
+                Self::Long {
+                    value: right,
+                    span: right_span,
+                },
+            ) => left == right && left_span == right_span,
+            (
+                Self::Float {
+                    value: left,
+                    span: left_span,
+                },
+                Self::Float {
+                    value: right,
+                    span: right_span,
+                },
+            ) => left.to_bits() == right.to_bits() && left_span == right_span,
+            (
+                Self::Double {
+                    value: left,
+                    span: left_span,
+                },
+                Self::Double {
+                    value: right,
+                    span: right_span,
+                },
+            ) => left.to_bits() == right.to_bits() && left_span == right_span,
+            (
+                Self::String {
+                    value: left,
+                    span: left_span,
+                },
+                Self::String {
+                    value: right,
+                    span: right_span,
+                },
+            ) => left == right && left_span == right_span,
+            (
+                Self::ByteArray {
+                    values: left,
+                    span: left_span,
+                },
+                Self::ByteArray {
+                    values: right,
+                    span: right_span,
+                },
+            )
+            | (
+                Self::IntArray {
+                    values: left,
+                    span: left_span,
+                },
+                Self::IntArray {
+                    values: right,
+                    span: right_span,
+                },
+            )
+            | (
+                Self::LongArray {
+                    values: left,
+                    span: left_span,
+                },
+                Self::LongArray {
+                    values: right,
+                    span: right_span,
+                },
+            )
+            | (
+                Self::List {
+                    values: left,
+                    span: left_span,
+                },
+                Self::List {
+                    values: right,
+                    span: right_span,
+                },
+            ) => left == right && left_span == right_span,
+            (
+                Self::Compound {
+                    entries: left,
+                    span: left_span,
+                },
+                Self::Compound {
+                    entries: right,
+                    span: right_span,
+                },
+            ) => left == right && left_span == right_span,
+            (Self::Reference(left), Self::Reference(right)) => left == right,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for NbtExpr {}
 
 /// One function declaration.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -195,6 +454,8 @@ pub struct ExecuteStmt {
     pub at_nearest: Option<NearestBlockTarget>,
     /// Optional all-block search target for `execute at each_block(...)`.
     pub at_each_block: Option<NearestBlockTarget>,
+    /// Optional view-ray target for `execute at target_block(...)`.
+    pub at_target_block: Option<TargetBlockTarget>,
     /// Block body.
     pub body: Block,
     /// Span of the whole statement.
@@ -208,6 +469,15 @@ pub struct NearestBlockTarget {
     pub block: String,
     /// Search radius in blocks.
     pub radius: IntExpr,
+    /// Span of the whole clause.
+    pub span: Span,
+}
+
+/// A view-ray block target for an execute block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TargetBlockTarget {
+    /// Block id to find.
+    pub block: String,
     /// Span of the whole clause.
     pub span: Span,
 }
@@ -515,6 +785,8 @@ pub enum CallArgValue {
     SelfValue,
     /// A restricted compile-time selector refinement.
     Select(SelectExpr),
+    /// A structured compile-time NBT value.
+    Nbt(NbtExpr),
 }
 
 /// A compile-time string expression.
@@ -689,6 +961,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Runtime test whether the block at the current position matches NBT.
+    BlockNbtMatches {
+        /// Compile-time compound pattern.
+        nbt: NbtExpr,
+        /// Source span.
+        span: Span,
+    },
     /// Current vanilla world game time in ticks.
     GameTime {
         /// Source span.
@@ -721,6 +1000,7 @@ impl IntExpr {
             | Self::LocationScore { span, .. }
             | Self::GlobalScore { span, .. }
             | Self::PredicateMatches { span, .. }
+            | Self::BlockNbtMatches { span, .. }
             | Self::GameTime { span }
             | Self::GameRule { span, .. }
             | Self::Call { span, .. } => *span,

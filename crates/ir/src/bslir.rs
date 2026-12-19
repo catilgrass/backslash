@@ -263,6 +263,11 @@ fn format_operation(operation: &Operation) -> String {
             quote(block),
             quote(function)
         ),
+        Operation::ExecuteAtTargetBlock { block, function } => format!(
+            "execute_at_target_block block={} function={}",
+            quote(block),
+            quote(function)
+        ),
         Operation::Call {
             function,
             arguments,
@@ -1496,6 +1501,10 @@ fn operation_from(name: &str, mut fields: Fields) -> Result<Operation, String> {
         "execute_at_each_block" => Operation::ExecuteAtEachBlock {
             block: fields.take_string("block")?,
             radius: i32_value(fields.take("radius")?, "field `radius`")?,
+            function: fields.take_string("function")?,
+        },
+        "execute_at_target_block" => Operation::ExecuteAtTargetBlock {
+            block: fields.take_string("block")?,
             function: fields.take_string("function")?,
         },
         "call" => Operation::Call {

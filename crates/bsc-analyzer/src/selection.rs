@@ -6,7 +6,7 @@ use lang_frontend::{Span, TokenKind, lex};
 /// Returns an innermost-to-outermost chain of spans containing `offset`.
 ///
 /// The chain starts with a zero-width cursor range, then includes matched
-/// parentheses/braces, declaration and control spans, the current
+/// parentheses/braces/brackets, declaration and control spans, the current
 /// line, and the whole document. Overlapping non-nested candidates are dropped
 /// so each span strictly contains its predecessor.
 #[must_use]
@@ -18,10 +18,10 @@ pub fn selection_spans(source: &str, offset: usize) -> Vec<Span> {
     let mut opens: Vec<Span> = Vec::new();
     for token in &lexed.tokens {
         match token.kind {
-            TokenKind::LParen | TokenKind::LBrace => {
+            TokenKind::LParen | TokenKind::LBrace | TokenKind::LBracket => {
                 opens.push(token.span);
             }
-            TokenKind::RParen | TokenKind::RBrace => {
+            TokenKind::RParen | TokenKind::RBrace | TokenKind::RBracket => {
                 if let Some(open) = opens.pop() {
                     let span = Span::new(open.start, token.span.end);
                     if span.start <= offset && offset <= span.end {

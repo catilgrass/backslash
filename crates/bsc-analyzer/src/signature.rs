@@ -168,7 +168,10 @@ fn collect_call(call: &CallStmt, program: &Program, candidates: &mut Vec<Candida
             CallArgValue::TextExpr(expression) => {
                 collect_text_expression(expression, program, candidates);
             }
-            CallArgValue::Selector(_) | CallArgValue::Text(_) | CallArgValue::SelfValue => {}
+            CallArgValue::Selector(_)
+            | CallArgValue::Text(_)
+            | CallArgValue::Nbt(_)
+            | CallArgValue::SelfValue => {}
         }
     }
 }
@@ -200,6 +203,7 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         | IntExpr::PositionInt { .. }
         | IntExpr::LocationScore { .. }
         | IntExpr::GlobalScore { .. }
+        | IntExpr::BlockNbtMatches { .. }
         | IntExpr::GameTime { .. }
         | IntExpr::GameRule { .. } => {}
         IntExpr::PredicateMatches { condition, .. } => {
@@ -246,6 +250,7 @@ fn collect_const_expr(value: &ConstExpr, program: &Program, candidates: &mut Vec
     match value {
         ConstExpr::Int(expression) => collect_expression(expression, program, candidates),
         ConstExpr::Selector(selector) => collect_selector(selector, program, candidates),
+        ConstExpr::Nbt(_) => {}
     }
 }
 

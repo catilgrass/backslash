@@ -89,10 +89,14 @@ pub enum TokenKind {
     Keyword(Keyword),
     /// A non-keyword identifier.
     Identifier(String),
-    /// A non-negative integer literal that fits in `i32`.
-    Integer(i32),
+    /// A non-negative integer literal magnitude.
+    Integer(u64),
     /// A decoded string literal.
     Text(String),
+    /// A single-quoted NBT string literal.
+    NbtText(String),
+    /// A numeric literal with an NBT suffix or a floating-point form.
+    NbtNumber(String),
     /// A bare selector literal such as `@a`.
     Selector(String),
     /// `(`
@@ -103,6 +107,10 @@ pub enum TokenKind {
     LBrace,
     /// `}`
     RBrace,
+    /// `[`
+    LBracket,
+    /// `]`
+    RBracket,
     /// `,`
     Comma,
     /// `;`
@@ -212,6 +220,10 @@ impl<'source> Lexer<'source> {
                 self.lex_string();
                 continue;
             }
+            if character == '\'' {
+                self.lex_nbt_text();
+                continue;
+            }
             if character == '@' {
                 self.lex_selector();
                 continue;
@@ -221,7 +233,7 @@ impl<'source> Lexer<'source> {
                 continue;
             }
             if character.is_ascii_digit() {
-                self.lex_integer();
+                self.lex_number();
                 continue;
             }
             if rest.starts_with("->") {
@@ -297,26 +309,154 @@ impl<'source> Lexer<'source> {
         self.push(kind, Span::new(start, self.position));
     }
 
-    fn lex_integer(&mut self) {
+    fn lex_number(&mut self) {
         let bytes = self.source.as_bytes();
         let start = self.position;
         while bytes.get(self.position).is_some_and(u8::is_ascii_digit) {
             self.position += 1;
         }
+        let fraction = self.scan_nbt_fraction();
+        let exponent = self.scan_nbt_exponent();
+        let suffix = self.scan_nbt_suffix();
         let text = &self.source[start..self.position];
-        let parsed = text.parse::<u64>();
-        let value = match parsed {
-            Ok(number) if number <= 2_147_483_647 => i32::try_from(number).unwrap_or(0),
-            _ => {
-                self.push_error(
-                    codes::INVALID_INTEGER,
-                    Span::new(start, self.position),
-                    "integer literal must be in 0..=2147483647",
-                );
-                0
+        let span = Span::new(start, self.position);
+        if fraction || exponent || suffix {
+            self.push(TokenKind::NbtNumber(text.to_owned()), span);
+            return;
+        }
+        if let Ok(value) = text.parse::<u64>() {
+            self.push(TokenKind::Integer(value), span);
+        } else {
+            self.push_error(codes::INVALID_INTEGER, span, "integer literal is too large");
+            self.push(TokenKind::Integer(0), span);
+        }
+    }
+
+    fn scan_nbt_fraction(&mut self) -> bool {
+        let bytes = self.source.as_bytes();
+        if bytes.get(self.position) == Some(&b'.')
+            && bytes.get(self.position + 1).is_some_and(u8::is_ascii_digit)
+        {
+            self.position += 1;
+            while bytes.get(self.position).is_some_and(u8::is_ascii_digit) {
+                self.position += 1;
             }
-        };
-        self.push(TokenKind::Integer(value), Span::new(start, self.position));
+            true
+        } else {
+            false
+        }
+    }
+
+    fn scan_nbt_exponent(&mut self) -> bool {
+        let bytes = self.source.as_bytes();
+        if !matches!(bytes.get(self.position).copied(), Some(b'e' | b'E')) {
+            return false;
+        }
+        let mut end = self.position + 1;
+        if matches!(bytes.get(end).copied(), Some(b'+' | b'-')) {
+            end += 1;
+        }
+        if !bytes.get(end).is_some_and(u8::is_ascii_digit) {
+            return false;
+        }
+        while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+        }
+        self.position = end;
+        true
+    }
+
+    fn scan_nbt_suffix(&mut self) -> bool {
+        let bytes = self.source.as_bytes();
+        if matches!(
+            bytes.get(self.position).copied(),
+            Some(b'b' | b'B' | b's' | b'S' | b'l' | b'L' | b'f' | b'F' | b'd' | b'D')
+        ) {
+            self.position += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn lex_nbt_text(&mut self) {
+        let start = self.position;
+        self.position += 1;
+        let mut value = String::new();
+        loop {
+            let Some(character) = self.source[self.position..].chars().next() else {
+                self.push_error(
+                    codes::UNTERMINATED_STRING,
+                    Span::new(start, self.position),
+                    "unterminated NBT string literal",
+                );
+                return;
+            };
+            match character {
+                '\'' => {
+                    self.position += 1;
+                    self.push(TokenKind::NbtText(value), Span::new(start, self.position));
+                    return;
+                }
+                '\n' | '\r' => {
+                    self.push_error(
+                        codes::UNTERMINATED_STRING,
+                        Span::new(start, self.position),
+                        "unterminated NBT string literal",
+                    );
+                    return;
+                }
+                '\\' => {
+                    let escape_start = self.position;
+                    self.position += 1;
+                    let Some(escaped) = self.source[self.position..].chars().next() else {
+                        self.push_error(
+                            codes::UNTERMINATED_STRING,
+                            Span::new(start, self.position),
+                            "unterminated NBT string literal",
+                        );
+                        return;
+                    };
+                    match escaped {
+                        '\'' => {
+                            value.push('\'');
+                            self.position += 1;
+                        }
+                        '"' => {
+                            value.push('"');
+                            self.position += 1;
+                        }
+                        '\\' => {
+                            value.push('\\');
+                            self.position += 1;
+                        }
+                        '\n' | '\r' => {
+                            self.push_error(
+                                codes::UNTERMINATED_STRING,
+                                Span::new(start, self.position),
+                                "unterminated NBT string literal",
+                            );
+                            return;
+                        }
+                        other => {
+                            self.position += other.len_utf8();
+                            self.push_error(
+                                codes::INVALID_ESCAPE,
+                                Span::new(escape_start, self.position),
+                                format!(
+                                    "unsupported escape `\\{other}` in an NBT string; only `\\'`, `\\\"`, and `\\\\` are allowed"
+                                ),
+                            );
+                            value.push(other);
+                        }
+                    }
+                }
+                other => {
+                    value.push(other);
+                    self.position += other.len_utf8();
+                }
+            }
+        }
     }
 
     fn lex_string(&mut self) {
@@ -433,6 +573,8 @@ const fn punctuation(character: char) -> Option<TokenKind> {
         ')' => TokenKind::RParen,
         '{' => TokenKind::LBrace,
         '}' => TokenKind::RBrace,
+        '[' => TokenKind::LBracket,
+        ']' => TokenKind::RBracket,
         ',' => TokenKind::Comma,
         ';' => TokenKind::Semicolon,
         '.' => TokenKind::Dot,

@@ -2492,6 +2492,66 @@ fn reference_examples_are_raw_free_and_compile() {
 }
 
 #[test]
+fn speed_sword_example_emits_structured_item_nbt_and_view_ray_search() {
+    let output = compile(include_str!(
+        "../../../examples/speed_sword_diamond_chest.bsl"
+    ));
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!("missing pack"));
+    let artifact = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap_or_else(|| unreachable!("missing artifact {path}"))
+    };
+
+    let predicate = artifact("data/speedsword/predicates/__bs/predicate_0.json");
+    assert_eq!(
+        predicate.contents.trim_end(),
+        r#"{"condition":"minecraft:location_check","predicate":{"block":{"nbt":"{CustomName:'{\"text\":\"diamond\"}'}"}}}"#
+    );
+    let advancement = artifact("data/speedsword/advancements/__bs/hooks/0.json");
+    assert!(
+        advancement
+            .contents
+            .contains("\"trigger\":\"minecraft:item_used_on_block\"")
+    );
+    assert!(
+        advancement
+            .contents
+            .contains("\"blocks\":[\"minecraft:chest\"]")
+    );
+
+    let hook = pack
+        .files
+        .iter()
+        .find(|file| file.contents.contains("anchored eyes positioned ^ ^ ^0.05"))
+        .unwrap_or_else(|| unreachable!("missing view-ray search"));
+    assert!(hook.contents.contains(
+        "execute anchored eyes positioned ^ ^ ^0.05 if block ~ ~ ~ minecraft:chest run summon minecraft:marker"
+    ));
+    assert!(
+        hook.contents
+            .contains("positioned ^ ^ ^6.00 if block ~ ~ ~ minecraft:chest")
+    );
+    assert!(hook.contents.contains(
+        "execute anchored eyes positioned ^ ^ ^0 at @e[type=minecraft:marker,tag=bstb_speedsword___bs_block_0,limit=1,sort=nearest,distance=..6] align xyz positioned ~0.5 ~0.5 ~0.5 anchored feet run function speedsword:__bs/internal/__bs_block_0"
+    ));
+
+    let item = pack
+        .files
+        .iter()
+        .find(|file| {
+            file.contents
+                .contains("item replace block ~ ~ ~ container.0 with")
+        })
+        .unwrap_or_else(|| unreachable!("missing item replacement"));
+    assert!(item.contents.contains(
+        r#"item replace block ~ ~ ~ container.0 with minecraft:diamond_sword{display:{Name:'{"text":"SpeedSword","color":"aqua","italic":false}'},AttributeModifiers:[{AttributeName:"generic.movement_speed",Name:"SpeedSword",Amount:0.2d,Operation:0,UUID:[I;1,2,3,4],Slot:"mainhand"}]} 1"#
+    ));
+}
+
+#[test]
 fn textual_ir_roundtrips_reference_examples() {
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     let mut paths = fs::read_dir(&directory)

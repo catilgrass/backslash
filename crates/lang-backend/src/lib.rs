@@ -1164,6 +1164,10 @@ fn append_operations(
                 radius,
                 function: callee,
             } => append_execute_at_each_block(lines, program, block, *radius, callee),
+            Operation::ExecuteAtTargetBlock {
+                block,
+                function: callee,
+            } => append_execute_at_target_block(lines, program, block, callee),
             Operation::Let { slot, value } | Operation::Assign { slot, value } => {
                 if optimize
                     && emit_local_store_optimized(
@@ -1554,6 +1558,14 @@ fn nearest_block_tag(namespace: &str, function: &str) -> String {
     )
 }
 
+fn target_block_tag(namespace: &str, function: &str) -> String {
+    format!(
+        "bstb_{}_{}",
+        sanitize_tag_part(namespace),
+        sanitize_tag_part(function)
+    )
+}
+
 fn nearest_block_offsets(radius: i32) -> Vec<(i32, i32, i32)> {
     let limit = i64::from(radius) * 2;
     let limit_squared = limit * limit;
@@ -1631,6 +1643,41 @@ fn append_execute_at_each_block(
         ));
     }
 }
+
+fn append_execute_at_target_block(
+    lines: &mut Vec<String>,
+    program: &Program,
+    block: &str,
+    callee: &str,
+) {
+    let Some(target) = program
+        .functions
+        .iter()
+        .find(|candidate| candidate.name == callee)
+    else {
+        return;
+    };
+    let tag = target_block_tag(&program.namespace, &target.name);
+    // Markers sit on the eye ray, so sorting from the eye selects the first
+    // matching sample; the final align restores the block-center position.
+    lines.push(format!("kill @e[type=minecraft:marker,tag={tag}]"));
+    for step in 1..=TARGET_BLOCK_STEPS {
+        let hundredths = step * TARGET_BLOCK_STEP_HUNDREDTHS;
+        let distance = format!("{}.{:02}", hundredths / 100, hundredths % 100);
+        lines.push(format!(
+            "execute anchored eyes positioned ^ ^ ^{distance} if block ~ ~ ~ {block} run summon minecraft:marker ~ ~ ~ {{Tags:[\"{tag}\"]}}"
+        ));
+    }
+    lines.push(format!(
+        "execute anchored eyes positioned ^ ^ ^0 at @e[type=minecraft:marker,tag={tag},limit=1,sort=nearest,distance=..{TARGET_BLOCK_DISTANCE}] align xyz positioned ~0.5 ~0.5 ~0.5 anchored feet run function {}",
+        function_id(&program.namespace, target)
+    ));
+    lines.push(format!("kill @e[type=minecraft:marker,tag={tag}]"));
+}
+
+const TARGET_BLOCK_STEP_HUNDREDTHS: u32 = 5;
+const TARGET_BLOCK_STEPS: u32 = 120;
+const TARGET_BLOCK_DISTANCE: u32 = 6;
 
 enum Operand {
     Literal(i32),

@@ -185,6 +185,74 @@ fn main() {
 }
 
 #[test]
+fn nbt_constants_resolve_in_document_queries_and_string_contexts() {
+    let source = r#"namespace demo;
+use std.exe;
+const TAG = { display: { Name: '{"text":"Hi"}' }, Flag: 1b };
+const ITEM = { tag: TAG };
+fn main() {
+    const LOCAL = { nested: TAG, count: 2b };
+    mc_summon("minecraft:armor_stand", 0, 64, 0, ITEM);
+    mc_give(@a, "minecraft:stone" + LOCAL, 1);
+    let found = block_nbt_matches(TAG);
+}
+"#;
+    let analysis = analyze_document(source);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let find_definition = |name: &str| {
+        analysis
+            .definitions
+            .iter()
+            .find(|definition| definition.name == name)
+            .unwrap_or_else(|| unreachable!("missing definition {name}"))
+    };
+    let tag = find_definition("TAG");
+    assert_eq!(tag.kind, DocumentSymbolKind::Constant);
+    assert!(tag.detail.starts_with("const TAG = {"));
+    let item = find_definition("ITEM");
+    assert_eq!(item.kind, DocumentSymbolKind::Constant);
+    let local = find_definition("LOCAL");
+    assert_eq!(local.kind, DocumentSymbolKind::Constant);
+
+    let tag_in_item_offset = source.find("{ tag: TAG }").unwrap() + "{ tag: ".len();
+    let tag_in_item = analysis
+        .target_at(tag_in_item_offset)
+        .unwrap_or_else(|| unreachable!("missing TAG reference in ITEM"));
+    assert_eq!(tag_in_item.range, tag.range);
+    let tag_in_local_offset = source.find("nested: TAG").unwrap() + "nested: ".len();
+    let tag_in_local = analysis
+        .target_at(tag_in_local_offset)
+        .unwrap_or_else(|| unreachable!("missing TAG reference in LOCAL"));
+    assert_eq!(tag_in_local.range, tag.range);
+    let tag_in_match_offset =
+        source.find("block_nbt_matches(TAG)").unwrap() + "block_nbt_matches(".len();
+    let tag_in_match = analysis
+        .target_at(tag_in_match_offset)
+        .unwrap_or_else(|| unreachable!("missing TAG reference in block_nbt_matches"));
+    assert_eq!(tag_in_match.range, tag.range);
+    let item_offset = source.find("0, ITEM").unwrap() + "0, ".len();
+    let item_target = analysis
+        .target_at(item_offset)
+        .unwrap_or_else(|| unreachable!("missing ITEM reference"));
+    assert_eq!(item_target.range, item.range);
+    let local_offset = source.find("\" + LOCAL").unwrap() + "\" + ".len();
+    let local_target = analysis
+        .target_at(local_offset)
+        .unwrap_or_else(|| unreachable!("missing LOCAL reference"));
+    assert_eq!(local_target.range, local.range);
+
+    let string_offset = source.find("Hi").unwrap();
+    assert_eq!(
+        completion_context(source, string_offset),
+        CompletionContext::String
+    );
+}
+
+#[test]
 fn completion_context_suppresses_strings_selectors_and_line_comments() {
     let source = "namespace demo;\nuse std.exe;\nfn main() {\n    let x = 1;\n    tellraw(@a, \"hello\");\n    // comment text\n    let y = x;\n}\n";
     let code = source.find("let x").unwrap();
@@ -263,7 +331,7 @@ fn folding_spans_cover_declarations_and_nested_control_blocks() {
 
 #[test]
 fn semantic_tokens_classify_resolved_names_keywords_and_literals() {
-    let source = "namespace demo;\nuse std.exe;\nconst LIMIT = 2;\nfn helper(a: Int) -> Int {\n    let b = a + LIMIT;\n    return b;\n}\nfn main() { let x = helper(1); }\n";
+    let source = "namespace demo;\nuse std.exe;\nconst LIMIT = 2;\nconst TAG = { Name: 'x', Count: 1b };\nfn helper(a: Int) -> Int {\n    let b = a + LIMIT;\n    return b;\n}\nfn main() { let x = helper(1); }\n";
     let tokens = semantic_tokens(source);
     let kinds_for = |needle: &str| {
         tokens
@@ -299,6 +367,16 @@ fn semantic_tokens_classify_resolved_names_keywords_and_literals() {
     );
     assert!(
         kinds_for("1")
+            .iter()
+            .all(|kind| *kind == SemanticTokenKind::Number)
+    );
+    assert!(
+        kinds_for("'x'")
+            .iter()
+            .all(|kind| *kind == SemanticTokenKind::String)
+    );
+    assert!(
+        kinds_for("1b")
             .iter()
             .all(|kind| *kind == SemanticTokenKind::Number)
     );

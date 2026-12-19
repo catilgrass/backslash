@@ -3,11 +3,12 @@
 use crate::ast::{
     AssignStmt, AwaitStmt, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
     ConstExpr, ExecuteStmt, FnDecl, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name,
-    Path, PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, TextExpr,
-    ValueType, WhileStmt,
+    NbtExpr, Path, PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt,
+    TextExpr, ValueType, WhileStmt,
 };
 use crate::commands;
 use crate::diagnostic::{Diagnostic, codes};
+use crate::nbt::{NbtKind, NbtValue};
 use crate::span::Span;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -123,6 +124,13 @@ pub struct AnalyzedNearestBlock {
     pub block: String,
     /// Search radius in blocks.
     pub radius: i32,
+}
+
+/// A checked view-ray target for an execute block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnalyzedTargetBlock {
+    /// Block id to find along the current executor's view ray.
+    pub block: String,
 }
 
 /// One checked function and its compile-time choices.
@@ -327,6 +335,8 @@ pub enum AnalyzedStmt {
         at_nearest: Option<AnalyzedNearestBlock>,
         /// Optional all-block search target for `execute at each_block(...)`.
         at_each_block: Option<AnalyzedNearestBlock>,
+        /// Optional view-ray search target for `execute at target_block(...)`.
+        at_target_block: Option<AnalyzedTargetBlock>,
         /// Generated block function name.
         function: String,
         /// Source span.
@@ -588,11 +598,15 @@ struct Analyzer {
     local_constants: BTreeMap<String, i32>,
     local_texts: BTreeMap<String, String>,
     local_selectors: BTreeMap<String, String>,
+    local_nbt: BTreeMap<String, NbtValue>,
     top_constants: BTreeMap<String, IntExpr>,
     top_constant_values: BTreeMap<String, i32>,
     top_constant_state: BTreeMap<String, u8>,
     top_selectors: BTreeMap<String, SelectorValue>,
     top_selector_values: BTreeMap<String, String>,
+    top_nbt: BTreeMap<String, NbtExpr>,
+    top_nbt_values: BTreeMap<String, NbtValue>,
+    top_nbt_state: BTreeMap<String, u8>,
     variables: BTreeMap<String, u32>,
     next_local: u32,
     current_function: String,
@@ -740,11 +754,15 @@ impl Analyzer {
             local_constants: BTreeMap::new(),
             local_texts: BTreeMap::new(),
             local_selectors: BTreeMap::new(),
+            local_nbt: BTreeMap::new(),
             top_constants: BTreeMap::new(),
             top_constant_values: BTreeMap::new(),
             top_constant_state: BTreeMap::new(),
             top_selectors: BTreeMap::new(),
             top_selector_values: BTreeMap::new(),
+            top_nbt: BTreeMap::new(),
+            top_nbt_values: BTreeMap::new(),
+            top_nbt_state: BTreeMap::new(),
             variables: BTreeMap::new(),
             next_local: 0,
             current_function: String::new(),
@@ -806,6 +824,7 @@ impl Analyzer {
             self.local_constants.clear();
             self.local_texts.clear();
             self.local_selectors.clear();
+            self.local_nbt.clear();
             self.variables.clear();
             self.next_local = 0;
             self.anchors.clear();
@@ -1022,6 +1041,9 @@ impl Analyzer {
         self.top_constant_state.clear();
         self.top_selectors.clear();
         self.top_selector_values.clear();
+        self.top_nbt.clear();
+        self.top_nbt_values.clear();
+        self.top_nbt_state.clear();
         for declaration in constants {
             let name = declaration.name.text.clone();
             if !self.validate_constant_name(&declaration.name) {
@@ -1029,6 +1051,7 @@ impl Analyzer {
             }
             if self.top_constants.contains_key(&name)
                 || self.top_selectors.contains_key(&name)
+                || self.top_nbt.contains_key(&name)
                 || functions.contains_key(&name)
             {
                 self.error(
@@ -1046,6 +1069,9 @@ impl Analyzer {
                 ConstExpr::Selector(selector) => {
                     self.top_selectors.insert(name, selector.clone());
                 }
+                ConstExpr::Nbt(value) => {
+                    self.top_nbt.insert(name, value.clone());
+                }
             }
         }
         let names: Vec<String> = self.top_constants.keys().cloned().collect();
@@ -1058,6 +1084,11 @@ impl Analyzer {
             if let Some(value) = self.resolve_selector(&selector) {
                 self.top_selector_values.insert(name, value);
             }
+        }
+        let nbt_names: Vec<String> = self.top_nbt.keys().cloned().collect();
+        for name in nbt_names {
+            let span = Span::point(0);
+            let _ = self.resolve_top_nbt(&name, span);
         }
     }
 
@@ -1096,10 +1127,12 @@ impl Analyzer {
         if self.local_constants.contains_key(&name)
             || self.local_texts.contains_key(&name)
             || self.local_selectors.contains_key(&name)
+            || self.local_nbt.contains_key(&name)
             || self.variables.contains_key(&name)
             || self.anchors.contains_key(&name)
             || self.top_constants.contains_key(&name)
             || self.top_selectors.contains_key(&name)
+            || self.top_nbt.contains_key(&name)
             || functions.contains_key(&name)
         {
             self.error(
@@ -1130,6 +1163,20 @@ impl Analyzer {
                     self.local_selectors.insert(name, value);
                 }
             }
+            ConstExpr::Nbt(value) => {
+                if self.hook_entity_bindings.contains(&name) {
+                    self.error(
+                        codes::DUPLICATE_CONSTANT,
+                        "name",
+                        declaration.name.span,
+                        format!("NBT constant `{name}` conflicts with a hook entity binding"),
+                    );
+                    return;
+                }
+                if let Some(value) = self.resolve_nbt_expr(value) {
+                    self.local_nbt.insert(name, value);
+                }
+            }
         }
     }
 
@@ -1151,8 +1198,10 @@ impl Analyzer {
                 || self.anchors.contains_key(name)
                 || self.local_constants.contains_key(name)
                 || self.local_selectors.contains_key(name)
+                || self.local_nbt.contains_key(name)
                 || self.top_constants.contains_key(name)
                 || self.top_selectors.contains_key(name)
+                || self.top_nbt.contains_key(name)
                 || declared.contains_key(name)
             {
                 self.error(
@@ -1262,6 +1311,7 @@ impl Analyzer {
         let saved_constants = self.local_constants.clone();
         let saved_texts = self.local_texts.clone();
         let saved_selectors = self.local_selectors.clone();
+        let saved_nbt = self.local_nbt.clone();
         let saved_anchors = self.anchors.clone();
         let saved_next_local = self.next_local;
         let saved_next_anchor = self.next_anchor;
@@ -1274,6 +1324,7 @@ impl Analyzer {
         self.local_constants.clear();
         self.local_texts.clear();
         self.local_selectors.clear();
+        self.local_nbt.clear();
         self.variables.clear();
         self.anchors.clear();
         self.next_local = 0;
@@ -1311,6 +1362,7 @@ impl Analyzer {
         self.local_constants = saved_constants;
         self.local_texts = saved_texts;
         self.local_selectors = saved_selectors;
+        self.local_nbt = saved_nbt;
         self.anchors = saved_anchors;
         self.next_local = saved_next_local;
         self.next_anchor = saved_next_anchor;
@@ -1597,6 +1649,21 @@ impl Analyzer {
             );
             return false;
         }
+        if let Some(binding) = hook.bindings.first()
+            && let Some(name) = &binding.name
+            && self.top_nbt.contains_key(&name.text)
+        {
+            self.error(
+                codes::INVALID_HOOK,
+                "name",
+                binding.span,
+                format!(
+                    "hook binding `{}` conflicts with an NBT constant",
+                    name.text
+                ),
+            );
+            return false;
+        }
         true
     }
 
@@ -1615,8 +1682,10 @@ impl Analyzer {
             || self.local_constants.contains_key(name)
             || self.local_texts.contains_key(name)
             || self.local_selectors.contains_key(name)
+            || self.local_nbt.contains_key(name)
             || self.top_constants.contains_key(name)
             || self.top_selectors.contains_key(name)
+            || self.top_nbt.contains_key(name)
             || declared.contains_key(name)
         {
             self.error(
@@ -1650,6 +1719,7 @@ impl Analyzer {
         let outer_constants = self.local_constants.clone();
         let outer_texts = self.local_texts.clone();
         let outer_selectors = self.local_selectors.clone();
+        let outer_nbt = self.local_nbt.clone();
         let outer_anchors = self.anchors.clone();
         self.control_depth += 1;
         let then_branch = self.check_statements(&statement.then_branch.statements, declared);
@@ -1657,6 +1727,7 @@ impl Analyzer {
         self.local_constants = outer_constants.clone();
         self.local_texts = outer_texts.clone();
         self.local_selectors = outer_selectors.clone();
+        self.local_nbt = outer_nbt.clone();
         self.anchors = outer_anchors.clone();
         let else_branch = statement
             .else_branch
@@ -1669,6 +1740,7 @@ impl Analyzer {
         self.local_constants = outer_constants;
         self.local_texts = outer_texts;
         self.local_selectors = outer_selectors;
+        self.local_nbt = outer_nbt;
         self.anchors = outer_anchors;
         Some(AnalyzedStmt::If {
             condition,
@@ -1688,6 +1760,7 @@ impl Analyzer {
         let outer_constants = self.local_constants.clone();
         let outer_texts = self.local_texts.clone();
         let outer_selectors = self.local_selectors.clone();
+        let outer_nbt = self.local_nbt.clone();
         let outer_anchors = self.anchors.clone();
         self.control_depth += 1;
         let body = self.check_statements(&statement.body.statements, declared);
@@ -1696,6 +1769,7 @@ impl Analyzer {
         self.local_constants = outer_constants;
         self.local_texts = outer_texts;
         self.local_selectors = outer_selectors;
+        self.local_nbt = outer_nbt;
         self.anchors = outer_anchors;
         Some(AnalyzedStmt::While {
             condition,
@@ -1794,6 +1868,7 @@ impl Analyzer {
                 || position.is_some()
                 || dimension.is_some()
                 || statement.at.is_some()
+                || statement.at_target_block.is_some()
                 || statement.at_each_block.is_some()
             {
                 self.error(
@@ -1838,6 +1913,7 @@ impl Analyzer {
                 || position.is_some()
                 || dimension.is_some()
                 || statement.at.is_some()
+                || statement.at_target_block.is_some()
                 || at_nearest.is_some()
             {
                 self.error(
@@ -1877,12 +1953,47 @@ impl Analyzer {
         } else {
             None
         };
+        let at_target_block = if let Some(target) = &statement.at_target_block {
+            if selector.is_some()
+                || position.is_some()
+                || dimension.is_some()
+                || statement.at.is_some()
+                || at_nearest.is_some()
+                || at_each_block.is_some()
+            {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    target.span,
+                    "`at target_block` cannot be combined with `in`, `as`, `positioned`, or another `at` clause",
+                );
+                return None;
+            }
+            if !is_valid_block_search_target(&target.block) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    target.span,
+                    format!(
+                        "unknown Minecraft Java 1.20.1 block id or block tag `{}`",
+                        target.block
+                    ),
+                );
+                return None;
+            }
+            Some(AnalyzedTargetBlock {
+                block: target.block.clone(),
+            })
+        } else {
+            None
+        };
         let function = format!("__bs_block_{}", self.block_counter);
         self.block_counter += 1;
         let saved_variables = self.variables.clone();
         let saved_constants = self.local_constants.clone();
         let saved_texts = self.local_texts.clone();
         let saved_selectors = self.local_selectors.clone();
+        let saved_nbt = self.local_nbt.clone();
         let saved_anchors = self.anchors.clone();
         let saved_next_local = self.next_local;
         let saved_next_anchor = self.next_anchor;
@@ -1915,6 +2026,7 @@ impl Analyzer {
         self.local_constants = saved_constants;
         self.local_texts = saved_texts;
         self.local_selectors = saved_selectors;
+        self.local_nbt = saved_nbt;
         self.anchors = saved_anchors;
         self.next_local = saved_next_local;
         self.next_anchor = saved_next_anchor;
@@ -1930,6 +2042,7 @@ impl Analyzer {
             at_selector,
             at_nearest,
             at_each_block,
+            at_target_block,
             function,
             span: statement.span,
         })
@@ -1951,6 +2064,15 @@ impl Analyzer {
             return Some(selector.clone());
         }
         if self.top_selectors.contains_key(&name.text) {
+            return None;
+        }
+        if self.local_nbt.contains_key(&name.text) || self.top_nbt.contains_key(&name.text) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                name.span,
+                format!("NBT constant `{}` cannot be used as a selector", name.text),
+            );
             return None;
         }
         if self.hook_entity_bindings.contains(&name.text) {
@@ -2385,6 +2507,7 @@ impl Analyzer {
             | IntExpr::LocationScore { .. }
             | IntExpr::GlobalScore { .. }
             | IntExpr::PredicateMatches { .. }
+            | IntExpr::BlockNbtMatches { .. }
             | IntExpr::GameTime { .. }
             | IntExpr::GameRule { .. } => false,
         }
@@ -2458,8 +2581,10 @@ impl Analyzer {
             || self.local_constants.contains_key(name)
             || self.local_texts.contains_key(name)
             || self.local_selectors.contains_key(name)
+            || self.local_nbt.contains_key(name)
             || self.top_constants.contains_key(name)
             || self.top_selectors.contains_key(name)
+            || self.top_nbt.contains_key(name)
             || functions.contains_key(name)
         {
             self.error(
@@ -2502,6 +2627,13 @@ impl Analyzer {
                     if let Some(text) = self.local_texts.get(name) {
                         return Some(text.clone());
                     }
+                    if let Some(value) = self.local_nbt.get(name) {
+                        return Some(value.to_snbt());
+                    }
+                    if self.top_nbt.contains_key(name) {
+                        let value = self.resolve_top_nbt(name, *span)?;
+                        return Some(value.to_snbt());
+                    }
                     if self.variables.contains_key(name) || self.anchors.contains_key(name) {
                         self.error(
                             codes::INVALID_ARGUMENT,
@@ -2542,8 +2674,10 @@ impl Analyzer {
             || self.local_constants.contains_key(name)
             || self.local_texts.contains_key(name)
             || self.local_selectors.contains_key(name)
+            || self.local_nbt.contains_key(name)
             || self.top_constants.contains_key(name)
             || self.top_selectors.contains_key(name)
+            || self.top_nbt.contains_key(name)
             || functions.contains_key(name)
         {
             self.error(
@@ -2784,6 +2918,10 @@ impl Analyzer {
                 let index = self.register_predicate(condition, *span)?;
                 Some(AnalyzedIntExpr::PredicateMatches { index })
             }
+            IntExpr::BlockNbtMatches { nbt, span } => {
+                let index = self.block_nbt_predicate(nbt, *span)?;
+                Some(AnalyzedIntExpr::PredicateMatches { index })
+            }
             IntExpr::GameTime { .. } => Some(AnalyzedIntExpr::GameTime),
             IntExpr::GameRule { rule, span } => {
                 if !is_valid_gamerule_name(rule) {
@@ -2953,6 +3091,221 @@ impl Analyzer {
             self.top_constant_values.insert(name.to_owned(), value);
         }
         value
+    }
+
+    fn resolve_top_nbt(&mut self, name: &str, span: Span) -> Option<NbtValue> {
+        if let Some(value) = self.top_nbt_values.get(name) {
+            return Some(value.clone());
+        }
+        match self.top_nbt_state.get(name).copied().unwrap_or(0) {
+            1 => {
+                self.error(
+                    codes::CONSTANT_CYCLE,
+                    "const",
+                    span,
+                    format!("constant `{name}` depends on itself"),
+                );
+                return None;
+            }
+            2 => return None,
+            _ => {}
+        }
+        let expression = self.top_nbt.get(name)?.clone();
+        self.top_nbt_state.insert(name.to_owned(), 1);
+        let value = self.resolve_nbt_expr(&expression);
+        self.top_nbt_state.insert(name.to_owned(), 2);
+        if let Some(value) = &value {
+            self.top_nbt_values.insert(name.to_owned(), value.clone());
+        }
+        value
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn resolve_nbt_expr(&mut self, expression: &NbtExpr) -> Option<NbtValue> {
+        match expression {
+            NbtExpr::Byte { value, .. } => Some(NbtValue::Byte(*value)),
+            NbtExpr::Short { value, .. } => Some(NbtValue::Short(*value)),
+            NbtExpr::Int { value, .. } => Some(NbtValue::Int(*value)),
+            NbtExpr::Long { value, .. } => Some(NbtValue::Long(*value)),
+            NbtExpr::Float { value, .. } => Some(NbtValue::Float(*value)),
+            NbtExpr::Double { value, .. } => Some(NbtValue::Double(*value)),
+            NbtExpr::String { value, .. } => Some(NbtValue::String(value.clone())),
+            NbtExpr::ByteArray { values, .. } => {
+                let mut result = Vec::with_capacity(values.len());
+                for value in values {
+                    match self.resolve_nbt_expr(value)? {
+                        NbtValue::Byte(byte) => result.push(byte),
+                        other => {
+                            self.error(
+                                codes::INVALID_ARGUMENT,
+                                "type",
+                                value.span(),
+                                format!(
+                                    "NBT byte array elements must be byte literals, found {}",
+                                    other.kind().name()
+                                ),
+                            );
+                            return None;
+                        }
+                    }
+                }
+                Some(NbtValue::ByteArray(result))
+            }
+            NbtExpr::IntArray { values, .. } => {
+                let mut result = Vec::with_capacity(values.len());
+                for value in values {
+                    match self.resolve_nbt_expr(value)? {
+                        NbtValue::Int(int) => result.push(int),
+                        other => {
+                            self.error(
+                                codes::INVALID_ARGUMENT,
+                                "type",
+                                value.span(),
+                                format!(
+                                    "NBT int array elements must be int literals, found {}",
+                                    other.kind().name()
+                                ),
+                            );
+                            return None;
+                        }
+                    }
+                }
+                Some(NbtValue::IntArray(result))
+            }
+            NbtExpr::LongArray { values, .. } => {
+                let mut result = Vec::with_capacity(values.len());
+                for value in values {
+                    match self.resolve_nbt_expr(value)? {
+                        NbtValue::Long(long) => result.push(long),
+                        other => {
+                            self.error(
+                                codes::INVALID_ARGUMENT,
+                                "type",
+                                value.span(),
+                                format!(
+                                    "NBT long array elements must be long literals, found {}",
+                                    other.kind().name()
+                                ),
+                            );
+                            return None;
+                        }
+                    }
+                }
+                Some(NbtValue::LongArray(result))
+            }
+            NbtExpr::List { values, .. } => {
+                let mut result = Vec::with_capacity(values.len());
+                let mut expected_kind: Option<NbtKind> = None;
+                for value in values {
+                    let resolved = self.resolve_nbt_expr(value)?;
+                    let kind = resolved.kind();
+                    if let Some(expected) = expected_kind
+                        && expected != kind
+                    {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            value.span(),
+                            format!(
+                                "NBT list elements must use one tag type; found {} and {}",
+                                expected.name(),
+                                kind.name()
+                            ),
+                        );
+                        return None;
+                    }
+                    expected_kind = Some(kind);
+                    result.push(resolved);
+                }
+                Some(NbtValue::List(result))
+            }
+            NbtExpr::Compound { entries, .. } => {
+                let mut seen = BTreeSet::new();
+                let mut result = Vec::with_capacity(entries.len());
+                for entry in entries {
+                    if !seen.insert(entry.key.clone()) {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            entry.key_span,
+                            format!("duplicate NBT compound key `{}`", entry.key),
+                        );
+                        return None;
+                    }
+                    let value = self.resolve_nbt_expr(&entry.value)?;
+                    result.push((entry.key.clone(), value));
+                }
+                Some(NbtValue::Compound(result))
+            }
+            NbtExpr::Reference(path) => self.resolve_nbt_reference(path),
+        }
+    }
+
+    fn resolve_nbt_reference(&mut self, path: &Path) -> Option<NbtValue> {
+        if path.segments.len() != 1 {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                path.span,
+                "qualified NBT constants are not supported; use a single constant name",
+            );
+            return None;
+        }
+        let name = path.segments[0].text.as_str();
+        if let Some(value) = self.local_nbt.get(name) {
+            return Some(value.clone());
+        }
+        if self.top_nbt.contains_key(name) {
+            return self.resolve_top_nbt(name, path.span);
+        }
+        if self.local_constants.contains_key(name) || self.top_constants.contains_key(name) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                path.span,
+                format!("integer constant `{name}` cannot be used as NBT"),
+            );
+            return None;
+        }
+        if self.local_selectors.contains_key(name) || self.top_selectors.contains_key(name) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                path.span,
+                format!("selector constant `{name}` cannot be used as NBT"),
+            );
+            return None;
+        }
+        self.error(
+            codes::UNKNOWN_NAME,
+            "name",
+            path.span,
+            format!("unknown NBT constant `{name}`"),
+        );
+        None
+    }
+
+    fn block_nbt_predicate(&mut self, nbt: &NbtExpr, span: Span) -> Option<usize> {
+        let value = self.resolve_nbt_expr(nbt)?;
+        if !matches!(&value, NbtValue::Compound(_)) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                span,
+                "block_nbt_matches expects a compound NBT pattern",
+            );
+            return None;
+        }
+        let condition = serde_json::json!({
+            "condition": "minecraft:location_check",
+            "predicate": {
+                "block": {
+                    "nbt": value.to_snbt()
+                }
+            }
+        })
+        .to_string();
+        self.register_predicate(condition, span)
     }
 
     fn check_await(&mut self, statement: &AwaitStmt) -> Option<AnalyzedStmt> {
@@ -3150,6 +3503,10 @@ impl Analyzer {
                 let text = self.evaluate_text_expr(expression)?;
                 self.render_minecraft_text_argument(&text, argument.span)
             }
+            CallArgValue::Nbt(expression) => {
+                let value = self.resolve_nbt_expr(expression)?;
+                Some(value.to_snbt())
+            }
             CallArgValue::Selector(selector) => Some(selector.clone()),
             CallArgValue::Select(select) => {
                 self.resolve_selector(&SelectorValue::Select(select.clone()))
@@ -3173,6 +3530,13 @@ impl Analyzer {
                     let name = path.segments[0].text.as_str();
                     if let Some(text) = self.local_texts.get(name).cloned() {
                         return self.render_minecraft_text_argument(&text, argument.span);
+                    }
+                    if let Some(value) = self.local_nbt.get(name).cloned() {
+                        return Some(value.to_snbt());
+                    }
+                    if self.top_nbt.contains_key(name) {
+                        let value = self.resolve_top_nbt(name, argument.span)?;
+                        return Some(value.to_snbt());
                     }
                     if self.hook_entity_bindings.contains(name) {
                         return Some("@s".to_owned());
@@ -3327,7 +3691,10 @@ impl Analyzer {
                 );
                 return None;
             }
-            CallArgValue::Text(_) | CallArgValue::TextExpr(_) | CallArgValue::Int(_) => {
+            CallArgValue::Text(_)
+            | CallArgValue::TextExpr(_)
+            | CallArgValue::Int(_)
+            | CallArgValue::Nbt(_) => {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
@@ -3351,6 +3718,7 @@ impl Analyzer {
             CallArgValue::Selector(_)
             | CallArgValue::Select(_)
             | CallArgValue::Int(_)
+            | CallArgValue::Nbt(_)
             | CallArgValue::SelfValue => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -3405,7 +3773,10 @@ impl Analyzer {
                 );
                 None
             }
-            CallArgValue::Text(_) | CallArgValue::TextExpr(_) | CallArgValue::Int(_) => {
+            CallArgValue::Text(_)
+            | CallArgValue::TextExpr(_)
+            | CallArgValue::Int(_)
+            | CallArgValue::Nbt(_) => {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
@@ -3438,6 +3809,7 @@ impl Analyzer {
             CallArgValue::Selector(_)
             | CallArgValue::Select(_)
             | CallArgValue::Int(_)
+            | CallArgValue::Nbt(_)
             | CallArgValue::SelfValue => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -3785,6 +4157,7 @@ impl Analyzer {
             | IntExpr::LocationScore { .. }
             | IntExpr::GlobalScore { .. }
             | IntExpr::PredicateMatches { .. }
+            | IntExpr::BlockNbtMatches { .. }
             | IntExpr::GameTime { .. }
             | IntExpr::GameRule { .. } => true,
         }
@@ -4125,6 +4498,15 @@ impl Analyzer {
                 );
                 None
             }
+            IntExpr::BlockNbtMatches { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    "`block_nbt_matches(...)` is a runtime block query and cannot be used in compile-time expressions",
+                );
+                None
+            }
             IntExpr::PositionInt { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -4209,6 +4591,15 @@ impl Analyzer {
             }
             if self.top_constants.contains_key(&name) {
                 return self.resolve_top_constant(&name, path.span);
+            }
+            if self.local_nbt.contains_key(&name) || self.top_nbt.contains_key(&name) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    path.span,
+                    format!("NBT constant `{name}` cannot be used as an integer"),
+                );
+                return None;
             }
             if self.local_selectors.contains_key(&name) || self.top_selectors.contains_key(&name) {
                 self.error(

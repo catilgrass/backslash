@@ -251,6 +251,28 @@ impl Program {
                 ),
             });
         }
+        if let Operation::ExecuteAtNearestBlock {
+            function: callee, ..
+        }
+        | Operation::ExecuteAtEachBlock {
+            function: callee, ..
+        }
+        | Operation::ExecuteAtTargetBlock {
+            function: callee, ..
+        } = operation
+            && !self
+                .functions
+                .iter()
+                .any(|candidate| &candidate.name == callee)
+        {
+            return Err(ValidationError {
+                block: block_index,
+                message: format!(
+                    "block search in `{}` names unknown target `{callee}`",
+                    function.name
+                ),
+            });
+        }
         if let Operation::Let { slot, .. }
         | Operation::Assign { slot, .. }
         | Operation::ResetLoopCounter { slot, .. }
@@ -438,6 +460,13 @@ pub enum Operation {
         block: String,
         /// Search radius in blocks.
         radius: i32,
+        /// Generated body function.
+        function: String,
+    },
+    /// Execute a generated function at the first matching block on the current view ray.
+    ExecuteAtTargetBlock {
+        /// Block id to find.
+        block: String,
         /// Generated body function.
         function: String,
     },
@@ -762,6 +791,7 @@ impl BlockBuilder {
                     function,
                     at_nearest,
                     at_each_block,
+                    at_target_block,
                     ..
                 } => {
                     if let Some(target) = at_nearest {
@@ -778,6 +808,13 @@ impl BlockBuilder {
                             .push(Operation::ExecuteAtEachBlock {
                                 block: target.block.clone(),
                                 radius: target.radius,
+                                function: function.clone(),
+                            });
+                    } else if let Some(target) = at_target_block {
+                        self.blocks[current]
+                            .operations
+                            .push(Operation::ExecuteAtTargetBlock {
+                                block: target.block.clone(),
                                 function: function.clone(),
                             });
                     } else {

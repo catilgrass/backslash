@@ -3,9 +3,9 @@
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
     ConstExpr, ExecuteStmt, FnDecl, HookBinding, HookBlockFilter, HookDecl, HookDimensionFilter,
-    HookTextFilter, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name, NearestBlockTarget, Param,
-    Path, PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl,
-    Stmt, TextExpr, UseDecl, ValueType, WhileStmt,
+    HookTextFilter, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name, NbtEntry, NbtExpr,
+    NearestBlockTarget, Param, Path, PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue,
+    StatHookSpec, StateDecl, Stmt, TargetBlockTarget, TextExpr, UseDecl, ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -35,6 +35,56 @@ struct Parser<'tokens> {
     tokens: &'tokens [Token],
     position: usize,
     diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum NbtNumericKind {
+    Byte,
+    Short,
+    Int,
+    Long,
+    Float,
+    Double,
+}
+
+impl NbtNumericKind {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Byte => "byte",
+            Self::Short => "short",
+            Self::Int => "int",
+            Self::Long => "long",
+            Self::Float => "float",
+            Self::Double => "double",
+        }
+    }
+
+    fn integer_range(self) -> Option<(i128, i128)> {
+        match self {
+            Self::Byte => Some((i128::from(i8::MIN), i128::from(i8::MAX))),
+            Self::Short => Some((i128::from(i16::MIN), i128::from(i16::MAX))),
+            Self::Int => Some((i128::from(i32::MIN), i128::from(i32::MAX))),
+            Self::Long => Some((i128::from(i64::MIN), i128::from(i64::MAX))),
+            Self::Float | Self::Double => None,
+        }
+    }
+}
+
+fn split_nbt_number(raw: &str) -> (&str, NbtNumericKind) {
+    let Some(last) = raw.chars().last() else {
+        return (raw, NbtNumericKind::Double);
+    };
+    let kind = match last {
+        'b' | 'B' => Some(NbtNumericKind::Byte),
+        's' | 'S' => Some(NbtNumericKind::Short),
+        'l' | 'L' => Some(NbtNumericKind::Long),
+        'f' | 'F' => Some(NbtNumericKind::Float),
+        'd' | 'D' => Some(NbtNumericKind::Double),
+        _ => None,
+    };
+    kind.map_or((raw, NbtNumericKind::Double), |kind| {
+        (&raw[..raw.len() - last.len_utf8()], kind)
+    })
 }
 
 impl<'tokens> Parser<'tokens> {
@@ -134,6 +184,17 @@ impl<'tokens> Parser<'tokens> {
         None
     }
 
+    fn integer_literal(&mut self, value: u64, span: Span) -> i32 {
+        i32::try_from(value).unwrap_or_else(|_| {
+            self.error(
+                codes::INVALID_INTEGER,
+                span,
+                "integer literal must be in 0..=2147483647",
+            );
+            0
+        })
+    }
+
     fn parse_program(&mut self) -> Program {
         let mut program = Program::default();
         if self.check_keyword(Keyword::Namespace) {
@@ -216,7 +277,13 @@ impl<'tokens> Parser<'tokens> {
             self.skip_to_statement_end();
             return None;
         }
-        let value = if self.is_select_call_start()
+        let value = if self.is_nbt_literal_start() {
+            let Some(value) = self.parse_nbt_value() else {
+                self.skip_to_statement_end();
+                return None;
+            };
+            ConstExpr::Nbt(value)
+        } else if self.is_select_call_start()
             || matches!(self.current().kind, TokenKind::Selector(_))
         {
             let Some(selector) = self.parse_const_selector() else {
@@ -258,6 +325,340 @@ impl<'tokens> Parser<'tokens> {
             );
             None
         }
+    }
+
+    fn is_nbt_literal_start(&self) -> bool {
+        matches!(
+            self.current().kind,
+            TokenKind::LBrace
+                | TokenKind::LBracket
+                | TokenKind::NbtNumber(_)
+                | TokenKind::NbtText(_)
+        ) || (matches!(self.current().kind, TokenKind::Minus)
+            && matches!(
+                self.tokens.get(self.position + 1),
+                Some(Token {
+                    kind: TokenKind::NbtNumber(_),
+                    ..
+                })
+            ))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn parse_nbt_value(&mut self) -> Option<NbtExpr> {
+        match &self.current().kind {
+            TokenKind::LBrace => self.parse_nbt_compound(),
+            TokenKind::LBracket => self.parse_nbt_list(),
+            TokenKind::Text(text) | TokenKind::NbtText(text) => {
+                let value = text.clone();
+                let span = self.current().span;
+                self.bump();
+                Some(NbtExpr::String { value, span })
+            }
+            TokenKind::Integer(_) | TokenKind::Minus | TokenKind::NbtNumber(_) => {
+                self.parse_nbt_number(None)
+            }
+            TokenKind::Identifier(_) => {
+                let path = self.parse_path("an NBT constant")?;
+                Some(NbtExpr::Reference(path))
+            }
+            TokenKind::Keyword(Keyword::True | Keyword::False) => {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "NBT has no boolean tag; use `1b` or `0b`",
+                );
+                None
+            }
+            _ => {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "expected an NBT value");
+                None
+            }
+        }
+    }
+
+    fn parse_nbt_compound(&mut self) -> Option<NbtExpr> {
+        let start = self.current().span;
+        self.bump();
+        let mut entries = Vec::new();
+        if self.eat_kind(&TokenKind::RBrace) {
+            let span = start.join(self.previous_span());
+            return Some(NbtExpr::Compound { entries, span });
+        }
+        loop {
+            if self.at_eof() {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "unclosed NBT compound");
+                return None;
+            }
+            let key_token = self.current().clone();
+            let key = match &key_token.kind {
+                TokenKind::Identifier(text) | TokenKind::Text(text) | TokenKind::NbtText(text) => {
+                    text.clone()
+                }
+                _ => {
+                    self.error(
+                        codes::SYNTAX,
+                        key_token.span,
+                        "expected an NBT compound key",
+                    );
+                    return None;
+                }
+            };
+            self.bump();
+            if !self.expect_kind(&TokenKind::Colon, "`:` after an NBT compound key") {
+                return None;
+            }
+            let value = self.parse_nbt_value()?;
+            entries.push(NbtEntry {
+                key,
+                key_span: key_token.span,
+                value,
+            });
+            if self.eat_kind(&TokenKind::Comma) {
+                if self.eat_kind(&TokenKind::RBrace) {
+                    let span = start.join(self.previous_span());
+                    return Some(NbtExpr::Compound { entries, span });
+                }
+                continue;
+            }
+            if self.eat_kind(&TokenKind::RBrace) {
+                let span = start.join(self.previous_span());
+                return Some(NbtExpr::Compound { entries, span });
+            }
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "expected `,` or `}` in an NBT compound",
+            );
+            return None;
+        }
+    }
+
+    fn parse_nbt_list(&mut self) -> Option<NbtExpr> {
+        let start = self.current().span;
+        self.bump();
+        let array_kind = match &self.current().kind {
+            TokenKind::Identifier(name)
+                if matches!(name.as_str(), "B" | "I" | "L")
+                    && matches!(
+                        self.tokens.get(self.position + 1),
+                        Some(Token {
+                            kind: TokenKind::Semicolon,
+                            ..
+                        })
+                    ) =>
+            {
+                Some(match name.as_str() {
+                    "B" => NbtNumericKind::Byte,
+                    "I" => NbtNumericKind::Int,
+                    "L" => NbtNumericKind::Long,
+                    _ => return None,
+                })
+            }
+            _ => None,
+        };
+        if array_kind.is_some() {
+            self.bump();
+            self.bump();
+        }
+        let mut values = Vec::new();
+        if !self.eat_kind(&TokenKind::RBracket) {
+            loop {
+                if self.at_eof() {
+                    let span = self.current().span;
+                    self.error(codes::SYNTAX, span, "unclosed NBT list");
+                    return None;
+                }
+                let value = match array_kind {
+                    Some(kind) => self.parse_nbt_number(Some(kind))?,
+                    None => self.parse_nbt_value()?,
+                };
+                values.push(value);
+                if self.eat_kind(&TokenKind::Comma) {
+                    if self.eat_kind(&TokenKind::RBracket) {
+                        break;
+                    }
+                    continue;
+                }
+                if self.eat_kind(&TokenKind::RBracket) {
+                    break;
+                }
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "expected `,` or `]` in an NBT list");
+                return None;
+            }
+        }
+        let span = start.join(self.previous_span());
+        Some(match array_kind {
+            Some(NbtNumericKind::Byte) => NbtExpr::ByteArray { values, span },
+            Some(NbtNumericKind::Int) => NbtExpr::IntArray { values, span },
+            Some(NbtNumericKind::Long) => NbtExpr::LongArray { values, span },
+            Some(NbtNumericKind::Short | NbtNumericKind::Float | NbtNumericKind::Double) | None => {
+                NbtExpr::List { values, span }
+            }
+        })
+    }
+
+    fn parse_nbt_number(&mut self, expected: Option<NbtNumericKind>) -> Option<NbtExpr> {
+        let start = self.current().span;
+        let negative = self.eat_kind(&TokenKind::Minus);
+        let token = self.current().clone();
+        let span = if negative {
+            start.join(token.span)
+        } else {
+            token.span
+        };
+        match token.kind {
+            TokenKind::Integer(magnitude) => {
+                self.bump();
+                let signed = if negative {
+                    -i128::from(magnitude)
+                } else {
+                    i128::from(magnitude)
+                };
+                self.nbt_integer(expected.unwrap_or(NbtNumericKind::Int), signed, span)
+            }
+            TokenKind::NbtNumber(raw) => {
+                self.bump();
+                self.nbt_number_text(&raw, negative, expected, span)
+            }
+            _ => {
+                self.error(codes::SYNTAX, token.span, "expected an NBT number");
+                None
+            }
+        }
+    }
+
+    fn nbt_integer(&mut self, kind: NbtNumericKind, value: i128, span: Span) -> Option<NbtExpr> {
+        let Some((low, high)) = kind.integer_range() else {
+            self.error(codes::SYNTAX, span, "expected an integer NBT literal");
+            return None;
+        };
+        if value < low || value > high {
+            self.error(
+                codes::INVALID_INTEGER,
+                span,
+                format!("NBT {} literal is outside {low}..={high}", kind.name()),
+            );
+            return None;
+        }
+        let value = match kind {
+            NbtNumericKind::Byte => NbtExpr::Byte {
+                value: i8::try_from(value).ok()?,
+                span,
+            },
+            NbtNumericKind::Short => NbtExpr::Short {
+                value: i16::try_from(value).ok()?,
+                span,
+            },
+            NbtNumericKind::Int => NbtExpr::Int {
+                value: i32::try_from(value).ok()?,
+                span,
+            },
+            NbtNumericKind::Long => NbtExpr::Long {
+                value: i64::try_from(value).ok()?,
+                span,
+            },
+            NbtNumericKind::Float | NbtNumericKind::Double => return None,
+        };
+        Some(value)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn nbt_number_text(
+        &mut self,
+        raw: &str,
+        negative: bool,
+        expected: Option<NbtNumericKind>,
+        span: Span,
+    ) -> Option<NbtExpr> {
+        let (digits, kind) = split_nbt_number(raw);
+        if let Some(expected) = expected
+            && expected != kind
+        {
+            let message = format!(
+                "NBT {} array elements must be {} literals",
+                expected.name(),
+                expected.name()
+            );
+            self.error(codes::SYNTAX, span, message);
+            return None;
+        }
+        match kind {
+            NbtNumericKind::Byte
+            | NbtNumericKind::Short
+            | NbtNumericKind::Int
+            | NbtNumericKind::Long => {
+                if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                    self.error(
+                        codes::SYNTAX,
+                        span,
+                        format!("invalid NBT {} literal", kind.name()),
+                    );
+                    return None;
+                }
+                let Ok(magnitude) = digits.parse::<i128>() else {
+                    self.error(
+                        codes::INVALID_INTEGER,
+                        span,
+                        format!("NBT {} literal is too large", kind.name()),
+                    );
+                    return None;
+                };
+                let value = if negative { -magnitude } else { magnitude };
+                self.nbt_integer(kind, value, span)
+            }
+            NbtNumericKind::Float | NbtNumericKind::Double => {
+                let text = if negative {
+                    format!("-{digits}")
+                } else {
+                    digits.to_owned()
+                };
+                match kind {
+                    NbtNumericKind::Float => {
+                        let Ok(value) = text.parse::<f32>() else {
+                            self.error(codes::SYNTAX, span, "invalid NBT float literal");
+                            return None;
+                        };
+                        if !value.is_finite() {
+                            self.error(codes::SYNTAX, span, "NBT float literal must be finite");
+                            return None;
+                        }
+                        Some(NbtExpr::Float { value, span })
+                    }
+                    NbtNumericKind::Double => {
+                        let Ok(value) = text.parse::<f64>() else {
+                            self.error(codes::SYNTAX, span, "invalid NBT double literal");
+                            return None;
+                        };
+                        if !value.is_finite() {
+                            self.error(codes::SYNTAX, span, "NBT double literal must be finite");
+                            return None;
+                        }
+                        Some(NbtExpr::Double { value, span })
+                    }
+                    NbtNumericKind::Byte
+                    | NbtNumericKind::Short
+                    | NbtNumericKind::Int
+                    | NbtNumericKind::Long => None,
+                }
+            }
+        }
+    }
+
+    fn parse_block_nbt_matches(&mut self, callee: &Path) -> Option<IntExpr> {
+        let nbt = self.parse_nbt_value()?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after block_nbt_matches pattern") {
+            return None;
+        }
+        Some(IntExpr::BlockNbtMatches {
+            nbt,
+            span: callee.span.join(self.previous_span()),
+        })
     }
 
     fn parse_path(&mut self, role: &str) -> Option<Path> {
@@ -1003,6 +1404,7 @@ impl<'tokens> Parser<'tokens> {
         let mut dimension = None;
         let mut at_nearest = None;
         let mut at_each_block = None;
+        let mut at_target_block = None;
         while !self.check_kind(&TokenKind::LBrace) {
             if self.at_eof() {
                 let span = self.current().span;
@@ -1048,7 +1450,7 @@ impl<'tokens> Parser<'tokens> {
                     self.skip_statement();
                     return None;
                 }
-                if at.is_some() || at_nearest.is_some() {
+                if at.is_some() || at_nearest.is_some() || at_target_block.is_some() {
                     let span = self.current().span;
                     self.error(
                         codes::SYNTAX,
@@ -1076,11 +1478,17 @@ impl<'tokens> Parser<'tokens> {
                     Some("nearest_block")
                 } else if self.is_each_block_call_start() {
                     Some("each_block")
+                } else if self.is_target_block_call_start() {
+                    Some("target_block")
                 } else {
                     None
                 };
                 if let Some(name) = search {
-                    if at.is_some() || at_nearest.is_some() || at_each_block.is_some() {
+                    if at.is_some()
+                        || at_nearest.is_some()
+                        || at_each_block.is_some()
+                        || at_target_block.is_some()
+                    {
                         let span = self.current().span;
                         self.error(
                             codes::SYNTAX,
@@ -1120,16 +1528,27 @@ impl<'tokens> Parser<'tokens> {
                         self.skip_statement();
                         return None;
                     }
-                    let Some(target) = self.parse_at_block_search_clause(name) else {
-                        self.skip_statement();
-                        return None;
-                    };
-                    if name == "nearest_block" {
-                        at_nearest = Some(target);
+                    if name == "target_block" {
+                        let Some(target) = self.parse_at_target_block_clause() else {
+                            self.skip_statement();
+                            return None;
+                        };
+                        at_target_block = Some(target);
                     } else {
-                        at_each_block = Some(target);
+                        let Some(target) = self.parse_at_block_search_clause(name) else {
+                            self.skip_statement();
+                            return None;
+                        };
+                        if name == "nearest_block" {
+                            at_nearest = Some(target);
+                        } else {
+                            at_each_block = Some(target);
+                        }
                     }
-                } else if at_nearest.is_some() || at_each_block.is_some() {
+                } else if at_nearest.is_some()
+                    || at_each_block.is_some()
+                    || at_target_block.is_some()
+                {
                     let span = self.current().span;
                     self.error(
                         codes::SYNTAX,
@@ -1180,6 +1599,7 @@ impl<'tokens> Parser<'tokens> {
             dimension,
             at_nearest,
             at_each_block,
+            at_target_block,
             body,
             span: start.join(end),
         })
@@ -1191,6 +1611,10 @@ impl<'tokens> Parser<'tokens> {
 
     fn is_each_block_call_start(&self) -> bool {
         self.is_at_block_search_call_start("each_block")
+    }
+
+    fn is_target_block_call_start(&self) -> bool {
+        self.is_at_block_search_call_start("target_block")
     }
 
     fn is_at_block_search_call_start(&self, name: &str) -> bool {
@@ -1235,6 +1659,21 @@ impl<'tokens> Parser<'tokens> {
             radius,
             span,
         })
+    }
+
+    fn parse_at_target_block_clause(&mut self) -> Option<TargetBlockTarget> {
+        let start = self.current().span;
+        self.bump();
+        self.bump();
+        if !self.expect_kind(&TokenKind::LParen, "`(` after `target_block`") {
+            return None;
+        }
+        let (block, _block_span) = self.parse_text_literal()?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after the target_block block id") {
+            return None;
+        }
+        let span = start.join(self.previous_span());
+        Some(TargetBlockTarget { block, span })
     }
 
     fn parse_at_clause(&mut self, at: &mut Option<SelectorValue>, has_position: bool) -> bool {
@@ -1563,7 +2002,7 @@ impl<'tokens> Parser<'tokens> {
             TokenKind::Integer(value) => {
                 self.bump();
                 IntExpr::Literal {
-                    value,
+                    value: self.integer_literal(value, token.span),
                     span: token.span,
                 }
             }
@@ -1692,6 +2131,12 @@ impl<'tokens> Parser<'tokens> {
                     return None;
                 };
                 CallArgValue::Select(select)
+            } else if self.is_nbt_literal_start() {
+                let Some(nbt) = self.parse_nbt_value() else {
+                    self.skip_to_statement_end();
+                    return None;
+                };
+                CallArgValue::Nbt(nbt)
             } else {
                 match &self.current().kind {
                     TokenKind::Selector(selector) => {
@@ -1895,7 +2340,7 @@ impl<'tokens> Parser<'tokens> {
             TokenKind::Integer(value) => {
                 self.bump();
                 Some(IntExpr::Literal {
-                    value,
+                    value: self.integer_literal(value, token.span),
                     span: token.span,
                 })
             }
@@ -1954,6 +2399,9 @@ impl<'tokens> Parser<'tokens> {
                         block,
                         span: callee.span.join(self.previous_span()),
                     });
+                }
+                if callee.joined() == "block_nbt_matches" {
+                    return self.parse_block_nbt_matches(&callee);
                 }
                 if callee.joined() == "position_int" {
                     let (axis, _axis_span) = self.parse_text_literal()?;

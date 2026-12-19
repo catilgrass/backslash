@@ -21,7 +21,7 @@ pub enum SemanticTokenKind {
     Keyword,
     /// String or selector literal.
     String,
-    /// Integer literal.
+    /// Numeric literal, including NBT numbers.
     Number,
 }
 
@@ -111,8 +111,10 @@ pub fn semantic_tokens(source: &str) -> Vec<SemanticToken> {
     for token in &lexed.tokens {
         let kind = match &token.kind {
             TokenKind::Keyword(_) => Some(SemanticTokenKind::Keyword),
-            TokenKind::Text(_) | TokenKind::Selector(_) => Some(SemanticTokenKind::String),
-            TokenKind::Integer(_) => Some(SemanticTokenKind::Number),
+            TokenKind::Text(_) | TokenKind::NbtText(_) | TokenKind::Selector(_) => {
+                Some(SemanticTokenKind::String)
+            }
+            TokenKind::Integer(_) | TokenKind::NbtNumber(_) => Some(SemanticTokenKind::Number),
             TokenKind::Identifier(_) => kinds.get(&(token.span.start, token.span.end)).copied(),
             _ => None,
         };

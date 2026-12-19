@@ -6,8 +6,8 @@
 #![allow(clippy::assert_is_empty)]
 
 use lang_frontend::{
-    AnalyzedIntExpr, AnalyzedStmt, HookCapabilities, Severity, TokenKind, analyze, analyze_source,
-    analyze_source_with_hook_capabilities, codes, lex, parse,
+    AnalyzedIntExpr, AnalyzedStmt, ConstExpr, HookCapabilities, NbtEntry, NbtExpr, Severity,
+    TokenKind, analyze, analyze_source, analyze_source_with_hook_capabilities, codes, lex, parse,
 };
 
 const fn hello_source() -> &'static str {
@@ -20,6 +20,20 @@ fn diagnostic_codes(source: &str) -> Vec<&'static str> {
         .iter()
         .map(|diagnostic| diagnostic.code)
         .collect()
+}
+
+fn nbt_entries(value: &NbtExpr) -> &[NbtEntry] {
+    let NbtExpr::Compound { entries, .. } = value else {
+        unreachable!("expected an NBT compound");
+    };
+    entries
+}
+
+fn nbt_field<'a>(entries: &'a [NbtEntry], key: &str) -> &'a NbtExpr {
+    entries.iter().find(|entry| entry.key == key).map_or_else(
+        || unreachable!("missing NBT field {key}"),
+        |entry| &entry.value,
+    )
 }
 
 #[test]
@@ -67,6 +81,142 @@ fn lexer_reports_invalid_escape_and_unterminated_string() {
         .collect();
     assert!(codes.contains(&codes::INVALID_ESCAPE));
     assert!(codes.contains(&codes::UNTERMINATED_STRING));
+}
+
+#[test]
+fn lexer_tokenizes_nbt_numbers_brackets_and_single_quoted_text() {
+    let lexed = lex("1b 0.25f 'hello' [I; 1, 2]");
+    assert!(lexed.diagnostics.is_empty());
+    let kinds: Vec<TokenKind> = lexed.tokens.into_iter().map(|token| token.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            TokenKind::NbtNumber("1b".to_owned()),
+            TokenKind::NbtNumber("0.25f".to_owned()),
+            TokenKind::NbtText("hello".to_owned()),
+            TokenKind::LBracket,
+            TokenKind::Identifier("I".to_owned()),
+            TokenKind::Semicolon,
+            TokenKind::Integer(1),
+            TokenKind::Comma,
+            TokenKind::Integer(2),
+            TokenKind::RBracket,
+            TokenKind::Eof,
+        ]
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn nbt_literals_parse_typed_values_and_nested_references() {
+    let source = r#"namespace ns;
+const BASE = {
+  signed: -128b,
+  max: 9223372036854775807L,
+  min: -9223372036854775808L,
+  real: 0.25,
+  single: 1.5f,
+  text: '{"text":"hi"}',
+};
+const FULL = {
+  base: BASE,
+  bytes: [B; 1, -2],
+  ints: [I; -2147483648, 2],
+  longs: [L; -9223372036854775808],
+  list: [1, 2],
+  child: { value: "x", },
+};
+fn main() {}
+"#;
+    let lexed = lex(source);
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    let parsed = parse(&lexed.tokens);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let constant = |name: &str| {
+        let declaration = parsed
+            .program
+            .constants
+            .iter()
+            .find(|declaration| declaration.name.text == name)
+            .unwrap_or_else(|| unreachable!("missing constant {name}"));
+        let ConstExpr::Nbt(value) = &declaration.value else {
+            unreachable!("constant {name} is not NBT");
+        };
+        value
+    };
+    let base = nbt_entries(constant("BASE"));
+    assert!(matches!(
+        nbt_field(base, "signed"),
+        NbtExpr::Byte { value: -128, .. }
+    ));
+    assert!(matches!(
+        nbt_field(base, "max"),
+        NbtExpr::Long {
+            value: 9_223_372_036_854_775_807,
+            ..
+        }
+    ));
+    assert!(matches!(
+        nbt_field(base, "min"),
+        NbtExpr::Long {
+            value: -9_223_372_036_854_775_808,
+            ..
+        }
+    ));
+    assert!(matches!(
+        nbt_field(base, "real"),
+        NbtExpr::Double { value, .. } if value.to_bits() == 0.25_f64.to_bits()
+    ));
+    assert!(matches!(
+        nbt_field(base, "single"),
+        NbtExpr::Float { value, .. } if value.to_bits() == 1.5_f32.to_bits()
+    ));
+    assert!(matches!(
+        nbt_field(base, "text"),
+        NbtExpr::String { value, .. } if value.as_str() == r#"{"text":"hi"}"#
+    ));
+
+    let full = nbt_entries(constant("FULL"));
+    let NbtExpr::Reference(path) = nbt_field(full, "base") else {
+        unreachable!("base is not an NBT constant reference");
+    };
+    assert_eq!(path.joined(), "BASE");
+    let NbtExpr::ByteArray { values, .. } = nbt_field(full, "bytes") else {
+        unreachable!("bytes is not a byte array");
+    };
+    assert!(matches!(values[0], NbtExpr::Byte { value: 1, .. }));
+    assert!(matches!(values[1], NbtExpr::Byte { value: -2, .. }));
+    let NbtExpr::IntArray { values, .. } = nbt_field(full, "ints") else {
+        unreachable!("ints is not an int array");
+    };
+    assert!(matches!(
+        values[0],
+        NbtExpr::Int {
+            value: -2_147_483_648,
+            ..
+        }
+    ));
+    assert!(matches!(values[1], NbtExpr::Int { value: 2, .. }));
+    let NbtExpr::LongArray { values, .. } = nbt_field(full, "longs") else {
+        unreachable!("longs is not a long array");
+    };
+    assert!(matches!(
+        values[0],
+        NbtExpr::Long {
+            value: -9_223_372_036_854_775_808,
+            ..
+        }
+    ));
+    let NbtExpr::List { values, .. } = nbt_field(full, "list") else {
+        unreachable!("list is not an NBT list");
+    };
+    assert!(matches!(values[0], NbtExpr::Int { value: 1, .. }));
+    assert!(matches!(values[1], NbtExpr::Int { value: 2, .. }));
+    let child = nbt_entries(nbt_field(full, "child"));
+    assert!(matches!(
+        nbt_field(child, "value"),
+        NbtExpr::String { value, .. } if value.as_str() == "x"
+    ));
 }
 
 #[test]
@@ -1481,4 +1631,165 @@ hook player.hurt(victim, _) {
     let second_source = unsupported_binding.replace("victim, _", "victim, amount");
     let second_payload = analyze_source_with_hook_capabilities(&second_source, &primary_capability);
     assert_eq!(second_payload.diagnostics[0].code, codes::HOOK_UNSUPPORTED);
+}
+
+#[test]
+fn nbt_constants_render_in_commands_and_block_predicates() {
+    let source = r#"namespace nbtcommands;
+use std.exe;
+const ITEM_ALIAS = { tag: ITEM_TAG, nested: { value: 3L } };
+const ITEM_TAG = { display: { Name: '{"text":"Tagged"}' }, Flag: 1b };
+fn main() {
+    mc_give(@a, "minecraft:stone" + ITEM_ALIAS, 1);
+    mc_summon("minecraft:armor_stand", 0, 64, 0, { Tags: ["demo"] });
+    mc_data("merge", "block", "0 64 0", ITEM_ALIAS);
+    let found = block_nbt_matches({ CustomName: '{"text":"diamond"}' });
+}
+"#;
+    let analyzed = analyze_source(source);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    let analyzed = analyzed.analyzed.unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        analyzed.predicate_conditions,
+        vec![
+            r#"{"condition":"minecraft:location_check","predicate":{"block":{"nbt":"{CustomName:'{\"text\":\"diamond\"}'}"}}}"#
+                .to_owned()
+        ]
+    );
+    let main = analyzed.main_function();
+    let commands: Vec<&str> = main
+        .statements
+        .iter()
+        .filter_map(|statement| match statement {
+            AnalyzedStmt::VanillaCommand { command, .. } => Some(command.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        commands,
+        vec![
+            r#"give @a minecraft:stone{tag:{display:{Name:'{"text":"Tagged"}'},Flag:1b},nested:{value:3L}} 1"#,
+            r#"summon minecraft:armor_stand 0 64 0 {Tags:["demo"]}"#,
+            r#"data merge block 0 64 0 {tag:{display:{Name:'{"text":"Tagged"}'},Flag:1b},nested:{value:3L}}"#,
+        ]
+    );
+    let AnalyzedStmt::Let { value, .. } = &main.statements[3] else {
+        unreachable!("missing block_nbt_matches let");
+    };
+    assert!(matches!(
+        value,
+        AnalyzedIntExpr::PredicateMatches { index: 0 }
+    ));
+}
+
+#[test]
+fn nbt_literals_report_invalid_types_names_and_cycles() {
+    assert!(
+        diagnostic_codes("namespace ns; const T = { A: true }; fn main() {}")
+            .contains(&codes::SYNTAX)
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; const T = { A: 1b, A: 2b }; fn main() {}"),
+        vec![codes::INVALID_ARGUMENT]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; const T = [1, 1b]; fn main() {}"),
+        vec![codes::INVALID_ARGUMENT]
+    );
+    assert!(
+        diagnostic_codes("namespace ns; const T = { A: 128b }; fn main() {}")
+            .contains(&codes::INVALID_INTEGER)
+    );
+    assert!(
+        diagnostic_codes("namespace ns; const T = [I; 1b]; fn main() {}").contains(&codes::SYNTAX)
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; const T = { A: MISSING }; fn main() {}"),
+        vec![codes::UNKNOWN_NAME]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; const T = { A: 1b }; fn main() { let x = T; }"),
+        vec![codes::INVALID_ARGUMENT]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; const T = 1; const T = { A: 1b }; fn main() {}"),
+        vec![codes::DUPLICATE_CONSTANT]
+    );
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; const T = [1]; fn main() { let x = block_nbt_matches(T); }"
+        ),
+        vec![codes::INVALID_ARGUMENT]
+    );
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; const T = { A: 1b }; fn main() { let x = block_nbt_matches(T); }"
+        ),
+        Vec::<&str>::new()
+    );
+    let cycles =
+        diagnostic_codes("namespace ns; const A = { b: B }; const B = { a: A }; fn main() {}");
+    assert!(cycles.contains(&codes::CONSTANT_CYCLE), "{cycles:?}");
+}
+
+#[test]
+fn bsl_integers_keep_the_i32_range_while_nbt_uses_tag_ranges() {
+    assert_eq!(
+        diagnostic_codes("namespace ns; const X = 2147483647; fn main() {}"),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; const X = 2147483648; fn main() {}"),
+        vec![codes::INVALID_INTEGER]
+    );
+    assert!(
+        diagnostic_codes("namespace ns; const X = 18446744073709551616; fn main() {}")
+            .contains(&codes::INVALID_INTEGER)
+    );
+}
+
+#[test]
+fn execute_target_block_is_checked_and_stored_in_the_analyzed_plan() {
+    let analyzed = analyze_source(
+        r#"namespace targetblock;
+fn main() {
+    execute at target_block("minecraft:chest") {
+    };
+}
+"#,
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    let analyzed = analyzed.analyzed.unwrap_or_else(|| unreachable!());
+    let main = analyzed.main_function();
+    let AnalyzedStmt::Execute {
+        at_target_block, ..
+    } = &main.statements[0]
+    else {
+        unreachable!("missing execute statement");
+    };
+    let target = at_target_block
+        .as_ref()
+        .unwrap_or_else(|| unreachable!("missing target_block"));
+    assert_eq!(target.block, "minecraft:chest");
+
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; fn main() { execute at target_block(\"minecraft:no_such_block\") { }; }"
+        ),
+        vec![codes::INVALID_ARGUMENT]
+    );
+    assert!(
+        !diagnostic_codes(
+            "namespace ns; fn main() { execute as @a at target_block(\"minecraft:chest\") { }; }"
+        )
+        .is_empty()
+    );
 }

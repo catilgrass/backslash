@@ -860,6 +860,7 @@ fn collect_operation_references(
         }
         Operation::ExecuteAtNearestBlock { function, .. }
         | Operation::ExecuteAtEachBlock { function, .. }
+        | Operation::ExecuteAtTargetBlock { function, .. }
         | Operation::ExecuteBlock { function, .. } => {
             references.push(FunctionReference {
                 callee: function.clone(),
