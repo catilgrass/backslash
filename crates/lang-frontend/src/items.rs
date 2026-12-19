@@ -3221,3 +3221,22 @@ pub const ENCHANTMENT_MAX_LEVEL_ITEMS: &[(&str, i32)] = &[
     ("unbreaking", 3),
     ("vanishing_curse", 1),
 ];
+
+/// Vanilla 1.20.1 base brewable potion durations in ticks, indexed by potion id.
+pub const BREWABLE_POTION_DURATIONS: &[(&str, i32)] = &[
+    ("fire_resistance", 3600),
+    ("harming", 0),
+    ("healing", 0),
+    ("invisibility", 3600),
+    ("leaping", 3600),
+    ("night_vision", 3600),
+    ("poison", 900),
+    ("regeneration", 900),
+    ("slow_falling", 1800),
+    ("slowness", 1800),
+    ("strength", 3600),
+    ("swiftness", 3600),
+    ("turtle_master", 400),
+    ("water_breathing", 3600),
+    ("weakness", 1800),
+];

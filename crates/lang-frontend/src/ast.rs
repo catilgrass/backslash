@@ -668,6 +668,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Base drinkable duration of a brewable vanilla potion effect.
+    BrewablePotionDuration {
+        /// Potion or effect resource location.
+        effect: String,
+        /// Source span.
+        span: Span,
+    },
     /// Anvil material repair result from max damage, current damage, and material count.
     AnvilMaterialRepair {
         /// Maximum durability expression.
@@ -790,6 +797,7 @@ impl IntExpr {
             | Self::MapScaleSpan { span, .. }
             | Self::BlazePowderNeeded { span, .. }
             | Self::NetherScaledCoordinate { span, .. }
+            | Self::BrewablePotionDuration { span, .. }
             | Self::AnvilMaterialRepair { span, .. }
             | Self::XpDroppedOnDeath { span, .. }
             | Self::AnvilPriorWorkPenalty { span, .. }

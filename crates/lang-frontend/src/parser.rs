@@ -1646,6 +1646,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "nether_scaled_coordinate" {
                     return self.parse_nether_scaled_coordinate(&callee);
                 }
+                if callee.joined() == "brewable_potion_duration" {
+                    return self.parse_brewable_potion_duration(&callee);
+                }
                 if callee.joined() == "anvil_material_repair" {
                     return self.parse_anvil_material_repair(&callee);
                 }
@@ -2245,6 +2248,17 @@ impl<'tokens> Parser<'tokens> {
         Some(IntExpr::NetherScaledCoordinate {
             coordinate: Box::new(coordinate),
             to_nether,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_brewable_potion_duration(&mut self, callee: &Path) -> Option<IntExpr> {
+        let effect = self.parse_effect_id("potion effect id")?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after brewable_potion_duration id") {
+            return None;
+        }
+        Some(IntExpr::BrewablePotionDuration {
+            effect,
             span: callee.span.join(self.previous_span()),
         })
     }

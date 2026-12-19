@@ -198,7 +198,8 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         | IntExpr::CompostChance { .. }
         | IntExpr::FluidTickDelay { .. }
         | IntExpr::FoodNutrition { .. }
-        | IntExpr::MaxEnchantmentLevel { .. } => {}
+        | IntExpr::MaxEnchantmentLevel { .. }
+        | IntExpr::BrewablePotionDuration { .. } => {}
         IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
             collect_expression(operand, program, candidates);
         }

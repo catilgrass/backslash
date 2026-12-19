@@ -3687,6 +3687,62 @@ fn nether_scaled_coordinate_floors_negatives_and_scales_both_directions() {
 }
 
 #[test]
+fn brewable_potion_duration_folds_base_potion_durations() {
+    let cases = [
+        ("night_vision", 3600),
+        ("invisibility", 3600),
+        ("leaping", 3600),
+        ("fire_resistance", 3600),
+        ("swiftness", 3600),
+        ("water_breathing", 3600),
+        ("strength", 3600),
+        ("slowness", 1800),
+        ("weakness", 1800),
+        ("slow_falling", 1800),
+        ("poison", 900),
+        ("regeneration", 900),
+        ("turtle_master", 400),
+        ("healing", 0),
+        ("harming", 0),
+    ];
+    for (effect, duration) in cases {
+        let source = format!(
+            "namespace potioncheck; use std.exe; fn main() {{ tellraw(@a, \"p=\" + brewable_potion_duration(minecraft:{effect})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{effect}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/potioncheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"p={duration}\"}}")),
+            "{effect}: {}",
+            main.contents
+        );
+    }
+    for invalid in [
+        "minecraft:luck",
+        "minecraft:bad_omen",
+        "minecraft:stone",
+        "minecraft:not_an_effect",
+    ] {
+        let source = format!(
+            "namespace potioncheck; use std.exe; fn main() {{ let p = brewable_potion_duration({invalid}); }}"
+        );
+        let output = compile(&source);
+        assert!(output.pack.is_none(), "{invalid} should be rejected");
+    }
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

@@ -1875,6 +1875,7 @@ impl Analyzer {
             | IntExpr::FluidTickDelay { .. }
             | IntExpr::FoodNutrition { .. }
             | IntExpr::MaxEnchantmentLevel { .. }
+            | IntExpr::BrewablePotionDuration { .. }
             | IntExpr::EnchantingPower { .. }
             | IntExpr::BeaconLevel { .. }
             | IntExpr::StorageSignal { .. } => false,
@@ -2652,7 +2653,8 @@ impl Analyzer {
             | IntExpr::CompostChance { .. }
             | IntExpr::FluidTickDelay { .. }
             | IntExpr::FoodNutrition { .. }
-            | IntExpr::MaxEnchantmentLevel { .. } => {
+            | IntExpr::MaxEnchantmentLevel { .. }
+            | IntExpr::BrewablePotionDuration { .. } => {
                 self.evaluate(expression).map(AnalyzedIntExpr::Literal)
             }
             IntExpr::EnchantingPower { x, y, z, .. } => {
@@ -3185,7 +3187,8 @@ impl Analyzer {
             | IntExpr::CompostChance { .. }
             | IntExpr::FluidTickDelay { .. }
             | IntExpr::FoodNutrition { .. }
-            | IntExpr::MaxEnchantmentLevel { .. } => false,
+            | IntExpr::MaxEnchantmentLevel { .. }
+            | IntExpr::BrewablePotionDuration { .. } => false,
             IntExpr::VillagerLevel { xp, .. } => self.int_expr_has_runtime_value(xp),
             IntExpr::EffectInterval { amplifier, .. }
             | IntExpr::InstantEffectDelta { amplifier, .. } => {
@@ -3533,6 +3536,20 @@ impl Analyzer {
                         "const",
                         *span,
                         format!("unknown vanilla Minecraft 1.20.1 enchantment `{enchantment}`"),
+                    );
+                    return None;
+                };
+                Some(value)
+            }
+            IntExpr::BrewablePotionDuration { effect, span } => {
+                let Some(value) = brewable_potion_duration(effect) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        format!(
+                            "`{effect}` is not a base brewable potion in vanilla Minecraft 1.20.1"
+                        ),
                     );
                     return None;
                 };
@@ -4365,6 +4382,13 @@ fn enchantment_max_level(enchantment: &str) -> Option<i32> {
         .strip_prefix("minecraft:")
         .unwrap_or(enchantment);
     crate::items::ENCHANTMENT_MAX_LEVEL_ITEMS
+        .iter()
+        .find_map(|(name, value)| (*name == short).then_some(*value))
+}
+
+fn brewable_potion_duration(effect: &str) -> Option<i32> {
+    let short = effect.strip_prefix("minecraft:").unwrap_or(effect);
+    crate::items::BREWABLE_POTION_DURATIONS
         .iter()
         .find_map(|(name, value)| (*name == short).then_some(*value))
 }
