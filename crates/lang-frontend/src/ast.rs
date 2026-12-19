@@ -720,6 +720,8 @@ pub enum IntExpr {
     },
     /// Runtime allay duplication cooldown query for one entity selector.
     AllayDuplicationCooldown(Box<AllayDuplicationCooldownExpr>),
+    /// Runtime query for a villager's today restock count.
+    VillagerRestocksToday(Box<VillagerRestocksTodayExpr>),
     /// Anvil prior-work penalty (`RepairCost`) accumulated after operations.
     AnvilPriorWorkPenalty {
         /// Number of prior anvil operations.
@@ -837,6 +839,7 @@ impl IntExpr {
             Self::Constant(path) => path.span,
             Self::Gossip(expression) => expression.span,
             Self::AllayDuplicationCooldown(expression) => expression.span,
+            Self::VillagerRestocksToday(expression) => expression.span,
         }
     }
 }
@@ -887,6 +890,15 @@ pub struct GossipExpr {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AllayDuplicationCooldownExpr {
     /// Selector for the allay entity.
+    pub selector: SelectorValue,
+    /// Span of the whole expression.
+    pub span: Span,
+}
+
+/// A runtime query for today's restock count of one villager selector.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VillagerRestocksTodayExpr {
+    /// Selector for the villager entity.
     pub selector: SelectorValue,
     /// Span of the whole expression.
     pub span: Span,

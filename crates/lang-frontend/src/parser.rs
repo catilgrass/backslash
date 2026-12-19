@@ -5,7 +5,7 @@ use crate::ast::{
     CompareOp, Condition, ConstDecl, ExecuteStmt, FnDecl, GossipExpr, GossipKind, HookBinding,
     HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name, Param, Path, PredicateExpr,
     Program, ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, TextExpr,
-    UseDecl, ValueType, WhileStmt,
+    UseDecl, ValueType, VillagerRestocksTodayExpr, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -1677,6 +1677,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "allay_duplication_cooldown" {
                     return self.parse_allay_duplication_cooldown(&callee);
                 }
+                if callee.joined() == "villager_restocks_today" {
+                    return self.parse_villager_restocks_today(&callee);
+                }
                 if callee.joined() == "vibration_frequency" {
                     return self.parse_vibration_frequency(&callee);
                 }
@@ -1861,6 +1864,25 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(IntExpr::AllayDuplicationCooldown(Box::new(
             AllayDuplicationCooldownExpr {
+                selector,
+                span: callee.span.join(self.previous_span()),
+            },
+        )))
+    }
+
+    fn parse_villager_restocks_today(&mut self, callee: &Path) -> Option<IntExpr> {
+        let Some(selector) = self.parse_selector_value() else {
+            self.skip_to_closing_paren();
+            return None;
+        };
+        if !self.expect_kind(
+            &TokenKind::RParen,
+            "`)` after villager_restocks_today selector",
+        ) {
+            return None;
+        }
+        Some(IntExpr::VillagerRestocksToday(Box::new(
+            VillagerRestocksTodayExpr {
                 selector,
                 span: callee.span.join(self.previous_span()),
             },

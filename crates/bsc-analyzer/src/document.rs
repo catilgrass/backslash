@@ -861,6 +861,7 @@ impl<'a> Resolver<'a> {
             IntExpr::Literal { .. }
             | IntExpr::Gossip(_)
             | IntExpr::AllayDuplicationCooldown(_)
+            | IntExpr::VillagerRestocksToday(_)
             | IntExpr::VibrationFrequency { .. }
             | IntExpr::Enchantability { .. }
             | IntExpr::MaxDurability { .. }

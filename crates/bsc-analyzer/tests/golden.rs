@@ -3185,6 +3185,41 @@ fn allay_duplication_cooldown_emits_unique_entity_nbt_query() {
 }
 
 #[test]
+fn villager_restocks_today_emits_unique_entity_nbt_query() {
+    let source = "namespace villagercheck; use std.exe; fn main() { tellraw(@a, \"r=\" + villager_restocks_today(select(@e, p => p.type == \"minecraft:villager\"))); }";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/villagercheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing main"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.0 bs.villagercheck.vars -1")
+    );
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.1 bs.villagercheck.vars 0")
+    );
+    assert!(main.contents.contains("execute as @e[type=minecraft:villager] run scoreboard players add #main.__tmp.1 bs.villagercheck.vars 1"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.2 bs.villagercheck.vars 0")
+    );
+    assert!(main.contents.contains("execute as @e[type=minecraft:villager] if entity @s[type=minecraft:villager] run scoreboard players add #main.__tmp.2 bs.villagercheck.vars 1"));
+    assert!(main.contents.contains("execute if score #main.__tmp.1 bs.villagercheck.vars matches 1 if score #main.__tmp.2 bs.villagercheck.vars matches 1 as @e[type=minecraft:villager] run scoreboard players set #main.__tmp.0 bs.villagercheck.vars 0"));
+    assert!(main.contents.contains("execute if score #main.__tmp.1 bs.villagercheck.vars matches 1 if score #main.__tmp.2 bs.villagercheck.vars matches 1 as @e[type=minecraft:villager] store result score #main.__tmp.0 bs.villagercheck.vars run data get entity @s RestocksToday"));
+    assert!(main.contents.contains("execute unless score #main.__tmp.0 bs.villagercheck.vars matches 0.. run tellraw @a {\"text\":\"villager_restocks_today: expected exactly one villager with RestocksToday\"}"));
+    assert!(main.contents.contains("tellraw @a [{\"text\":\"r=\"},{\"score\":{\"name\":\"#main.__tmp.0\",\"objective\":\"bs.villagercheck.vars\"}}]"));
+    let const_compile = compile(
+        "namespace villagercheck; use std.exe; const r = villager_restocks_today(select(@e, p => p.type == \"minecraft:villager\")); fn main() {}",
+    );
+    assert!(const_compile.pack.is_none());
+}
+
+#[test]
 fn llama_storage_slots_folds_strength_and_rejects_out_of_range_constants() {
     for (strength, slots) in [(1, 3), (2, 6), (3, 9), (4, 12), (5, 15)] {
         let source = format!(

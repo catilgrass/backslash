@@ -760,7 +760,8 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
     match expression {
         AnalyzedIntExpr::PlayerHealth
         | AnalyzedIntExpr::PlayerY
-        | AnalyzedIntExpr::AllayDuplicationCooldown { .. } => true,
+        | AnalyzedIntExpr::AllayDuplicationCooldown { .. }
+        | AnalyzedIntExpr::VillagerRestocksToday { .. } => true,
         AnalyzedIntExpr::Literal(_)
         | AnalyzedIntExpr::Local(_)
         | AnalyzedIntExpr::Gossip { .. }
@@ -1158,6 +1159,9 @@ fn emit_int_expression(
         ),
         AnalyzedIntExpr::AllayDuplicationCooldown { selector } => {
             emit_allay_duplication_cooldown(lines, selector, function, objective, next_temp)
+        }
+        AnalyzedIntExpr::VillagerRestocksToday { selector } => {
+            emit_villager_restocks_today(lines, selector, function, objective, next_temp)
         }
         AnalyzedIntExpr::EnchantingPower { x, y, z } => {
             emit_enchanting_power(lines, *x, *y, *z, function, objective, next_temp)
@@ -2192,6 +2196,37 @@ fn emit_allay_duplication_cooldown(
     ));
     lines.push(format!(
         "execute unless score {result} {objective} matches 0.. run tellraw @a {{\"text\":\"allay_duplication_cooldown: expected exactly one allay with DuplicationCooldown\"}}"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_villager_restocks_today(
+    lines: &mut Vec<String>,
+    selector: &str,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let result = allocate_temp(next_temp, function);
+    let count = allocate_temp(next_temp, function);
+    let villagers = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} -1"));
+    lines.push(format!("scoreboard players set {count} {objective} 0"));
+    lines.push(format!("scoreboard players set {villagers} {objective} 0"));
+    lines.push(format!(
+        "execute as {selector} run scoreboard players add {count} {objective} 1"
+    ));
+    lines.push(format!(
+        "execute as {selector} if entity @s[type=minecraft:villager] run scoreboard players add {villagers} {objective} 1"
+    ));
+    lines.push(format!(
+        "execute if score {count} {objective} matches 1 if score {villagers} {objective} matches 1 as {selector} run scoreboard players set {result} {objective} 0"
+    ));
+    lines.push(format!(
+        "execute if score {count} {objective} matches 1 if score {villagers} {objective} matches 1 as {selector} store result score {result} {objective} run data get entity @s RestocksToday"
+    ));
+    lines.push(format!(
+        "execute unless score {result} {objective} matches 0.. run tellraw @a {{\"text\":\"villager_restocks_today: expected exactly one villager with RestocksToday\"}}"
     ));
     Operand::Holder(result)
 }

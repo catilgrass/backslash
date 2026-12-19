@@ -296,6 +296,11 @@ pub enum AnalyzedIntExpr {
         /// Resolved entity selector.
         selector: String,
     },
+    /// Runtime today restock count query for one villager selector.
+    VillagerRestocksToday {
+        /// Resolved entity selector.
+        selector: String,
+    },
     /// Current bookshelf power around an enchanting table at fixed coordinates.
     EnchantingPower {
         /// X coordinate.
@@ -1882,6 +1887,7 @@ impl Analyzer {
             | IntExpr::Call { .. }
             | IntExpr::Gossip(_)
             | IntExpr::AllayDuplicationCooldown(_)
+            | IntExpr::VillagerRestocksToday(_)
             | IntExpr::VibrationFrequency { .. }
             | IntExpr::Enchantability { .. }
             | IntExpr::MaxDurability { .. }
@@ -2737,6 +2743,10 @@ impl Analyzer {
                 let selector = self.resolve_selector(&expression.selector)?;
                 Some(AnalyzedIntExpr::AllayDuplicationCooldown { selector })
             }
+            IntExpr::VillagerRestocksToday(expression) => {
+                let selector = self.resolve_selector(&expression.selector)?;
+                Some(AnalyzedIntExpr::VillagerRestocksToday { selector })
+            }
             IntExpr::VibrationFrequency { .. }
             | IntExpr::Enchantability { .. }
             | IntExpr::MaxDurability { .. }
@@ -3353,6 +3363,7 @@ impl Analyzer {
             IntExpr::Call { .. }
             | IntExpr::Gossip(_)
             | IntExpr::AllayDuplicationCooldown(_)
+            | IntExpr::VillagerRestocksToday(_)
             | IntExpr::EnchantingPower { .. }
             | IntExpr::BeaconLevel { .. }
             | IntExpr::StorageSignal { .. } => true,
@@ -3542,6 +3553,15 @@ impl Analyzer {
                     "const",
                     expression.span,
                     "`allay_duplication_cooldown(...)` is a runtime entity query and cannot be used in compile-time expressions",
+                );
+                None
+            }
+            IntExpr::VillagerRestocksToday(expression) => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    expression.span,
+                    "`villager_restocks_today(...)` is a runtime entity query and cannot be used in compile-time expressions",
                 );
                 None
             }
@@ -4136,6 +4156,7 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::PlayerY
         | AnalyzedIntExpr::Gossip { .. }
         | AnalyzedIntExpr::AllayDuplicationCooldown { .. }
+        | AnalyzedIntExpr::VillagerRestocksToday { .. }
         | AnalyzedIntExpr::EnchantingPower { .. }
         | AnalyzedIntExpr::BeaconLevel { .. }
         | AnalyzedIntExpr::StorageSignal { .. } => {}

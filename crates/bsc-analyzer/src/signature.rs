@@ -191,6 +191,7 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         | IntExpr::Constant(_)
         | IntExpr::Gossip(_)
         | IntExpr::AllayDuplicationCooldown(_)
+        | IntExpr::VillagerRestocksToday(_)
         | IntExpr::VibrationFrequency { .. }
         | IntExpr::Enchantability { .. }
         | IntExpr::MaxDurability { .. }

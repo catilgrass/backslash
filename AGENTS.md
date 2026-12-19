@@ -285,3 +285,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/136-potion-can-be-upgraded-condition.md` | potion_can_be_upgraded(effect): compile-time boolean condition for 9 glowstone-upgradeable base potions |
 
 | `docs/137-treasure-enchantment-condition.md` | is_treasure_enchantment(id): compile-time condition for the 6 treasure-only enchantments |
+
+| `docs/138-villager-restocks-today-query.md` | villager_restocks_today(selector): runtime RestocksToday query with villager type and uniqueness checks, real-server probe verified |
