@@ -29,6 +29,6 @@ then beside `bsc` if `bsc` is on `PATH`. For a local build that is not on
 
 ## Boundary
 
-This extension does not compile data packs or invoke `bsc` directly. The
-language has no bundled tree-sitter grammar; syntax highlighting comes from the
-semantic tokens returned by `bsc-lsp`.
+This extension does not compile data packs or invoke `bsc` directly. Syntax
+highlighting comes from the bundled tree-sitter grammar; `bsc-lsp` supplies
+semantics, diagnostics, completion, navigation, and formatting.

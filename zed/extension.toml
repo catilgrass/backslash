@@ -9,3 +9,8 @@ repository = "https://git.catilgrass.cn/backslash/bsc"
 [language_servers.bsc-lsp]
 name = "bsc-lsp"
 languages = ["Backslash"]
+
+[grammars.backslash]
+repository = "git@catilgrass.cn:backslash/bsc"
+rev = "1fbe86106d3d6d80de0d812b4663358dbf749a1e"
+path = "zed/tree-sitter-backslash"
