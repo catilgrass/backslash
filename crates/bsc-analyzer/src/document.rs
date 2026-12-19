@@ -873,6 +873,11 @@ impl<'a> Resolver<'a> {
                 self.walk_int_expr(left);
                 self.walk_int_expr(right);
             }
+            IntExpr::EnchantingPower { x, y, z, .. } => {
+                self.walk_int_expr(x);
+                self.walk_int_expr(y);
+                self.walk_int_expr(z);
+            }
         }
     }
 

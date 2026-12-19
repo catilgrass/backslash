@@ -1491,6 +1491,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "vibration_frequency" {
                     return self.parse_vibration_frequency(&callee);
                 }
+                if callee.joined() == "enchanting_power" {
+                    return self.parse_enchanting_power(&callee);
+                }
                 let mut args = Vec::new();
                 if !self.check_kind(&TokenKind::RParen) {
                     loop {
@@ -1609,6 +1612,37 @@ impl<'tokens> Parser<'tokens> {
         }
         let span = callee.span.join(self.previous_span());
         Some(IntExpr::VibrationFrequency { event, span })
+    }
+
+    fn parse_enchanting_power(&mut self, callee: &Path) -> Option<IntExpr> {
+        let x = self.parse_int_expr()?;
+        if !self.expect_kind(
+            &TokenKind::Comma,
+            "`,` after the enchantment table x coordinate",
+        ) {
+            return None;
+        }
+        let y = self.parse_int_expr()?;
+        if !self.expect_kind(
+            &TokenKind::Comma,
+            "`,` after the enchantment table y coordinate",
+        ) {
+            return None;
+        }
+        let z = self.parse_int_expr()?;
+        if !self.expect_kind(
+            &TokenKind::RParen,
+            "`)` after the enchantment table coordinates",
+        ) {
+            return None;
+        }
+        let span = callee.span.join(self.previous_span());
+        Some(IntExpr::EnchantingPower {
+            x: Box::new(x),
+            y: Box::new(y),
+            z: Box::new(z),
+            span,
+        })
     }
 
     fn skip_statement(&mut self) {

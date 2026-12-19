@@ -289,6 +289,15 @@ pub enum AnalyzedIntExpr {
         /// Requested gossip category.
         kind: GossipKind,
     },
+    /// Current bookshelf power around an enchanting table at fixed coordinates.
+    EnchantingPower {
+        /// X coordinate.
+        x: i32,
+        /// Y coordinate.
+        y: i32,
+        /// Z coordinate.
+        z: i32,
+    },
     /// Wrapping unary minus.
     Neg(Box<Self>),
     /// Wrapping arithmetic or guarded floor division/remainder.
@@ -1701,7 +1710,8 @@ impl Analyzer {
             IntExpr::Literal { .. }
             | IntExpr::Call { .. }
             | IntExpr::Gossip(_)
-            | IntExpr::VibrationFrequency { .. } => false,
+            | IntExpr::VibrationFrequency { .. }
+            | IntExpr::EnchantingPower { .. } => false,
         }
     }
 
@@ -1994,6 +2004,12 @@ impl Analyzer {
             }
             IntExpr::VibrationFrequency { .. } => {
                 self.evaluate(expression).map(AnalyzedIntExpr::Literal)
+            }
+            IntExpr::EnchantingPower { x, y, z, .. } => {
+                let x = self.evaluate(x)?;
+                let y = self.evaluate(y)?;
+                let z = self.evaluate(z)?;
+                Some(AnalyzedIntExpr::EnchantingPower { x, y, z })
             }
             IntExpr::Binary {
                 op,
@@ -2456,7 +2472,7 @@ impl Analyzer {
             IntExpr::Binary { left, right, .. } => {
                 self.int_expr_has_runtime_value(left) || self.int_expr_has_runtime_value(right)
             }
-            IntExpr::Call { .. } | IntExpr::Gossip(_) => true,
+            IntExpr::Call { .. } | IntExpr::Gossip(_) | IntExpr::EnchantingPower { .. } => true,
         }
     }
 
@@ -2634,6 +2650,15 @@ impl Analyzer {
                     return None;
                 };
                 Some(frequency)
+            }
+            IntExpr::EnchantingPower { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    "`enchanting_power(...)` is a runtime world query and cannot be used in compile-time expressions",
+                );
+                None
             }
             IntExpr::Call { span, .. } => {
                 self.error(
@@ -2814,7 +2839,8 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::Local(_)
         | AnalyzedIntExpr::PlayerHealth
         | AnalyzedIntExpr::PlayerY
-        | AnalyzedIntExpr::Gossip { .. } => {}
+        | AnalyzedIntExpr::Gossip { .. }
+        | AnalyzedIntExpr::EnchantingPower { .. } => {}
         AnalyzedIntExpr::Neg(inner) => collect_expression_call(caller, inner, calls),
         AnalyzedIntExpr::Binary { left, right, .. } => {
             collect_expression_call(caller, left, calls);

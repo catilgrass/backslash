@@ -2002,6 +2002,51 @@ fn vibration_frequency_rejects_unknown_or_pre_120_game_event_ids() {
 }
 
 #[test]
+fn enchanting_power_scans_exact_bookshelf_ring_and_clamps_to_15() {
+    let source = "namespace enchcheck; use std.exe; fn main() { let p = enchanting_power(10, 100, 10); tellraw(@a, \"power=\" + p); }";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/enchcheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing enchant handler"));
+    for expected in [
+        "scoreboard players set #main.__tmp.0 bs.enchcheck.vars 0",
+        "execute if block 12 100 10 minecraft:bookshelf run scoreboard players add #main.__tmp.0 bs.enchcheck.vars 1",
+        "execute if block 12 101 10 minecraft:bookshelf run scoreboard players add #main.__tmp.0 bs.enchcheck.vars 1",
+        "execute if block 12 100 12 minecraft:bookshelf run scoreboard players add #main.__tmp.0 bs.enchcheck.vars 1",
+        "execute unless block 10 100 10 minecraft:enchanting_table run scoreboard players set #main.__tmp.0 bs.enchcheck.vars 0",
+        "execute if score #main.__tmp.0 bs.enchcheck.vars matches 16.. run scoreboard players set #main.__tmp.0 bs.enchcheck.vars 15",
+    ] {
+        assert!(
+            main.contents.contains(expected),
+            "missing {expected}: {}",
+            main.contents
+        );
+    }
+    assert!(
+        !main
+            .contents
+            .contains("if block 11 100 10 minecraft:bookshelf")
+    );
+    assert!(
+        !main
+            .contents
+            .contains("if block 12 102 10 minecraft:bookshelf")
+    );
+    assert!(
+        !main
+            .contents
+            .contains("if block 12 99 10 minecraft:bookshelf")
+    );
+    assert!(main.contents.contains(
+        "{\"score\":{\"name\":\"#main.__local.0\",\"objective\":\"bs.enchcheck.vars\"}}"
+    ));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

@@ -691,7 +691,8 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         AnalyzedIntExpr::PlayerHealth | AnalyzedIntExpr::PlayerY => true,
         AnalyzedIntExpr::Literal(_)
         | AnalyzedIntExpr::Local(_)
-        | AnalyzedIntExpr::Gossip { .. } => false,
+        | AnalyzedIntExpr::Gossip { .. }
+        | AnalyzedIntExpr::EnchantingPower { .. } => false,
         AnalyzedIntExpr::Neg(inner) => uses_player_health(inner),
         AnalyzedIntExpr::Binary { left, right, .. } => {
             uses_player_health(left) || uses_player_health(right)
@@ -1036,6 +1037,9 @@ fn emit_int_expression(
             *kind,
             next_temp,
         ),
+        AnalyzedIntExpr::EnchantingPower { x, y, z } => {
+            emit_enchanting_power(lines, *x, *y, *z, function, objective, next_temp)
+        }
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1122,6 +1126,41 @@ fn emit_user_call(
         "scoreboard players operation {destination} {objective} = {result} {objective}"
     ));
     Operand::Holder(destination)
+}
+
+fn emit_enchanting_power(
+    lines: &mut Vec<String>,
+    x: i32,
+    y: i32,
+    z: i32,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let result = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} 0"));
+    for dy in 0..=1_i32 {
+        for dx in -2..=2_i32 {
+            for dz in -2..=2_i32 {
+                if dx.abs() != 2 && dz.abs() != 2 {
+                    continue;
+                }
+                let shelf_x = x.saturating_add(dx);
+                let shelf_y = y.saturating_add(dy);
+                let shelf_z = z.saturating_add(dz);
+                lines.push(format!(
+                    "execute if block {shelf_x} {shelf_y} {shelf_z} minecraft:bookshelf run scoreboard players add {result} {objective} 1"
+                ));
+            }
+        }
+    }
+    lines.push(format!(
+        "execute unless block {x} {y} {z} minecraft:enchanting_table run scoreboard players set {result} {objective} 0"
+    ));
+    lines.push(format!(
+        "execute if score {result} {objective} matches 16.. run scoreboard players set {result} {objective} 15"
+    ));
+    Operand::Holder(result)
 }
 
 struct GossipEmitContext<'a> {
