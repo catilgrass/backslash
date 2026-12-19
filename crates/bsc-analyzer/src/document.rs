@@ -900,6 +900,9 @@ impl<'a> Resolver<'a> {
             | IntExpr::RequiredSlots { amount: level, .. }
             | IntExpr::NaturalRegenInterval {
                 food_level: level, ..
+            }
+            | IntExpr::LlamaStorageSlots {
+                strength: level, ..
             } => self.walk_int_expr(level),
             IntExpr::GrindstoneDurability {
                 max_damage,

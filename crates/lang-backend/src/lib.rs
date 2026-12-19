@@ -781,7 +781,8 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::RequiredSlots { amount: inner, .. }
         | AnalyzedIntExpr::NaturalRegenInterval {
             food_level: inner, ..
-        } => uses_player_health(inner),
+        }
+        | AnalyzedIntExpr::LlamaStorageSlots(inner) => uses_player_health(inner),
         AnalyzedIntExpr::GrindstoneDurability {
             max_damage,
             remaining_a,
@@ -1207,6 +1208,9 @@ fn emit_int_expression(
             objective,
             next_temp,
         ),
+        AnalyzedIntExpr::LlamaStorageSlots(strength) => {
+            emit_llama_storage_slots(lines, program, strength, function, objective, next_temp)
+        }
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1361,6 +1365,34 @@ fn emit_beacon_level(
     }
     lines.push(format!(
         "execute unless block {x} {y} {z} minecraft:beacon run scoreboard players set {result} {objective} 0"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_llama_storage_slots(
+    lines: &mut Vec<String>,
+    program: &Program,
+    strength: &AnalyzedIntExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let strength = emit_int_expression(lines, program, strength, function, objective, next_temp);
+    let strength = materialize(lines, strength, function, objective, next_temp);
+    let result = allocate_temp(next_temp, function);
+    let constant = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} = {strength} {objective}"
+    ));
+    lines.push(format!("scoreboard players set {constant} {objective} 3"));
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} *= {constant} {objective}"
+    ));
+    lines.push(format!(
+        "execute unless score {strength} {objective} matches 1..5 run scoreboard players set {result} {objective} -1"
+    ));
+    lines.push(format!(
+        "execute unless score {strength} {objective} matches 1..5 run tellraw @a {{\"text\":\"llama_storage_slots: strength must be in 1..5\"}}"
     ));
     Operand::Holder(result)
 }

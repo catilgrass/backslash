@@ -3185,6 +3185,57 @@ fn allay_duplication_cooldown_emits_unique_entity_nbt_query() {
 }
 
 #[test]
+fn llama_storage_slots_folds_strength_and_rejects_out_of_range_constants() {
+    for (strength, slots) in [(1, 3), (2, 6), (3, 9), (4, 12), (5, 15)] {
+        let source = format!(
+            "namespace llamacheck; use std.exe; fn main() {{ tellraw(@a, \"s=\" + llama_storage_slots({strength})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{strength}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/llamacheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"s={slots}\"}}")),
+            "{strength}: {}",
+            main.contents
+        );
+    }
+    for strength in [0, 6, -1] {
+        let source = format!(
+            "namespace llamacheck; use std.exe; fn main() {{ let s = llama_storage_slots({strength}); }}"
+        );
+        let output = compile(&source);
+        assert!(output.pack.is_none(), "{strength} should be rejected");
+    }
+    let runtime = compile(
+        "namespace llamacheck; use std.exe; fn main() { let s = 4; let slots = llama_storage_slots(s); tellraw(@a, \"s=\" + slots); }",
+    );
+    assert!(runtime.diagnostics.is_empty(), "{:?}", runtime.diagnostics);
+    let pack = runtime.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/llamacheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing runtime main"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.1 bs.llamacheck.vars 3")
+    );
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.llamacheck.vars *= #main.__tmp.1 bs.llamacheck.vars"));
+    assert!(main.contents.contains("execute unless score #main.__local.0 bs.llamacheck.vars matches 1..5 run scoreboard players set #main.__tmp.0 bs.llamacheck.vars -1"));
+    assert!(main.contents.contains("execute unless score #main.__local.0 bs.llamacheck.vars matches 1..5 run tellraw @a {\"text\":\"llama_storage_slots: strength must be in 1..5\"}"));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

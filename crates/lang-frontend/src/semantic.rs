@@ -366,6 +366,8 @@ pub enum AnalyzedIntExpr {
         /// Food level expression.
         food_level: Box<Self>,
     },
+    /// Runtime llama storage slots from a Strength value.
+    LlamaStorageSlots(Box<Self>),
     /// Runtime grindstone merged durability calculation.
     GrindstoneDurability {
         /// Maximum durability expression.
@@ -1811,6 +1813,9 @@ impl Analyzer {
             | IntExpr::RequiredSlots { amount: level, .. }
             | IntExpr::NaturalRegenInterval {
                 food_level: level, ..
+            }
+            | IntExpr::LlamaStorageSlots {
+                strength: level, ..
             } => self.selector_bound_uses_runtime_local(level),
             IntExpr::GrindstoneDurability {
                 max_damage,
@@ -2142,6 +2147,27 @@ impl Analyzer {
                 amplifier: Box::new(other),
             }),
         }
+    }
+
+    fn analyze_llama_storage_slots(
+        &mut self,
+        strength: &IntExpr,
+        span: Span,
+    ) -> Option<AnalyzedIntExpr> {
+        let strength = self.analyze_runtime_expr(strength)?;
+        if let AnalyzedIntExpr::Literal(value) = &strength {
+            if !(1..=5).contains(value) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    span,
+                    "llama_storage_slots strength must be in 1..=5",
+                );
+                return None;
+            }
+            return Some(AnalyzedIntExpr::Literal(*value * 3));
+        }
+        Some(AnalyzedIntExpr::LlamaStorageSlots(Box::new(strength)))
     }
 
     fn analyze_natural_regen_interval(
@@ -2508,6 +2534,9 @@ impl Analyzer {
                 is_hurt,
                 span,
             } => self.analyze_natural_regen_interval(food_level, *has_saturation, *is_hurt, *span),
+            IntExpr::LlamaStorageSlots { strength, span } => {
+                self.analyze_llama_storage_slots(strength, *span)
+            }
             IntExpr::Binary {
                 op,
                 left,
@@ -2981,6 +3010,9 @@ impl Analyzer {
             | IntExpr::RequiredSlots { amount: level, .. }
             | IntExpr::NaturalRegenInterval {
                 food_level: level, ..
+            }
+            | IntExpr::LlamaStorageSlots {
+                strength: level, ..
             } => self.int_expr_has_runtime_value(level),
             IntExpr::GrindstoneDurability {
                 max_damage,
@@ -3468,6 +3500,19 @@ impl Analyzer {
                     *is_hurt,
                 ))
             }
+            IntExpr::LlamaStorageSlots { strength, span } => {
+                let strength = self.evaluate(strength)?;
+                if !(1..=5).contains(&strength) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "llama_storage_slots strength must be in 1..=5",
+                    );
+                    return None;
+                }
+                Some(strength * 3)
+            }
             IntExpr::Call { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -3666,7 +3711,8 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::RequiredSlots { amount: inner, .. }
         | AnalyzedIntExpr::NaturalRegenInterval {
             food_level: inner, ..
-        } => {
+        }
+        | AnalyzedIntExpr::LlamaStorageSlots(inner) => {
             collect_expression_call(caller, inner, calls);
         }
         AnalyzedIntExpr::GrindstoneDurability {

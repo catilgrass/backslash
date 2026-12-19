@@ -1628,6 +1628,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "fluid_tick_delay" {
                     return self.parse_fluid_tick_delay(&callee);
                 }
+                if callee.joined() == "llama_storage_slots" {
+                    return self.parse_llama_storage_slots(&callee);
+                }
                 if callee.joined() == "anvil_prior_work_penalty" {
                     return self.parse_anvil_prior_work_penalty(&callee);
                 }
@@ -2093,6 +2096,17 @@ impl<'tokens> Parser<'tokens> {
         Some(IntExpr::FluidTickDelay {
             fluid,
             dimension,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_llama_storage_slots(&mut self, callee: &Path) -> Option<IntExpr> {
+        let strength = self.parse_int_expr()?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after llama_storage_slots strength") {
+            return None;
+        }
+        Some(IntExpr::LlamaStorageSlots {
+            strength: Box::new(strength),
             span: callee.span.join(self.previous_span()),
         })
     }

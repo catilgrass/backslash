@@ -261,3 +261,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/124-fluid-tick-delay-lookup.md` | fluid_tick_delay(fluid,dimension): water 5, lava nether 10 otherwise 30; compile-time validated lookup |
 
 | `docs/125-allay-duplication-cooldown-query.md` | allay_duplication_cooldown(selector): runtime DuplicationCooldown query, unique-count check, error broadcast and -1 sentinel; real probe verified; vars init TellrawParts fix |
+
+| `docs/126-llama-storage-slots-expression.md` | llama_storage_slots(strength): 3*strength with 1..5 validation, compile-time error or runtime broadcast+-1 |

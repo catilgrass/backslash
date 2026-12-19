@@ -225,6 +225,9 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         | IntExpr::RequiredSlots { amount: level, .. }
         | IntExpr::NaturalRegenInterval {
             food_level: level, ..
+        }
+        | IntExpr::LlamaStorageSlots {
+            strength: level, ..
         } => {
             collect_expression(level, program, candidates);
         }
