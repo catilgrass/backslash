@@ -226,6 +226,6 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 
 | `docs/107-storage-container-comparator-signal.md` | storage_signal(x,y,z): official item max-stack arrays, weighted slot scanning, double-chest 54; verified with eight real-server acceptance cases |
 
-| `docs/108-target-hit-power-payload-hook.md` | player.target_hit second payload power 1..15 via 15 signal_strength advancements; compile tested, real arrow probe pending |
+| `docs/108-target-hit-power-payload-hook.md` | player.target_hit second payload power 1..15 via 15 signal_strength advancements; real arrow hit power13 and manual grant power15 verified |
 
 | `docs/109-item-enchantability-lookup.md` | enchantability(item): official 1255-item enchantment value table, compile-time lookup, tool/armor distinct values |
