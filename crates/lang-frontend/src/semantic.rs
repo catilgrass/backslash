@@ -53,6 +53,8 @@ pub struct AnalyzedHook {
     pub period: u32,
     /// Statistic threshold watcher specification for `hook stat`.
     pub stat: Option<AnalyzedStatHook>,
+    /// Named non-primary payload bindings and their local slots.
+    pub payloads: Vec<AnalyzedHookPayloadSlot>,
     /// Persistent hook state declarations.
     pub states: Vec<AnalyzedState>,
     /// Hook body statements.
@@ -63,6 +65,15 @@ pub struct AnalyzedHook {
     pub anchor_count: u32,
     /// Source span.
     pub span: Span,
+}
+
+/// One named hook payload bound to a runtime integer local slot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnalyzedHookPayloadSlot {
+    /// Payload field index in the hook binding list.
+    pub index: usize,
+    /// Local slot in the hook function.
+    pub slot: u32,
 }
 
 /// A checked per-player vanilla statistic threshold hook.
@@ -455,6 +466,9 @@ impl HookCapabilities {
     }
 
     /// Add one supported event with explicit payload field indices.
+    ///
+    /// A supported non-primary payload is exposed to scripts as a runtime
+    /// integer local when its hook binding is named.
     pub fn insert_with_payloads(&mut self, event: &str, payloads: &[usize]) {
         self.supported
             .insert(event.to_owned(), payloads.iter().copied().collect());
@@ -1131,6 +1145,15 @@ impl Analyzer {
         {
             self.hook_entity_bindings.insert(name.text.clone());
         }
+        let mut payloads = Vec::new();
+        for (index, binding) in hook.bindings.iter().enumerate().skip(1) {
+            if let Some(name) = &binding.name {
+                let slot = self.next_local;
+                self.variables.insert(name.text.clone(), slot);
+                self.next_local += 1;
+                payloads.push(AnalyzedHookPayloadSlot { index, slot });
+            }
+        }
         let mut states = Vec::new();
         let mut first_body = 0_usize;
         while let Some(Stmt::State(declaration)) = hook.body.statements.get(first_body) {
@@ -1157,6 +1180,7 @@ impl Analyzer {
             event,
             period,
             stat,
+            payloads,
             states,
             body,
             local_count,

@@ -1,7 +1,7 @@
 //! Integration coverage for the backend hook capability registry.
 
 #[test]
-/// The capability registry lists only verified observers and primary payload field 0.
+/// The capability registry lists verified observers, primary entity payloads, and target-hit power.
 fn hook_capabilities_match_the_verified_observer_set() {
     let capabilities = lang_backend::hook_capabilities();
     let observers = [
@@ -67,7 +67,12 @@ fn hook_capabilities_match_the_verified_observer_set() {
     for event in observers {
         assert!(capabilities.supports(event), "{event}");
         assert!(capabilities.supports_payload(event, 0), "{event} primary");
-        assert!(!capabilities.supports_payload(event, 1), "{event} second");
+        assert_eq!(
+            capabilities.supports_payload(event, 1),
+            event == "player.target_hit",
+            "{event} second"
+        );
+        assert!(!capabilities.supports_payload(event, 2), "{event} third");
     }
     for event in [
         "block.break",

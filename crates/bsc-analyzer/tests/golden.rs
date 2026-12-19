@@ -1519,7 +1519,6 @@ fn current_backend_rejects_second_payloads_for_new_observers_and_remaining_event
         "hook player.traded_with_villager(player, trade) {}",
         "hook player.enchanted_item(player, item) {}",
         "hook player.brewed_potion(player, potion) {}",
-        "hook player.target_hit(player, target) {}",
         "hook player.constructed_beacon(player, beacon) {}",
         "hook player.levitation(player, effect) {}",
         "hook player.channeled_lightning(player, victims) {}",
@@ -2223,5 +2222,99 @@ fn entity_nbt_text_and_gamemode_reject_invalid_inputs() {
     ] {
         let output = compile(source);
         assert!(output.pack.is_none(), "{source}");
+    }
+}
+
+#[test]
+fn target_hit_power_exposes_signal_strength_through_fifteen_advancements() {
+    let source = "namespace targethit; use std.exe; hook player.target_hit(player, power) { tellraw(player, \"hit=\" + power); } fn main() {}";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    for power in 1..=15 {
+        let advancement_path = format!("data/targethit/advancements/__bs/hooks/0_{power}.json");
+        let advancement = pack
+            .files
+            .iter()
+            .find(|file| file.path == advancement_path)
+            .unwrap_or_else(|| unreachable!("missing target hit advancement {power}"));
+        assert!(advancement.contents.contains(&format!(
+            "\"trigger\":\"minecraft:target_hit\",\"conditions\":{{\"signal_strength\":{power}}}"
+        )));
+        let dispatch_path = format!("data/targethit/functions/__bs/hooks/0_{power}.mcfunction");
+        let dispatch = pack
+            .files
+            .iter()
+            .find(|file| file.path == dispatch_path)
+            .unwrap_or_else(|| unreachable!("missing target hit dispatch {power}"));
+        assert!(dispatch.contents.contains(&format!(
+            "scoreboard players set #__bs_hook_0.__local.0 bs.targethit.vars {power}"
+        )));
+    }
+    assert!(
+        pack.files
+            .iter()
+            .any(|file| file.contents.contains("\"hit=\"") && file.contents.contains("\"score\""))
+    );
+
+    let ignored = compile(
+        "namespace targethit; use std.exe; hook player.target_hit(player, _) {} fn main() {}",
+    );
+    assert!(ignored.diagnostics.is_empty(), "{:?}", ignored.diagnostics);
+    let ignored_pack = ignored.pack.unwrap_or_else(|| unreachable!());
+    assert!(
+        ignored_pack
+            .files
+            .iter()
+            .any(|file| file.path == "data/targethit/advancements/__bs/hooks/0.json")
+    );
+    assert!(
+        !ignored_pack
+            .files
+            .iter()
+            .any(|file| file.path == "data/targethit/advancements/__bs/hooks/0_1.json")
+    );
+}
+
+#[test]
+fn target_practice_scoreboard_uses_power_payload_and_persistent_player_scores() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/target_practice_scoreboard.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing target practice example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    for power in 1..=15 {
+        let path = format!("data/targetpractice/advancements/__bs/hooks/0_{power}.json");
+        let advancement = pack
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap_or_else(|| unreachable!("missing target hit advancement {power}"));
+        assert!(advancement.contents.contains(&format!(
+            "\"trigger\":\"minecraft:target_hit\",\"conditions\":{{\"signal_strength\":{power}}}"
+        )));
+    }
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "scoreboard objectives add bs.targetpractice.u.target_hits dummy",
+        "scoreboard objectives add bs.targetpractice.u.target_best dummy",
+        "\"Target hit: \"",
+        "\"/15 | NEW BEST | hits: \"",
+        "\"/15 | best: \"",
+        "\"/15 | hits: \"",
+        "playsound minecraft:block.note_block.bell master @s ~ ~ ~ 1 1",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated fragment: {expected}"
+        );
     }
 }

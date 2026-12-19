@@ -10,8 +10,8 @@
 //! its own block list; only `main` may suspend in v0.1.
 
 use lang_frontend::{
-    AnalyzedCondition, AnalyzedFunction, AnalyzedHook, AnalyzedIntExpr, AnalyzedProgram,
-    AnalyzedStatHook, AnalyzedStmt, AnalyzedTextPart,
+    AnalyzedCondition, AnalyzedFunction, AnalyzedHook, AnalyzedHookPayloadSlot, AnalyzedIntExpr,
+    AnalyzedProgram, AnalyzedStatHook, AnalyzedStmt, AnalyzedTextPart,
 };
 use std::collections::BTreeSet;
 
@@ -42,6 +42,8 @@ pub struct Hook {
     pub period: u32,
     /// Statistic threshold watcher specification for `hook stat`.
     pub stat: Option<AnalyzedStatHook>,
+    /// Named non-primary payload bindings and their local slots.
+    pub payloads: Vec<AnalyzedHookPayloadSlot>,
     /// Persistent state initializers.
     pub states: Vec<HookState>,
     /// Generated handler function.
@@ -531,6 +533,7 @@ fn lower_hook(analyzed: &AnalyzedHook) -> Hook {
         event: analyzed.event.clone(),
         period: analyzed.period,
         stat: analyzed.stat.clone(),
+        payloads: analyzed.payloads.clone(),
         states: analyzed
             .states
             .iter()
