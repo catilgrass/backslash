@@ -2475,3 +2475,44 @@ fn chiseled_bookshelf_lock_uses_block_scan_and_transition_state() {
         );
     }
 }
+
+#[test]
+fn zombie_villager_cure_alert_uses_general_entity_and_state_commands() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/zombie_villager_cure_alert.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing zombie cure example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "execute in minecraft:overworld run function",
+        "execute in minecraft:the_nether run function",
+        "execute in minecraft:the_end run function",
+        "execute as @e[type=minecraft:zombie_villager] at @s run function",
+        "data get entity @s ConversionTime",
+        "data get entity @s Pos[0]",
+        "data get entity @s Pos[1]",
+        "data get entity @s Pos[2]",
+        "if entity @a[distance=..32,gamemode=!spectator]",
+        "scoreboard objectives add bs.zombiecurealert.u.cure_alerted dummy",
+        "scoreboard players set @s bs.zombiecurealert.u.cure_alerted 1",
+        "scoreboard players set @s bs.zombiecurealert.u.cure_alerted 0",
+        "\"Zombie villager at \"",
+        "\" is almost cured!\"",
+        "tellraw @a[distance=..32,gamemode=!spectator]",
+        "playsound minecraft:block.note_block.bell master @a[distance=..32,gamemode=!spectator] ~ ~ ~ 5 1",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+}
