@@ -1,0 +1,1120 @@
+//! Optional optimization passes over lowered IR.
+
+use crate::{Block, Function, Operation, Program, Terminator};
+use lang_frontend::{AnalyzedCondition, AnalyzedIntExpr, AnalyzedTextPart};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+/// Runs the optional optimization pipeline over a validated program.
+///
+/// The pipeline removes unreachable blocks and pure local writes, removes
+/// unreachable functions, merges single-predecessor unconditional jumps except
+/// loop-exit blocks, and inlines private functions that have exactly one call
+/// site. Functions containing raw commands keep their local writes and block
+/// boundaries. The result is deterministic for a given input.
+#[must_use]
+pub fn optimize(program: &Program) -> Program {
+    let mut optimized = program.clone();
+    // A structurally failed inline is skipped for the rest of this run; later
+    // passes cannot repair its preconditions.
+    let mut refused_inlines = BTreeSet::new();
+    loop {
+        let mut changed = false;
+        changed |= simplify_constant_branches(&mut optimized);
+        changed |= prune_unreachable_blocks(&mut optimized);
+        changed |= merge_unconditional_jumps(&mut optimized);
+        changed |= remove_dead_local_writes(&mut optimized);
+        if !has_opaque_function_calls(&optimized) {
+            // Raw function commands make the call graph incomplete, so keep all
+            // private functions and defer inlining.
+            changed |= prune_unreachable_functions(&mut optimized);
+            if let Some(candidate) = find_inline_candidate(&optimized, &refused_inlines) {
+                if inline_candidate(&mut optimized, &candidate) {
+                    changed = true;
+                } else {
+                    refused_inlines.insert(candidate.target_name);
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    optimized
+}
+
+fn all_functions_mut(program: &mut Program) -> impl Iterator<Item = &mut Function> {
+    let (functions, hooks) = (&mut program.functions, &mut program.hooks);
+    functions
+        .iter_mut()
+        .chain(hooks.iter_mut().map(|hook| &mut hook.function))
+}
+
+fn simplify_constant_branches(program: &mut Program) -> bool {
+    let mut changed = false;
+    for function in all_functions_mut(program) {
+        for block in &mut function.blocks {
+            let target = match &block.terminator {
+                Terminator::Branch {
+                    condition: AnalyzedCondition::Bool(value),
+                    then_block,
+                    else_block,
+                } => Some(if *value { *then_block } else { *else_block }),
+                _ => None,
+            };
+            if let Some(target) = target {
+                block.terminator = Terminator::Jump { target };
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn prune_unreachable_blocks(program: &mut Program) -> bool {
+    let mut changed = false;
+    for function in all_functions_mut(program) {
+        changed |= prune_function_blocks(function);
+    }
+    changed
+}
+
+fn prune_function_blocks(function: &mut Function) -> bool {
+    if function.blocks.is_empty() {
+        return false;
+    }
+    let mut reachable = BTreeSet::new();
+    let mut queue = VecDeque::new();
+    reachable.insert(0);
+    queue.push_back(0);
+    while let Some(index) = queue.pop_front() {
+        let Some(block) = function.blocks.get(index) else {
+            continue;
+        };
+        for target in terminator_targets(&block.terminator) {
+            if target < function.blocks.len() && reachable.insert(target) {
+                queue.push_back(target);
+            }
+        }
+    }
+    if reachable.len() == function.blocks.len() {
+        return false;
+    }
+    let order: Vec<usize> = reachable.into_iter().collect();
+    let remap: BTreeMap<usize, usize> = order
+        .iter()
+        .enumerate()
+        .map(|(new_index, old_index)| (*old_index, new_index))
+        .collect();
+    let Some(mut blocks) = order
+        .iter()
+        .map(|old_index| function.blocks.get(*old_index).cloned())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    for block in &mut blocks {
+        remap_terminator_targets(&mut block.terminator, &remap);
+    }
+    function.blocks = blocks;
+    true
+}
+
+fn terminator_targets(terminator: &Terminator) -> Vec<usize> {
+    match terminator {
+        Terminator::Suspend { next, .. } => vec![*next],
+        Terminator::Jump { target } => vec![*target],
+        Terminator::Branch {
+            then_block,
+            else_block,
+            ..
+        } => vec![*then_block, *else_block],
+        Terminator::LoopBranch {
+            body_block,
+            exit_block,
+            ..
+        } => vec![*body_block, *exit_block],
+        Terminator::Return | Terminator::ReturnValue { .. } => Vec::new(),
+    }
+}
+
+fn remap_terminator_targets(terminator: &mut Terminator, remap: &BTreeMap<usize, usize>) {
+    match terminator {
+        Terminator::Suspend { next, .. } => *next = remap_target(remap, *next),
+        Terminator::Jump { target } => *target = remap_target(remap, *target),
+        Terminator::Branch {
+            then_block,
+            else_block,
+            ..
+        } => {
+            *then_block = remap_target(remap, *then_block);
+            *else_block = remap_target(remap, *else_block);
+        }
+        Terminator::LoopBranch {
+            body_block,
+            exit_block,
+            ..
+        } => {
+            *body_block = remap_target(remap, *body_block);
+            *exit_block = remap_target(remap, *exit_block);
+        }
+        Terminator::Return | Terminator::ReturnValue { .. } => {}
+    }
+}
+
+fn remap_target(remap: &BTreeMap<usize, usize>, target: usize) -> usize {
+    remap.get(&target).copied().unwrap_or(target)
+}
+
+fn remove_dead_local_writes(program: &mut Program) -> bool {
+    let mut changed = false;
+    for function in all_functions_mut(program) {
+        if function_has_raw(function) {
+            // Raw commands can observe generated local score holders.
+            continue;
+        }
+        let reads = local_read_slots(function);
+        for block in &mut function.blocks {
+            let before = block.operations.len();
+            block.operations.retain(|operation| {
+                !matches!(
+                    operation,
+                    Operation::Let { slot, .. } | Operation::Assign { slot, .. }
+                        if !reads.contains(slot)
+                )
+            });
+            changed |= block.operations.len() != before;
+        }
+    }
+    changed
+}
+
+fn merge_unconditional_jumps(program: &mut Program) -> bool {
+    let mut changed = false;
+    for function in all_functions_mut(program) {
+        if function_has_raw(function) {
+            // Merging changes generated block function boundaries, which raw
+            // return commands can observe.
+            continue;
+        }
+        changed |= merge_function_jumps(function);
+    }
+    changed
+}
+
+fn merge_function_jumps(function: &mut Function) -> bool {
+    let mut predecessors = vec![0_usize; function.blocks.len()];
+    for block in &function.blocks {
+        for target in terminator_targets(&block.terminator) {
+            if let Some(count) = predecessors.get_mut(target) {
+                *count += 1;
+            }
+        }
+    }
+    let mut merge = None;
+    for (index, block) in function.blocks.iter().enumerate() {
+        if let Terminator::Jump { target } = &block.terminator {
+            // The backend anchors loop-exit claim guards at the exit block
+            // entry, so an exit target must keep its own generated function.
+            let target_is_loop_exit = function.blocks.iter().any(|candidate| {
+                matches!(
+                    &candidate.terminator,
+                    Terminator::LoopBranch { exit_block, .. } if exit_block == target
+                )
+            });
+            if *target != index
+                && *target != 0
+                && !target_is_loop_exit
+                && predecessors.get(*target).is_some_and(|count| *count == 1)
+            {
+                merge = Some((index, *target));
+                break;
+            }
+        }
+    }
+    let Some((from, to)) = merge else {
+        return false;
+    };
+    let Some(target_block) = function.blocks.get(to).cloned() else {
+        return false;
+    };
+    let Some(source_block) = function.blocks.get_mut(from) else {
+        return false;
+    };
+    source_block.operations.extend(target_block.operations);
+    source_block.terminator = target_block.terminator;
+    function.blocks.remove(to);
+    for block in &mut function.blocks {
+        remove_block_target(&mut block.terminator, to);
+    }
+    true
+}
+
+const fn remove_block_target(terminator: &mut Terminator, removed: usize) {
+    match terminator {
+        Terminator::Suspend { next, .. } => shift_target(next, removed),
+        Terminator::Jump { target } => shift_target(target, removed),
+        Terminator::Branch {
+            then_block,
+            else_block,
+            ..
+        } => {
+            shift_target(then_block, removed);
+            shift_target(else_block, removed);
+        }
+        Terminator::LoopBranch {
+            body_block,
+            exit_block,
+            ..
+        } => {
+            shift_target(body_block, removed);
+            shift_target(exit_block, removed);
+        }
+        Terminator::Return | Terminator::ReturnValue { .. } => {}
+    }
+}
+
+const fn shift_target(target: &mut usize, removed: usize) {
+    if *target > removed {
+        *target -= 1;
+    }
+}
+
+fn local_read_slots(function: &Function) -> BTreeSet<u32> {
+    let mut reads = BTreeSet::new();
+    for block in &function.blocks {
+        for operation in &block.operations {
+            match operation {
+                Operation::TellrawParts { parts, .. } | Operation::Actionbar { parts, .. } => {
+                    collect_text_reads(parts, &mut reads);
+                }
+                Operation::SetLocationScore { value, .. }
+                | Operation::SetEntityScore { value, .. }
+                | Operation::SetGlobalScore { value, .. }
+                | Operation::Let { value, .. }
+                | Operation::Assign { value, .. } => collect_expression_reads(value, &mut reads),
+                Operation::Call { arguments, .. } => {
+                    for argument in arguments {
+                        collect_expression_reads(argument, &mut reads);
+                    }
+                }
+                _ => {}
+            }
+        }
+        match &block.terminator {
+            Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
+                collect_condition_reads(condition, &mut reads);
+            }
+            Terminator::ReturnValue { value } => {
+                collect_expression_reads(value, &mut reads);
+            }
+            Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => {}
+        }
+        if let Terminator::LoopBranch {
+            remaining_slot,
+            exit_slot,
+            ..
+        } = &block.terminator
+        {
+            reads.insert(*remaining_slot);
+            reads.insert(*exit_slot);
+        }
+    }
+    reads
+}
+
+fn collect_text_reads(parts: &[AnalyzedTextPart], reads: &mut BTreeSet<u32>) {
+    for part in parts {
+        if let AnalyzedTextPart::Score(expression) = part {
+            collect_expression_reads(expression, reads);
+        }
+    }
+}
+
+fn collect_condition_reads(condition: &AnalyzedCondition, reads: &mut BTreeSet<u32>) {
+    if let AnalyzedCondition::Compare { left, right, .. } = condition {
+        collect_expression_reads(left, reads);
+        collect_expression_reads(right, reads);
+    }
+}
+
+fn collect_expression_reads(expression: &AnalyzedIntExpr, reads: &mut BTreeSet<u32>) {
+    match expression {
+        AnalyzedIntExpr::Local(slot) => {
+            reads.insert(*slot);
+        }
+        AnalyzedIntExpr::Neg(inner) => collect_expression_reads(inner, reads),
+        AnalyzedIntExpr::Binary { left, right, .. } => {
+            collect_expression_reads(left, reads);
+            collect_expression_reads(right, reads);
+        }
+        AnalyzedIntExpr::Call { arguments, .. } => {
+            for argument in arguments {
+                collect_expression_reads(argument, reads);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Returns whether any raw command in the program may invoke a function.
+///
+/// Any raw command containing a `function` token is treated as an opaque call
+/// because such calls can target generated private functions in another
+/// namespace.
+#[must_use]
+pub fn has_opaque_function_calls(program: &Program) -> bool {
+    program
+        .functions
+        .iter()
+        .chain(program.hooks.iter().map(|hook| &hook.function))
+        .any(function_has_function_command)
+}
+
+fn function_has_function_command(function: &Function) -> bool {
+    function.blocks.iter().any(|block| {
+        block.operations.iter().any(|operation| {
+            matches!(
+                operation,
+                Operation::Raw { command }
+                    if command.split_whitespace().any(|token| token == "function")
+            )
+        })
+    })
+}
+
+fn function_has_raw(function: &Function) -> bool {
+    function.blocks.iter().any(|block| {
+        block
+            .operations
+            .iter()
+            .any(|operation| matches!(operation, Operation::Raw { .. }))
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Scope {
+    Function(usize),
+    Hook(usize),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReferenceKind {
+    StatementCall,
+    ExpressionCall,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Container {
+    Operation(usize),
+    Terminator,
+}
+
+#[derive(Clone, Debug)]
+struct CallSite {
+    block: usize,
+    container: Container,
+    arguments: Vec<AnalyzedIntExpr>,
+}
+
+#[derive(Clone, Debug)]
+struct FunctionReference {
+    callee: String,
+    kind: ReferenceKind,
+    scope: Scope,
+    site: Option<CallSite>,
+}
+
+#[derive(Clone)]
+struct InlineCandidate {
+    target_index: usize,
+    target_name: String,
+    kind: ReferenceKind,
+    scope: Scope,
+    site: CallSite,
+}
+
+fn collect_references(program: &Program) -> Vec<FunctionReference> {
+    let mut references = Vec::new();
+    for (index, function) in program.functions.iter().enumerate() {
+        collect_function_references(function, Scope::Function(index), &mut references);
+    }
+    for (index, hook) in program.hooks.iter().enumerate() {
+        collect_function_references(&hook.function, Scope::Hook(index), &mut references);
+    }
+    references
+}
+
+fn collect_function_references(
+    function: &Function,
+    scope: Scope,
+    references: &mut Vec<FunctionReference>,
+) {
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        for (operation_index, operation) in block.operations.iter().enumerate() {
+            collect_operation_references(
+                operation,
+                scope,
+                block_index,
+                Container::Operation(operation_index),
+                references,
+            );
+        }
+        let container = Container::Terminator;
+        match &block.terminator {
+            Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
+                collect_condition_references(condition, scope, block_index, container, references);
+            }
+            Terminator::ReturnValue { value } => {
+                collect_expression_references(value, scope, block_index, container, references);
+            }
+            Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_operation_references(
+    operation: &Operation,
+    scope: Scope,
+    block: usize,
+    container: Container,
+    references: &mut Vec<FunctionReference>,
+) {
+    match operation {
+        Operation::TellrawParts { parts, .. } | Operation::Actionbar { parts, .. } => {
+            collect_text_references(parts, scope, block, container, references);
+        }
+        Operation::SetLocationScore { value, .. }
+        | Operation::SetEntityScore { value, .. }
+        | Operation::SetGlobalScore { value, .. }
+        | Operation::Let { value, .. }
+        | Operation::Assign { value, .. } => {
+            collect_expression_references(value, scope, block, container, references);
+        }
+        Operation::ExecuteAtNearestBlock { function, .. }
+        | Operation::ExecuteAtEachBlock { function, .. }
+        | Operation::ExecuteBlock { function, .. } => {
+            references.push(FunctionReference {
+                callee: function.clone(),
+                kind: ReferenceKind::Other,
+                scope,
+                site: None,
+            });
+        }
+        Operation::Call {
+            function,
+            arguments,
+        } => {
+            references.push(FunctionReference {
+                callee: function.clone(),
+                kind: ReferenceKind::StatementCall,
+                scope,
+                site: Some(CallSite {
+                    block,
+                    container,
+                    arguments: arguments.clone(),
+                }),
+            });
+            for argument in arguments {
+                collect_expression_references(argument, scope, block, container, references);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_expression_references(
+    expression: &AnalyzedIntExpr,
+    scope: Scope,
+    block: usize,
+    container: Container,
+    references: &mut Vec<FunctionReference>,
+) {
+    match expression {
+        AnalyzedIntExpr::Call {
+            function,
+            arguments,
+            ..
+        } => {
+            references.push(FunctionReference {
+                callee: function.clone(),
+                kind: ReferenceKind::ExpressionCall,
+                scope,
+                site: Some(CallSite {
+                    block,
+                    container,
+                    arguments: arguments.clone(),
+                }),
+            });
+            for argument in arguments {
+                collect_expression_references(argument, scope, block, container, references);
+            }
+        }
+        AnalyzedIntExpr::Neg(inner) => {
+            collect_expression_references(inner, scope, block, container, references);
+        }
+        AnalyzedIntExpr::Binary { left, right, .. } => {
+            collect_expression_references(left, scope, block, container, references);
+            collect_expression_references(right, scope, block, container, references);
+        }
+        _ => {}
+    }
+}
+
+fn collect_condition_references(
+    condition: &AnalyzedCondition,
+    scope: Scope,
+    block: usize,
+    container: Container,
+    references: &mut Vec<FunctionReference>,
+) {
+    if let AnalyzedCondition::Compare { left, right, .. } = condition {
+        collect_expression_references(left, scope, block, container, references);
+        collect_expression_references(right, scope, block, container, references);
+    }
+}
+
+fn collect_text_references(
+    parts: &[AnalyzedTextPart],
+    scope: Scope,
+    block: usize,
+    container: Container,
+    references: &mut Vec<FunctionReference>,
+) {
+    for part in parts {
+        if let AnalyzedTextPart::Score(expression) = part {
+            collect_expression_references(expression, scope, block, container, references);
+        }
+    }
+}
+
+fn prune_unreachable_functions(program: &mut Program) -> bool {
+    let references = collect_references(program);
+    let mut callees_by_scope: BTreeMap<Scope, BTreeSet<String>> = BTreeMap::new();
+    for reference in &references {
+        callees_by_scope
+            .entry(reference.scope)
+            .or_default()
+            .insert(reference.callee.clone());
+    }
+    let mut reachable = BTreeSet::new();
+    let mut queue = VecDeque::new();
+    for function in &program.functions {
+        if (function.name == "main" || function.public) && reachable.insert(function.name.clone()) {
+            queue.push_back(function.name.clone());
+        }
+    }
+    for index in 0..program.hooks.len() {
+        if let Some(callees) = callees_by_scope.get(&Scope::Hook(index)) {
+            for callee in callees {
+                if reachable.insert(callee.clone()) {
+                    queue.push_back(callee.clone());
+                }
+            }
+        }
+    }
+    while let Some(name) = queue.pop_front() {
+        let Some(index) = program
+            .functions
+            .iter()
+            .position(|function| function.name == name)
+        else {
+            continue;
+        };
+        if let Some(callees) = callees_by_scope.get(&Scope::Function(index)) {
+            for callee in callees {
+                if reachable.insert(callee.clone()) {
+                    queue.push_back(callee.clone());
+                }
+            }
+        }
+    }
+    let before = program.functions.len();
+    program
+        .functions
+        .retain(|function| reachable.contains(&function.name));
+    program.functions.len() != before
+}
+
+fn find_inline_candidate(program: &Program, refused: &BTreeSet<String>) -> Option<InlineCandidate> {
+    let references = collect_references(program);
+    for (target_index, target) in program.functions.iter().enumerate() {
+        if target.public
+            || target.name == "main"
+            || target.is_coroutine()
+            || function_has_raw(target)
+            || refused.contains(&target.name)
+        {
+            continue;
+        }
+        if target.returns_int {
+            if target
+                .blocks
+                .iter()
+                .any(|block| matches!(block.terminator, Terminator::Return))
+                || !target
+                    .blocks
+                    .iter()
+                    .any(|block| matches!(block.terminator, Terminator::ReturnValue { .. }))
+            {
+                continue;
+            }
+        } else if target
+            .blocks
+            .iter()
+            .any(|block| matches!(block.terminator, Terminator::ReturnValue { .. }))
+        {
+            continue;
+        }
+        let mut matching = references
+            .iter()
+            .filter(|reference| reference.callee == target.name);
+        let Some(reference) = matching.next() else {
+            continue;
+        };
+        if matching.next().is_some() {
+            continue;
+        }
+        let expected = if target.returns_int {
+            ReferenceKind::ExpressionCall
+        } else {
+            ReferenceKind::StatementCall
+        };
+        if reference.kind != expected || reference.scope == Scope::Function(target_index) {
+            continue;
+        }
+        let Some(site) = &reference.site else {
+            continue;
+        };
+        let Ok(parameter_count) = usize::try_from(target.parameter_count) else {
+            continue;
+        };
+        if parameter_count != site.arguments.len() || target.parameter_count > target.local_count {
+            continue;
+        }
+        return Some(InlineCandidate {
+            target_index,
+            target_name: target.name.clone(),
+            kind: expected,
+            scope: reference.scope,
+            site: site.clone(),
+        });
+    }
+    None
+}
+
+fn inline_candidate(program: &mut Program, candidate: &InlineCandidate) -> bool {
+    let Some(callee) = program.functions.get(candidate.target_index).cloned() else {
+        return false;
+    };
+    if callee.name != candidate.target_name {
+        return false;
+    }
+    let inlined = match candidate.scope {
+        Scope::Function(index) => {
+            let Some(owner) = program.functions.get_mut(index) else {
+                return false;
+            };
+            let mut updated = owner.clone();
+            if !inline_into(&mut updated, &callee, candidate) {
+                return false;
+            }
+            *owner = updated;
+            true
+        }
+        Scope::Hook(index) => {
+            let Some(hook) = program.hooks.get_mut(index) else {
+                return false;
+            };
+            let mut updated = hook.function.clone();
+            if !inline_into(&mut updated, &callee, candidate) {
+                return false;
+            }
+            hook.function = updated;
+            true
+        }
+    };
+    if !inlined {
+        return false;
+    }
+    program
+        .functions
+        .retain(|function| function.name != candidate.target_name);
+    true
+}
+
+#[allow(clippy::similar_names, clippy::too_many_lines)]
+fn inline_into(caller: &mut Function, callee: &Function, candidate: &InlineCandidate) -> bool {
+    if callee.blocks.is_empty() || callee.name == caller.name {
+        return false;
+    }
+    if callee.returns_int != (candidate.kind == ReferenceKind::ExpressionCall) {
+        return false;
+    }
+    let Ok(parameter_count) = usize::try_from(callee.parameter_count) else {
+        return false;
+    };
+    if parameter_count != candidate.site.arguments.len()
+        || callee.parameter_count > callee.local_count
+    {
+        return false;
+    }
+    let extra_locals = u32::from(callee.returns_int);
+    let Some(local_extra) = callee.local_count.checked_add(extra_locals) else {
+        return false;
+    };
+    let Some(new_local_count) = caller.local_count.checked_add(local_extra) else {
+        return false;
+    };
+    let Some(new_anchor_count) = caller.anchor_count.checked_add(callee.anchor_count) else {
+        return false;
+    };
+    let Some(original_block) = caller.blocks.get(candidate.site.block).cloned() else {
+        return false;
+    };
+    let local_base = caller.local_count;
+    let anchor_base = caller.anchor_count;
+    let result_slot = callee.returns_int.then(|| local_base + callee.local_count);
+    let continuation_index = caller.blocks.len();
+    let Some(clone_base) = continuation_index.checked_add(1) else {
+        return false;
+    };
+    if clone_base.checked_add(callee.blocks.len()).is_none() {
+        return false;
+    }
+    let mut parameters = Vec::with_capacity(parameter_count);
+    for (index, argument) in candidate.site.arguments.iter().enumerate() {
+        let Ok(offset) = u32::try_from(index) else {
+            return false;
+        };
+        parameters.push(Operation::Let {
+            slot: local_base + offset,
+            value: argument.clone(),
+        });
+    }
+    // The call site becomes a jump to the cloned callee, and the rest of the
+    // original block moves to a continuation so callee returns can rejoin it.
+    let (mut prefix_operations, mut continuation_operations) =
+        match (candidate.kind, candidate.site.container) {
+            (ReferenceKind::StatementCall, Container::Operation(index)) => {
+                let Some(operation) = original_block.operations.get(index) else {
+                    return false;
+                };
+                let Operation::Call { function, .. } = operation else {
+                    return false;
+                };
+                if function != &callee.name {
+                    return false;
+                }
+                (
+                    original_block.operations[..index].to_vec(),
+                    original_block.operations[index + 1..].to_vec(),
+                )
+            }
+            (ReferenceKind::ExpressionCall, Container::Operation(index)) => {
+                if index >= original_block.operations.len() {
+                    return false;
+                }
+                (
+                    original_block.operations[..index].to_vec(),
+                    original_block.operations[index..].to_vec(),
+                )
+            }
+            (ReferenceKind::ExpressionCall, Container::Terminator) => {
+                (original_block.operations.clone(), Vec::new())
+            }
+            _ => return false,
+        };
+    let mut continuation_terminator = original_block.terminator;
+    if candidate.kind == ReferenceKind::ExpressionCall {
+        let Some(result_slot) = result_slot else {
+            return false;
+        };
+        let replacement = AnalyzedIntExpr::Local(result_slot);
+        let replaced = match candidate.site.container {
+            Container::Operation(_) => continuation_operations.first_mut().map_or(0, |operation| {
+                replace_operation_call(operation, &callee.name, &replacement)
+            }),
+            Container::Terminator => {
+                replace_terminator_call(&mut continuation_terminator, &callee.name, &replacement)
+            }
+        };
+        if replaced != 1 {
+            return false;
+        }
+    }
+    prefix_operations.extend(parameters);
+    let prefix = Block {
+        operations: prefix_operations,
+        terminator: Terminator::Jump { target: clone_base },
+    };
+    let continuation = Block {
+        operations: continuation_operations,
+        terminator: continuation_terminator,
+    };
+    let Some(cloned_blocks) = clone_callee_blocks(
+        callee,
+        local_base,
+        anchor_base,
+        clone_base,
+        continuation_index,
+        result_slot,
+    ) else {
+        return false;
+    };
+    caller.blocks[candidate.site.block] = prefix;
+    caller.blocks.push(continuation);
+    caller.blocks.extend(cloned_blocks);
+    caller.local_count = new_local_count;
+    caller.anchor_count = new_anchor_count;
+    true
+}
+
+fn clone_callee_blocks(
+    callee: &Function,
+    local_base: u32,
+    anchor_base: u32,
+    clone_base: usize,
+    continuation: usize,
+    result_slot: Option<u32>,
+) -> Option<Vec<Block>> {
+    let mut blocks = Vec::with_capacity(callee.blocks.len());
+    for block in &callee.blocks {
+        let mut block = block.clone();
+        for operation in &mut block.operations {
+            remap_operation(operation, local_base, anchor_base);
+        }
+        remap_terminator_locals(&mut block.terminator, local_base);
+        let terminator = std::mem::take(&mut block.terminator);
+        // Returns route to the caller continuation; internal targets stay
+        // within the contiguous clone range.
+        block.terminator = match terminator {
+            Terminator::Return => {
+                if callee.returns_int {
+                    return None;
+                }
+                Terminator::Jump {
+                    target: continuation,
+                }
+            }
+            Terminator::ReturnValue { value } => {
+                let result_slot = result_slot?;
+                block.operations.push(Operation::Assign {
+                    slot: result_slot,
+                    value,
+                });
+                Terminator::Jump {
+                    target: continuation,
+                }
+            }
+            Terminator::Suspend { .. } => return None,
+            Terminator::Jump { target } => Terminator::Jump {
+                target: clone_base.checked_add(target)?,
+            },
+            Terminator::Branch {
+                condition,
+                then_block,
+                else_block,
+            } => Terminator::Branch {
+                condition,
+                then_block: clone_base.checked_add(then_block)?,
+                else_block: clone_base.checked_add(else_block)?,
+            },
+            Terminator::LoopBranch {
+                condition,
+                body_block,
+                exit_block,
+                remaining_slot,
+                exit_slot,
+            } => Terminator::LoopBranch {
+                condition,
+                body_block: clone_base.checked_add(body_block)?,
+                exit_block: clone_base.checked_add(exit_block)?,
+                remaining_slot,
+                exit_slot,
+            },
+        };
+        blocks.push(block);
+    }
+    Some(blocks)
+}
+
+fn remap_terminator_locals(terminator: &mut Terminator, local_base: u32) {
+    match terminator {
+        Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
+            remap_condition(condition, local_base);
+        }
+        Terminator::ReturnValue { value } => remap_expression(value, local_base),
+        Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => {}
+    }
+    if let Terminator::LoopBranch {
+        remaining_slot,
+        exit_slot,
+        ..
+    } = terminator
+    {
+        *remaining_slot += local_base;
+        *exit_slot += local_base;
+    }
+}
+
+fn remap_operation(operation: &mut Operation, local_base: u32, anchor_base: u32) {
+    match operation {
+        Operation::TellrawParts { parts, .. } | Operation::Actionbar { parts, .. } => {
+            remap_text_parts(parts, local_base);
+        }
+        Operation::SetLocationScore { value, .. }
+        | Operation::SetEntityScore { value, .. }
+        | Operation::SetGlobalScore { value, .. } => {
+            remap_expression(value, local_base);
+        }
+        Operation::Call { arguments, .. } => {
+            for argument in arguments {
+                remap_expression(argument, local_base);
+            }
+        }
+        Operation::ExecuteBlock {
+            at_anchor: Some(slot),
+            ..
+        } => *slot += anchor_base,
+        Operation::AnchorSpawn { slot, .. } | Operation::AnchorDestroy { slot, .. } => {
+            *slot += anchor_base;
+        }
+        Operation::Let { slot, value } | Operation::Assign { slot, value } => {
+            *slot += local_base;
+            remap_expression(value, local_base);
+        }
+        Operation::ResetLoopCounter { slot, .. } | Operation::DecrementLoopCounter { slot } => {
+            *slot += local_base;
+        }
+        _ => {}
+    }
+}
+
+fn remap_text_parts(parts: &mut [AnalyzedTextPart], local_base: u32) {
+    for part in parts {
+        if let AnalyzedTextPart::Score(expression) = part {
+            remap_expression(expression, local_base);
+        }
+    }
+}
+
+fn remap_condition(condition: &mut AnalyzedCondition, local_base: u32) {
+    if let AnalyzedCondition::Compare { left, right, .. } = condition {
+        remap_expression(left, local_base);
+        remap_expression(right, local_base);
+    }
+}
+
+fn remap_expression(expression: &mut AnalyzedIntExpr, local_base: u32) {
+    match expression {
+        AnalyzedIntExpr::Local(slot) => {
+            *slot += local_base;
+        }
+        AnalyzedIntExpr::Neg(inner) => remap_expression(inner, local_base),
+        AnalyzedIntExpr::Binary { left, right, .. } => {
+            remap_expression(left, local_base);
+            remap_expression(right, local_base);
+        }
+        AnalyzedIntExpr::Call { arguments, .. } => {
+            for argument in arguments {
+                remap_expression(argument, local_base);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn replace_operation_call(
+    operation: &mut Operation,
+    target: &str,
+    replacement: &AnalyzedIntExpr,
+) -> usize {
+    match operation {
+        Operation::TellrawParts { parts, .. } | Operation::Actionbar { parts, .. } => {
+            replace_text_parts_call(parts, target, replacement)
+        }
+        Operation::SetLocationScore { value, .. }
+        | Operation::SetEntityScore { value, .. }
+        | Operation::SetGlobalScore { value, .. }
+        | Operation::Let { value, .. }
+        | Operation::Assign { value, .. } => replace_expression_call(value, target, replacement),
+        Operation::Call { arguments, .. } => {
+            let mut replaced = 0;
+            for argument in arguments {
+                replaced += replace_expression_call(argument, target, replacement);
+            }
+            replaced
+        }
+        _ => 0,
+    }
+}
+
+fn replace_terminator_call(
+    terminator: &mut Terminator,
+    target: &str,
+    replacement: &AnalyzedIntExpr,
+) -> usize {
+    match terminator {
+        Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
+            replace_condition_call(condition, target, replacement)
+        }
+        Terminator::ReturnValue { value } => replace_expression_call(value, target, replacement),
+        Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => 0,
+    }
+}
+
+fn replace_text_parts_call(
+    parts: &mut [AnalyzedTextPart],
+    target: &str,
+    replacement: &AnalyzedIntExpr,
+) -> usize {
+    let mut replaced = 0;
+    for part in parts {
+        if let AnalyzedTextPart::Score(expression) = part {
+            replaced += replace_expression_call(expression, target, replacement);
+        }
+    }
+    replaced
+}
+
+fn replace_condition_call(
+    condition: &mut AnalyzedCondition,
+    target: &str,
+    replacement: &AnalyzedIntExpr,
+) -> usize {
+    if let AnalyzedCondition::Compare { left, right, .. } = condition {
+        replace_expression_call(left, target, replacement)
+            + replace_expression_call(right, target, replacement)
+    } else {
+        0
+    }
+}
+
+fn replace_expression_call(
+    expression: &mut AnalyzedIntExpr,
+    target: &str,
+    replacement: &AnalyzedIntExpr,
+) -> usize {
+    match expression {
+        AnalyzedIntExpr::Call { function, .. } if function == target => {
+            *expression = replacement.clone();
+            1
+        }
+        AnalyzedIntExpr::Call { arguments, .. } => {
+            let mut replaced = 0;
+            for argument in arguments {
+                replaced += replace_expression_call(argument, target, replacement);
+            }
+            replaced
+        }
+        AnalyzedIntExpr::Neg(inner) => replace_expression_call(inner, target, replacement),
+        AnalyzedIntExpr::Binary { left, right, .. } => {
+            replace_expression_call(left, target, replacement)
+                + replace_expression_call(right, target, replacement)
+        }
+        _ => 0,
+    }
+}

@@ -17,8 +17,11 @@ const ARG_BACKEND: PickerArg<'static, String> = PickerArg::new(&["backend"], Non
 const ARG_NO_LOG: PickerArg<'static, Flag> = PickerArg::new(&["no-log"], None, false);
 /// Global flag that raises logging to debug and trace records.
 const ARG_VERBOSE: PickerArg<'static, Flag> = PickerArg::new(&["verbose"], Some('v'), false);
+/// Global flag that enables optional IR optimization passes.
+const ARG_OPTIMIZE: PickerArg<'static, Flag> = PickerArg::new(&["optimize"], Some('O'), false);
 
 static SELECTED_BACKEND: OnceLock<Option<String>> = OnceLock::new();
+static OPTIMIZE_ENABLED: OnceLock<bool> = OnceLock::new();
 
 /// Selects `--backend` before command dispatch and records the requested version.
 ///
@@ -74,6 +77,28 @@ pub fn validate_backend_value(selected: &str) -> Result<(), String> {
             "unsupported Minecraft backend `{selected}`; only `{DEFAULT_BACKEND}` is available"
         ))
     }
+}
+
+/// Enables optional IR optimization passes before command dispatch.
+///
+/// `--optimize` and `-O` are one boolean switch; no optimization levels are
+/// accepted.
+pub struct OptimizeSetup;
+
+impl<ThisProgram> ProgramSetup<ThisProgram> for OptimizeSetup
+where
+    ThisProgram: ProgramCollect<Enum = ThisProgram>,
+{
+    fn setup(self, program: &mut mingling::Program<ThisProgram>) {
+        let optimize = matches!(program.pick_argument(&ARG_OPTIMIZE), Some(Flag::Active));
+        let _ = OPTIMIZE_ENABLED.set(optimize);
+    }
+}
+
+/// Returns whether this process requested optional IR optimization.
+#[must_use]
+pub fn optimize_enabled() -> bool {
+    OPTIMIZE_ENABLED.get().copied().unwrap_or(false)
 }
 
 /// Initializes `env_logger` on stderr for the whole run.

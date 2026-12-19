@@ -38,6 +38,17 @@ pub struct CompileOutput {
     pub pack: Option<Pack>,
 }
 
+/// Optional behavior of the compile-session pipeline.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CompileOptions {
+    /// Whether to run the optional IR optimization pipeline before emission.
+    ///
+    /// A session skips the pipeline when any source may invoke a function through
+    /// a raw `function` command. The default keeps the unoptimized IR and emitted
+    /// pack unchanged.
+    pub optimize: bool,
+}
+
 /// One named source snapshot.
 #[derive(Clone, Debug)]
 pub struct SourceFile {
@@ -83,10 +94,19 @@ pub fn command_wrapper_names() -> Vec<String> {
 /// Compiles a complete UTF-8 source snapshot without touching the filesystem.
 #[must_use]
 pub fn compile(source: &str) -> CompileOutput {
-    let output = compile_files(&[SourceFile {
-        path: "<memory>".to_owned(),
-        source: source.to_owned(),
-    }]);
+    compile_with_options(source, CompileOptions::default())
+}
+
+/// Compiles a complete UTF-8 source snapshot with explicit options.
+#[must_use]
+pub fn compile_with_options(source: &str, options: CompileOptions) -> CompileOutput {
+    let output = compile_files_with_options(
+        &[SourceFile {
+            path: "<memory>".to_owned(),
+            source: source.to_owned(),
+        }],
+        options,
+    );
     CompileOutput {
         diagnostics: output
             .diagnostics
@@ -104,8 +124,18 @@ pub fn compile(source: &str) -> CompileOutput {
 /// across snapshots are rejected before backend emission.
 #[must_use]
 pub fn compile_files(files: &[SourceFile]) -> CompileFilesOutput {
+    compile_files_with_options(files, CompileOptions::default())
+}
+
+/// Compiles all source snapshots with explicit options and merges their
+/// namespaces into one pack.
+#[must_use]
+pub fn compile_files_with_options(
+    files: &[SourceFile],
+    options: CompileOptions,
+) -> CompileFilesOutput {
     let mut diagnostics = Vec::new();
-    let mut programs = Vec::new();
+    let mut programs = Vec::with_capacity(files.len());
     let mut namespaces: BTreeMap<String, String> = BTreeMap::new();
     let hook_capabilities = lang_backend::hook_capabilities();
 
@@ -161,8 +191,41 @@ pub fn compile_files(files: &[SourceFile]) -> CompileFilesOutput {
             });
             continue;
         }
-        programs.push(program);
+        programs.push((file.path.clone(), program));
     }
+
+    let optimize = options.optimize
+        && diagnostics.is_empty()
+        && !programs
+            .iter()
+            .any(|(_, program)| ir::has_opaque_function_calls(program));
+    let programs = if optimize {
+        let mut optimized_programs = Vec::with_capacity(programs.len());
+        let mut valid = true;
+        for (path, program) in programs {
+            let optimized = ir::optimize(&program);
+            if let Err(error) = optimized.validate() {
+                diagnostics.push(SourceDiagnostic {
+                    path,
+                    diagnostic: Diagnostic::error(
+                        "BSL9001",
+                        "internal",
+                        Span::point(0),
+                        format!("internal IR validation failed after optimization: {error}"),
+                    ),
+                });
+                valid = false;
+            }
+            optimized_programs.push(optimized);
+        }
+        if valid {
+            optimized_programs
+        } else {
+            Vec::new()
+        }
+    } else {
+        programs.into_iter().map(|(_, program)| program).collect()
+    };
 
     let pack = if diagnostics.is_empty() {
         Some(lang_backend::emit_many(&programs))

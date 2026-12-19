@@ -272,6 +272,62 @@ fn build_writes_owned_pack_files_and_summary() {
 }
 
 #[test]
+fn optimize_is_a_boolean_flag_that_changes_the_built_pack() {
+    let temp = TempDir::new("optimize");
+    let source_path = temp.path().join("main.bsl");
+    fs::write(
+        &source_path,
+        "\
+namespace optimizecli;
+use std.exe;
+fn helper() { tellraw(@a, \"helper\"); }
+fn unused() { tellraw(@a, \"unused\"); }
+fn main() { helper(); }
+",
+    )
+    .unwrap();
+    let plain_out = temp.path().join("plain");
+    let optimized_out = temp.path().join("optimized");
+    let source = argument(&source_path);
+    let plain = run_bsc(
+        None,
+        &["build", &source, "--out", &argument(&plain_out), "--no-log"],
+        None,
+    );
+    assert!(plain.status.success(), "{}", text(&plain.stderr));
+    let optimized = run_bsc(
+        None,
+        &[
+            "build",
+            &source,
+            "--out",
+            &argument(&optimized_out),
+            "-O",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(optimized.status.success(), "{}", text(&optimized.stderr));
+
+    for name in ["helper", "unused"] {
+        let relative = format!("data/optimizecli/functions/__bs/internal/{name}.mcfunction");
+        assert!(plain_out.join(&relative).is_file());
+        assert!(!optimized_out.join(&relative).is_file());
+    }
+    let main = fs::read_to_string(optimized_out.join("data/optimizecli/functions/main.mcfunction"))
+        .unwrap();
+    assert!(main.contains("tellraw @a {\"text\":\"helper\"}"));
+    assert!(!main.contains("function optimizecli:__bs/internal/helper"));
+
+    let help = run_bsc(None, &["build", "--help"], None);
+    assert!(help.status.success());
+    assert!(text(&help.stdout).contains("-O, --optimize"));
+    let level = run_bsc(None, &["check", &source, "-O1", "--no-log"], None);
+    assert_eq!(level.status.code(), Some(2));
+    assert!(text(&level.stderr).contains("-O1"));
+}
+
+#[test]
 fn failed_build_preserves_the_previous_pack() {
     let temp = TempDir::new("preserve");
     let source_path = temp.path().join("main.bsl");

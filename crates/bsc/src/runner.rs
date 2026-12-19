@@ -1,6 +1,6 @@
 //! File-system and session orchestration for one check or build invocation.
 
-use bsc_analyzer::{SourceDiagnostic, SourceFile, compile_files};
+use bsc_analyzer::{CompileOptions, SourceDiagnostic, SourceFile, compile_files_with_options};
 use lang_frontend::{Diagnostic, Severity};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -77,7 +77,11 @@ pub fn run_check(
         path: input.path.clone(),
         source: input.source.clone(),
     }];
-    let output = compile_files(&files);
+    let compile_options = CompileOptions {
+        optimize: setups::optimize_enabled(),
+    };
+    log::debug!("optimization enabled: {}", compile_options.optimize);
+    let output = compile_files_with_options(&files, compile_options);
     let mut report = RunReport::default();
     push_diagnostics(&mut report, &output.diagnostics, &files, json_output);
     let ok = !any_error(&output.diagnostics);
@@ -150,7 +154,11 @@ fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) 
     if let Some(level) = &resolved.level {
         log::debug!("requested level installation at `{level}`");
     }
-    let output = compile_files(&files);
+    let compile_options = CompileOptions {
+        optimize: setups::optimize_enabled(),
+    };
+    log::debug!("optimization enabled: {}", compile_options.optimize);
+    let output = compile_files_with_options(&files, compile_options);
     let mut report = RunReport::default();
     push_diagnostics(
         &mut report,

@@ -7,6 +7,7 @@
 (-i|--include <file>) "Compile another BSL file into the same pack; repeat for more namespaces"
 (--level <path>) "Install the built pack into a saved world directory or a level.dat file"
 (--backend <version>) "Minecraft backend version; only `1.20.1` is implemented"
+(--optimize|-O) "Enable optional IR optimization passes; a single boolean switch with no -O1/-O2 levels"
 (--no-log) "Disable runtime logs on stderr"
 (-v|--verbose) "Raise runtime logs to debug and trace"
 (-V|--version) "Print the bsc version"

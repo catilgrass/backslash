@@ -16,6 +16,10 @@ use lang_frontend::{
 };
 use std::collections::BTreeSet;
 
+mod optimize;
+
+pub use optimize::{has_opaque_function_calls, optimize};
+
 /// Iterations allowed by a generated `while` loop before it exits silently.
 pub const DEFAULT_WHILE_LIMIT: u32 = 1_000;
 
