@@ -2,10 +2,10 @@
 
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    ExecuteStmt, FnDecl, HookBinding, HookBlockFilter, HookDecl, IfStmt, IntExpr, IntOp, LetStmt,
-    LetTextStmt, Name, NearestBlockTarget, Param, Path, PredicateExpr, Program, ReturnStmt,
-    SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, TextExpr, UseDecl, ValueType,
-    WhileStmt,
+    ExecuteStmt, FnDecl, HookBinding, HookBlockFilter, HookDecl, HookDimensionFilter,
+    HookTextFilter, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name, NearestBlockTarget, Param,
+    Path, PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl,
+    Stmt, TextExpr, UseDecl, ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -347,6 +347,7 @@ impl<'tokens> Parser<'tokens> {
         let mut bindings = Vec::new();
         let mut period = None;
         let mut block_filter = None;
+        let mut dimension_filter = None;
         let mut stat_spec = None;
         if event.joined() == "stat" {
             let (spec, binding) = self.parse_stat_hook_arguments()?;
@@ -373,31 +374,7 @@ impl<'tokens> Parser<'tokens> {
                 period = Some(expression);
                 self.expect_kind(&TokenKind::RParen, "`)` after the tick period");
             } else {
-                if let TokenKind::Text(block) = &self.current().kind {
-                    let block = block.clone();
-                    let span = self.current().span;
-                    self.bump();
-                    block_filter = Some(HookBlockFilter { block, span });
-                    if !self.eat_kind(&TokenKind::Comma) {
-                        let span = self.current().span;
-                        self.error(
-                            codes::SYNTAX,
-                            span,
-                            "expected `,` after the hook block filter",
-                        );
-                        self.skip_to_closing_paren();
-                        return None;
-                    }
-                    if self.check_kind(&TokenKind::RParen) {
-                        let span = self.current().span;
-                        self.error(
-                            codes::SYNTAX,
-                            span,
-                            "expected a hook payload binding after the block filter",
-                        );
-                        return None;
-                    }
-                }
+                (block_filter, dimension_filter) = self.parse_hook_filters()?;
                 bindings = self.parse_hook_bindings()?;
             }
         }
@@ -410,10 +387,101 @@ impl<'tokens> Parser<'tokens> {
             bindings,
             period,
             block_filter,
+            dimension_filter,
             stat: stat_spec,
             body,
             span: start.join(end),
         })
+    }
+
+    fn parse_hook_filters(
+        &mut self,
+    ) -> Option<(Option<HookBlockFilter>, Option<HookDimensionFilter>)> {
+        let mut block_filter = None;
+        let mut from = None;
+        let mut to = None;
+        loop {
+            let named_filter = matches!(
+                &self.current().kind,
+                TokenKind::Identifier(name) if name == "from" || name == "to"
+            ) && matches!(
+                self.tokens.get(self.position + 1),
+                Some(Token {
+                    kind: TokenKind::Equal,
+                    ..
+                })
+            );
+            if named_filter {
+                let name = match &self.current().kind {
+                    TokenKind::Identifier(name) => name.clone(),
+                    _ => return None,
+                };
+                let name_span = self.current().span;
+                self.bump();
+                self.bump();
+                let (value, value_span) = if let TokenKind::Text(value) = &self.current().kind {
+                    let value = value.clone();
+                    let span = self.current().span;
+                    self.bump();
+                    (value, span)
+                } else {
+                    let span = self.current().span;
+                    self.error(
+                        codes::SYNTAX,
+                        span,
+                        "expected a dimension id string after a hook dimension filter",
+                    );
+                    self.skip_to_closing_paren();
+                    return None;
+                };
+                let filter = HookTextFilter {
+                    value,
+                    span: value_span,
+                };
+                let target = if name == "from" { &mut from } else { &mut to };
+                if target.replace(filter).is_some() {
+                    self.error(
+                        codes::SYNTAX,
+                        name_span,
+                        format!("duplicate hook dimension filter `{name}`"),
+                    );
+                    return None;
+                }
+            } else if let TokenKind::Text(block) = &self.current().kind {
+                if block_filter.is_some() {
+                    let span = self.current().span;
+                    self.error(codes::SYNTAX, span, "duplicate hook block filter");
+                    return None;
+                }
+                let block = block.clone();
+                let span = self.current().span;
+                self.bump();
+                block_filter = Some(HookBlockFilter { block, span });
+            } else {
+                break;
+            }
+            if !self.eat_kind(&TokenKind::Comma) {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "expected `,` after the hook filter");
+                self.skip_to_closing_paren();
+                return None;
+            }
+            if self.check_kind(&TokenKind::RParen) {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "expected a hook payload binding after the hook filters",
+                );
+                return None;
+            }
+        }
+        let dimension_filter = if from.is_some() || to.is_some() {
+            Some(HookDimensionFilter { from, to })
+        } else {
+            None
+        };
+        Some((block_filter, dimension_filter))
     }
 
     fn parse_hook_bindings(&mut self) -> Option<Vec<HookBinding>> {

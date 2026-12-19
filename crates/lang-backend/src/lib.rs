@@ -573,6 +573,18 @@ impl NamespaceEmitter<'_> {
             format!(
                 "{{\"trigger\":\"{trigger}\",\"conditions\":{{\"location\":[{{\"condition\":\"minecraft:location_check\",\"predicate\":{predicate}}}]}}}}"
             )
+        } else if let Some(filter) = &hook.dimension_filter {
+            let mut conditions = Vec::new();
+            if let Some(from) = &filter.from {
+                conditions.push(format!("\"from\":{}", json_string(from)));
+            }
+            if let Some(to) = &filter.to {
+                conditions.push(format!("\"to\":{}", json_string(to)));
+            }
+            format!(
+                "{{\"trigger\":\"{trigger}\",\"conditions\":{{{}}}}}",
+                conditions.join(",")
+            )
         } else {
             format!("{{\"trigger\":\"{trigger}\"}}")
         };

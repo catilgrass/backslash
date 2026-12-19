@@ -53,6 +53,8 @@ pub struct AnalyzedHook {
     pub period: u32,
     /// Optional compile-time block id filter on the trigger location.
     pub block_filter: Option<String>,
+    /// Optional dimension transition filters for `player.changed_dimension`.
+    pub dimension_filter: Option<AnalyzedDimensionFilter>,
     /// Statistic threshold watcher specification for `hook stat`.
     pub stat: Option<AnalyzedStatHook>,
     /// Named non-primary payload bindings and their local slots.
@@ -67,6 +69,15 @@ pub struct AnalyzedHook {
     pub anchor_count: u32,
     /// Source span.
     pub span: Span,
+}
+
+/// Checked source and target dimension filters for a dimension change hook.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnalyzedDimensionFilter {
+    /// Optional source dimension id.
+    pub from: Option<String>,
+    /// Optional target dimension id.
+    pub to: Option<String>,
 }
 
 /// One named hook payload bound to a runtime integer local slot.
@@ -1149,6 +1160,7 @@ impl Analyzer {
     ) -> Option<AnalyzedHook> {
         let event = hook.event.joined();
         let (period, block_filter) = self.validate_hook_declaration(hook)?;
+        let dimension_filter = self.validate_hook_dimension_filter(hook, &event).ok()?;
         let stat = if event == "stat" {
             Some(self.analyze_stat_hook(hook)?)
         } else {
@@ -1219,6 +1231,7 @@ impl Analyzer {
             event,
             period,
             block_filter,
+            dimension_filter,
             stat,
             payloads,
             states,
@@ -1305,6 +1318,68 @@ impl Analyzer {
             return Err(());
         };
         Ok(Some(block))
+    }
+
+    fn validate_hook_dimension_filter(
+        &mut self,
+        hook: &HookDecl,
+        event: &str,
+    ) -> Result<Option<AnalyzedDimensionFilter>, ()> {
+        let Some(filter) = &hook.dimension_filter else {
+            return Ok(None);
+        };
+        let filter_span = filter
+            .from
+            .as_ref()
+            .or(filter.to.as_ref())
+            .map_or(hook.span, |value| value.span);
+        if event != "player.changed_dimension" {
+            self.error(
+                codes::INVALID_HOOK,
+                "type",
+                filter_span,
+                "dimension filters are only supported on `hook player.changed_dimension`",
+            );
+            return Err(());
+        }
+        let from = if let Some(value) = &filter.from {
+            if !is_valid_resource_location(&value.value) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    value.span,
+                    "dimension filter expects a lowercase `namespace:path` resource location",
+                );
+                return Err(());
+            }
+            Some(value.value.clone())
+        } else {
+            None
+        };
+        let to = if let Some(value) = &filter.to {
+            if !is_valid_resource_location(&value.value) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    value.span,
+                    "dimension filter expects a lowercase `namespace:path` resource location",
+                );
+                return Err(());
+            }
+            Some(value.value.clone())
+        } else {
+            None
+        };
+        if from.is_none() && to.is_none() {
+            self.error(
+                codes::INVALID_HOOK,
+                "type",
+                hook.span,
+                "a dimension filter requires at least `from =` or `to =`",
+            );
+            return Err(());
+        }
+        Ok(Some(AnalyzedDimensionFilter { from, to }))
     }
 
     fn validate_hook_declaration(&mut self, hook: &HookDecl) -> Option<(u32, Option<String>)> {

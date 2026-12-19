@@ -1392,6 +1392,83 @@ function dimension:__bs/internal/__bs_hook_0\n"
 }
 
 #[test]
+fn player_changed_dimension_accepts_named_from_and_to_filters() {
+    let source = "\
+namespace dimfilter;
+use std.exe;
+fn main() {}
+hook player.changed_dimension(from = \"minecraft:overworld\", to = \"minecraft:the_nether\", player, _) {
+    tellraw(player, \"changed\");
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/dimfilter/advancements/__bs/hooks/0.json"),
+        "{\"criteria\":{\"event\":{\"trigger\":\"minecraft:changed_dimension\",\"conditions\":{\"from\":\"minecraft:overworld\",\"to\":\"minecraft:the_nether\"}}},\"rewards\":{\"function\":\"dimfilter:__bs/hooks/0\"}}\n"
+    );
+    assert_eq!(
+        contents("data/dimfilter/functions/__bs/internal/__bs_hook_0.mcfunction"),
+        "tellraw @s {\"text\":\"changed\"}\n"
+    );
+}
+
+#[test]
+fn player_changed_dimension_accepts_one_sided_dimension_filters() {
+    let source = "\
+namespace dimonesided;
+use std.exe;
+fn main() {}
+hook player.changed_dimension(to = \"minecraft:the_nether\", player, _) {
+    tellraw(player, \"to\");
+}
+hook player.changed_dimension(from = \"minecraft:the_nether\", player, _) {
+    tellraw(player, \"from\");
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/dimonesided/advancements/__bs/hooks/0.json"),
+        "{\"criteria\":{\"event\":{\"trigger\":\"minecraft:changed_dimension\",\"conditions\":{\"to\":\"minecraft:the_nether\"}}},\"rewards\":{\"function\":\"dimonesided:__bs/hooks/0\"}}\n"
+    );
+    assert_eq!(
+        contents("data/dimonesided/advancements/__bs/hooks/1.json"),
+        "{\"criteria\":{\"event\":{\"trigger\":\"minecraft:changed_dimension\",\"conditions\":{\"from\":\"minecraft:the_nether\"}}},\"rewards\":{\"function\":\"dimonesided:__bs/hooks/1\"}}\n"
+    );
+}
+
+#[test]
+fn dimension_hook_filters_reject_invalid_values_other_events_and_duplicates() {
+    for source in [
+        "namespace x; use std.exe; fn main() {} hook player.changed_dimension(from = \"Overworld\", player, _) { };",
+        "namespace x; use std.exe; fn main() {} hook player.changed_dimension(to = \"minecraft:\", player, _) { };",
+        "namespace x; use std.exe; fn main() {} hook player.changed_dimension(from = \"minecraft:overworld\", from = \"minecraft:the_nether\", player, _) { };",
+        "namespace x; use std.exe; fn main() {} hook player.hurt(from = \"minecraft:overworld\", primary, _) { };",
+        "namespace x; use std.exe; fn main() {} hook player.changed_dimension(from = 1, player, _) { };",
+        "namespace x; use std.exe; fn main() {} hook block.interact(\"minecraft:beacon\", from = \"minecraft:overworld\", player, _) { };",
+        "namespace x; use std.exe; fn main() {} hook player.changed_dimension(from = \"minecraft:overworld\", to = \"minecraft:the_nether\") { };",
+    ] {
+        let output = compile(source);
+        assert!(output.pack.is_none(), "{source}");
+    }
+}
+
+#[test]
 fn player_item_damaged_advancement_provider_uses_the_primary_player_binding() {
     let source = "\
 namespace durabilityevent;
@@ -3065,4 +3142,52 @@ fn beacon_pyramid_check_filters_block_use_and_counts_all_four_layers() {
             "missing generated command fragment: {expected}"
         );
     }
+}
+
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn dimension_coordinate_echo_uses_filtered_directions_and_floor_conversion() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/dimension_coordinate_echo.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing dimension echo example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "\"conditions\":{\"from\":\"minecraft:overworld\",\"to\":\"minecraft:the_nether\"}",
+        "\"conditions\":{\"from\":\"minecraft:the_nether\",\"to\":\"minecraft:overworld\"}",
+        "data get entity @e[type=minecraft:marker,tag=bspos_dimensionecho___bs_hook_0____bs_hook_0___tmp_0,limit=1,sort=nearest,distance=..0.01] Pos[0]",
+        "scoreboard players operation #__bs_hook_0.__tmp.4 bs.dimensionecho.vars *= #__bs_hook_0.__tmp.3 bs.dimensionecho.vars",
+        "scoreboard players operation #__bs_hook_1.__tmp.4 bs.dimensionecho.vars /= #__bs_hook_1.__tmp.3 bs.dimensionecho.vars",
+        "tellraw @s [{\"text\":\"Now in minecraft:the_nether at \"}",
+        "{\"text\":\" | minecraft:overworld equivalent: \"}",
+        "tellraw @s [{\"text\":\"Now in minecraft:overworld at \"}",
+        "{\"text\":\" | minecraft:the_nether equivalent: \"}",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+    assert_eq!(
+        pack.files
+            .iter()
+            .filter(|file| file.path.contains("advancements/__bs/hooks/"))
+            .count(),
+        2
+    );
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|file| file.path == "data/minecraft/tags/functions/tick.json")
+    );
 }

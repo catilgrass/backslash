@@ -689,6 +689,8 @@ pub struct HookDecl {
     pub period: Option<IntExpr>,
     /// Optional leading compile-time block filter on a block interaction hook.
     pub block_filter: Option<HookBlockFilter>,
+    /// Optional named dimension transition filters on a dimension change hook.
+    pub dimension_filter: Option<HookDimensionFilter>,
     /// Optional statistic threshold specification for `hook stat(...)`.
     pub stat: Option<StatHookSpec>,
     /// Hook body.
@@ -704,6 +706,24 @@ pub struct HookBlockFilter {
     pub block: String,
     /// Source span of the block id.
     pub span: Span,
+}
+
+/// A compile-time string filter attached to a hook declaration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HookTextFilter {
+    /// Filter value.
+    pub value: String,
+    /// Source span of the value.
+    pub span: Span,
+}
+
+/// Compile-time source and target dimension filters for a dimension change hook.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HookDimensionFilter {
+    /// Optional source dimension id.
+    pub from: Option<HookTextFilter>,
+    /// Optional target dimension id.
+    pub to: Option<HookTextFilter>,
 }
 
 /// Statistic id and compile-time threshold for a `hook stat` declaration.

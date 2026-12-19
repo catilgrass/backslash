@@ -26,9 +26,9 @@ pub use diagnostic::{Diagnostic, Severity, codes};
 pub use lexer::{Keyword, LexOutput, Token, TokenKind, lex};
 pub use parser::{ParseOutput, parse};
 pub use semantic::{
-    AnalyzeOutput, AnalyzedCondition, AnalyzedFunction, AnalyzedHook, AnalyzedHookPayloadSlot,
-    AnalyzedIntExpr, AnalyzedProgram, AnalyzedStatHook, AnalyzedState, AnalyzedStmt,
-    AnalyzedTextPart, HookCapabilities, analyze, analyze_with_hook_capabilities,
+    AnalyzeOutput, AnalyzedCondition, AnalyzedDimensionFilter, AnalyzedFunction, AnalyzedHook,
+    AnalyzedHookPayloadSlot, AnalyzedIntExpr, AnalyzedProgram, AnalyzedStatHook, AnalyzedState,
+    AnalyzedStmt, AnalyzedTextPart, HookCapabilities, analyze, analyze_with_hook_capabilities,
 };
 pub use span::Span;
 
