@@ -2356,7 +2356,7 @@ impl Analyzer {
                         codes::INVALID_ARGUMENT,
                         "type",
                         *span,
-                        "entity_nbt_int expects a nonempty NBT path containing only letters, digits, `_`, `.`, `[`, and `]`",
+                        "entity_nbt_int expects a nonempty NBT path using letters, digits, `_`, `.`, brackets, and simple `{...}` filters",
                     );
                     return None;
                 }
@@ -2368,7 +2368,7 @@ impl Analyzer {
                         codes::INVALID_ARGUMENT,
                         "type",
                         *span,
-                        "block_nbt_int expects a nonempty NBT path containing only letters, digits, `_`, `.`, `[`, and `]`",
+                        "block_nbt_int expects a nonempty NBT path using letters, digits, `_`, `.`, brackets, and simple `{...}` filters",
                     );
                     return None;
                 }
@@ -3250,7 +3250,7 @@ impl Analyzer {
                         codes::INVALID_ARGUMENT,
                         "type",
                         *span,
-                        "entity_nbt_text expects a nonempty NBT path containing only letters, digits, `_`, `.`, `[`, and `]`",
+                        "entity_nbt_text expects a nonempty NBT path using letters, digits, `_`, `.`, brackets, and simple `{...}` filters",
                     );
                     return None;
                 }
@@ -3820,7 +3820,11 @@ fn visit_call_graph(
 fn is_valid_nbt_path(path: &str) -> bool {
     !path.is_empty()
         && path.chars().all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | '[' | ']')
+            character.is_ascii_alphanumeric()
+                || matches!(
+                    character,
+                    '_' | '.' | '[' | ']' | '{' | '}' | ':' | ',' | '-'
+                )
         })
 }
 

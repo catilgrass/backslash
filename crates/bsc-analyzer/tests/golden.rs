@@ -2555,3 +2555,87 @@ fn honey_ready_alert_uses_general_block_state_and_position_commands() {
         );
     }
 }
+
+// NBT filter braces are data, not Rust format arguments.
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn nbt_path_list_filters_lower_to_data_queries_and_reject_unsafe_paths() {
+    let source = r#"namespace nbtfilter; use std.exe; hook tick(period = 5) { execute as @a at @s { let value = entity_nbt_int("Inventory[{Slot:0}].Count"); }; } fn main() {}"#;
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        all.contains("data get entity @s Inventory[{Slot:0}].Count"),
+        "missing filtered NBT path query"
+    );
+    for invalid in [
+        r#"namespace nbtfilter; use std.exe; hook tick(period = 5) { execute as @a at @s { let value = entity_nbt_int("Inventory[{Slot:0}] bad"); }; } fn main() {}"#,
+        r#"namespace nbtfilter; use std.exe; hook tick(period = 5) { execute as @a at @s { let value = entity_nbt_int("Inventory[{Slot:0}];say hi"); }; } fn main() {}"#,
+    ] {
+        let output = compile(invalid);
+        assert!(output.pack.is_none(), "{invalid}");
+    }
+}
+
+// NBT effect filters are data, not Rust format arguments.
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn potion_effect_expiry_alert_uses_per_player_effect_state() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/potion_effect_expiry_alert.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing potion expiry example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "execute as @a[gamemode=!spectator] at @s run function potionexpiry:__bs/internal/__bs_block_0",
+        "potionexpiry:__bs/internal/effect_transition",
+        "data get entity @s ActiveEffects[{Id:12}].Duration",
+        "data get entity @s ActiveEffects[{Id:13}].Duration",
+        "data get entity @s ActiveEffects[{Id:16}].Duration",
+        "scoreboard objectives add bs.potionexpiry.u.effect_12_deadline dummy",
+        "scoreboard objectives add bs.potionexpiry.u.effect_12_state dummy",
+        "scoreboard players set #__bs_hook_0.timer bs.potionexpiry.vars 5",
+        "tellraw @s {\"text\":\"Potion effect expiring soon: minecraft:fire_resistance\"}",
+        "tellraw @s {\"text\":\"Potion effect expiring soon: minecraft:water_breathing\"}",
+        "tellraw @s {\"text\":\"Potion effect expiring soon: minecraft:night_vision\"}",
+        "playsound minecraft:block.note_block.bell master @s ~ ~ ~ 1 1",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+    for id in 1..=33 {
+        let query = format!("data get entity @s ActiveEffects[{{Id:{id}}}].Duration");
+        assert!(all.contains(&query), "missing effect query: {query}");
+        let state = format!("scoreboard objectives add bs.potionexpiry.u.effect_{id}_state dummy");
+        assert!(all.contains(&state), "missing effect state: {state}");
+        let deadline =
+            format!("scoreboard objectives add bs.potionexpiry.u.effect_{id}_deadline dummy");
+        assert!(
+            all.contains(&deadline),
+            "missing effect deadline: {deadline}"
+        );
+    }
+    assert_eq!(
+        all.matches("Potion effect expiring soon: minecraft:")
+            .count(),
+        33,
+        "every vanilla effect id must have a resource location message"
+    );
+}
