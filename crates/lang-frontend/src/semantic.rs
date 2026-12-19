@@ -1861,6 +1861,18 @@ impl Analyzer {
     fn evaluate_text_expr(&mut self, expression: &TextExpr) -> Option<String> {
         match expression {
             TextExpr::Literal { value, .. } => Some(value.clone()),
+            TextExpr::SuspiciousStewEffect { flower, span } => {
+                let Some(effect) = suspicious_stew_effect(flower) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        format!("unknown vanilla Minecraft 1.20.1 item `{flower}`"),
+                    );
+                    return None;
+                };
+                Some(effect.to_owned())
+            }
             TextExpr::Concat { left, right, .. } => {
                 let left = self.evaluate_text_expr(left)?;
                 let right = self.evaluate_text_expr(right)?;
@@ -2552,6 +2564,18 @@ impl Analyzer {
     ) -> Option<Vec<AnalyzedTextPart>> {
         match expression {
             TextExpr::Literal { value, .. } => Some(vec![AnalyzedTextPart::Text(value.clone())]),
+            TextExpr::SuspiciousStewEffect { flower, span } => {
+                let Some(effect) = suspicious_stew_effect(flower) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        format!("unknown vanilla Minecraft 1.20.1 item `{flower}`"),
+                    );
+                    return None;
+                };
+                Some(vec![AnalyzedTextPart::Text(effect.to_owned())])
+            }
             TextExpr::Concat { left, right, .. } => {
                 let mut parts = self.analyze_tellraw_text_expr(left)?;
                 parts.extend(self.analyze_tellraw_text_expr(right)?);
@@ -3195,6 +3219,28 @@ fn enchantability(item: &str) -> Option<i32> {
     crate::items::ENCHANTABILITY_ITEMS
         .iter()
         .find_map(|(name, value)| (*name == short).then_some(*value))
+}
+
+fn suspicious_stew_effect(flower: &str) -> Option<&'static str> {
+    let short = flower.strip_prefix("minecraft:").unwrap_or(flower);
+    if !crate::items::ENCHANTABILITY_ITEMS
+        .iter()
+        .any(|(name, _)| *name == short)
+    {
+        return None;
+    }
+    Some(match short {
+        "allium" => "minecraft:fire_resistance",
+        "azure_bluet" => "minecraft:blindness",
+        "blue_orchid" | "dandelion" => "minecraft:saturation",
+        "cornflower" => "minecraft:jump_boost",
+        "lily_of_the_valley" => "minecraft:poison",
+        "oxeye_daisy" => "minecraft:regeneration",
+        "poppy" | "torchflower" => "minecraft:night_vision",
+        "red_tulip" | "orange_tulip" | "white_tulip" | "pink_tulip" => "minecraft:weakness",
+        "wither_rose" => "minecraft:wither",
+        _ => "none",
+    })
 }
 
 fn floor_division(left: i32, right: i32) -> i32 {

@@ -176,7 +176,7 @@ fn collect_text_expression(
     candidates: &mut Vec<Candidate>,
 ) {
     match expression {
-        TextExpr::Literal { .. } => {}
+        TextExpr::Literal { .. } | TextExpr::SuspiciousStewEffect { .. } => {}
         TextExpr::Interpolate { value, .. } => collect_expression(value, program, candidates),
         TextExpr::Concat { left, right, .. } => {
             collect_text_expression(left, program, candidates);

@@ -455,6 +455,13 @@ pub enum TextExpr {
         /// Source span.
         span: Span,
     },
+    /// A compile-time flower-to-suspicious-stew effect lookup.
+    SuspiciousStewEffect {
+        /// Flower item id.
+        flower: String,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl TextExpr {
@@ -464,7 +471,8 @@ impl TextExpr {
         match self {
             Self::Literal { span, .. }
             | Self::Interpolate { span, .. }
-            | Self::Concat { span, .. } => *span,
+            | Self::Concat { span, .. }
+            | Self::SuspiciousStewEffect { span, .. } => *span,
         }
     }
 }

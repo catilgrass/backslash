@@ -2302,6 +2302,59 @@ fn bee_nest_destroyed_exposes_bee_count_through_three_advancements() {
 }
 
 #[test]
+fn suspicious_stew_effect_folds_official_flower_mapping() {
+    let cases = [
+        ("allium", "minecraft:fire_resistance"),
+        ("azure_bluet", "minecraft:blindness"),
+        ("blue_orchid", "minecraft:saturation"),
+        ("cornflower", "minecraft:jump_boost"),
+        ("dandelion", "minecraft:saturation"),
+        ("lily_of_the_valley", "minecraft:poison"),
+        ("oxeye_daisy", "minecraft:regeneration"),
+        ("poppy", "minecraft:night_vision"),
+        ("torchflower", "minecraft:night_vision"),
+        ("red_tulip", "minecraft:weakness"),
+        ("orange_tulip", "minecraft:weakness"),
+        ("white_tulip", "minecraft:weakness"),
+        ("pink_tulip", "minecraft:weakness"),
+        ("wither_rose", "minecraft:wither"),
+        ("stone", "none"),
+        ("oak_sapling", "none"),
+    ];
+    for (flower, effect) in cases {
+        let source = format!(
+            "namespace stewcheck; use std.exe; fn main() {{ let e = suspicious_stew_effect(\"minecraft:{flower}\"); tellraw(@a, \"effect=\" + e); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{flower}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/stewcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"effect={effect}\"}}")),
+            "{flower}: {}",
+            main.contents
+        );
+    }
+    let direct = compile(
+        "namespace stewcheck; use std.exe; fn main() { tellraw(@a, \"effect=\" + suspicious_stew_effect(minecraft:allium)); }",
+    );
+    assert!(direct.diagnostics.is_empty(), "{:?}", direct.diagnostics);
+    let unknown = compile(
+        "namespace stewcheck; use std.exe; fn main() { let e = suspicious_stew_effect(\"minecraft:not_an_item\"); }",
+    );
+    assert!(unknown.pack.is_none());
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

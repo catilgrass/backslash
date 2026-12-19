@@ -205,7 +205,7 @@ impl<'tokens> Parser<'tokens> {
             self.skip_to_statement_end();
             return None;
         }
-        if matches!(self.current().kind, TokenKind::Text(_)) {
+        if matches!(self.current().kind, TokenKind::Text(_)) || self.is_stew_effect_call_start() {
             let span = self.current().span;
             self.error(
                 codes::UNSUPPORTED,
@@ -686,7 +686,7 @@ impl<'tokens> Parser<'tokens> {
             self.skip_to_statement_end();
             return None;
         }
-        if matches!(self.current().kind, TokenKind::Text(_)) {
+        if matches!(self.current().kind, TokenKind::Text(_)) || self.is_stew_effect_call_start() {
             let Some(value) = self.parse_text_expr() else {
                 self.skip_to_statement_end();
                 return None;
@@ -1449,11 +1449,64 @@ impl<'tokens> Parser<'tokens> {
             self.bump();
             return Some(TextExpr::Literal { value, span: start });
         }
+        if self.is_stew_effect_call_start() {
+            return self.parse_stew_effect_text();
+        }
         let value = self.parse_term()?;
         let span = start.join(value.span());
         Some(TextExpr::Interpolate {
             value: Box::new(value),
             span,
+        })
+    }
+
+    fn is_stew_effect_call_start(&self) -> bool {
+        matches!(&self.current().kind, TokenKind::Identifier(name) if name == "suspicious_stew_effect")
+            && matches!(
+                self.tokens.get(self.position + 1),
+                Some(Token {
+                    kind: TokenKind::LParen,
+                    ..
+                })
+            )
+    }
+
+    fn parse_stew_effect_text(&mut self) -> Option<TextExpr> {
+        let callee = self.parse_path("a text function name")?;
+        if !self.expect_kind(&TokenKind::LParen, "`(` after suspicious_stew_effect") {
+            return None;
+        }
+        let flower = match &self.current().kind {
+            TokenKind::Text(text) => {
+                let flower = text.clone();
+                self.bump();
+                flower
+            }
+            TokenKind::Identifier(namespace) => {
+                let namespace = namespace.clone();
+                self.bump();
+                if !self.expect_kind(&TokenKind::Colon, "`:` after the flower namespace") {
+                    return None;
+                }
+                let path = self.expect_name("a flower item path after `:`")?;
+                format!("{namespace}:{}", path.text)
+            }
+            _ => {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "expected a flower item id or string literal",
+                );
+                return None;
+            }
+        };
+        if !self.expect_kind(&TokenKind::RParen, "`)` after the flower item id") {
+            return None;
+        }
+        Some(TextExpr::SuspiciousStewEffect {
+            flower,
+            span: callee.span.join(self.previous_span()),
         })
     }
 

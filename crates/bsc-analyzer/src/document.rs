@@ -998,7 +998,7 @@ impl<'a> Resolver<'a> {
 
     fn walk_text_expr(&mut self, expression: &TextExpr) {
         match expression {
-            TextExpr::Literal { .. } => {}
+            TextExpr::Literal { .. } | TextExpr::SuspiciousStewEffect { .. } => {}
             TextExpr::Interpolate { value, .. } => self.walk_int_expr(value),
             TextExpr::Concat { left, right, .. } => {
                 self.walk_text_expr(left);
