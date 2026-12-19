@@ -3191,3 +3191,49 @@ fn dimension_coordinate_echo_uses_filtered_directions_and_floor_conversion() {
             .any(|file| file.path == "data/minecraft/tags/functions/tick.json")
     );
 }
+
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn enchanting_setup_check_counts_only_valid_bookshelf_ring_positions() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/enchanting_setup_check.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing enchanting setup example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "\"predicate\":{\"block\":{\"blocks\":[\"minecraft:enchanting_table\"]}}",
+        "execute store result score #__bs_hook_0.__tmp.0 bs.enchantcheck.vars if entity @s[gamemode=!spectator]",
+        "minecraft:enchanting_table run summon minecraft:marker",
+        "positioned ~2 ~1 ~2 if block ~ ~ ~ minecraft:bookshelf positioned ~0.5 ~0.5 ~0.5 run function enchantcheck:__bs/internal/__bs_block_1",
+        "scoreboard players set @s bs.enchantcheck.u.shelf_count 0",
+        "scoreboard players operation @s bs.enchantcheck.u.shelf_count = #count_bookshelf.__tmp.14 bs.enchantcheck.vars",
+        "{\"text\":\"Enchanting setup: power \"}",
+        "{\"text\":\"/15 | counted bookshelves: \"}",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+    assert_eq!(
+        pack.files
+            .iter()
+            .filter(|file| file.path.contains("advancements/__bs/hooks/"))
+            .count(),
+        1
+    );
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|file| file.path == "data/minecraft/tags/functions/tick.json")
+    );
+}
