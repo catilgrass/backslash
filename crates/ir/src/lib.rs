@@ -34,6 +34,8 @@ pub struct Program {
     pub location_score_keys: BTreeSet<String>,
     /// Compiler-managed global scoreboard keys used by the program.
     pub global_score_keys: BTreeSet<String>,
+    /// Inline vanilla predicate JSON definitions in first-use order.
+    pub predicate_conditions: Vec<String>,
 }
 
 /// One lowered hook declaration.
@@ -545,6 +547,7 @@ pub fn lower(analyzed: &AnalyzedProgram) -> Program {
         entity_score_keys: analyzed.entity_score_keys.clone(),
         location_score_keys: analyzed.location_score_keys.clone(),
         global_score_keys: analyzed.global_score_keys.clone(),
+        predicate_conditions: analyzed.predicate_conditions.clone(),
     }
 }
 

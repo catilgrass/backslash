@@ -25,6 +25,8 @@ pub struct AnalyzedProgram {
     pub location_score_keys: BTreeSet<String>,
     /// Compiler-managed global scoreboard keys used by the program.
     pub global_score_keys: BTreeSet<String>,
+    /// Inline vanilla predicate JSON definitions in first-use order.
+    pub predicate_conditions: Vec<String>,
 }
 
 impl AnalyzedProgram {
@@ -448,6 +450,11 @@ pub enum AnalyzedIntExpr {
         /// Compiler-managed score key.
         key: String,
     },
+    /// Runtime test of an inline vanilla data-pack predicate.
+    PredicateMatches {
+        /// Index into the program's generated predicate definitions.
+        index: usize,
+    },
     /// Current vanilla world game time in ticks.
     GameTime,
     /// Runtime numeric query for a game rule.
@@ -590,6 +597,8 @@ struct Analyzer {
     entity_score_keys: BTreeSet<String>,
     location_score_keys: BTreeSet<String>,
     global_score_keys: BTreeSet<String>,
+    predicate_conditions: Vec<String>,
+    predicate_indices: BTreeMap<String, usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -737,6 +746,8 @@ impl Analyzer {
             entity_score_keys: BTreeSet::new(),
             location_score_keys: BTreeSet::new(),
             global_score_keys: BTreeSet::new(),
+            predicate_conditions: Vec::new(),
+            predicate_indices: BTreeMap::new(),
         }
     }
 
@@ -838,6 +849,7 @@ impl Analyzer {
                 entity_score_keys: std::mem::take(&mut self.entity_score_keys),
                 location_score_keys: std::mem::take(&mut self.location_score_keys),
                 global_score_keys: std::mem::take(&mut self.global_score_keys),
+                predicate_conditions: std::mem::take(&mut self.predicate_conditions),
             })
         } else {
             None
@@ -2251,6 +2263,7 @@ impl Analyzer {
             | IntExpr::PositionInt { .. }
             | IntExpr::LocationScore { .. }
             | IntExpr::GlobalScore { .. }
+            | IntExpr::PredicateMatches { .. }
             | IntExpr::GameTime { .. }
             | IntExpr::GameRule { .. } => false,
         }
@@ -2640,6 +2653,11 @@ impl Analyzer {
                 }
                 self.global_score_keys.insert(key.clone());
                 Some(AnalyzedIntExpr::GlobalScore { key: key.clone() })
+            }
+            IntExpr::PredicateMatches { condition, span } => {
+                let condition = self.evaluate_text_expr(condition)?;
+                let index = self.register_predicate(condition, *span)?;
+                Some(AnalyzedIntExpr::PredicateMatches { index })
             }
             IntExpr::GameTime { .. } => Some(AnalyzedIntExpr::GameTime),
             IntExpr::GameRule { rule, span } => {
@@ -3455,6 +3473,38 @@ impl Analyzer {
         })
     }
 
+    #[allow(clippy::needless_pass_by_value)]
+    fn register_predicate(&mut self, condition: String, span: Span) -> Option<usize> {
+        let parsed: serde_json::Value = match serde_json::from_str(&condition) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    span,
+                    format!("`predicate_matches` predicate is not valid JSON: {error}"),
+                );
+                return None;
+            }
+        };
+        if !is_valid_predicate_json(&parsed) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                span,
+                "`predicate_matches` expects a predicate object with a string `condition`, or an array of such objects",
+            );
+            return None;
+        }
+        if let Some(index) = self.predicate_indices.get(&condition) {
+            return Some(*index);
+        }
+        let index = self.predicate_conditions.len();
+        self.predicate_indices.insert(condition.clone(), index);
+        self.predicate_conditions.push(condition);
+        Some(index)
+    }
+
     fn int_expr_has_runtime_value(&self, expression: &IntExpr) -> bool {
         match expression {
             IntExpr::Literal { .. } => false,
@@ -3483,6 +3533,7 @@ impl Analyzer {
             | IntExpr::PositionInt { .. }
             | IntExpr::LocationScore { .. }
             | IntExpr::GlobalScore { .. }
+            | IntExpr::PredicateMatches { .. }
             | IntExpr::GameTime { .. }
             | IntExpr::GameRule { .. } => true,
         }
@@ -3868,6 +3919,15 @@ impl Analyzer {
                 );
                 None
             }
+            IntExpr::PredicateMatches { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    "`predicate_matches(...)` is a runtime predicate query and cannot be used in compile-time expressions",
+                );
+                None
+            }
             IntExpr::Call { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -4068,6 +4128,7 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::PositionInt { .. }
         | AnalyzedIntExpr::LocationScore { .. }
         | AnalyzedIntExpr::GlobalScore { .. }
+        | AnalyzedIntExpr::PredicateMatches { .. }
         | AnalyzedIntExpr::GameTime
         | AnalyzedIntExpr::GameRule { .. } => {}
         AnalyzedIntExpr::Neg(inner) => collect_expression_call(caller, inner, calls),
@@ -4161,6 +4222,20 @@ fn is_valid_state_key(key: &str) -> bool {
         && key.chars().all(|character| {
             character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
         })
+}
+
+fn is_valid_predicate_json(value: &serde_json::Value) -> bool {
+    let is_condition = |entry: &serde_json::Value| {
+        entry
+            .as_object()
+            .and_then(|object| object.get("condition"))
+            .is_some_and(serde_json::Value::is_string)
+    };
+    match value {
+        serde_json::Value::Object(_) => is_condition(value),
+        serde_json::Value::Array(items) => items.iter().all(is_condition),
+        _ => false,
+    }
 }
 
 fn is_valid_resource_location(value: &str) -> bool {

@@ -2295,6 +2295,10 @@ fn general_position_and_state_primitives_reject_invalid_inputs() {
         "namespace x; use std.exe; fn main() { play_sound(@a, \"minecraft:block.brewing_stand.brew\", \"bad_source\", 1, 1); }",
         "namespace x; use std.exe; fn main() { const X = location_score(\"brew_seen\"); }",
         "namespace x; use std.exe; fn main() { const X = global_score(\"epoch\"); }",
+        "namespace x; use std.exe; fn main() { let x = predicate_matches(\"not json\"); }",
+        "namespace x; use std.exe; fn main() { let x = predicate_matches(\"{}\"); }",
+        "namespace x; use std.exe; fn main() { let x = predicate_matches(\"[1]\"); }",
+        "namespace x; use std.exe; fn main() { const X = predicate_matches(\"{\\\"condition\\\":\\\"minecraft:weather_check\\\"}\"); }",
         "namespace x; use std.exe; fn main() { let x = entity_score(\"Bad\"); }",
     ] {
         let output = compile(source);
@@ -2339,6 +2343,67 @@ fn main() {}";
         !init
             .contents
             .contains("scoreboard players set #__bs_global")
+    );
+}
+
+#[test]
+fn predicate_matches_emits_data_pack_predicates_and_queries_them() {
+    let source = "\
+namespace predicatecheck;
+use std.exe;
+fn current() -> Int {
+    let thunder = \"{\\\"condition\\\":\\\"minecraft:weather_check\\\",\\\"thundering\\\":true}\";
+    let rain = \"{\\\"condition\\\":\\\"minecraft:weather_check\\\",\\\"raining\\\":true}\";
+    let value = 0;
+    if predicate_matches(thunder) > 0 {
+        value = 2;
+    };
+    if value == 0 {
+        if predicate_matches(rain) > 0 {
+            value = 1;
+        };
+    };
+    return value;
+}
+hook tick(period = 5) {
+    set_global_score(\"current\", current());
+}
+fn main() {}";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "if predicate predicatecheck:__bs/predicate_0",
+        "if predicate predicatecheck:__bs/predicate_1",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+    let thunder = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/predicatecheck/predicates/__bs/predicate_0.json")
+        .unwrap_or_else(|| unreachable!("missing thunder predicate"));
+    assert_eq!(
+        thunder.contents,
+        "{\"condition\":\"minecraft:weather_check\",\"thundering\":true}\n"
+    );
+    let rain = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/predicatecheck/predicates/__bs/predicate_1.json")
+        .unwrap_or_else(|| unreachable!("missing rain predicate"));
+    assert_eq!(
+        rain.contents,
+        "{\"condition\":\"minecraft:weather_check\",\"raining\":true}\n"
     );
 }
 
@@ -3378,5 +3443,76 @@ fn villager_profession_alert_scans_local_villagers_and_reports_changes() {
             .iter()
             .any(|file| file.path == "data/minecraft/tags/functions/tick.json"),
         "missing generated tick tag"
+    );
+}
+
+#[test]
+fn weather_change_broadcast_uses_generic_predicates_and_overworld_recipients() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/weather_change_broadcast.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing weather broadcast example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "if predicate weatherbroadcast:__bs/predicate_0",
+        "if predicate weatherbroadcast:__bs/predicate_1",
+        "scoreboard players set #__bs_hook_0.timer bs.weatherbroadcast.vars 5",
+        "tellraw @a[distance=..2147483647,gamemode=!spectator]",
+        r#"{"text":"Weather update: clear"}"#,
+        r#"{"text":"Weather update: rain"}"#,
+        r#"{"text":"Weather update: thunder"}"#,
+        "execute in minecraft:overworld run function weatherbroadcast:__bs/internal/__bs_block_0",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+    let thunder = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/weatherbroadcast/predicates/__bs/predicate_0.json")
+        .unwrap_or_else(|| unreachable!("missing thunder predicate"));
+    assert_eq!(
+        thunder.contents,
+        "{\"condition\":\"minecraft:weather_check\",\"thundering\":true}\n"
+    );
+    let rain = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/weatherbroadcast/predicates/__bs/predicate_1.json")
+        .unwrap_or_else(|| unreachable!("missing rain predicate"));
+    assert_eq!(
+        rain.contents,
+        "{\"condition\":\"minecraft:weather_check\",\"raining\":true}\n"
+    );
+    assert!(
+        !all.contains("@e"),
+        "weather checks must not scan entities or blocks"
+    );
+    assert_eq!(
+        pack.files
+            .iter()
+            .filter(|file| file
+                .path
+                .contains("data/minecraft/tags/functions/tick.json"))
+            .count(),
+        1
+    );
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|file| file.path.contains("advancements/__bs/hooks/")),
+        "weather broadcast should use a tick hook, not an advancement event"
     );
 }

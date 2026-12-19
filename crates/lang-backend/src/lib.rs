@@ -335,6 +335,12 @@ impl NamespaceEmitter<'_> {
             ));
             self.load.push(format!("{namespace}:__bs/init"));
         }
+        for (index, condition) in self.program.predicate_conditions.iter().enumerate() {
+            self.files.push(file(
+                &predicate_file_path(namespace, index),
+                format!("{condition}\n"),
+            ));
+        }
     }
 
     fn append_mined_stat_checks(&mut self, lines: &mut Vec<String>, namespace: &str) {
@@ -754,6 +760,7 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::PositionInt { .. }
         | AnalyzedIntExpr::LocationScore { .. }
         | AnalyzedIntExpr::GlobalScore { .. }
+        | AnalyzedIntExpr::PredicateMatches { .. }
         | AnalyzedIntExpr::GameTime
         | AnalyzedIntExpr::GameRule { .. } => true,
         AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) => false,
@@ -1173,6 +1180,14 @@ const fn global_score_holder() -> &'static str {
     "#__bs_global"
 }
 
+fn predicate_file_path(namespace: &str, index: usize) -> String {
+    format!("data/{namespace}/predicates/__bs/predicate_{index}.json")
+}
+
+fn predicate_resource_id(namespace: &str, index: usize) -> String {
+    format!("{namespace}:__bs/predicate_{index}")
+}
+
 fn location_score_tag(namespace: &str, key: &str) -> String {
     format!(
         "bsloc_{}_{}",
@@ -1514,6 +1529,14 @@ fn emit_int_expression(
             objective,
             next_temp,
         ),
+        AnalyzedIntExpr::PredicateMatches { index } => emit_predicate_matches(
+            lines,
+            &program.namespace,
+            *index,
+            function,
+            objective,
+            next_temp,
+        ),
         AnalyzedIntExpr::GameTime => emit_game_time(lines, function, objective, next_temp),
         AnalyzedIntExpr::GameRule { rule } => {
             emit_gamerule_int(lines, rule, function, objective, next_temp)
@@ -1655,6 +1678,23 @@ fn emit_global_score(
     lines.push(format!("scoreboard players set {result} {objective} 0"));
     lines.push(format!(
         "execute store result score {result} {objective} run scoreboard players get {holder} {score_objective}"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_predicate_matches(
+    lines: &mut Vec<String>,
+    namespace: &str,
+    index: usize,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let result = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} 0"));
+    lines.push(format!(
+        "execute store result score {result} {objective} if predicate {}",
+        predicate_resource_id(namespace, index)
     ));
     Operand::Holder(result)
 }

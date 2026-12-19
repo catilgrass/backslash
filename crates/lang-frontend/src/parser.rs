@@ -1893,6 +1893,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "global_score" {
                     return self.parse_global_score(&callee);
                 }
+                if callee.joined() == "predicate_matches" {
+                    return self.parse_predicate_matches(&callee);
+                }
                 if callee.joined() == "game_time" {
                     if !self.expect_kind(&TokenKind::RParen, "`)` after game_time") {
                         return None;
@@ -2054,6 +2057,17 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(IntExpr::GlobalScore {
             key,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_predicate_matches(&mut self, callee: &Path) -> Option<IntExpr> {
+        let condition = self.parse_text_expr()?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after predicate_matches predicate") {
+            return None;
+        }
+        Some(IntExpr::PredicateMatches {
+            condition,
             span: callee.span.join(self.previous_span()),
         })
     }

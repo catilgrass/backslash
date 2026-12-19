@@ -202,6 +202,9 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         | IntExpr::GlobalScore { .. }
         | IntExpr::GameTime { .. }
         | IntExpr::GameRule { .. } => {}
+        IntExpr::PredicateMatches { condition, .. } => {
+            collect_text_expression(condition, program, candidates);
+        }
         IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
             collect_expression(operand, program, candidates);
         }

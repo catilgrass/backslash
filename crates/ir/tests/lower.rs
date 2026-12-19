@@ -76,6 +76,7 @@ fn validation_rejects_a_missing_entry_block() {
         entity_score_keys: std::collections::BTreeSet::new(),
         location_score_keys: std::collections::BTreeSet::new(),
         global_score_keys: std::collections::BTreeSet::new(),
+        predicate_conditions: Vec::new(),
     };
     assert!(program.validate().is_err());
 }

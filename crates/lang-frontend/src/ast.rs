@@ -645,6 +645,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Runtime test of a compile-time data-pack predicate definition.
+    PredicateMatches {
+        /// Compile-time text expression containing the predicate JSON.
+        condition: TextExpr,
+        /// Source span.
+        span: Span,
+    },
     /// Current vanilla world game time in ticks.
     GameTime {
         /// Source span.
@@ -676,6 +683,7 @@ impl IntExpr {
             | Self::PositionInt { span, .. }
             | Self::LocationScore { span, .. }
             | Self::GlobalScore { span, .. }
+            | Self::PredicateMatches { span, .. }
             | Self::GameTime { span }
             | Self::GameRule { span, .. }
             | Self::Call { span, .. } => *span,
