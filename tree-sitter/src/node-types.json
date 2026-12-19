@@ -8,15 +8,31 @@
       "required": false,
       "types": [
         {
+          "type": "await_keyword",
+          "named": true
+        },
+        {
           "type": "block",
           "named": true
         },
         {
-          "type": "identifier",
+          "type": "boolean",
           "named": true
         },
         {
-          "type": "keyword",
+          "type": "control_keyword",
+          "named": true
+        },
+        {
+          "type": "declaration_keyword",
+          "named": true
+        },
+        {
+          "type": "effect_keyword",
+          "named": true
+        },
+        {
+          "type": "identifier",
           "named": true
         },
         {
@@ -36,7 +52,15 @@
           "named": true
         },
         {
+          "type": "return_keyword",
+          "named": true
+        },
+        {
           "type": "selector",
+          "named": true
+        },
+        {
+          "type": "self",
           "named": true
         },
         {
@@ -60,15 +84,31 @@
       "required": false,
       "types": [
         {
+          "type": "await_keyword",
+          "named": true
+        },
+        {
           "type": "block",
           "named": true
         },
         {
-          "type": "identifier",
+          "type": "boolean",
           "named": true
         },
         {
-          "type": "keyword",
+          "type": "control_keyword",
+          "named": true
+        },
+        {
+          "type": "declaration_keyword",
+          "named": true
+        },
+        {
+          "type": "effect_keyword",
+          "named": true
+        },
+        {
+          "type": "identifier",
           "named": true
         },
         {
@@ -88,7 +128,15 @@
           "named": true
         },
         {
+          "type": "return_keyword",
+          "named": true
+        },
+        {
           "type": "selector",
+          "named": true
+        },
+        {
+          "type": "self",
           "named": true
         },
         {
@@ -113,15 +161,31 @@
       "required": false,
       "types": [
         {
+          "type": "await_keyword",
+          "named": true
+        },
+        {
           "type": "block",
           "named": true
         },
         {
-          "type": "identifier",
+          "type": "boolean",
           "named": true
         },
         {
-          "type": "keyword",
+          "type": "control_keyword",
+          "named": true
+        },
+        {
+          "type": "declaration_keyword",
+          "named": true
+        },
+        {
+          "type": "effect_keyword",
+          "named": true
+        },
+        {
+          "type": "identifier",
           "named": true
         },
         {
@@ -141,7 +205,15 @@
           "named": true
         },
         {
+          "type": "return_keyword",
+          "named": true
+        },
+        {
           "type": "selector",
+          "named": true
+        },
+        {
+          "type": "self",
           "named": true
         },
         {
@@ -152,7 +224,30 @@
     }
   },
   {
+    "type": "string",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "escape_sequence",
+          "named": true
+        },
+        {
+          "type": "string_content",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "!=",
+    "named": false
+  },
+  {
+    "type": "\"",
     "named": false
   },
   {
@@ -236,11 +331,31 @@
     "named": false
   },
   {
-    "type": "identifier",
+    "type": "await_keyword",
     "named": true
   },
   {
-    "type": "keyword",
+    "type": "boolean",
+    "named": true
+  },
+  {
+    "type": "control_keyword",
+    "named": true
+  },
+  {
+    "type": "declaration_keyword",
+    "named": true
+  },
+  {
+    "type": "effect_keyword",
+    "named": true
+  },
+  {
+    "type": "escape_sequence",
+    "named": true
+  },
+  {
+    "type": "identifier",
     "named": true
   },
   {
@@ -253,11 +368,19 @@
     "named": true
   },
   {
+    "type": "return_keyword",
+    "named": true
+  },
+  {
     "type": "selector",
     "named": true
   },
   {
-    "type": "string",
+    "type": "self",
+    "named": true
+  },
+  {
+    "type": "string_content",
     "named": true
   },
   {

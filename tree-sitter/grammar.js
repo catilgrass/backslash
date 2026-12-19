@@ -9,7 +9,13 @@ module.exports = grammar({
     _token: $ => choice(
       $.block,
       $.paren,
-      $.keyword,
+      $.declaration_keyword,
+      $.control_keyword,
+      $.return_keyword,
+      $.await_keyword,
+      $.effect_keyword,
+      $.boolean,
+      $.self,
       $.selector,
       $.string,
       $.number,
@@ -24,7 +30,7 @@ module.exports = grammar({
 
     line_comment: _ => token(seq('//', /.*/)),
 
-    keyword: _ => token(prec(1, choice(
+    declaration_keyword: _ => token(prec(1, choice(
       'namespace',
       'use',
       'fn',
@@ -32,28 +38,41 @@ module.exports = grammar({
       'state',
       'before',
       'pub',
-      'await',
       'const',
       'let',
-      'if',
-      'else',
-      'while',
-      'return',
+    ))),
+
+    control_keyword: _ => token(prec(1, choice('if', 'else', 'while'))),
+
+    return_keyword: _ => token(prec(1, 'return')),
+
+    await_keyword: _ => token(prec(1, 'await')),
+
+    effect_keyword: _ => token(prec(1, choice(
       'execute',
       'as',
       'at',
       'in',
       'positioned',
-      'self',
-      'true',
-      'false',
     ))),
+
+    boolean: _ => token(prec(1, choice('true', 'false'))),
+
+    self: _ => token(prec(1, 'self')),
 
     identifier: _ => /[A-Za-z_][A-Za-z0-9_-]*/,
 
     number: _ => /[0-9]+/,
 
-    string: _ => token(seq('"', repeat(choice(/[^"\\\n\r]/, /\\./)), '"')),
+    string: $ => seq(
+      '"',
+      repeat(choice($.string_content, $.escape_sequence)),
+      '"',
+    ),
+
+    string_content: _ => token.immediate(/[^"\\\n\r]+/),
+
+    escape_sequence: _ => token.immediate(/\\(["\\]|.)/),
 
     selector: _ => /@[aeprs]/,
 
