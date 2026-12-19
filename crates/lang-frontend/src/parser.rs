@@ -1612,6 +1612,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "anvil_prior_work_penalty" {
                     return self.parse_anvil_prior_work_penalty(&callee);
                 }
+                if callee.joined() == "grindstone_durability" {
+                    return self.parse_grindstone_durability(&callee);
+                }
                 if callee.joined() == "enchanting_power" {
                     return self.parse_enchanting_power(&callee);
                 }
@@ -1898,6 +1901,30 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(IntExpr::AnvilPriorWorkPenalty {
             operations: Box::new(operations),
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_grindstone_durability(&mut self, callee: &Path) -> Option<IntExpr> {
+        let max_damage = self.parse_int_expr()?;
+        if !self.expect_kind(&TokenKind::Comma, "`,` after grindstone max damage") {
+            return None;
+        }
+        let remaining_a = self.parse_int_expr()?;
+        if !self.expect_kind(&TokenKind::Comma, "`,` after grindstone remaining_a") {
+            return None;
+        }
+        let remaining_b = self.parse_int_expr()?;
+        if !self.expect_kind(
+            &TokenKind::RParen,
+            "`)` after grindstone_durability arguments",
+        ) {
+            return None;
+        }
+        Some(IntExpr::GrindstoneDurability {
+            max_damage: Box::new(max_damage),
+            remaining_a: Box::new(remaining_a),
+            remaining_b: Box::new(remaining_b),
             span: callee.span.join(self.previous_span()),
         })
     }

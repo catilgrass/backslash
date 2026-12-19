@@ -247,3 +247,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/117-instant-effect-delta-expression.md` | instant_effect_delta(effect,amplifier,undead): health 4/damage 6 shifted per amplifier, signed inversion for undead; const and runtime |
 
 | `docs/118-anvil-prior-work-penalty-expression.md` | anvil_prior_work_penalty(n): 2^n-1 RepairCost, const folding and runtime guarded constants; negative constant rejected |
+
+| `docs/119-grindstone-durability-expression.md` | grindstone_durability(max,a,b): 5% max bonus floor + sum clamped to max; const and runtime scoreboard |

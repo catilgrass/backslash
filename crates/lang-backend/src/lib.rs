@@ -775,6 +775,15 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
             amplifier: inner, ..
         }
         | AnalyzedIntExpr::AnvilPriorWorkPenalty(inner) => uses_player_health(inner),
+        AnalyzedIntExpr::GrindstoneDurability {
+            max_damage,
+            remaining_a,
+            remaining_b,
+        } => {
+            uses_player_health(max_damage)
+                || uses_player_health(remaining_a)
+                || uses_player_health(remaining_b)
+        }
         AnalyzedIntExpr::Binary { left, right, .. } => {
             uses_player_health(left) || uses_player_health(right)
         }
@@ -1153,6 +1162,18 @@ fn emit_int_expression(
         AnalyzedIntExpr::AnvilPriorWorkPenalty(operations) => emit_anvil_prior_work_penalty(
             lines, program, operations, function, objective, next_temp,
         ),
+        AnalyzedIntExpr::GrindstoneDurability {
+            max_damage,
+            remaining_a,
+            remaining_b,
+        } => emit_grindstone_durability(
+            lines,
+            program,
+            [max_damage, remaining_a, remaining_b],
+            function,
+            objective,
+            next_temp,
+        ),
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1307,6 +1328,52 @@ fn emit_beacon_level(
     }
     lines.push(format!(
         "execute unless block {x} {y} {z} minecraft:beacon run scoreboard players set {result} {objective} 0"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_grindstone_durability(
+    lines: &mut Vec<String>,
+    program: &Program,
+    operands: [&AnalyzedIntExpr; 3],
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let max_damage =
+        emit_int_expression(lines, program, operands[0], function, objective, next_temp);
+    let max_damage = materialize(lines, max_damage, function, objective, next_temp);
+    let remaining_a =
+        emit_int_expression(lines, program, operands[1], function, objective, next_temp);
+    let remaining_a = materialize(lines, remaining_a, function, objective, next_temp);
+    let remaining_b =
+        emit_int_expression(lines, program, operands[2], function, objective, next_temp);
+    let remaining_b = materialize(lines, remaining_b, function, objective, next_temp);
+    let result = allocate_temp(next_temp, function);
+    let bonus = allocate_temp(next_temp, function);
+    let constant = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} = {remaining_a} {objective}"
+    ));
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} += {remaining_b} {objective}"
+    ));
+    lines.push(format!(
+        "scoreboard players operation {bonus} {objective} = {max_damage} {objective}"
+    ));
+    lines.push(format!("scoreboard players set {constant} {objective} 5"));
+    lines.push(format!(
+        "scoreboard players operation {bonus} {objective} *= {constant} {objective}"
+    ));
+    lines.push(format!("scoreboard players set {constant} {objective} 100"));
+    lines.push(format!(
+        "scoreboard players operation {bonus} {objective} /= {constant} {objective}"
+    ));
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} += {bonus} {objective}"
+    ));
+    lines.push(format!(
+        "execute if score {result} {objective} > {max_damage} {objective} run scoreboard players operation {result} {objective} = {max_damage} {objective}"
     ));
     Operand::Holder(result)
 }

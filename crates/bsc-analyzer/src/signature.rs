@@ -220,6 +220,16 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         IntExpr::TotalXpForLevel { level, .. } => {
             collect_expression(level, program, candidates);
         }
+        IntExpr::GrindstoneDurability {
+            max_damage,
+            remaining_a,
+            remaining_b,
+            ..
+        } => {
+            collect_expression(max_damage, program, candidates);
+            collect_expression(remaining_a, program, candidates);
+            collect_expression(remaining_b, program, candidates);
+        }
         IntExpr::Call { callee, args, span } => {
             if let Some((label, parameters)) = signature_for_path(callee, program) {
                 candidates.push(Candidate {

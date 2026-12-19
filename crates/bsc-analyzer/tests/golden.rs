@@ -2774,6 +2774,67 @@ fn anvil_prior_work_penalty_folds_doubling_plus_one_sequence() {
 }
 
 #[test]
+fn grindstone_durability_folds_five_percent_bonus_and_caps() {
+    for (max, a, b, expected) in [
+        (250, 100, 80, 192),
+        (250, 20, 30, 62),
+        (250, 200, 100, 250),
+        (1561, 100, 200, 378),
+        (2031, 500, 500, 1101),
+        (59, 10, 20, 32),
+        (238, 100, 100, 211),
+        (64, 10, 20, 33),
+    ] {
+        let source = format!(
+            "namespace grindcheck; use std.exe; fn main() {{ tellraw(@a, \"g=\" + grindstone_durability({max}, {a}, {b})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{max}/{a}/{b}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/grindcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"g={expected}\"}}")),
+            "{max}/{a}/{b}: {}",
+            main.contents
+        );
+    }
+    let invalid = compile(
+        "namespace grindcheck; use std.exe; fn main() { let g = grindstone_durability(10, 11, 0); }",
+    );
+    assert!(invalid.pack.is_none());
+    let runtime = compile(
+        "namespace grindcheck; use std.exe; fn main() { let max = 250; let a = 100; let b = 80; let g = grindstone_durability(max, a, b); tellraw(@a, \"g=\" + g); }",
+    );
+    assert!(runtime.diagnostics.is_empty(), "{:?}", runtime.diagnostics);
+    let pack = runtime.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/grindcheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing runtime main"));
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.grindcheck.vars = #main.__local.1 bs.grindcheck.vars"));
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.grindcheck.vars += #main.__local.2 bs.grindcheck.vars"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.2 bs.grindcheck.vars 5")
+    );
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.2 bs.grindcheck.vars 100")
+    );
+    assert!(main.contents.contains("execute if score #main.__tmp.0 bs.grindcheck.vars > #main.__local.0 bs.grindcheck.vars run scoreboard players operation #main.__tmp.0 bs.grindcheck.vars = #main.__local.0 bs.grindcheck.vars"));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

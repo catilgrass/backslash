@@ -586,6 +586,17 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Grindstone merged durability from maximum and two remaining durabilities.
+    GrindstoneDurability {
+        /// Maximum durability of the item.
+        max_damage: Box<Self>,
+        /// Remaining durability of the first item.
+        remaining_a: Box<Self>,
+        /// Remaining durability of the second item.
+        remaining_b: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
     /// A runtime enchanting-table bookshelf power query at fixed coordinates.
     EnchantingPower {
         /// X coordinate expression.
@@ -660,6 +671,7 @@ impl IntExpr {
             | Self::FuelBurnTime { span, .. }
             | Self::InstantEffectDelta { span, .. }
             | Self::AnvilPriorWorkPenalty { span, .. }
+            | Self::GrindstoneDurability { span, .. }
             | Self::EnchantingPower { span, .. }
             | Self::BeaconLevel { span, .. }
             | Self::StorageSignal { span, .. }

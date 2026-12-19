@@ -338,6 +338,15 @@ pub enum AnalyzedIntExpr {
     },
     /// Runtime anvil prior-work penalty after a number of operations.
     AnvilPriorWorkPenalty(Box<Self>),
+    /// Runtime grindstone merged durability calculation.
+    GrindstoneDurability {
+        /// Maximum durability expression.
+        max_damage: Box<Self>,
+        /// First remaining durability expression.
+        remaining_a: Box<Self>,
+        /// Second remaining durability expression.
+        remaining_b: Box<Self>,
+    },
     /// Wrapping unary minus.
     Neg(Box<Self>),
     /// Wrapping arithmetic or guarded floor division/remainder.
@@ -1770,6 +1779,16 @@ impl Analyzer {
             | IntExpr::AnvilPriorWorkPenalty {
                 operations: level, ..
             } => self.selector_bound_uses_runtime_local(level),
+            IntExpr::GrindstoneDurability {
+                max_damage,
+                remaining_a,
+                remaining_b,
+                ..
+            } => {
+                self.selector_bound_uses_runtime_local(max_damage)
+                    || self.selector_bound_uses_runtime_local(remaining_a)
+                    || self.selector_bound_uses_runtime_local(remaining_b)
+            }
             IntExpr::Literal { .. }
             | IntExpr::Call { .. }
             | IntExpr::Gossip(_)
@@ -2089,6 +2108,49 @@ impl Analyzer {
         }
     }
 
+    fn analyze_grindstone_durability(
+        &mut self,
+        max_damage: &IntExpr,
+        remaining_a: &IntExpr,
+        remaining_b: &IntExpr,
+        span: Span,
+    ) -> Option<AnalyzedIntExpr> {
+        let max_damage = self.analyze_runtime_expr(max_damage)?;
+        let remaining_a = self.analyze_runtime_expr(remaining_a)?;
+        let remaining_b = self.analyze_runtime_expr(remaining_b)?;
+        if let (
+            AnalyzedIntExpr::Literal(max),
+            AnalyzedIntExpr::Literal(a),
+            AnalyzedIntExpr::Literal(b),
+        ) = (&max_damage, &remaining_a, &remaining_b)
+        {
+            if *max <= 0 || *a < 0 || *b < 0 || *a > *max || *b > *max {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    span,
+                    "grindstone_durability requires positive max_damage and 0 <= remaining <= max_damage",
+                );
+                return None;
+            }
+            let Some(value) = grindstone_durability_value(*max, *a, *b) else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    span,
+                    "grindstone_durability result overflows a 32-bit integer",
+                );
+                return None;
+            };
+            return Some(AnalyzedIntExpr::Literal(value));
+        }
+        Some(AnalyzedIntExpr::GrindstoneDurability {
+            max_damage: Box::new(max_damage),
+            remaining_a: Box::new(remaining_a),
+            remaining_b: Box::new(remaining_b),
+        })
+    }
+
     fn analyze_anvil_prior_work_penalty(
         &mut self,
         operations: &IntExpr,
@@ -2278,6 +2340,12 @@ impl Analyzer {
             IntExpr::AnvilPriorWorkPenalty { operations, span } => {
                 self.analyze_anvil_prior_work_penalty(operations, *span)
             }
+            IntExpr::GrindstoneDurability {
+                max_damage,
+                remaining_a,
+                remaining_b,
+                span,
+            } => self.analyze_grindstone_durability(max_damage, remaining_a, remaining_b, *span),
             IntExpr::Binary {
                 op,
                 left,
@@ -2745,6 +2813,16 @@ impl Analyzer {
             | IntExpr::AnvilPriorWorkPenalty {
                 operations: level, ..
             } => self.int_expr_has_runtime_value(level),
+            IntExpr::GrindstoneDurability {
+                max_damage,
+                remaining_a,
+                remaining_b,
+                ..
+            } => {
+                self.int_expr_has_runtime_value(max_damage)
+                    || self.int_expr_has_runtime_value(remaining_a)
+                    || self.int_expr_has_runtime_value(remaining_b)
+            }
             IntExpr::Constant(path) => {
                 if path.segments.len() == 1 {
                     let name = path.segments[0].text.as_str();
@@ -3106,6 +3184,26 @@ impl Analyzer {
                 }
                 anvil_prior_work_penalty_value(operations)
             }
+            IntExpr::GrindstoneDurability {
+                max_damage,
+                remaining_a,
+                remaining_b,
+                span,
+            } => {
+                let max = self.evaluate(max_damage)?;
+                let a = self.evaluate(remaining_a)?;
+                let b = self.evaluate(remaining_b)?;
+                if max <= 0 || a < 0 || b < 0 || a > max || b > max {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "grindstone_durability requires positive max_damage and 0 <= remaining <= max_damage",
+                    );
+                    return None;
+                }
+                grindstone_durability_value(max, a, b)
+            }
             IntExpr::Call { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -3300,6 +3398,15 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
             amplifier: inner, ..
         } => {
             collect_expression_call(caller, inner, calls);
+        }
+        AnalyzedIntExpr::GrindstoneDurability {
+            max_damage,
+            remaining_a,
+            remaining_b,
+        } => {
+            collect_expression_call(caller, max_damage, calls);
+            collect_expression_call(caller, remaining_a, calls);
+            collect_expression_call(caller, remaining_b, calls);
         }
         AnalyzedIntExpr::Binary { left, right, .. } => {
             collect_expression_call(caller, left, calls);
@@ -3676,6 +3783,13 @@ fn instant_effect_delta_value(signed_base: i32, amplifier: i32) -> Option<i32> {
 fn anvil_prior_work_penalty_value(operations: i32) -> Option<i32> {
     let operations = u32::try_from(operations).ok()?;
     2_i32.checked_pow(operations).map(|value| value - 1)
+}
+
+fn grindstone_durability_value(max_damage: i32, remaining_a: i32, remaining_b: i32) -> Option<i32> {
+    let max_damage = i64::from(max_damage);
+    let bonus = max_damage * 5 / 100;
+    let result = (i64::from(remaining_a) + i64::from(remaining_b) + bonus).min(max_damage);
+    i32::try_from(result).ok()
 }
 
 fn floor_division(left: i32, right: i32) -> i32 {
