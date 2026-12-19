@@ -9,6 +9,7 @@
 //! [`analyze_source`] call for the compiler driver.
 
 pub mod ast;
+pub mod commands;
 pub mod diagnostic;
 pub mod lexer;
 pub mod parser;

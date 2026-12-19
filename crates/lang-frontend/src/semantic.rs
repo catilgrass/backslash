@@ -6,6 +6,7 @@ use crate::ast::{
     PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, TextExpr,
     ValueType, WhileStmt,
 };
+use crate::commands;
 use crate::diagnostic::{Diagnostic, codes};
 use crate::span::Span;
 use std::collections::{BTreeMap, BTreeSet};
@@ -167,6 +168,13 @@ pub enum AnalyzedStmt {
     /// Verbatim single-line Minecraft command.
     Raw {
         /// Trimmed command text.
+        command: String,
+        /// Source span.
+        span: Span,
+    },
+    /// A validated call to a generated vanilla command wrapper.
+    VanillaCommand {
+        /// Single command line without leading slash or newlines.
         command: String,
         /// Source span.
         span: Span,
@@ -348,6 +356,7 @@ impl AnalyzedStmt {
             Self::Tellraw { span, .. }
             | Self::TellrawParts { span, .. }
             | Self::Raw { span, .. }
+            | Self::VanillaCommand { span, .. }
             | Self::FillRelative { span, .. }
             | Self::Translate { span, .. }
             | Self::SetLocationScore { span, .. }
@@ -979,8 +988,9 @@ impl Analyzer {
                 || character == '_'
                 || character == '-'
         });
-        let reserved =
-            matches!(text.as_str(), "std" | "minecraft" | "bs") || text.starts_with("__bs");
+        let reserved = matches!(text.as_str(), "std" | "minecraft" | "bs")
+            || text.starts_with("__bs")
+            || text.starts_with("mc_");
         if valid_start && valid_rest && !reserved {
             return true;
         }
@@ -991,7 +1001,7 @@ impl Analyzer {
         };
         self.diagnostics.push(
             Diagnostic::error(codes::INVALID_FUNCTION_NAME, "name", name.span, message).with_note(
-                "use lowercase ASCII letters, digits, `_`, or `-`; start with a lowercase letter or `_`",
+                "use lowercase ASCII letters, digits, `_`, or `-`; start with a lowercase letter or `_`, and do not use the reserved `mc_` command-wrapper prefix",
             ),
         );
         false
@@ -2888,6 +2898,11 @@ impl Analyzer {
             );
             return None;
         }
+        if statement.callee.segments.len() == 1
+            && commands::wrapper_root(&statement.callee.segments[0].text).is_some()
+        {
+            return self.check_minecraft_command(statement);
+        }
         if let Some(anchor_builtin) = self.anchor_builtin(&statement.callee) {
             return match anchor_builtin {
                 AnchorBuiltin::Spawn => {
@@ -2969,6 +2984,122 @@ impl Analyzer {
         }
         self.report_unresolved_call(&statement.callee);
         None
+    }
+
+    fn check_minecraft_command(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
+        let name = &statement.callee.segments[0].text;
+        let root = commands::wrapper_root(name).unwrap_or_default();
+        if !commands::is_data_pack_command(root) {
+            let message = if commands::is_unavailable_command(root) {
+                format!(
+                    "Minecraft command wrapper `{name}` is not available in data-pack functions"
+                )
+            } else {
+                format!("unknown Minecraft command wrapper `{name}`")
+            };
+            let note = if commands::is_unavailable_command(root) {
+                format!(
+                    "`/{root}` requires operator level 3 or higher, a server session, or a dedicated-server-only context"
+                )
+            } else {
+                "use `mc_<command>` for a 1.20.1 command such as `mc_time` or `mc_give`".to_owned()
+            };
+            self.diagnostics.push(
+                Diagnostic::error(codes::UNKNOWN_CALL, "name", statement.callee.span, message)
+                    .with_note(note),
+            );
+            return None;
+        }
+        let mut command = root.to_owned();
+        for argument in &statement.args {
+            let rendered = self.render_minecraft_command_argument(argument)?;
+            command.push(' ');
+            command.push_str(&rendered);
+        }
+        match validate_minecraft_command(&command) {
+            Ok(command) => Some(AnalyzedStmt::VanillaCommand {
+                command,
+                span: statement.span,
+            }),
+            Err(message) => {
+                self.error(codes::INVALID_ARGUMENT, "type", statement.span, message);
+                None
+            }
+        }
+    }
+
+    fn render_minecraft_command_argument(&mut self, argument: &CallArg) -> Option<String> {
+        match &argument.value {
+            CallArgValue::Text(text) => self.render_minecraft_text_argument(text, argument.span),
+            CallArgValue::TextExpr(expression) => {
+                let text = self.evaluate_text_expr(expression)?;
+                self.render_minecraft_text_argument(&text, argument.span)
+            }
+            CallArgValue::Selector(selector) => Some(selector.clone()),
+            CallArgValue::Select(select) => {
+                self.resolve_selector(&SelectorValue::Select(select.clone()))
+            }
+            CallArgValue::SelfValue if self.in_execute_block || self.hook_self_available => {
+                Some("@s".to_owned())
+            }
+            CallArgValue::SelfValue => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    "`self` is only available inside execute blocks or event hooks with a primary entity",
+                );
+                None
+            }
+            CallArgValue::Int(expression) => {
+                if let IntExpr::Constant(path) = expression
+                    && path.segments.len() == 1
+                {
+                    let name = path.segments[0].text.as_str();
+                    if let Some(text) = self.local_texts.get(name).cloned() {
+                        return self.render_minecraft_text_argument(&text, argument.span);
+                    }
+                    if self.hook_entity_bindings.contains(name) {
+                        return Some("@s".to_owned());
+                    }
+                    if self.variables.contains_key(name) || self.anchors.contains_key(name) {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            argument.span,
+                            format!(
+                                "runtime local `{name}` cannot be embedded in a 1.20.1 Minecraft command argument"
+                            ),
+                        );
+                        return None;
+                    }
+                }
+                if self.int_expr_has_runtime_value(expression) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        argument.span,
+                        "Minecraft command arguments must be compile-time values and cannot contain runtime query expressions",
+                    );
+                    return None;
+                }
+                let value = self.evaluate(expression)?;
+                Some(value.to_string())
+            }
+        }
+    }
+
+    fn render_minecraft_text_argument(&mut self, text: &str, span: Span) -> Option<String> {
+        if text.is_empty() {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                span,
+                "Minecraft command text arguments must not be empty",
+            );
+            return None;
+        }
+        Some(text.to_owned())
     }
 
     fn check_builtin_call(
@@ -4087,6 +4218,7 @@ fn collect_statement_calls(caller: &str, statements: &[AnalyzedStmt], calls: &mu
             }
             AnalyzedStmt::Tellraw { .. }
             | AnalyzedStmt::Raw { .. }
+            | AnalyzedStmt::VanillaCommand { .. }
             | AnalyzedStmt::FillRelative { .. }
             | AnalyzedStmt::Translate { .. }
             | AnalyzedStmt::PlaySound { .. }
@@ -4351,10 +4483,32 @@ fn validate_raw_command(command: &str) -> Result<String, String> {
     Ok(trimmed.to_owned())
 }
 
+fn validate_minecraft_command(command: &str) -> Result<String, String> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return Err("Minecraft command must not be empty".to_owned());
+    }
+    if trimmed.starts_with('/') {
+        return Err("Minecraft command must not start with `/`".to_owned());
+    }
+    if trimmed
+        .chars()
+        .any(|character| character.is_control() && character != '\t')
+    {
+        return Err("Minecraft command must not contain control characters".to_owned());
+    }
+    command_words_for(trimmed, "Minecraft command")?;
+    Ok(trimmed.to_owned())
+}
+
 /// Splits top-level command words while treating quoted text and bracketed
 /// JSON/NBT/selector payloads as parts of one word. This is deliberately a
 /// word scanner, not a full Brigadier command parser.
 fn command_words(command: &str) -> Result<Vec<String>, String> {
+    command_words_for(command, "raw command")
+}
+
+fn command_words_for(command: &str, label: &str) -> Result<Vec<String>, String> {
     let mut words = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
@@ -4391,7 +4545,7 @@ fn command_words(command: &str) -> Result<Vec<String>, String> {
             }
             ')' | ']' | '}' => {
                 if closing.last() != Some(&character) {
-                    return Err(format!("raw command has an unmatched `{character}`"));
+                    return Err(format!("{label} has an unmatched `{character}`"));
                 }
                 closing.pop();
                 current.push(character);
@@ -4405,10 +4559,10 @@ fn command_words(command: &str) -> Result<Vec<String>, String> {
         }
     }
     if quote.is_some() {
-        return Err("raw command has an unterminated quoted string".to_owned());
+        return Err(format!("{label} has an unterminated quoted string"));
     }
     if !closing.is_empty() {
-        return Err("raw command has an unclosed bracket or brace".to_owned());
+        return Err(format!("{label} has an unclosed bracket or brace"));
     }
     if !current.is_empty() {
         words.push(current);

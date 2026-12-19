@@ -9,8 +9,9 @@
 
 use bsc_analyzer::{
     CompletionContext, Diagnostic, DocumentDefinition, DocumentSymbol, DocumentSymbolKind,
-    Severity, Span, analyze_document, comment_folding_spans, completion_context, folding_spans,
-    format_indentation, selection_spans, semantic_tokens, signature_help, supported_hook_events,
+    Severity, Span, analyze_document, command_wrapper_names, comment_folding_spans,
+    completion_context, folding_spans, format_indentation, selection_spans, semantic_tokens,
+    signature_help, supported_hook_events,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -746,6 +747,21 @@ fn completion_result(source: &str, params: &Value) -> Vec<Value> {
             &format!("9_{label}"),
             &edit_range,
         ));
+    }
+    let typed_prefix = &source[word_start..offset];
+    if typed_prefix.starts_with("mc") {
+        for label in command_wrapper_names() {
+            if !label.starts_with(typed_prefix) || !seen.insert(label.clone()) {
+                continue;
+            }
+            items.push(completion_item(
+                &label,
+                3,
+                "Minecraft command wrapper",
+                &format!("8_{label}"),
+                &edit_range,
+            ));
+        }
     }
     items
 }
@@ -1714,6 +1730,42 @@ mod tests {
         assert_eq!(
             items[0]["textEdit"]["range"]["start"],
             items[0]["textEdit"]["range"]["end"]
+        );
+    }
+
+    #[test]
+    fn completion_offers_minecraft_command_wrappers() {
+        let mut server = Server::new();
+        let uri = "file:///mc-wrappers.bsl";
+        let source = "namespace live;\nfn main() {\n    mc_t\n}\n";
+        let _ = server.handle(&open(uri, source, 1));
+        let offset = source.find("mc_t").unwrap() + 4;
+        let before = &source[..offset];
+        let line = before.matches('\n').count();
+        let character = before.rsplit('\n').next().unwrap().len();
+        let out = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 33,
+            "method": "textDocument/completion",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": {"line": line, "character": character},
+            },
+        }));
+        let labels = out[0]["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["label"].as_str())
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"mc_time"));
+        assert!(labels.contains(&"mc_tp"));
+        assert!(!labels.contains(&"mc_advancement"));
+        assert!(
+            labels
+                .iter()
+                .filter(|label| label.starts_with("mc_"))
+                .all(|label| label.starts_with("mc_t"))
         );
     }
 

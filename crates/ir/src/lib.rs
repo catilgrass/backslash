@@ -643,7 +643,8 @@ impl BlockBuilder {
                     };
                     self.blocks[current].operations.push(operation);
                 }
-                AnalyzedStmt::Raw { command, .. } => {
+                AnalyzedStmt::Raw { command, .. }
+                | AnalyzedStmt::VanillaCommand { command, .. } => {
                     self.blocks[current].operations.push(Operation::Raw {
                         command: command.clone(),
                     });

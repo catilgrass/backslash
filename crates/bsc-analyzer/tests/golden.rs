@@ -3516,3 +3516,92 @@ fn weather_change_broadcast_uses_generic_predicates_and_overworld_recipients() {
         "weather broadcast should use a tick hook, not an advancement event"
     );
 }
+
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn minecraft_command_wrappers_emit_typed_commands() {
+    let source = "\
+namespace cmdprobe;
+const COUNT = 16;
+fn main() {
+    mc_time(\"set\", \"day\");
+    let target = \"minecraft:stone\";
+    mc_give(@a, target, COUNT);
+    let message = \"hello world\";
+    mc_say(message);
+    mc_say(\"prefix \" + \"suffix\");
+    mc_tp(0, 64, 0);
+    mc_summon(\"minecraft:villager\", 0, 64, 0, \"{NoAI:1b}\");
+    mc_kill(select(@e, e => e.type == \"minecraft:zombie\"));
+    mc_return(\"0\");
+    mc_execute(\"as\", \"@a\", \"run\", \"say\", \"hi\");
+    execute as @a at @s {
+        mc_tp(self, \"~ ~ ~\");
+    };
+}";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/cmdprobe/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing generated main function"));
+    let lines: Vec<&str> = main.contents.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            "time set day",
+            "give @a minecraft:stone 16",
+            "say hello world",
+            "say prefix suffix",
+            "tp 0 64 0",
+            "summon minecraft:villager 0 64 0 {NoAI:1b}",
+            "kill @e[type=minecraft:zombie]",
+            "return 0",
+            "execute as @a run say hi",
+            "execute as @a at @s run function cmdprobe:__bs/internal/__bs_block_0",
+        ]
+    );
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(all.contains("tp @s ~ ~ ~"));
+}
+
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn minecraft_command_wrappers_reject_invalid_inputs() {
+    for source in [
+        "namespace x; fn main() { mc_missing_root(); }",
+        "namespace x; fn main() { mc_op(@a); }",
+        "namespace x; fn main() { let count = 1; mc_give(@a, \"minecraft:stone\", count); }",
+        "namespace x; fn main() { mc_kill(self); }",
+        "namespace x; fn main() { mc_say(\"\"); }",
+        "namespace x; fn main() { mc_summon(\"minecraft:villager\", 0, 64, 0, \"{NoAI:1b\"); }",
+        "namespace x; fn mc_time() {} fn main() {}",
+    ] {
+        let output = compile(source);
+        assert!(
+            output.pack.is_none(),
+            "wrapper source unexpectedly compiled: {source}"
+        );
+    }
+}
+
+#[test]
+fn every_minecraft_command_wrapper_root_compiles() {
+    for root in lang_frontend::commands::COMMAND_ROOTS {
+        let source = format!("namespace wrappercheck; fn main() {{ mc_{root}(); }}");
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "wrapper mc_{root} failed to compile: {:?}",
+            output.diagnostics
+        );
+        assert!(output.pack.is_some(), "wrapper mc_{root} produced no pack");
+    }
+}

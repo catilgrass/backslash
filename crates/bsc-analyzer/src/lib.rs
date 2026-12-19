@@ -74,6 +74,12 @@ pub fn supported_hook_events() -> Vec<String> {
         .collect()
 }
 
+/// Returns the function names of the generated Minecraft command wrappers.
+#[must_use]
+pub fn command_wrapper_names() -> Vec<String> {
+    lang_frontend::commands::wrapper_names().collect()
+}
+
 /// Compiles a complete UTF-8 source snapshot without touching the filesystem.
 #[must_use]
 pub fn compile(source: &str) -> CompileOutput {

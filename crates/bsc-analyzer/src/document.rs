@@ -908,6 +908,12 @@ impl<'a> Resolver<'a> {
     }
 
     fn builtin_detail(&self, path: &Path) -> Option<&'static str> {
+        if path.segments.len() == 1
+            && let Some(root) = lang_frontend::commands::wrapper_root(&path.segments[0].text)
+            && lang_frontend::commands::is_data_pack_command(root)
+        {
+            return Some("builtin Minecraft command wrapper");
+        }
         match path.joined().as_str() {
             "tellraw" if self.imports.contains("std.exe") => {
                 Some("builtin tellraw(selector, text)")
