@@ -21,6 +21,29 @@ const HELLO_PATHS: [&str; 7] = [
     "data/minecraft/tags/functions/tick.json",
 ];
 
+const STORAGE_TARGET_BLOCKS: [&str; 20] = [
+    "minecraft:chest",
+    "minecraft:trapped_chest",
+    "minecraft:barrel",
+    "minecraft:shulker_box",
+    "minecraft:white_shulker_box",
+    "minecraft:orange_shulker_box",
+    "minecraft:magenta_shulker_box",
+    "minecraft:light_blue_shulker_box",
+    "minecraft:yellow_shulker_box",
+    "minecraft:lime_shulker_box",
+    "minecraft:pink_shulker_box",
+    "minecraft:gray_shulker_box",
+    "minecraft:light_gray_shulker_box",
+    "minecraft:cyan_shulker_box",
+    "minecraft:purple_shulker_box",
+    "minecraft:blue_shulker_box",
+    "minecraft:brown_shulker_box",
+    "minecraft:green_shulker_box",
+    "minecraft:red_shulker_box",
+    "minecraft:black_shulker_box",
+];
+
 #[test]
 fn hello_pack_matches_golden_files_in_deterministic_order() {
     let first = compile(HELLO_SOURCE);
@@ -2098,6 +2121,98 @@ fn insomnia_warning_uses_rearming_time_since_rest_stat_hook() {
             "missing generated command fragment: {expected}"
         );
     }
+}
+
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn storage_container_status_reads_items_and_item_stack_limits() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/storage_container_comparator_status.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing storage container example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+
+    let hook_files = pack
+        .files
+        .iter()
+        .filter(|file| {
+            file.path
+                .starts_with("data/containerstatus/advancements/__bs/hooks/")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(hook_files.len(), STORAGE_TARGET_BLOCKS.len());
+    for block in STORAGE_TARGET_BLOCKS {
+        let fragment = format!("\"blocks\":[\"{block}\"]");
+        let matching = hook_files
+            .iter()
+            .filter(|file| {
+                file.contents
+                    .contains("\"trigger\":\"minecraft:item_used_on_block\"")
+                    && file.contents.contains(&fragment)
+            })
+            .count();
+        assert_eq!(matching, 1, "expected one hook filter for {block}");
+    }
+
+    let predicate_files = pack
+        .files
+        .iter()
+        .filter(|file| {
+            file.path
+                .starts_with("data/containerstatus/predicates/__bs/")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(predicate_files.len(), 2);
+    let item_condition = "\"condition\":\"minecraft:entity_properties\"";
+    let mut counts = predicate_files
+        .iter()
+        .map(|file| file.contents.matches(item_condition).count())
+        .collect::<Vec<_>>();
+    counts.sort_unstable();
+    assert_eq!(counts, vec![45, 177]);
+    let stack_one = predicate_files
+        .iter()
+        .find(|file| file.contents.matches(item_condition).count() == 177)
+        .unwrap_or_else(|| unreachable!("missing stack-one predicate"));
+    let stack_sixteen = predicate_files
+        .iter()
+        .find(|file| file.contents.matches(item_condition).count() == 45)
+        .unwrap_or_else(|| unreachable!("missing stack-sixteen predicate"));
+    assert!(stack_one.contents.contains("minecraft:stone_sword"));
+    assert!(stack_one.contents.contains("minecraft:diamond_pickaxe"));
+    assert!(!stack_one.contents.contains("minecraft:ender_pearl"));
+    assert!(stack_sixteen.contents.contains("minecraft:ender_pearl"));
+    assert!(stack_sixteen.contents.contains("minecraft:oak_sign"));
+
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "summon minecraft:marker ~ ~ ~ {Tags:[\"bs_containerstatus_scratch\"]}",
+        "kill @e[type=minecraft:marker,tag=bs_containerstatus_scratch]",
+        "data get entity @s SelectedItemSlot",
+        "data get block ~ ~ ~ Items[{Slot:0b}].Count",
+        "data get block ~ ~ ~ Items[{Slot:26b}].Count",
+        "from block ~ ~ ~ Items[{Slot:0b}].id",
+        "from block ~ ~ ~ Items[{Slot:26b}].id",
+        "\"Container signal: \"",
+        "\"/15 | occupied slots: \"",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated fragment: {expected}"
+        );
+    }
+    assert!(source.contains("signal = (14 * weight) / (64 * total) + 1;"));
+    assert!(source.contains("if block_matches(\"minecraft:chest[type=left]\") > 0"));
+    assert!(source.contains("execute at each_block(\"minecraft:chest\", 1)"));
+    assert!(source.contains("execute at each_block(\"minecraft:trapped_chest\", 1)"));
 }
 
 #[test]
