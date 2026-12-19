@@ -67,11 +67,7 @@ fn hook_capabilities_match_the_verified_observer_set() {
     for event in observers {
         assert!(capabilities.supports(event), "{event}");
         assert!(capabilities.supports_payload(event, 0), "{event} primary");
-        if matches!(event, "player.target_hit" | "block.bee_nest_destroyed") {
-            assert!(capabilities.supports_payload(event, 1), "{event} power");
-        } else {
-            assert!(!capabilities.supports_payload(event, 1), "{event} second");
-        }
+        assert!(!capabilities.supports_payload(event, 1), "{event} second");
     }
     for event in [
         "block.break",

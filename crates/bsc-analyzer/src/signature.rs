@@ -176,7 +176,7 @@ fn collect_text_expression(
     candidates: &mut Vec<Candidate>,
 ) {
     match expression {
-        TextExpr::Literal { .. } | TextExpr::SuspiciousStewEffect { .. } => {}
+        TextExpr::Literal { .. } => {}
         TextExpr::Interpolate { value, .. } => collect_expression(value, program, candidates),
         TextExpr::Concat { left, right, .. } => {
             collect_text_expression(left, program, candidates);
@@ -185,99 +185,15 @@ fn collect_text_expression(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut Vec<Candidate>) {
     match expression {
-        IntExpr::Literal { .. }
-        | IntExpr::Constant(_)
-        | IntExpr::Gossip(_)
-        | IntExpr::AllayDuplicationCooldown(_)
-        | IntExpr::VillagerRestocksToday(_)
-        | IntExpr::EntityNbtInt { .. }
-        | IntExpr::VibrationFrequency { .. }
-        | IntExpr::Enchantability { .. }
-        | IntExpr::MaxDurability { .. }
-        | IntExpr::FuelBurnTime { .. }
-        | IntExpr::CompostChance { .. }
-        | IntExpr::FluidTickDelay { .. }
-        | IntExpr::FoodNutrition { .. }
-        | IntExpr::MaxEnchantmentLevel { .. }
-        | IntExpr::BrewablePotionDuration { .. }
-        | IntExpr::MaxStackSize { .. }
-        | IntExpr::ToolTierLevel { .. }
-        | IntExpr::TotemEffectDuration { .. } => {}
-        IntExpr::SleepersNeeded {
-            player_count,
-            percentage,
-            ..
-        } => {
-            collect_expression(player_count, program, candidates);
-            collect_expression(percentage, program, candidates);
-        }
+        IntExpr::Literal { .. } | IntExpr::Constant(_) | IntExpr::EntityNbtInt { .. } => {}
         IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
             collect_expression(operand, program, candidates);
         }
         IntExpr::Binary { left, right, .. } => {
             collect_expression(left, program, candidates);
             collect_expression(right, program, candidates);
-        }
-        IntExpr::EnchantingPower { x, y, z, .. }
-        | IntExpr::BeaconLevel { x, y, z, .. }
-        | IntExpr::StorageSignal { x, y, z, .. } => {
-            collect_expression(x, program, candidates);
-            collect_expression(y, program, candidates);
-            collect_expression(z, program, candidates);
-        }
-        IntExpr::VillagerLevel { xp, .. } => collect_expression(xp, program, candidates),
-        IntExpr::EffectInterval { amplifier, .. }
-        | IntExpr::InstantEffectDelta { amplifier, .. }
-        | IntExpr::AnvilPriorWorkPenalty {
-            operations: amplifier,
-            ..
-        } => {
-            collect_expression(amplifier, program, candidates);
-        }
-        IntExpr::TotalXpForLevel { level, .. }
-        | IntExpr::XpDroppedOnDeath { level, .. }
-        | IntExpr::WeightedPlateSignal { count: level, .. }
-        | IntExpr::RequiredSlots { amount: level, .. }
-        | IntExpr::NaturalRegenInterval {
-            food_level: level, ..
-        }
-        | IntExpr::LlamaStorageSlots {
-            strength: level, ..
-        }
-        | IntExpr::MapScaleSpan { scale: level, .. }
-        | IntExpr::BlazePowderNeeded {
-            brew_rounds: level, ..
-        }
-        | IntExpr::MendingXpCost {
-            durability_missing: level,
-            ..
-        }
-        | IntExpr::MoonPhase {
-            day_index: level, ..
-        }
-        | IntExpr::NetherScaledCoordinate {
-            coordinate: level, ..
-        } => {
-            collect_expression(level, program, candidates);
-        }
-        IntExpr::GrindstoneDurability {
-            max_damage,
-            remaining_a,
-            remaining_b,
-            ..
-        }
-        | IntExpr::AnvilMaterialRepair {
-            max_damage,
-            damage: remaining_a,
-            materials: remaining_b,
-            ..
-        } => {
-            collect_expression(max_damage, program, candidates);
-            collect_expression(remaining_a, program, candidates);
-            collect_expression(remaining_b, program, candidates);
         }
         IntExpr::Call { callee, args, span } => {
             if let Some((label, parameters)) = signature_for_path(callee, program) {

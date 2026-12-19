@@ -37,8 +37,6 @@ pub struct Hook {
     pub period: u32,
     /// Statistic threshold watcher specification for `hook stat`.
     pub stat: Option<AnalyzedStatHook>,
-    /// Local slot carrying the target-hit signal strength when bound.
-    pub payload_slot: Option<u32>,
     /// Persistent state initializers.
     pub states: Vec<HookState>,
     /// Generated handler function.
@@ -483,7 +481,6 @@ fn lower_hook(analyzed: &AnalyzedHook) -> Hook {
         event: analyzed.event.clone(),
         period: analyzed.period,
         stat: analyzed.stat.clone(),
-        payload_slot: analyzed.payload_slot,
         states: analyzed
             .states
             .iter()

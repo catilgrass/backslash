@@ -314,52 +314,6 @@ pub enum Condition {
         /// Source span.
         span: Span,
     },
-    /// A compile-time vanilla piston pushability check for a block state.
-    PistonPushable {
-        /// Block state id, optionally with `[state=value,...]`.
-        block: String,
-        /// Source span.
-        span: Span,
-    },
-    /// A compile-time check for whether a base potion has a glowstone upgrade.
-    PotionCanBeUpgraded {
-        /// Base brewable potion/effect id.
-        effect: String,
-        /// Source span.
-        span: Span,
-    },
-    /// A compile-time check for whether an enchantment is treasure-only.
-    TreasureEnchantment {
-        /// Enchantment resource location.
-        enchantment: String,
-        /// Source span.
-        span: Span,
-    },
-    /// A compile-time check for valid anvil repair material pairs.
-    IsRepairMaterial {
-        /// Item to repair.
-        item: String,
-        /// Candidate repair material.
-        material: String,
-        /// Source span.
-        span: Span,
-    },
-    /// A compile-time check for arthropod entity types.
-    IsArthropod {
-        /// Entity type resource location.
-        entity_type: String,
-        /// Source span.
-        span: Span,
-    },
-    /// A compile-time check for a villager profession workstation block.
-    IsProfessionWorkstation {
-        /// Villager profession resource location.
-        profession: String,
-        /// Candidate workstation block resource location.
-        block: String,
-        /// Source span.
-        span: Span,
-    },
 }
 
 impl Condition {
@@ -367,14 +321,7 @@ impl Condition {
     #[must_use]
     pub const fn span(&self) -> Span {
         match self {
-            Self::Bool { span, .. }
-            | Self::Compare { span, .. }
-            | Self::PistonPushable { span, .. }
-            | Self::PotionCanBeUpgraded { span, .. }
-            | Self::TreasureEnchantment { span, .. }
-            | Self::IsRepairMaterial { span, .. }
-            | Self::IsArthropod { span, .. }
-            | Self::IsProfessionWorkstation { span, .. } => *span,
+            Self::Bool { span, .. } | Self::Compare { span, .. } => *span,
         }
     }
 }
@@ -499,13 +446,6 @@ pub enum TextExpr {
         /// Source span.
         span: Span,
     },
-    /// A compile-time flower-to-suspicious-stew effect lookup.
-    SuspiciousStewEffect {
-        /// Flower item id.
-        flower: String,
-        /// Source span.
-        span: Span,
-    },
 }
 
 impl TextExpr {
@@ -515,8 +455,7 @@ impl TextExpr {
         match self {
             Self::Literal { span, .. }
             | Self::Interpolate { span, .. }
-            | Self::Concat { span, .. }
-            | Self::SuspiciousStewEffect { span, .. } => *span,
+            | Self::Concat { span, .. } => *span,
         }
     }
 }
@@ -582,287 +521,10 @@ pub enum IntExpr {
         /// Source span including parentheses.
         span: Span,
     },
-    /// A vanilla villager gossip query for one player and one gossip category.
-    Gossip(Box<GossipExpr>),
-    /// A compile-time vanilla game event vibration frequency lookup.
-    VibrationFrequency {
-        /// Resource location or short vanilla game event name.
-        event: String,
-        /// Source span.
-        span: Span,
-    },
-    /// A compile-time vanilla item enchantability lookup.
-    Enchantability {
-        /// Resource location or short vanilla item id.
-        item: String,
-        /// Source span.
-        span: Span,
-    },
-    /// A compile-time vanilla item maximum durability lookup.
-    MaxDurability {
-        /// Resource location or short vanilla item id.
-        item: String,
-        /// Source span.
-        span: Span,
-    },
-    /// A compile-time furnace fuel burn-time lookup.
-    FuelBurnTime {
-        /// Resource location or short vanilla item id.
-        item: String,
-        /// Source span.
-        span: Span,
-    },
-    /// Instant health/damage delta for a target type and amplifier.
-    InstantEffectDelta {
-        /// Effect resource location.
-        effect: String,
-        /// Amplifier expression (0 = level I).
-        amplifier: Box<Self>,
-        /// Whether the target is undead.
-        undead: bool,
-        /// Source span.
-        span: Span,
-    },
-    /// A compile-time composter chance lookup for a vanilla item.
-    CompostChance {
-        /// Resource location or short vanilla item id.
-        item: String,
-        /// Source span.
-        span: Span,
-    },
-    /// Weighted pressure plate redstone signal from an entity count.
-    WeightedPlateSignal {
-        /// Entity count expression.
-        count: Box<Self>,
-        /// Whether this is the heavy (iron) plate.
-        heavy: bool,
-        /// Source span.
-        span: Span,
-    },
-    /// Slots required for an item amount using its vanilla max stack size.
-    RequiredSlots {
-        /// Resource location or short vanilla item id.
-        item: String,
-        /// Amount expression.
-        amount: Box<Self>,
-        /// Source span.
-        span: Span,
-    },
-    /// Natural regeneration pulse interval from food, saturation, and hurt state.
-    NaturalRegenInterval {
-        /// Food level expression.
-        food_level: Box<Self>,
-        /// Whether saturation is strictly positive.
-        has_saturation: bool,
-        /// Whether the player is hurt.
-        is_hurt: bool,
-        /// Source span.
-        span: Span,
-    },
-    /// Fluid tick delay for a compile-time fluid and dimension id.
-    FluidTickDelay {
-        /// Fluid resource location.
-        fluid: String,
-        /// Dimension resource location.
-        dimension: String,
-        /// Source span.
-        span: Span,
-    },
-    /// Llama storage slots derived from Strength (1..=5).
-    LlamaStorageSlots {
-        /// Strength expression.
-        strength: Box<Self>,
-        /// Source span.
-        span: Span,
-    },
-    /// A compile-time vanilla food nutrition lookup.
-    FoodNutrition {
-        /// Resource location or short vanilla item id.
-        item: String,
-        /// Source span.
-        span: Span,
-    },
-    /// A compile-time vanilla enchantment max-level lookup.
-    MaxEnchantmentLevel {
-        /// Resource location or short vanilla enchantment id.
-        enchantment: String,
-        /// Source span.
-        span: Span,
-    },
-    /// Map side length in blocks from a map scale level (0..=4).
-    MapScaleSpan {
-        /// Map scale expression.
-        scale: Box<Self>,
-        /// Source span.
-        span: Span,
-    },
-    /// Blaze powder needed for a number of brewing rounds.
-    BlazePowderNeeded {
-        /// Brewing round count expression.
-        brew_rounds: Box<Self>,
-        /// Source span.
-        span: Span,
-    },
-    /// Nether coordinate scaling between overworld and nether.
-    NetherScaledCoordinate {
-        /// Horizontal coordinate expression.
-        coordinate: Box<Self>,
-        /// Whether converting from overworld to nether.
-        to_nether: bool,
-        /// Source span.
-        span: Span,
-    },
     /// Runtime integer NBT query for the current execution entity.
     EntityNbtInt {
         /// NBT path in the current entity.
         path: String,
-        /// Source span.
-        span: Span,
-    },
-    /// Base drinkable duration of a brewable vanilla potion effect.
-    BrewablePotionDuration {
-        /// Potion or effect resource location.
-        effect: String,
-        /// Source span.
-        span: Span,
-    },
-    /// Maximum vanilla stack size of an item.
-    MaxStackSize {
-        /// Item resource location.
-        item: String,
-        /// Source span.
-        span: Span,
-    },
-    /// Minimum mending experience points needed for a durability gap.
-    MendingXpCost {
-        /// Missing durability expression.
-        durability_missing: Box<Self>,
-        /// Source span.
-        span: Span,
-    },
-    /// Vanilla tool tier level of an item, or -1 for non-tiered tools.
-    ToolTierLevel {
-        /// Item resource location.
-        item: String,
-        /// Source span.
-        span: Span,
-    },
-    /// Vanilla moon phase for a whole world day index.
-    MoonPhase {
-        /// Whole day index expression.
-        day_index: Box<Self>,
-        /// Source span.
-        span: Span,
-    },
-    /// Duration in ticks of a status effect granted by a totem of undying.
-    TotemEffectDuration {
-        /// Status effect id.
-        effect: String,
-        /// Source span.
-        span: Span,
-    },
-    /// Sleeping players needed to skip the night at a percentage threshold.
-    SleepersNeeded {
-        /// Eligible player count expression.
-        player_count: Box<Self>,
-        /// `playersSleepingPercentage` expression.
-        percentage: Box<Self>,
-        /// Source span.
-        span: Span,
-    },
-    /// Anvil material repair result from max damage, current damage, and material count.
-    AnvilMaterialRepair {
-        /// Maximum durability expression.
-        max_damage: Box<Self>,
-        /// Current damage expression.
-        damage: Box<Self>,
-        /// Repair material count expression.
-        materials: Box<Self>,
-        /// Source span.
-        span: Span,
-    },
-    /// Experience dropped on death under default keepInventory=false rules.
-    XpDroppedOnDeath {
-        /// Player level expression.
-        level: Box<Self>,
-        /// Source span.
-        span: Span,
-    },
-    /// Runtime allay duplication cooldown query for one entity selector.
-    AllayDuplicationCooldown(Box<AllayDuplicationCooldownExpr>),
-    /// Runtime query for a villager's today restock count.
-    VillagerRestocksToday(Box<VillagerRestocksTodayExpr>),
-    /// Anvil prior-work penalty (`RepairCost`) accumulated after operations.
-    AnvilPriorWorkPenalty {
-        /// Number of prior anvil operations.
-        operations: Box<Self>,
-        /// Source span.
-        span: Span,
-    },
-    /// Grindstone merged durability from maximum and two remaining durabilities.
-    GrindstoneDurability {
-        /// Maximum durability of the item.
-        max_damage: Box<Self>,
-        /// Remaining durability of the first item.
-        remaining_a: Box<Self>,
-        /// Remaining durability of the second item.
-        remaining_b: Box<Self>,
-        /// Source span.
-        span: Span,
-    },
-    /// A runtime enchanting-table bookshelf power query at fixed coordinates.
-    EnchantingPower {
-        /// X coordinate expression.
-        x: Box<Self>,
-        /// Y coordinate expression.
-        y: Box<Self>,
-        /// Z coordinate expression.
-        z: Box<Self>,
-        /// Source span.
-        span: Span,
-    },
-    /// A runtime beacon pyramid level query at fixed coordinates.
-    BeaconLevel {
-        /// X coordinate expression.
-        x: Box<Self>,
-        /// Y coordinate expression.
-        y: Box<Self>,
-        /// Z coordinate expression.
-        z: Box<Self>,
-        /// Source span.
-        span: Span,
-    },
-    /// A runtime comparator signal query for a standard storage container.
-    StorageSignal {
-        /// X coordinate expression.
-        x: Box<Self>,
-        /// Y coordinate expression.
-        y: Box<Self>,
-        /// Z coordinate expression.
-        z: Box<Self>,
-        /// Source span.
-        span: Span,
-    },
-    /// A villager trading level derived from cumulative Xp.
-    VillagerLevel {
-        /// Cumulative villager trading experience.
-        xp: Box<Self>,
-        /// Source span.
-        span: Span,
-    },
-    /// A periodic status-effect interval derived from a compile-time effect id.
-    EffectInterval {
-        /// Effect resource location.
-        effect: String,
-        /// Amplifier expression (0 = level I).
-        amplifier: Box<Self>,
-        /// Source span.
-        span: Span,
-    },
-    /// Cumulative experience required to reach an experience level.
-    TotalXpForLevel {
-        /// Target experience level.
-        level: Box<Self>,
         /// Source span.
         span: Span,
     },
@@ -877,107 +539,11 @@ impl IntExpr {
             | Self::Neg { span, .. }
             | Self::Binary { span, .. }
             | Self::Group { span, .. }
-            | Self::Call { span, .. }
-            | Self::VibrationFrequency { span, .. }
-            | Self::Enchantability { span, .. }
-            | Self::MaxDurability { span, .. }
-            | Self::FuelBurnTime { span, .. }
-            | Self::InstantEffectDelta { span, .. }
-            | Self::CompostChance { span, .. }
-            | Self::WeightedPlateSignal { span, .. }
-            | Self::RequiredSlots { span, .. }
-            | Self::NaturalRegenInterval { span, .. }
-            | Self::FluidTickDelay { span, .. }
-            | Self::LlamaStorageSlots { span, .. }
-            | Self::FoodNutrition { span, .. }
-            | Self::MaxEnchantmentLevel { span, .. }
-            | Self::MapScaleSpan { span, .. }
-            | Self::BlazePowderNeeded { span, .. }
-            | Self::NetherScaledCoordinate { span, .. }
             | Self::EntityNbtInt { span, .. }
-            | Self::BrewablePotionDuration { span, .. }
-            | Self::MaxStackSize { span, .. }
-            | Self::MendingXpCost { span, .. }
-            | Self::ToolTierLevel { span, .. }
-            | Self::MoonPhase { span, .. }
-            | Self::TotemEffectDuration { span, .. }
-            | Self::SleepersNeeded { span, .. }
-            | Self::AnvilMaterialRepair { span, .. }
-            | Self::XpDroppedOnDeath { span, .. }
-            | Self::AnvilPriorWorkPenalty { span, .. }
-            | Self::GrindstoneDurability { span, .. }
-            | Self::EnchantingPower { span, .. }
-            | Self::BeaconLevel { span, .. }
-            | Self::StorageSignal { span, .. }
-            | Self::VillagerLevel { span, .. }
-            | Self::EffectInterval { span, .. }
-            | Self::TotalXpForLevel { span, .. } => *span,
+            | Self::Call { span, .. } => *span,
             Self::Constant(path) => path.span,
-            Self::Gossip(expression) => expression.span,
-            Self::AllayDuplicationCooldown(expression) => expression.span,
-            Self::VillagerRestocksToday(expression) => expression.span,
         }
     }
-}
-
-/// The five vanilla villager gossip categories.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum GossipKind {
-    /// Major positive reputation.
-    MajorPositive,
-    /// Minor positive reputation.
-    MinorPositive,
-    /// Minor negative reputation.
-    MinorNegative,
-    /// Major negative reputation.
-    MajorNegative,
-    /// Trading reputation.
-    Trading,
-}
-
-impl GossipKind {
-    /// Returns the vanilla NBT/category name.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::MajorPositive => "major_positive",
-            Self::MinorPositive => "minor_positive",
-            Self::MinorNegative => "minor_negative",
-            Self::MajorNegative => "major_negative",
-            Self::Trading => "trading",
-        }
-    }
-}
-
-/// A `gossip(villager, player, kind)` expression.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct GossipExpr {
-    /// Selector for the villager entity.
-    pub villager: SelectorValue,
-    /// Selector for the player whose UUID is matched against Gossip targets.
-    pub player: SelectorValue,
-    /// Requested gossip category.
-    pub kind: GossipKind,
-    /// Span of the whole expression.
-    pub span: Span,
-}
-
-/// A runtime query for the duplication cooldown of one allay selector.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AllayDuplicationCooldownExpr {
-    /// Selector for the allay entity.
-    pub selector: SelectorValue,
-    /// Span of the whole expression.
-    pub span: Span,
-}
-
-/// A runtime query for today's restock count of one villager selector.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct VillagerRestocksTodayExpr {
-    /// Selector for the villager entity.
-    pub selector: SelectorValue,
-    /// Span of the whole expression.
-    pub span: Span,
 }
 
 /// A `hook tick` / `hook event(bindings)` declaration.

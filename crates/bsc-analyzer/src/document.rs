@@ -863,31 +863,7 @@ impl<'a> Resolver<'a> {
 
     fn walk_int_expr(&mut self, expression: &IntExpr) {
         match expression {
-            IntExpr::Literal { .. }
-            | IntExpr::Gossip(_)
-            | IntExpr::AllayDuplicationCooldown(_)
-            | IntExpr::VillagerRestocksToday(_)
-            | IntExpr::EntityNbtInt { .. }
-            | IntExpr::VibrationFrequency { .. }
-            | IntExpr::Enchantability { .. }
-            | IntExpr::MaxDurability { .. }
-            | IntExpr::FuelBurnTime { .. }
-            | IntExpr::CompostChance { .. }
-            | IntExpr::FluidTickDelay { .. }
-            | IntExpr::FoodNutrition { .. }
-            | IntExpr::MaxEnchantmentLevel { .. }
-            | IntExpr::BrewablePotionDuration { .. }
-            | IntExpr::MaxStackSize { .. }
-            | IntExpr::ToolTierLevel { .. }
-            | IntExpr::TotemEffectDuration { .. } => {}
-            IntExpr::SleepersNeeded {
-                player_count,
-                percentage,
-                ..
-            } => {
-                self.walk_int_expr(player_count);
-                self.walk_int_expr(percentage);
-            }
+            IntExpr::Literal { .. } | IntExpr::EntityNbtInt { .. } => {}
             IntExpr::Constant(path) => self.reference_constant(path),
             IntExpr::Call { callee, args, .. } => {
                 self.reference_callee(callee);
@@ -901,60 +877,6 @@ impl<'a> Resolver<'a> {
             IntExpr::Binary { left, right, .. } => {
                 self.walk_int_expr(left);
                 self.walk_int_expr(right);
-            }
-            IntExpr::EnchantingPower { x, y, z, .. }
-            | IntExpr::BeaconLevel { x, y, z, .. }
-            | IntExpr::StorageSignal { x, y, z, .. } => {
-                self.walk_int_expr(x);
-                self.walk_int_expr(y);
-                self.walk_int_expr(z);
-            }
-            IntExpr::VillagerLevel { xp, .. } => self.walk_int_expr(xp),
-            IntExpr::EffectInterval { amplifier, .. }
-            | IntExpr::InstantEffectDelta { amplifier, .. }
-            | IntExpr::AnvilPriorWorkPenalty {
-                operations: amplifier,
-                ..
-            } => self.walk_int_expr(amplifier),
-            IntExpr::TotalXpForLevel { level, .. }
-            | IntExpr::XpDroppedOnDeath { level, .. }
-            | IntExpr::WeightedPlateSignal { count: level, .. }
-            | IntExpr::RequiredSlots { amount: level, .. }
-            | IntExpr::NaturalRegenInterval {
-                food_level: level, ..
-            }
-            | IntExpr::LlamaStorageSlots {
-                strength: level, ..
-            }
-            | IntExpr::MapScaleSpan { scale: level, .. }
-            | IntExpr::BlazePowderNeeded {
-                brew_rounds: level, ..
-            }
-            | IntExpr::MendingXpCost {
-                durability_missing: level,
-                ..
-            }
-            | IntExpr::MoonPhase {
-                day_index: level, ..
-            }
-            | IntExpr::NetherScaledCoordinate {
-                coordinate: level, ..
-            } => self.walk_int_expr(level),
-            IntExpr::GrindstoneDurability {
-                max_damage,
-                remaining_a,
-                remaining_b,
-                ..
-            }
-            | IntExpr::AnvilMaterialRepair {
-                max_damage,
-                damage: remaining_a,
-                materials: remaining_b,
-                ..
-            } => {
-                self.walk_int_expr(max_damage);
-                self.walk_int_expr(remaining_a);
-                self.walk_int_expr(remaining_b);
             }
         }
     }
@@ -1077,7 +999,7 @@ impl<'a> Resolver<'a> {
 
     fn walk_text_expr(&mut self, expression: &TextExpr) {
         match expression {
-            TextExpr::Literal { .. } | TextExpr::SuspiciousStewEffect { .. } => {}
+            TextExpr::Literal { .. } => {}
             TextExpr::Interpolate { value, .. } => self.walk_int_expr(value),
             TextExpr::Concat { left, right, .. } => {
                 self.walk_text_expr(left);
