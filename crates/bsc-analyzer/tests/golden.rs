@@ -1813,6 +1813,44 @@ fn player_health_requires_primary_entity_context() {
 }
 
 #[test]
+fn player_y_condition_lowers_to_pos_data_get_in_execute_context() {
+    let source = "namespace ycheck; use std.exe; fn main() { execute as @a { if player.y < 60 { tellraw(self, \"low\"); } else { tellraw(self, \"high\"); } }; }";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let init = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/ycheck/functions/__bs/init.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing init"));
+    assert!(
+        init.contents
+            .contains("scoreboard objectives add bs.ycheck.vars dummy")
+    );
+    let handler = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/ycheck/functions/__bs/internal/__bs_block_0.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing y handler"));
+    assert!(handler.contents.contains(
+        "execute store result score #__bs_block_0.__tmp.0 bs.ycheck.vars run data get entity @s Pos[1]"
+    ));
+    assert!(handler.contents.contains(
+        "execute if score #__bs_block_0.__tmp.0 bs.ycheck.vars < #__bs_block_0.__tmp.1 bs.ycheck.vars"
+    ));
+    assert!(
+        pack.files
+            .iter()
+            .any(|file| file.contents.contains("tellraw @s {\"text\":\"low\"}"))
+    );
+    assert!(
+        pack.files
+            .iter()
+            .any(|file| file.contents.contains("tellraw @s {\"text\":\"high\"}"))
+    );
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

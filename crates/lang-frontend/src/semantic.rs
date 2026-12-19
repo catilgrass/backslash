@@ -267,6 +267,8 @@ pub enum AnalyzedIntExpr {
     Local(u32),
     /// The current primary player's vanilla health snapshot.
     PlayerHealth,
+    /// The current primary player's vanilla Y-coordinate snapshot.
+    PlayerY,
     /// Wrapping unary minus.
     Neg(Box<Self>),
     /// Wrapping arithmetic or guarded floor division/remainder.
@@ -1882,6 +1884,13 @@ impl Analyzer {
                 {
                     return Some(AnalyzedIntExpr::PlayerHealth);
                 }
+                if path.segments.len() == 2
+                    && path.segments[0].text == "player"
+                    && path.segments[1].text == "y"
+                    && (self.in_execute_block || self.hook_self_available)
+                {
+                    return Some(AnalyzedIntExpr::PlayerY);
+                }
                 self.evaluate(&IntExpr::Constant(path.clone()))
                     .map(AnalyzedIntExpr::Literal)
             }
@@ -2348,7 +2357,7 @@ impl Analyzer {
                 }
                 path.segments.len() == 2
                     && path.segments[0].text == "player"
-                    && path.segments[1].text == "health"
+                    && matches!(path.segments[1].text.as_str(), "health" | "y")
                     && (self.in_execute_block || self.hook_self_available)
             }
             IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
@@ -2690,8 +2699,10 @@ fn collect_expression_calls(
 
 fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &mut Vec<CallEdge>) {
     match expression {
-        AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) | AnalyzedIntExpr::PlayerHealth => {
-        }
+        AnalyzedIntExpr::Literal(_)
+        | AnalyzedIntExpr::Local(_)
+        | AnalyzedIntExpr::PlayerHealth
+        | AnalyzedIntExpr::PlayerY => {}
         AnalyzedIntExpr::Neg(inner) => collect_expression_call(caller, inner, calls),
         AnalyzedIntExpr::Binary { left, right, .. } => {
             collect_expression_call(caller, left, calls);

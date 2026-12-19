@@ -649,7 +649,7 @@ fn anchor_cleanup_lines(program: &Program, namespace: &str) -> Vec<String> {
 
 fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
     match expression {
-        AnalyzedIntExpr::PlayerHealth => true,
+        AnalyzedIntExpr::PlayerHealth | AnalyzedIntExpr::PlayerY => true,
         AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) => false,
         AnalyzedIntExpr::Neg(inner) => uses_player_health(inner),
         AnalyzedIntExpr::Binary { left, right, .. } => {
@@ -963,6 +963,16 @@ fn emit_int_expression(
             ));
             lines.push(format!(
                 "execute store result score {destination} {objective} run data get entity @s Health"
+            ));
+            Operand::Holder(destination)
+        }
+        AnalyzedIntExpr::PlayerY => {
+            let destination = allocate_temp(next_temp, function);
+            lines.push(format!(
+                "scoreboard players set {destination} {objective} 0"
+            ));
+            lines.push(format!(
+                "execute store result score {destination} {objective} run data get entity @s Pos[1]"
             ));
             Operand::Holder(destination)
         }
