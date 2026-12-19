@@ -1793,6 +1793,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "max_stack_size" {
                     return self.parse_max_stack_size(&callee);
                 }
+                if callee.joined() == "mending_xp_cost" {
+                    return self.parse_mending_xp_cost(&callee);
+                }
                 if callee.joined() == "sleepers_needed" {
                     return self.parse_sleepers_needed(&callee);
                 }
@@ -2460,6 +2463,20 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(IntExpr::MaxStackSize {
             item,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_mending_xp_cost(&mut self, callee: &Path) -> Option<IntExpr> {
+        let durability_missing = self.parse_int_expr()?;
+        if !self.expect_kind(
+            &TokenKind::RParen,
+            "`)` after mending_xp_cost durability_missing",
+        ) {
+            return None;
+        }
+        Some(IntExpr::MendingXpCost {
+            durability_missing: Box::new(durability_missing),
             span: callee.span.join(self.previous_span()),
         })
     }

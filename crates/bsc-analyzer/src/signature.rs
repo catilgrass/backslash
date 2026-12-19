@@ -185,6 +185,7 @@ fn collect_text_expression(
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut Vec<Candidate>) {
     match expression {
         IntExpr::Literal { .. }
@@ -246,6 +247,10 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         | IntExpr::MapScaleSpan { scale: level, .. }
         | IntExpr::BlazePowderNeeded {
             brew_rounds: level, ..
+        }
+        | IntExpr::MendingXpCost {
+            durability_missing: level,
+            ..
         }
         | IntExpr::NetherScaledCoordinate {
             coordinate: level, ..

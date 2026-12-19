@@ -379,6 +379,8 @@ pub enum AnalyzedIntExpr {
     MapScaleSpan(Box<Self>),
     /// Runtime blaze powder count for brewing rounds.
     BlazePowderNeeded(Box<Self>),
+    /// Runtime mending experience cost from a durability gap.
+    MendingXpCost(Box<Self>),
     /// Runtime sleeping players needed from count and percentage.
     SleepersNeeded {
         /// Eligible player count expression.
@@ -1856,6 +1858,10 @@ impl Analyzer {
             | IntExpr::BlazePowderNeeded {
                 brew_rounds: level, ..
             }
+            | IntExpr::MendingXpCost {
+                durability_missing: level,
+                ..
+            }
             | IntExpr::NetherScaledCoordinate {
                 coordinate: level, ..
             } => self.selector_bound_uses_runtime_local(level),
@@ -2327,6 +2333,27 @@ impl Analyzer {
             coordinate: Box::new(coordinate),
             to_nether,
         })
+    }
+
+    fn analyze_mending_xp_cost(
+        &mut self,
+        durability_missing: &IntExpr,
+        span: Span,
+    ) -> Option<AnalyzedIntExpr> {
+        let durability_missing = self.analyze_runtime_expr(durability_missing)?;
+        if let AnalyzedIntExpr::Literal(value) = &durability_missing {
+            if *value < 0 {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    span,
+                    "mending_xp_cost requires nonnegative durability_missing",
+                );
+                return None;
+            }
+            return Some(AnalyzedIntExpr::Literal(mending_xp_cost_value(*value)));
+        }
+        Some(AnalyzedIntExpr::MendingXpCost(Box::new(durability_missing)))
     }
 
     fn analyze_blaze_powder_needed(
@@ -2842,6 +2869,10 @@ impl Analyzer {
             IntExpr::BlazePowderNeeded { brew_rounds, span } => {
                 self.analyze_blaze_powder_needed(brew_rounds, *span)
             }
+            IntExpr::MendingXpCost {
+                durability_missing,
+                span,
+            } => self.analyze_mending_xp_cost(durability_missing, *span),
             IntExpr::NetherScaledCoordinate {
                 coordinate,
                 to_nether,
@@ -3337,6 +3368,10 @@ impl Analyzer {
             | IntExpr::XpDroppedOnDeath { level, .. }
             | IntExpr::BlazePowderNeeded {
                 brew_rounds: level, ..
+            }
+            | IntExpr::MendingXpCost {
+                durability_missing: level,
+                ..
             }
             | IntExpr::NetherScaledCoordinate {
                 coordinate: level, ..
@@ -3973,6 +4008,22 @@ impl Analyzer {
                 }
                 blaze_powder_needed_value(brew_rounds)
             }
+            IntExpr::MendingXpCost {
+                durability_missing,
+                span,
+            } => {
+                let durability_missing = self.evaluate(durability_missing)?;
+                if durability_missing < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "mending_xp_cost requires nonnegative durability_missing",
+                    );
+                    return None;
+                }
+                Some(mending_xp_cost_value(durability_missing))
+            }
             IntExpr::NetherScaledCoordinate {
                 coordinate,
                 to_nether,
@@ -4212,6 +4263,7 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::LlamaStorageSlots(inner)
         | AnalyzedIntExpr::MapScaleSpan(inner)
         | AnalyzedIntExpr::BlazePowderNeeded(inner)
+        | AnalyzedIntExpr::MendingXpCost(inner)
         | AnalyzedIntExpr::NetherScaledCoordinate {
             coordinate: inner, ..
         } => {
@@ -4767,6 +4819,10 @@ fn blaze_powder_needed_value(brew_rounds: i32) -> Option<i32> {
         return None;
     }
     i32::try_from((i64::from(brew_rounds) + 19) / 20).ok()
+}
+
+const fn mending_xp_cost_value(durability_missing: i32) -> i32 {
+    durability_missing / 2 + durability_missing % 2
 }
 
 fn nether_scaled_coordinate_value(coordinate: i32, to_nether: bool) -> Option<i32> {

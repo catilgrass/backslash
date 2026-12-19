@@ -708,6 +708,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Minimum mending experience points needed for a durability gap.
+    MendingXpCost {
+        /// Missing durability expression.
+        durability_missing: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
     /// Sleeping players needed to skip the night at a percentage threshold.
     SleepersNeeded {
         /// Eligible player count expression.
@@ -843,6 +850,7 @@ impl IntExpr {
             | Self::NetherScaledCoordinate { span, .. }
             | Self::BrewablePotionDuration { span, .. }
             | Self::MaxStackSize { span, .. }
+            | Self::MendingXpCost { span, .. }
             | Self::SleepersNeeded { span, .. }
             | Self::AnvilMaterialRepair { span, .. }
             | Self::XpDroppedOnDeath { span, .. }

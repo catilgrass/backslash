@@ -787,6 +787,7 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::LlamaStorageSlots(inner)
         | AnalyzedIntExpr::MapScaleSpan(inner)
         | AnalyzedIntExpr::BlazePowderNeeded(inner)
+        | AnalyzedIntExpr::MendingXpCost(inner)
         | AnalyzedIntExpr::NetherScaledCoordinate {
             coordinate: inner, ..
         } => uses_player_health(inner),
@@ -1251,6 +1252,14 @@ fn emit_int_expression(
         AnalyzedIntExpr::BlazePowderNeeded(brew_rounds) => {
             emit_blaze_powder_needed(lines, program, brew_rounds, function, objective, next_temp)
         }
+        AnalyzedIntExpr::MendingXpCost(durability_missing) => emit_mending_xp_cost(
+            lines,
+            program,
+            durability_missing,
+            function,
+            objective,
+            next_temp,
+        ),
         AnalyzedIntExpr::NetherScaledCoordinate {
             coordinate,
             to_nether,
@@ -1532,6 +1541,45 @@ fn emit_blaze_powder_needed(
     ));
     lines.push(format!(
         "execute if score {brew_rounds} {objective} matches ..-1 run tellraw @a {{\"text\":\"blaze_powder_needed requires nonnegative brew_rounds\"}}"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_mending_xp_cost(
+    lines: &mut Vec<String>,
+    program: &Program,
+    durability_missing: &AnalyzedIntExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let durability_missing = emit_int_expression(
+        lines,
+        program,
+        durability_missing,
+        function,
+        objective,
+        next_temp,
+    );
+    let durability_missing = materialize(lines, durability_missing, function, objective, next_temp);
+    let result = allocate_temp(next_temp, function);
+    let constant = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} = {durability_missing} {objective}"
+    ));
+    lines.push(format!("scoreboard players set {constant} {objective} 1"));
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} += {constant} {objective}"
+    ));
+    lines.push(format!("scoreboard players set {constant} {objective} 2"));
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} /= {constant} {objective}"
+    ));
+    lines.push(format!(
+        "execute if score {durability_missing} {objective} matches ..-1 run scoreboard players set {result} {objective} -1"
+    ));
+    lines.push(format!(
+        "execute if score {durability_missing} {objective} matches ..-1 run tellraw @a {{\"text\":\"mending_xp_cost requires nonnegative durability_missing\"}}"
     ));
     Operand::Holder(result)
 }

@@ -922,6 +922,10 @@ impl<'a> Resolver<'a> {
             | IntExpr::BlazePowderNeeded {
                 brew_rounds: level, ..
             }
+            | IntExpr::MendingXpCost {
+                durability_missing: level,
+                ..
+            }
             | IntExpr::NetherScaledCoordinate {
                 coordinate: level, ..
             } => self.walk_int_expr(level),

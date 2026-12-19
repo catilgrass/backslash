@@ -4144,6 +4144,70 @@ fn is_repair_material_folds_official_anvil_material_pairs() {
 }
 
 #[test]
+fn mending_xp_cost_folds_half_durability_gap_and_rejects_negative() {
+    for (missing, expected) in [
+        (0, 0),
+        (1, 1),
+        (2, 1),
+        (3, 2),
+        (4, 2),
+        (5, 3),
+        (6, 3),
+        (59, 30),
+        (100, 50),
+        (101, 51),
+        (390, 195),
+    ] {
+        let source = format!(
+            "namespace mendingcheck; use std.exe; fn main() {{ tellraw(@a, \"x=\" + mending_xp_cost({missing})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{missing}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/mendingcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"x={expected}\"}}")),
+            "{missing}: {}",
+            main.contents
+        );
+    }
+    let negative =
+        compile("namespace mendingcheck; use std.exe; fn main() { let x = mending_xp_cost(-1); }");
+    assert!(negative.pack.is_none());
+    let runtime = compile(
+        "namespace mendingcheck; use std.exe; fn main() { let missing = 3; let xp = mending_xp_cost(missing); tellraw(@a, \"x=\" + xp); }",
+    );
+    assert!(runtime.diagnostics.is_empty(), "{:?}", runtime.diagnostics);
+    let pack = runtime.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/mendingcheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing runtime main"));
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.mendingcheck.vars = #main.__local.0 bs.mendingcheck.vars"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.1 bs.mendingcheck.vars 1")
+    );
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.mendingcheck.vars += #main.__tmp.1 bs.mendingcheck.vars"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.1 bs.mendingcheck.vars 2")
+    );
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.mendingcheck.vars /= #main.__tmp.1 bs.mendingcheck.vars"));
+    assert!(main.contents.contains("execute if score #main.__local.0 bs.mendingcheck.vars matches ..-1 run scoreboard players set #main.__tmp.0 bs.mendingcheck.vars -1"));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

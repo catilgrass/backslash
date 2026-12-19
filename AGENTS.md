@@ -291,3 +291,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/139-max-stack-size-lookup.md` | max_stack_size(item): official 1/16/64 item stack table, compile-time lookup |
 
 | `docs/140-is-repair-material-condition.md` | is_repair_material(item,material): compile-time condition for official anvil repair material pairs and item tags |
+
+| `docs/141-mending-xp-cost-expression.md` | mending_xp_cost(missing): ceil(missing/2) const folding and runtime scoreboard, negative validation |
