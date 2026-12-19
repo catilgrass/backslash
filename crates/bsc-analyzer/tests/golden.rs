@@ -2721,6 +2721,59 @@ fn instant_effect_delta_folds_healing_damage_and_undead_inversion() {
 }
 
 #[test]
+fn anvil_prior_work_penalty_folds_doubling_plus_one_sequence() {
+    for (operations, penalty) in [
+        (0, 0),
+        (1, 1),
+        (2, 3),
+        (3, 7),
+        (4, 15),
+        (5, 31),
+        (6, 63),
+        (10, 1023),
+        (20, 1_048_575),
+    ] {
+        let source = format!(
+            "namespace anvilcheck; use std.exe; fn main() {{ tellraw(@a, \"p=\" + anvil_prior_work_penalty({operations})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{operations}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/anvilcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"p={penalty}\"}}")),
+            "{operations}: {}",
+            main.contents
+        );
+    }
+    let negative = compile(
+        "namespace anvilcheck; use std.exe; fn main() { let p = anvil_prior_work_penalty(-1); }",
+    );
+    assert!(negative.pack.is_none());
+    let runtime = compile(
+        "namespace anvilcheck; use std.exe; fn main() { let n = 3; let p = anvil_prior_work_penalty(n); tellraw(@a, \"p=\" + p); }",
+    );
+    assert!(runtime.diagnostics.is_empty(), "{:?}", runtime.diagnostics);
+    let pack = runtime.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/anvilcheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing runtime main"));
+    assert!(main.contents.contains("execute if score #main.__local.0 bs.anvilcheck.vars matches 3 run scoreboard players set #main.__tmp.0 bs.anvilcheck.vars 7"));
+    assert!(main.contents.contains("execute if score #main.__local.0 bs.anvilcheck.vars matches 6 run scoreboard players set #main.__tmp.0 bs.anvilcheck.vars 63"));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

@@ -245,3 +245,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/116-item-fuel-burn-time-lookup.md` | fuel_burn_time(item): official furnace fuel table (41 direct + 18 tags = 278 fuels), compile-time lookup, dried_kelp_block 4001 |
 
 | `docs/117-instant-effect-delta-expression.md` | instant_effect_delta(effect,amplifier,undead): health 4/damage 6 shifted per amplifier, signed inversion for undead; const and runtime |
+
+| `docs/118-anvil-prior-work-penalty-expression.md` | anvil_prior_work_penalty(n): 2^n-1 RepairCost, const folding and runtime guarded constants; negative constant rejected |

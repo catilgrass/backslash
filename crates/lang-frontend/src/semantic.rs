@@ -336,6 +336,8 @@ pub enum AnalyzedIntExpr {
         /// Amplifier expression (0 = level I).
         amplifier: Box<Self>,
     },
+    /// Runtime anvil prior-work penalty after a number of operations.
+    AnvilPriorWorkPenalty(Box<Self>),
     /// Wrapping unary minus.
     Neg(Box<Self>),
     /// Wrapping arithmetic or guarded floor division/remainder.
@@ -1764,7 +1766,10 @@ impl Analyzer {
             | IntExpr::InstantEffectDelta { amplifier, .. } => {
                 self.selector_bound_uses_runtime_local(amplifier)
             }
-            IntExpr::TotalXpForLevel { level, .. } => self.selector_bound_uses_runtime_local(level),
+            IntExpr::TotalXpForLevel { level, .. }
+            | IntExpr::AnvilPriorWorkPenalty {
+                operations: level, ..
+            } => self.selector_bound_uses_runtime_local(level),
             IntExpr::Literal { .. }
             | IntExpr::Call { .. }
             | IntExpr::Gossip(_)
@@ -2084,6 +2089,38 @@ impl Analyzer {
         }
     }
 
+    fn analyze_anvil_prior_work_penalty(
+        &mut self,
+        operations: &IntExpr,
+        span: Span,
+    ) -> Option<AnalyzedIntExpr> {
+        let operations = self.analyze_runtime_expr(operations)?;
+        match operations {
+            AnalyzedIntExpr::Literal(value) => {
+                if value < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        span,
+                        "anvil_prior_work_penalty requires nonnegative operations",
+                    );
+                    return None;
+                }
+                let Some(penalty) = anvil_prior_work_penalty_value(value) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        span,
+                        "anvil_prior_work_penalty result overflows a 32-bit integer",
+                    );
+                    return None;
+                };
+                Some(AnalyzedIntExpr::Literal(penalty))
+            }
+            other => Some(AnalyzedIntExpr::AnvilPriorWorkPenalty(Box::new(other))),
+        }
+    }
+
     fn analyze_total_xp_for_level(
         &mut self,
         level: &IntExpr,
@@ -2238,6 +2275,9 @@ impl Analyzer {
                 undead,
                 span,
             } => self.analyze_instant_effect_delta(effect, amplifier, *undead, *span),
+            IntExpr::AnvilPriorWorkPenalty { operations, span } => {
+                self.analyze_anvil_prior_work_penalty(operations, *span)
+            }
             IntExpr::Binary {
                 op,
                 left,
@@ -2701,7 +2741,10 @@ impl Analyzer {
             | IntExpr::InstantEffectDelta { amplifier, .. } => {
                 self.int_expr_has_runtime_value(amplifier)
             }
-            IntExpr::TotalXpForLevel { level, .. } => self.int_expr_has_runtime_value(level),
+            IntExpr::TotalXpForLevel { level, .. }
+            | IntExpr::AnvilPriorWorkPenalty {
+                operations: level, ..
+            } => self.int_expr_has_runtime_value(level),
             IntExpr::Constant(path) => {
                 if path.segments.len() == 1 {
                     let name = path.segments[0].text.as_str();
@@ -3050,6 +3093,19 @@ impl Analyzer {
                     instant_effect_delta_value(signed_base, amplifier)
                 }
             }
+            IntExpr::AnvilPriorWorkPenalty { operations, span } => {
+                let operations = self.evaluate(operations)?;
+                if operations < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "anvil_prior_work_penalty requires nonnegative operations",
+                    );
+                    return None;
+                }
+                anvil_prior_work_penalty_value(operations)
+            }
             IntExpr::Call { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -3239,6 +3295,7 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
             amplifier: inner, ..
         }
         | AnalyzedIntExpr::TotalXpForLevel(inner)
+        | AnalyzedIntExpr::AnvilPriorWorkPenalty(inner)
         | AnalyzedIntExpr::InstantEffectDelta {
             amplifier: inner, ..
         } => {
@@ -3614,6 +3671,11 @@ fn instant_effect_signed_base(effect: &str, undead: bool) -> i32 {
 fn instant_effect_delta_value(signed_base: i32, amplifier: i32) -> Option<i32> {
     let factor = 2_i32.checked_pow(u32::try_from(amplifier).ok()?)?;
     signed_base.checked_mul(factor)
+}
+
+fn anvil_prior_work_penalty_value(operations: i32) -> Option<i32> {
+    let operations = u32::try_from(operations).ok()?;
+    2_i32.checked_pow(operations).map(|value| value - 1)
 }
 
 fn floor_division(left: i32, right: i32) -> i32 {

@@ -210,7 +210,11 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         }
         IntExpr::VillagerLevel { xp, .. } => collect_expression(xp, program, candidates),
         IntExpr::EffectInterval { amplifier, .. }
-        | IntExpr::InstantEffectDelta { amplifier, .. } => {
+        | IntExpr::InstantEffectDelta { amplifier, .. }
+        | IntExpr::AnvilPriorWorkPenalty {
+            operations: amplifier,
+            ..
+        } => {
             collect_expression(amplifier, program, candidates);
         }
         IntExpr::TotalXpForLevel { level, .. } => {

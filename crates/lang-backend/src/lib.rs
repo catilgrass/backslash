@@ -773,7 +773,8 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::TotalXpForLevel(inner)
         | AnalyzedIntExpr::InstantEffectDelta {
             amplifier: inner, ..
-        } => uses_player_health(inner),
+        }
+        | AnalyzedIntExpr::AnvilPriorWorkPenalty(inner) => uses_player_health(inner),
         AnalyzedIntExpr::Binary { left, right, .. } => {
             uses_player_health(left) || uses_player_health(right)
         }
@@ -1149,6 +1150,9 @@ fn emit_int_expression(
             objective,
             next_temp,
         ),
+        AnalyzedIntExpr::AnvilPriorWorkPenalty(operations) => emit_anvil_prior_work_penalty(
+            lines, program, operations, function, objective, next_temp,
+        ),
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1304,6 +1308,28 @@ fn emit_beacon_level(
     lines.push(format!(
         "execute unless block {x} {y} {z} minecraft:beacon run scoreboard players set {result} {objective} 0"
     ));
+    Operand::Holder(result)
+}
+
+fn emit_anvil_prior_work_penalty(
+    lines: &mut Vec<String>,
+    program: &Program,
+    operations: &AnalyzedIntExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let operations =
+        emit_int_expression(lines, program, operations, function, objective, next_temp);
+    let operations = materialize(lines, operations, function, objective, next_temp);
+    let result = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} 0"));
+    for count in 1..=30 {
+        let penalty = (1_i32 << count) - 1;
+        lines.push(format!(
+            "execute if score {operations} {objective} matches {count} run scoreboard players set {result} {objective} {penalty}"
+        ));
+    }
     Operand::Holder(result)
 }
 

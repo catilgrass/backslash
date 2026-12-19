@@ -1609,6 +1609,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "instant_effect_delta" {
                     return self.parse_instant_effect_delta(&callee);
                 }
+                if callee.joined() == "anvil_prior_work_penalty" {
+                    return self.parse_anvil_prior_work_penalty(&callee);
+                }
                 if callee.joined() == "enchanting_power" {
                     return self.parse_enchanting_power(&callee);
                 }
@@ -1881,6 +1884,20 @@ impl<'tokens> Parser<'tokens> {
             effect,
             amplifier: Box::new(amplifier),
             undead,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_anvil_prior_work_penalty(&mut self, callee: &Path) -> Option<IntExpr> {
+        let operations = self.parse_int_expr()?;
+        if !self.expect_kind(
+            &TokenKind::RParen,
+            "`)` after anvil_prior_work_penalty operations",
+        ) {
+            return None;
+        }
+        Some(IntExpr::AnvilPriorWorkPenalty {
+            operations: Box::new(operations),
             span: callee.span.join(self.previous_span()),
         })
     }

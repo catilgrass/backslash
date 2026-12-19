@@ -579,6 +579,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Anvil prior-work penalty (`RepairCost`) accumulated after operations.
+    AnvilPriorWorkPenalty {
+        /// Number of prior anvil operations.
+        operations: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
     /// A runtime enchanting-table bookshelf power query at fixed coordinates.
     EnchantingPower {
         /// X coordinate expression.
@@ -652,6 +659,7 @@ impl IntExpr {
             | Self::MaxDurability { span, .. }
             | Self::FuelBurnTime { span, .. }
             | Self::InstantEffectDelta { span, .. }
+            | Self::AnvilPriorWorkPenalty { span, .. }
             | Self::EnchantingPower { span, .. }
             | Self::BeaconLevel { span, .. }
             | Self::StorageSignal { span, .. }

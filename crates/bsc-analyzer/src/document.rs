@@ -887,7 +887,11 @@ impl<'a> Resolver<'a> {
             }
             IntExpr::VillagerLevel { xp, .. } => self.walk_int_expr(xp),
             IntExpr::EffectInterval { amplifier, .. }
-            | IntExpr::InstantEffectDelta { amplifier, .. } => self.walk_int_expr(amplifier),
+            | IntExpr::InstantEffectDelta { amplifier, .. }
+            | IntExpr::AnvilPriorWorkPenalty {
+                operations: amplifier,
+                ..
+            } => self.walk_int_expr(amplifier),
             IntExpr::TotalXpForLevel { level, .. } => self.walk_int_expr(level),
         }
     }
