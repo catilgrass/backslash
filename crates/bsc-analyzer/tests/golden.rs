@@ -68,6 +68,8 @@ fn hello_pack_matches_golden_files_in_deterministic_order() {
         let expected_path = golden_root.join(&artifact.path);
         let expected = fs::read_to_string(&expected_path)
             .unwrap_or_else(|error| panic!("cannot read {}: {error}", expected_path.display()));
+        // A Windows checkout without LF attributes must compare as LF text.
+        let expected = expected.replace("\r\n", "\n");
         assert_eq!(artifact.contents, expected, "{}", artifact.path);
     }
 }

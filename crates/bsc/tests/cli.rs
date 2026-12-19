@@ -818,8 +818,16 @@ fn direct_compile_emit_ir_roundtrips_through_bslir_input() {
     assert_eq!(lines[0]["ok"], true);
     assert_eq!(lines[0]["artifacts"][0], "fine.bslir");
     assert!(lines[0].get("entry").is_none());
-    let expected_root = std::path::absolute(temp.path().join("irjson")).unwrap();
-    assert_eq!(lines[0]["outputRoot"], argument(&expected_root));
+    let reported_root = Path::new(
+        lines[0]["outputRoot"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing outputRoot")),
+    );
+    let expected_root = temp.path().join("irjson");
+    assert_eq!(
+        reported_root.canonicalize().unwrap(),
+        expected_root.canonicalize().unwrap()
+    );
 
     let direct = run_bsc(
         Some(temp.path()),
