@@ -573,6 +573,7 @@ struct SelectorParts {
     excluded_types: BTreeSet<String>,
     tags: BTreeSet<String>,
     scores: BTreeMap<String, (Option<i64>, Option<i64>)>,
+    nbt: Option<String>,
     distance: Option<(Option<i64>, Option<i64>)>,
     gamemode: Option<(String, bool)>,
 }
@@ -1755,6 +1756,9 @@ impl Analyzer {
                 .join(",");
             arguments.push(format!("scores={{{ranges}}}"));
         }
+        if let Some(nbt) = &parts.nbt {
+            arguments.push(format!("nbt={nbt}"));
+        }
         if let Some((low, high)) = parts.distance {
             arguments.push(format!("distance={}", format_score_range(low, high)));
         }
@@ -1771,6 +1775,7 @@ impl Analyzer {
         }
     }
 
+    #[allow(clippy::literal_string_with_formatting_args)]
     fn apply_selector_predicate(
         &mut self,
         predicate: &PredicateExpr,
@@ -1826,6 +1831,27 @@ impl Analyzer {
                 self.entity_score_keys.insert(key.clone());
                 let objective = format!("bs.{}.u.{}", self.namespace, key);
                 self.apply_score_predicate(&objective, *key_span, *op, value, *span, parts)?;
+            }
+            PredicateExpr::NbtEq { value, span } => {
+                if !is_valid_nbt_selector_pattern(value) {
+                    self.error(
+                        codes::SELECT_UNSUPPORTED,
+                        "type",
+                        *span,
+                        "entity NBT selectors require a compound pattern such as `{Health:0.0f}` using letters, digits, `_`, `.`, brackets, braces, colons, commas, quotes, and `-`",
+                    );
+                    return None;
+                }
+                if parts.nbt.is_some() {
+                    self.error(
+                        codes::SELECT_UNSUPPORTED,
+                        "type",
+                        *span,
+                        "only one entity NBT selector pattern is allowed in a selector",
+                    );
+                    return None;
+                }
+                parts.nbt = Some(value.clone());
             }
             PredicateExpr::And { left, right, .. } => {
                 self.apply_selector_predicate(left, parts)?;
@@ -3888,6 +3914,36 @@ fn is_valid_nbt_path(path: &str) -> bool {
                     '_' | '.' | '[' | ']' | '{' | '}' | ':' | ',' | '-' | '"'
                 )
         })
+}
+
+fn is_valid_nbt_selector_pattern(value: &str) -> bool {
+    if value.len() < 2
+        || !value.starts_with('{')
+        || !value.ends_with('}')
+        || !is_valid_nbt_path(value)
+    {
+        return false;
+    }
+    let mut expected = Vec::new();
+    let mut in_string = false;
+    for character in value.chars() {
+        if in_string {
+            if character == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if character == '"' {
+            in_string = true;
+        } else if character == '{' {
+            expected.push('}');
+        } else if character == '[' {
+            expected.push(']');
+        } else if matches!(character, '}' | ']') && expected.pop() != Some(character) {
+            return false;
+        }
+    }
+    expected.is_empty() && !in_string
 }
 
 fn is_valid_state_key(key: &str) -> bool {

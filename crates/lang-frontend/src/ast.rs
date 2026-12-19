@@ -287,6 +287,13 @@ pub enum PredicateExpr {
         /// Source span.
         span: Span,
     },
+    /// `p.nbt == "{...}"` exact compound pattern match.
+    NbtEq {
+        /// Compound NBT pattern passed to the selector.
+        value: String,
+        /// Source span.
+        span: Span,
+    },
     /// `p.distance <= constant` or `p.distance >= constant`
     Distance {
         /// Comparison operator.

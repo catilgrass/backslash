@@ -2803,3 +2803,91 @@ fn sleep_vote_progress_uses_dimension_scoped_current_state() {
         );
     }
 }
+
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn nbt_selector_patterns_lower_to_selector_filters() {
+    let source = r#"namespace nbtselect; use std.exe; hook tick(period = 5) { execute as @a at @s { let count = entity_count(select(@a, p => p.gamemode != "spectator" && p.nbt == "{Health:0.0f}" && p.distance <= 4)); }; } fn main() {}"#;
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "@a[nbt={Health:0.0f},distance=..4,gamemode=!spectator]",
+        "if entity @a[nbt={Health:0.0f},distance=..4,gamemode=!spectator]",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+    let quoted = r#"namespace nbtquoted; use std.exe; hook tick(period = 5) { execute as @a { let count = entity_count(select(@e, p => p.nbt == "{Dimension:\"minecraft:the_nether\"}")); }; } fn main() {}"#;
+    let output = compile(quoted);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        all.contains("@e[nbt={Dimension:\"minecraft:the_nether\"}]"),
+        "quoted NBT string values must be preserved"
+    );
+    for invalid in [
+        r#"namespace badnbt; use std.exe; hook tick(period = 5) { let count = entity_count(select(@a, p => p.nbt == "Health")); } fn main() {}"#,
+        r#"namespace badnbt; use std.exe; hook tick(period = 5) { let count = entity_count(select(@a, p => p.nbt == "{Health:0.0f")); } fn main() {}"#,
+        r#"namespace badnbt; use std.exe; hook tick(period = 5) { let count = entity_count(select(@a, p => p.nbt == "{Health:0.0f}}")); } fn main() {}"#,
+        r#"namespace badnbt; use std.exe; hook tick(period = 5) { let count = entity_count(select(@a, p => p.nbt == "{Health:0.0f}" && p.nbt == "{Health:1.0f}")); } fn main() {}"#,
+        r#"namespace badnbt; use std.exe; hook tick(period = 5) { let count = entity_count(select(@a, p => p.nbt != "{Health:0.0f}")); } fn main() {}"#,
+    ] {
+        let output = compile(invalid);
+        assert!(output.pack.is_none(), "{invalid}");
+    }
+}
+
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn death_location_receipt_uses_exact_health_and_last_death_location() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/death_location_receipt.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing death receipt example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "scoreboard players set @s bs.deathreceipt.u.death_seen_alive 0",
+        "execute as @a[gamemode=!spectator] run function deathreceipt:__bs/internal/__bs_block_0",
+        "execute as @a[gamemode=!spectator] at @s run function deathreceipt:__bs/internal/__bs_block_1",
+        "execute store result score #__bs_block_1.__tmp.0 bs.deathreceipt.vars if entity @s[nbt={Health:0.0f}]",
+        "scoreboard players set @s bs.deathreceipt.u.death_pending 1",
+        "scoreboard players set @s bs.deathreceipt.u.death_seen_alive 1",
+        "data get entity @s LastDeathLocation.pos[0]",
+        "data get entity @s LastDeathLocation.pos[1]",
+        "data get entity @s LastDeathLocation.pos[2]",
+        "scoreboard players set @s bs.deathreceipt.u.death_pending 0",
+        "tellraw @s",
+        "\"text\":\"You died at \"",
+        "\"text\":\" in \"",
+        "\"nbt\":\"LastDeathLocation.dimension\"",
+        "scoreboard players set #__bs_hook_0.timer bs.deathreceipt.vars 1",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+}

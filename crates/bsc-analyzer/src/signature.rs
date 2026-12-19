@@ -253,7 +253,8 @@ fn collect_predicate(
         | PredicateExpr::TagEq { .. }
         | PredicateExpr::TagNe { .. }
         | PredicateExpr::GamemodeEq { .. }
-        | PredicateExpr::GamemodeNe { .. } => {}
+        | PredicateExpr::GamemodeNe { .. }
+        | PredicateExpr::NbtEq { .. } => {}
         PredicateExpr::Score { value, .. }
         | PredicateExpr::EntityScore { value, .. }
         | PredicateExpr::Distance { value, .. } => {

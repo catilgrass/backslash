@@ -1266,6 +1266,16 @@ impl<'tokens> Parser<'tokens> {
                     span,
                 })
             }
+            "nbt" => {
+                if !self.expect_kind(&TokenKind::EqEq, "`==` after `nbt`") {
+                    return None;
+                }
+                let (value, value_span) = self.parse_text_literal()?;
+                Some(PredicateExpr::NbtEq {
+                    value,
+                    span: start.join(value_span),
+                })
+            }
             "type" | "tag" | "gamemode" => {
                 let negated = match self.current().kind {
                     TokenKind::EqEq => {
@@ -2001,6 +2011,7 @@ const fn predicate_span(predicate: &PredicateExpr) -> Span {
         | PredicateExpr::Score { span, .. }
         | PredicateExpr::Distance { span, .. }
         | PredicateExpr::EntityScore { span, .. }
+        | PredicateExpr::NbtEq { span, .. }
         | PredicateExpr::And { span, .. } => *span,
     }
 }
