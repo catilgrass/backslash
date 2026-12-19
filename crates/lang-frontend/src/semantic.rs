@@ -345,6 +345,13 @@ pub enum AnalyzedIntExpr {
         /// Whether this is the heavy (iron) plate.
         heavy: bool,
     },
+    /// Runtime slot count using a compile-time max stack size.
+    RequiredSlots {
+        /// Vanilla max stack size (1, 16, or 64).
+        stack: i32,
+        /// Amount expression.
+        amount: Box<Self>,
+    },
     /// Runtime grindstone merged durability calculation.
     GrindstoneDurability {
         /// Maximum durability expression.
@@ -1786,7 +1793,8 @@ impl Analyzer {
             | IntExpr::AnvilPriorWorkPenalty {
                 operations: level, ..
             }
-            | IntExpr::WeightedPlateSignal { count: level, .. } => {
+            | IntExpr::WeightedPlateSignal { count: level, .. }
+            | IntExpr::RequiredSlots { amount: level, .. } => {
                 self.selector_bound_uses_runtime_local(level)
             }
             IntExpr::GrindstoneDurability {
@@ -2119,6 +2127,51 @@ impl Analyzer {
         }
     }
 
+    fn analyze_required_slots(
+        &mut self,
+        item: &str,
+        amount: &IntExpr,
+        span: Span,
+    ) -> Option<AnalyzedIntExpr> {
+        let Some(stack) = max_stack_size(item) else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "const",
+                span,
+                format!("unknown vanilla Minecraft 1.20.1 item `{item}`"),
+            );
+            return None;
+        };
+        let amount = self.analyze_runtime_expr(amount)?;
+        match amount {
+            AnalyzedIntExpr::Literal(value) => {
+                if value < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        span,
+                        "required_slots requires a nonnegative amount",
+                    );
+                    return None;
+                }
+                let Some(slots) = required_slots_value(value, stack) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        span,
+                        "required_slots result overflows a 32-bit integer",
+                    );
+                    return None;
+                };
+                Some(AnalyzedIntExpr::Literal(slots))
+            }
+            other => Some(AnalyzedIntExpr::RequiredSlots {
+                stack,
+                amount: Box::new(other),
+            }),
+        }
+    }
+
     fn analyze_weighted_plate_signal(
         &mut self,
         count: &IntExpr,
@@ -2389,6 +2442,9 @@ impl Analyzer {
             } => self.analyze_grindstone_durability(max_damage, remaining_a, remaining_b, *span),
             IntExpr::WeightedPlateSignal { count, heavy, span } => {
                 self.analyze_weighted_plate_signal(count, *heavy, *span)
+            }
+            IntExpr::RequiredSlots { item, amount, span } => {
+                self.analyze_required_slots(item, amount, *span)
             }
             IntExpr::Binary {
                 op,
@@ -2858,7 +2914,8 @@ impl Analyzer {
             | IntExpr::AnvilPriorWorkPenalty {
                 operations: level, ..
             }
-            | IntExpr::WeightedPlateSignal { count: level, .. } => {
+            | IntExpr::WeightedPlateSignal { count: level, .. }
+            | IntExpr::RequiredSlots { amount: level, .. } => {
                 self.int_expr_has_runtime_value(level)
             }
             IntExpr::GrindstoneDurability {
@@ -3277,6 +3334,28 @@ impl Analyzer {
                 }
                 Some(weighted_plate_signal_value(count, *heavy))
             }
+            IntExpr::RequiredSlots { item, amount, span } => {
+                let Some(stack) = max_stack_size(item) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        format!("unknown vanilla Minecraft 1.20.1 item `{item}`"),
+                    );
+                    return None;
+                };
+                let amount = self.evaluate(amount)?;
+                if amount < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "required_slots requires a nonnegative amount",
+                    );
+                    return None;
+                }
+                required_slots_value(amount, stack)
+            }
             IntExpr::Call { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -3470,7 +3549,8 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::InstantEffectDelta {
             amplifier: inner, ..
         }
-        | AnalyzedIntExpr::WeightedPlateSignal { count: inner, .. } => {
+        | AnalyzedIntExpr::WeightedPlateSignal { count: inner, .. }
+        | AnalyzedIntExpr::RequiredSlots { amount: inner, .. } => {
             collect_expression_call(caller, inner, calls);
         }
         AnalyzedIntExpr::GrindstoneDurability {
@@ -3889,6 +3969,31 @@ fn weighted_plate_signal_value(count: i32, heavy: bool) -> i32 {
     } else {
         count.min(15)
     }
+}
+
+fn max_stack_size(item: &str) -> Option<i32> {
+    let short = item.strip_prefix("minecraft:").unwrap_or(item);
+    if !crate::items::ENCHANTABILITY_ITEMS
+        .iter()
+        .any(|(name, _)| *name == short)
+    {
+        return None;
+    }
+    if crate::items::STACK_ONE_ITEMS.contains(&short) {
+        Some(1)
+    } else if crate::items::STACK_SIXTEEN_ITEMS.contains(&short) {
+        Some(16)
+    } else {
+        Some(64)
+    }
+}
+
+fn required_slots_value(amount: i32, stack: i32) -> Option<i32> {
+    if amount <= 0 {
+        return Some(0);
+    }
+    let slots = (i64::from(amount) + i64::from(stack) - 1) / i64::from(stack);
+    i32::try_from(slots).ok()
 }
 
 fn floor_division(left: i32, right: i32) -> i32 {

@@ -894,7 +894,8 @@ impl<'a> Resolver<'a> {
                 ..
             } => self.walk_int_expr(amplifier),
             IntExpr::TotalXpForLevel { level, .. }
-            | IntExpr::WeightedPlateSignal { count: level, .. } => self.walk_int_expr(level),
+            | IntExpr::WeightedPlateSignal { count: level, .. }
+            | IntExpr::RequiredSlots { amount: level, .. } => self.walk_int_expr(level),
             IntExpr::GrindstoneDurability {
                 max_damage,
                 remaining_a,

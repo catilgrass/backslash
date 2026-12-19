@@ -1615,6 +1615,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "weighted_plate_signal" {
                     return self.parse_weighted_plate_signal(&callee);
                 }
+                if callee.joined() == "required_slots" {
+                    return self.parse_required_slots(&callee);
+                }
                 if callee.joined() == "anvil_prior_work_penalty" {
                     return self.parse_anvil_prior_work_penalty(&callee);
                 }
@@ -1957,6 +1960,46 @@ impl<'tokens> Parser<'tokens> {
         Some(IntExpr::WeightedPlateSignal {
             count: Box::new(count),
             heavy,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_required_slots(&mut self, callee: &Path) -> Option<IntExpr> {
+        let item = match &self.current().kind {
+            TokenKind::Text(text) => {
+                let item = text.clone();
+                self.bump();
+                item
+            }
+            TokenKind::Identifier(namespace) => {
+                let namespace = namespace.clone();
+                self.bump();
+                if !self.expect_kind(&TokenKind::Colon, "`:` after the item namespace") {
+                    return None;
+                }
+                let path = self.expect_name("an item path after `:`")?;
+                format!("{namespace}:{}", path.text)
+            }
+            _ => {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "expected a vanilla item id or string literal",
+                );
+                return None;
+            }
+        };
+        if !self.expect_kind(&TokenKind::Comma, "`,` after the item id") {
+            return None;
+        }
+        let amount = self.parse_int_expr()?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after required_slots arguments") {
+            return None;
+        }
+        Some(IntExpr::RequiredSlots {
+            item,
+            amount: Box::new(amount),
             span: callee.span.join(self.previous_span()),
         })
     }

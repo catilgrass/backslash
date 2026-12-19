@@ -595,6 +595,15 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Slots required for an item amount using its vanilla max stack size.
+    RequiredSlots {
+        /// Resource location or short vanilla item id.
+        item: String,
+        /// Amount expression.
+        amount: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
     /// Anvil prior-work penalty (`RepairCost`) accumulated after operations.
     AnvilPriorWorkPenalty {
         /// Number of prior anvil operations.
@@ -688,6 +697,7 @@ impl IntExpr {
             | Self::InstantEffectDelta { span, .. }
             | Self::CompostChance { span, .. }
             | Self::WeightedPlateSignal { span, .. }
+            | Self::RequiredSlots { span, .. }
             | Self::AnvilPriorWorkPenalty { span, .. }
             | Self::GrindstoneDurability { span, .. }
             | Self::EnchantingPower { span, .. }

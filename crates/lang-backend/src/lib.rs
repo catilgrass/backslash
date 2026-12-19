@@ -775,7 +775,8 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
             amplifier: inner, ..
         }
         | AnalyzedIntExpr::AnvilPriorWorkPenalty(inner)
-        | AnalyzedIntExpr::WeightedPlateSignal { count: inner, .. } => uses_player_health(inner),
+        | AnalyzedIntExpr::WeightedPlateSignal { count: inner, .. }
+        | AnalyzedIntExpr::RequiredSlots { amount: inner, .. } => uses_player_health(inner),
         AnalyzedIntExpr::GrindstoneDurability {
             max_damage,
             remaining_a,
@@ -1178,6 +1179,9 @@ fn emit_int_expression(
         AnalyzedIntExpr::WeightedPlateSignal { count, heavy } => emit_weighted_plate_signal(
             lines, program, count, *heavy, function, objective, next_temp,
         ),
+        AnalyzedIntExpr::RequiredSlots { stack, amount } => emit_required_slots(
+            lines, program, *stack, amount, function, objective, next_temp,
+        ),
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1333,6 +1337,40 @@ fn emit_beacon_level(
     lines.push(format!(
         "execute unless block {x} {y} {z} minecraft:beacon run scoreboard players set {result} {objective} 0"
     ));
+    Operand::Holder(result)
+}
+
+fn emit_required_slots(
+    lines: &mut Vec<String>,
+    program: &Program,
+    stack: i32,
+    amount: &AnalyzedIntExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let amount = emit_int_expression(lines, program, amount, function, objective, next_temp);
+    let amount = materialize(lines, amount, function, objective, next_temp);
+    let result = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} = {amount} {objective}"
+    ));
+    if stack != 1 {
+        let constant = allocate_temp(next_temp, function);
+        lines.push(format!(
+            "scoreboard players set {constant} {objective} {}",
+            stack - 1
+        ));
+        lines.push(format!(
+            "scoreboard players operation {result} {objective} += {constant} {objective}"
+        ));
+        lines.push(format!(
+            "scoreboard players set {constant} {objective} {stack}"
+        ));
+        lines.push(format!(
+            "scoreboard players operation {result} {objective} /= {constant} {objective}"
+        ));
+    }
     Operand::Holder(result)
 }
 

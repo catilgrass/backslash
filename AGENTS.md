@@ -253,3 +253,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/120-compost-chance-lookup.md` | compost_chance(item): official ComposterBlock.COMPOSTABLES 101-item percentage table, compile-time lookup |
 
 | `docs/121-weighted-plate-signal-expression.md` | weighted_plate_signal(count,heavy): light min(15,n), heavy min(15,ceil(n/10)); official bytecode verified |
+
+| `docs/122-required-slots-expression.md` | required_slots(item,amount): ceil division by official max stack size 1/16/64; compile-time item lookup and runtime scoreboard |

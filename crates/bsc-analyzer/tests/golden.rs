@@ -2963,6 +2963,80 @@ fn weighted_plate_signal_folds_light_heavy_ceil_and_saturation() {
 }
 
 #[test]
+fn required_slots_folds_item_stack_sizes_and_ceil_division() {
+    let cases = [
+        ("stone", 0, 0),
+        ("stone", 1, 1),
+        ("stone", 64, 1),
+        ("stone", 65, 2),
+        ("ender_pearl", 16, 1),
+        ("ender_pearl", 17, 2),
+        ("ender_pearl", 64, 4),
+        ("snowball", 32, 2),
+        ("egg", 33, 3),
+        ("white_banner", 17, 2),
+        ("oak_sign", 32, 2),
+        ("honey_bottle", 17, 2),
+        ("diamond_sword", 1, 1),
+        ("diamond_sword", 55, 55),
+        ("shield", 2, 2),
+        ("enchanted_book", 3, 3),
+        ("potion", 4, 4),
+        ("mushroom_stew", 2, 2),
+        ("cake", 2, 2),
+        ("oak_boat", 2, 2),
+        ("minecart", 2, 2),
+    ];
+    for (item, amount, expected) in cases {
+        let source = format!(
+            "namespace slotcheck; use std.exe; fn main() {{ tellraw(@a, \"s=\" + required_slots(minecraft:{item}, {amount})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{item}/{amount}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/slotcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"s={expected}\"}}")),
+            "{item}/{amount}: {}",
+            main.contents
+        );
+    }
+    let unknown = compile(
+        "namespace slotcheck; use std.exe; fn main() { let s = required_slots(\"minecraft:not_an_item\", 1); }",
+    );
+    assert!(unknown.pack.is_none());
+    let runtime = compile(
+        "namespace slotcheck; use std.exe; fn main() { let n = 17; let s = required_slots(minecraft:ender_pearl, n); tellraw(@a, \"s=\" + s); }",
+    );
+    assert!(runtime.diagnostics.is_empty(), "{:?}", runtime.diagnostics);
+    let pack = runtime.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/slotcheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing runtime main"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.1 bs.slotcheck.vars 15")
+    );
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.slotcheck.vars += #main.__tmp.1 bs.slotcheck.vars"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.1 bs.slotcheck.vars 16")
+    );
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.slotcheck.vars /= #main.__tmp.1 bs.slotcheck.vars"));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);
