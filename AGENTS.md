@@ -259,3 +259,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/123-natural-regen-interval-expression.md` | natural_regen_interval(food,saturation,hurt): 10 when saturation and food>=20, 80 when food>=18, else 0 |
 
 | `docs/124-fluid-tick-delay-lookup.md` | fluid_tick_delay(fluid,dimension): water 5, lava nether 10 otherwise 30; compile-time validated lookup |
+
+| `docs/125-allay-duplication-cooldown-query.md` | allay_duplication_cooldown(selector): runtime DuplicationCooldown query, unique-count check, error broadcast and -1 sentinel; real probe verified; vars init TellrawParts fix |

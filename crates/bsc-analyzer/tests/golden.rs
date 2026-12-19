@@ -3138,6 +3138,53 @@ fn fluid_tick_delay_folds_water_lava_and_dimension_rules() {
 }
 
 #[test]
+fn allay_duplication_cooldown_emits_unique_entity_nbt_query() {
+    let source = "namespace allaycheck; use std.exe; fn main() { tellraw(@a, \"c=\" + allay_duplication_cooldown(select(@e, p => p.type == \"minecraft:allay\"))); }";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/allaycheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing main"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.0 bs.allaycheck.vars -1")
+    );
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.1 bs.allaycheck.vars 0")
+    );
+    assert!(main.contents.contains("execute as @e[type=minecraft:allay] run scoreboard players add #main.__tmp.1 bs.allaycheck.vars 1"));
+    assert!(main.contents.contains("execute if score #main.__tmp.1 bs.allaycheck.vars matches 1 as @e[type=minecraft:allay] store result score #main.__tmp.0 bs.allaycheck.vars run data get entity @s DuplicationCooldown"));
+    assert!(main.contents.contains("execute unless score #main.__tmp.0 bs.allaycheck.vars matches 0.. run tellraw @a {\"text\":\"allay_duplication_cooldown: expected exactly one allay with DuplicationCooldown\"}"));
+    assert!(main.contents.contains("tellraw @a [{\"text\":\"c=\"},{\"score\":{\"name\":\"#main.__tmp.0\",\"objective\":\"bs.allaycheck.vars\"}}]"));
+    assert!(pack.files.iter().any(|file| {
+        file.path == "data/allaycheck/functions/__bs/init.mcfunction"
+            && file
+                .contents
+                .contains("scoreboard objectives add bs.allaycheck.vars dummy")
+    }));
+    assert!(pack.files.iter().any(
+        |file| file.path == "data/minecraft/tags/functions/load.json"
+            && file.contents.contains("allaycheck:__bs/init")
+    ));
+    let constant = compile(
+        "namespace allaycheck; use std.exe; fn main() { let c = allay_duplication_cooldown(select(@e, p => p.type == \"minecraft:allay\")); }",
+    );
+    assert!(
+        constant.diagnostics.is_empty(),
+        "{:?}",
+        constant.diagnostics
+    );
+    let const_compile = compile(
+        "namespace allaycheck; use std.exe; const c = allay_duplication_cooldown(select(@e, p => p.type == \"minecraft:allay\")); fn main() {}",
+    );
+    assert!(const_compile.pack.is_none());
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

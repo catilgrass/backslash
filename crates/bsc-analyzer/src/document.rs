@@ -860,6 +860,7 @@ impl<'a> Resolver<'a> {
         match expression {
             IntExpr::Literal { .. }
             | IntExpr::Gossip(_)
+            | IntExpr::AllayDuplicationCooldown(_)
             | IntExpr::VibrationFrequency { .. }
             | IntExpr::Enchantability { .. }
             | IntExpr::MaxDurability { .. }

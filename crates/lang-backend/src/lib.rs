@@ -758,7 +758,9 @@ fn anchor_cleanup_lines(program: &Program, namespace: &str) -> Vec<String> {
 
 fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
     match expression {
-        AnalyzedIntExpr::PlayerHealth | AnalyzedIntExpr::PlayerY => true,
+        AnalyzedIntExpr::PlayerHealth
+        | AnalyzedIntExpr::PlayerY
+        | AnalyzedIntExpr::AllayDuplicationCooldown { .. } => true,
         AnalyzedIntExpr::Literal(_)
         | AnalyzedIntExpr::Local(_)
         | AnalyzedIntExpr::Gossip { .. }
@@ -812,6 +814,10 @@ fn function_uses_player_health(function: &Function) -> bool {
             Operation::Let { value, .. } | Operation::Assign { value, .. } => {
                 uses_player_health(value)
             }
+            Operation::TellrawParts { parts, .. } => parts.iter().any(|part| match part {
+                AnalyzedTextPart::Text(_) => false,
+                AnalyzedTextPart::Score(value) => uses_player_health(value),
+            }),
             _ => false,
         });
         let terminator_uses_health = match &block.terminator {
@@ -1134,6 +1140,9 @@ fn emit_int_expression(
             *kind,
             next_temp,
         ),
+        AnalyzedIntExpr::AllayDuplicationCooldown { selector } => {
+            emit_allay_duplication_cooldown(lines, selector, function, objective, next_temp)
+        }
         AnalyzedIntExpr::EnchantingPower { x, y, z } => {
             emit_enchanting_power(lines, *x, *y, *z, function, objective, next_temp)
         }
@@ -1873,6 +1882,29 @@ fn emit_player_snapshot(
         "execute store result score {destination} {objective} run data get entity @s {path}"
     ));
     Operand::Holder(destination)
+}
+
+fn emit_allay_duplication_cooldown(
+    lines: &mut Vec<String>,
+    selector: &str,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let result = allocate_temp(next_temp, function);
+    let count = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} -1"));
+    lines.push(format!("scoreboard players set {count} {objective} 0"));
+    lines.push(format!(
+        "execute as {selector} run scoreboard players add {count} {objective} 1"
+    ));
+    lines.push(format!(
+        "execute if score {count} {objective} matches 1 as {selector} store result score {result} {objective} run data get entity @s DuplicationCooldown"
+    ));
+    lines.push(format!(
+        "execute unless score {result} {objective} matches 0.. run tellraw @a {{\"text\":\"allay_duplication_cooldown: expected exactly one allay with DuplicationCooldown\"}}"
+    ));
+    Operand::Holder(result)
 }
 
 fn emit_gossip_query(

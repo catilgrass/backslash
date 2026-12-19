@@ -1,10 +1,11 @@
 //! Recursive-descent parser for backslash v0.1.
 
 use crate::ast::{
-    AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    ExecuteStmt, FnDecl, GossipExpr, GossipKind, HookBinding, HookDecl, IfStmt, IntExpr, IntOp,
-    LetStmt, LetTextStmt, Name, Param, Path, PredicateExpr, Program, ReturnStmt, SelectExpr,
-    SelectorValue, StatHookSpec, StateDecl, Stmt, TextExpr, UseDecl, ValueType, WhileStmt,
+    AllayDuplicationCooldownExpr, AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt,
+    CompareOp, Condition, ConstDecl, ExecuteStmt, FnDecl, GossipExpr, GossipKind, HookBinding,
+    HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name, Param, Path, PredicateExpr,
+    Program, ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, TextExpr,
+    UseDecl, ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -1594,6 +1595,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "gossip" {
                     return self.parse_gossip_expression(&callee);
                 }
+                if callee.joined() == "allay_duplication_cooldown" {
+                    return self.parse_allay_duplication_cooldown(&callee);
+                }
                 if callee.joined() == "vibration_frequency" {
                     return self.parse_vibration_frequency(&callee);
                 }
@@ -1733,6 +1737,25 @@ impl<'tokens> Parser<'tokens> {
             kind,
             span,
         })))
+    }
+
+    fn parse_allay_duplication_cooldown(&mut self, callee: &Path) -> Option<IntExpr> {
+        let Some(selector) = self.parse_selector_value() else {
+            self.skip_to_closing_paren();
+            return None;
+        };
+        if !self.expect_kind(
+            &TokenKind::RParen,
+            "`)` after allay_duplication_cooldown selector",
+        ) {
+            return None;
+        }
+        Some(IntExpr::AllayDuplicationCooldown(Box::new(
+            AllayDuplicationCooldownExpr {
+                selector,
+                span: callee.span.join(self.previous_span()),
+            },
+        )))
     }
 
     fn parse_vibration_frequency(&mut self, callee: &Path) -> Option<IntExpr> {

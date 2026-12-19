@@ -291,6 +291,11 @@ pub enum AnalyzedIntExpr {
         /// Requested gossip category.
         kind: GossipKind,
     },
+    /// Runtime allay duplication cooldown query for one selector.
+    AllayDuplicationCooldown {
+        /// Resolved entity selector.
+        selector: String,
+    },
     /// Current bookshelf power around an enchanting table at fixed coordinates.
     EnchantingPower {
         /// X coordinate.
@@ -1820,6 +1825,7 @@ impl Analyzer {
             IntExpr::Literal { .. }
             | IntExpr::Call { .. }
             | IntExpr::Gossip(_)
+            | IntExpr::AllayDuplicationCooldown(_)
             | IntExpr::VibrationFrequency { .. }
             | IntExpr::Enchantability { .. }
             | IntExpr::MaxDurability { .. }
@@ -2442,6 +2448,10 @@ impl Analyzer {
                     kind: expression.kind,
                 })
             }
+            IntExpr::AllayDuplicationCooldown(expression) => {
+                let selector = self.resolve_selector(&expression.selector)?;
+                Some(AnalyzedIntExpr::AllayDuplicationCooldown { selector })
+            }
             IntExpr::VibrationFrequency { .. }
             | IntExpr::Enchantability { .. }
             | IntExpr::MaxDurability { .. }
@@ -3000,6 +3010,7 @@ impl Analyzer {
             }
             IntExpr::Call { .. }
             | IntExpr::Gossip(_)
+            | IntExpr::AllayDuplicationCooldown(_)
             | IntExpr::EnchantingPower { .. }
             | IntExpr::BeaconLevel { .. }
             | IntExpr::StorageSignal { .. } => true,
@@ -3180,6 +3191,15 @@ impl Analyzer {
                     "const",
                     expression.span,
                     "`gossip(...)` is a runtime villager query and cannot be used in compile-time expressions",
+                );
+                None
+            }
+            IntExpr::AllayDuplicationCooldown(expression) => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    expression.span,
+                    "`allay_duplication_cooldown(...)` is a runtime entity query and cannot be used in compile-time expressions",
                 );
                 None
             }
@@ -3628,6 +3648,7 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::PlayerHealth
         | AnalyzedIntExpr::PlayerY
         | AnalyzedIntExpr::Gossip { .. }
+        | AnalyzedIntExpr::AllayDuplicationCooldown { .. }
         | AnalyzedIntExpr::EnchantingPower { .. }
         | AnalyzedIntExpr::BeaconLevel { .. }
         | AnalyzedIntExpr::StorageSignal { .. } => {}

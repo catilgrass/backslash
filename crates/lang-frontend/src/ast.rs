@@ -624,6 +624,8 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Runtime allay duplication cooldown query for one entity selector.
+    AllayDuplicationCooldown(Box<AllayDuplicationCooldownExpr>),
     /// Anvil prior-work penalty (`RepairCost`) accumulated after operations.
     AnvilPriorWorkPenalty {
         /// Number of prior anvil operations.
@@ -730,6 +732,7 @@ impl IntExpr {
             | Self::TotalXpForLevel { span, .. } => *span,
             Self::Constant(path) => path.span,
             Self::Gossip(expression) => expression.span,
+            Self::AllayDuplicationCooldown(expression) => expression.span,
         }
     }
 }
@@ -772,6 +775,15 @@ pub struct GossipExpr {
     pub player: SelectorValue,
     /// Requested gossip category.
     pub kind: GossipKind,
+    /// Span of the whole expression.
+    pub span: Span,
+}
+
+/// A runtime query for the duplication cooldown of one allay selector.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AllayDuplicationCooldownExpr {
+    /// Selector for the allay entity.
+    pub selector: SelectorValue,
     /// Span of the whole expression.
     pub span: Span,
 }
