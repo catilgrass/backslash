@@ -4,6 +4,8 @@ Act as a developer of the backslash compiler (`bsc`).
 
 `bsc` compiles the backslash language to vanilla Minecraft Java Edition 1.20.1 data packs. Compile-time values are fixed by the compiler; runtime behavior lowers to ordinary commands, generated functions, and a small generated runtime layer. The compiler is a Rust workspace. A thin VS Code extension is the first planned editor client. The GPUI desktop editor is deferred.
 
+All design and implementation decisions stay within the pure vanilla Java Edition 1.20.1 data-pack platform. Do not consider plugins, mods, custom server runtimes, or any other non-vanilla extension as options.
+
 Implementation has started at the user's request. The current active slice is the v0.1 compiler CLI and Minecraft 1.20.1 data-pack backend, plus the first M1.5 VS Code extension source under `vscode/`. The fixed workflow entrypoints, read-only `ci-agent`, and exact gametime tick-boundary probe are in place. It is not a finished M1/M1.5 gate: the full raw-command parser and remaining command leaves are still missing; real Extension Host acceptance (source extension and installed exported VSIX) passes in VS Code 1.151.0 as recorded in `docs/76-linker-lnk1104-temp-isolation-and-host-acceptance.md`.
 
 # Language
