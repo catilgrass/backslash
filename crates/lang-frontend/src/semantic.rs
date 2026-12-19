@@ -1916,6 +1916,7 @@ impl Analyzer {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn analyze_condition(&mut self, condition: &Condition) -> Option<AnalyzedCondition> {
         match condition {
             Condition::Bool { value, .. } => Some(AnalyzedCondition::Bool(*value)),
@@ -1986,6 +1987,24 @@ impl Analyzer {
                     return None;
                 };
                 Some(AnalyzedCondition::Bool(arthropod))
+            }
+            Condition::IsProfessionWorkstation {
+                profession,
+                block,
+                span,
+            } => {
+                let Some(valid) = is_profession_workstation(profession, block) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        format!(
+                            "unknown villager profession or block in `{profession}`, `{block}`"
+                        ),
+                    );
+                    return None;
+                };
+                Some(AnalyzedCondition::Bool(valid))
             }
             Condition::Compare {
                 left,
@@ -4817,6 +4836,34 @@ fn is_arthropod(entity_type: &str) -> Option<bool> {
         short,
         "spider" | "cave_spider" | "silverfish" | "endermite" | "bee"
     ))
+}
+
+fn is_profession_workstation(profession: &str, block: &str) -> Option<bool> {
+    let profession = profession.strip_prefix("minecraft:").unwrap_or(profession);
+    if !crate::items::VILLAGER_PROFESSIONS.contains(&profession) {
+        return None;
+    }
+    crate::piston::is_pushable(block)?;
+    let block = block.split('[').next().unwrap_or(block).trim();
+    let block = block.strip_prefix("minecraft:").unwrap_or(block);
+    let expected = match profession {
+        "armorer" => Some("blast_furnace"),
+        "butcher" => Some("smoker"),
+        "cartographer" => Some("cartography_table"),
+        "cleric" => Some("brewing_stand"),
+        "farmer" => Some("composter"),
+        "fisherman" => Some("barrel"),
+        "fletcher" => Some("fletching_table"),
+        "leatherworker" => Some("cauldron"),
+        "librarian" => Some("lectern"),
+        "mason" => Some("stonecutter"),
+        "shepherd" => Some("loom"),
+        "toolsmith" => Some("smithing_table"),
+        "weaponsmith" => Some("grindstone"),
+        "nitwit" | "none" => None,
+        _ => return None,
+    };
+    Some(expected.is_some_and(|expected| block == expected))
 }
 
 fn suspicious_stew_effect(flower: &str) -> Option<&'static str> {

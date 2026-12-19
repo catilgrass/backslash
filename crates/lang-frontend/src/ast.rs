@@ -351,6 +351,15 @@ pub enum Condition {
         /// Source span.
         span: Span,
     },
+    /// A compile-time check for a villager profession workstation block.
+    IsProfessionWorkstation {
+        /// Villager profession resource location.
+        profession: String,
+        /// Candidate workstation block resource location.
+        block: String,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl Condition {
@@ -364,7 +373,8 @@ impl Condition {
             | Self::PotionCanBeUpgraded { span, .. }
             | Self::TreasureEnchantment { span, .. }
             | Self::IsRepairMaterial { span, .. }
-            | Self::IsArthropod { span, .. } => *span,
+            | Self::IsArthropod { span, .. }
+            | Self::IsProfessionWorkstation { span, .. } => *span,
         }
     }
 }

@@ -1202,6 +1202,7 @@ impl<'tokens> Parser<'tokens> {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn parse_condition(&mut self) -> Option<Condition> {
         let start = self.current().span;
         if self.check_keyword(Keyword::True) {
@@ -1272,6 +1273,17 @@ impl<'tokens> Parser<'tokens> {
             )
         {
             return self.parse_is_arthropod_condition();
+        }
+        if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "is_profession_workstation")
+            && matches!(
+                self.tokens.get(self.position + 1),
+                Some(Token {
+                    kind: TokenKind::LParen,
+                    ..
+                })
+            )
+        {
+            return self.parse_is_profession_workstation_condition();
         }
         let left = self.parse_int_expr()?;
         let op = match self.current().kind {
@@ -1430,6 +1442,32 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(Condition::IsArthropod {
             entity_type,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_is_profession_workstation_condition(&mut self) -> Option<Condition> {
+        let callee = self.parse_path("a condition name")?;
+        if !self.expect_kind(&TokenKind::LParen, "`(` after is_profession_workstation") {
+            return None;
+        }
+        let profession = self.parse_item_id_argument()?;
+        if !self.expect_kind(
+            &TokenKind::Comma,
+            "`,` after is_profession_workstation profession",
+        ) {
+            return None;
+        }
+        let block = self.parse_item_id_argument()?;
+        if !self.expect_kind(
+            &TokenKind::RParen,
+            "`)` after is_profession_workstation arguments",
+        ) {
+            return None;
+        }
+        Some(Condition::IsProfessionWorkstation {
+            profession,
+            block,
             span: callee.span.join(self.previous_span()),
         })
     }

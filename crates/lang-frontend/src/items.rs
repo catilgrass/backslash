@@ -3386,3 +3386,22 @@ pub const ENTITY_TYPES: &[&str] = &[
     "zombie_villager",
     "zombified_piglin",
 ];
+
+/// Vanilla 1.20.1 villager profession registry ids.
+pub const VILLAGER_PROFESSIONS: &[&str] = &[
+    "armorer",
+    "butcher",
+    "cartographer",
+    "cleric",
+    "farmer",
+    "fisherman",
+    "fletcher",
+    "leatherworker",
+    "librarian",
+    "mason",
+    "nitwit",
+    "none",
+    "shepherd",
+    "toolsmith",
+    "weaponsmith",
+];

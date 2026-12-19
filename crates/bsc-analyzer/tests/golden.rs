@@ -4382,6 +4382,90 @@ fn is_arthropod_folds_official_mob_type_entries() {
 }
 
 #[test]
+fn is_profession_workstation_folds_official_job_site_pairs() {
+    let cases = [
+        ("armorer", "blast_furnace", true),
+        ("butcher", "smoker", true),
+        ("cartographer", "cartography_table", true),
+        ("cleric", "brewing_stand", true),
+        ("farmer", "composter", true),
+        ("fisherman", "barrel", true),
+        ("fletcher", "fletching_table", true),
+        ("leatherworker", "cauldron", true),
+        ("librarian", "lectern", true),
+        ("mason", "stonecutter", true),
+        ("shepherd", "loom", true),
+        ("toolsmith", "smithing_table", true),
+        ("weaponsmith", "grindstone", true),
+        ("cleric", "enchanting_table", false),
+        ("librarian", "bookshelf", false),
+        ("weaponsmith", "smithing_table", false),
+        ("toolsmith", "grindstone", false),
+        ("butcher", "campfire", false),
+        ("nitwit", "composter", false),
+        ("none", "lectern", false),
+    ];
+    for (profession, block, expected) in cases {
+        let source = format!(
+            "namespace profcheck; use std.exe; fn main() {{ if is_profession_workstation(minecraft:{profession}, minecraft:{block}) {{ tellraw(@a, \"yes\"); }} else {{ tellraw(@a, \"no\"); }} }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{profession}/{block}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/profcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        let mut called = Vec::new();
+        for line in main.contents.lines() {
+            let Some(id) = line.strip_prefix("function ") else {
+                continue;
+            };
+            let Some((namespace, path)) = id.split_once(':') else {
+                continue;
+            };
+            let file_path = format!("data/{namespace}/functions/{path}.mcfunction");
+            let Some(file) = pack.files.iter().find(|file| file.path == file_path) else {
+                continue;
+            };
+            called.push(file.contents.clone());
+        }
+        let expected_text = if expected { "\"yes\"" } else { "\"no\"" };
+        let other_text = if expected { "\"no\"" } else { "\"yes\"" };
+        assert!(
+            called
+                .iter()
+                .any(|contents| contents.contains(expected_text)),
+            "{profession}/{block}: expected {expected_text}, main={}",
+            main.contents
+        );
+        assert!(
+            !called.iter().any(|contents| contents.contains(other_text)),
+            "{profession}/{block}: unexpected {other_text}"
+        );
+    }
+    for (profession, block) in [
+        ("minecraft:not_a_profession", "minecraft:grindstone"),
+        ("minecraft:armorer", "minecraft:not_a_block"),
+        ("minecraft:zombie", "minecraft:grindstone"),
+    ] {
+        let source = format!(
+            "namespace profcheck; use std.exe; fn main() {{ if is_profession_workstation({profession}, {block}) {{ tellraw(@a, \"yes\"); }} }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.pack.is_none(),
+            "{profession}/{block} should be rejected"
+        );
+    }
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);
