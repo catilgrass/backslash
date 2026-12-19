@@ -1051,8 +1051,10 @@ impl Analyzer {
         {
             self.hook_entity_bindings.insert(name.text.clone());
         }
-        let payload_slot = if event == "player.target_hit"
-            && let Some(binding) = hook.bindings.get(1)
+        let payload_slot = if matches!(
+            event.as_str(),
+            "player.target_hit" | "block.bee_nest_destroyed"
+        ) && let Some(binding) = hook.bindings.get(1)
             && let Some(name) = &binding.name
         {
             let slot = self.next_local;

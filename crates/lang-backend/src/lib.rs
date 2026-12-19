@@ -44,7 +44,7 @@ pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
     capabilities.insert_with_payloads("player.filled_bucket", &[0]);
     capabilities.insert_with_payloads("player.effects_changed", &[0]);
     capabilities.insert_with_payloads("player.used_ender_eye", &[0]);
-    capabilities.insert_with_payloads("block.bee_nest_destroyed", &[0]);
+    capabilities.insert_with_payloads("block.bee_nest_destroyed", &[0, 1]);
     capabilities.insert_with_payloads("player.fall_from_height", &[0]);
     capabilities.insert_with_payloads("player.bred_animals", &[0]);
     capabilities.insert_with_payloads("player.slept_in_bed", &[0]);
@@ -520,6 +520,10 @@ impl NamespaceEmitter<'_> {
             self.emit_target_hit_hook(index, hook);
             return;
         }
+        if hook.event == "block.bee_nest_destroyed" {
+            self.emit_bee_nest_hook(index, hook);
+            return;
+        }
         let Some((trigger, requires_location)) = (match hook.event.as_str() {
             "player.hurt" => Some(("minecraft:entity_hurt_player", false)),
             "player.hurt_entity" => Some(("minecraft:player_hurt_entity", false)),
@@ -607,6 +611,37 @@ impl NamespaceEmitter<'_> {
             );
             self.files.push(file(
                 &format!("data/{namespace}/advancements/__bs/hooks/{index}_{power}.json"),
+                advancement,
+            ));
+        }
+    }
+
+    fn emit_bee_nest_hook(&mut self, index: usize, hook: &ir::Hook) {
+        let namespace = self.namespace;
+        let vars_objective = format!("bs.{namespace}.vars");
+        for bees in 1..=3_i32 {
+            let dispatch = format!("{namespace}:__bs/hooks/{index}_{bees}");
+            let mut lines = vec![format!("advancement revoke @s only {dispatch}")];
+            if let Some(slot) = hook.payload_slot {
+                lines.push(format!(
+                    "scoreboard players set {} {vars_objective} {bees}",
+                    local_holder(&hook.function.name, slot)
+                ));
+            }
+            lines.push(format!(
+                "function {}",
+                function_id(namespace, &hook.function)
+            ));
+            self.files.push(file(
+                &format!("data/{namespace}/functions/__bs/hooks/{index}_{bees}.mcfunction"),
+                lines_to_text(&lines),
+            ));
+            let advancement = format!(
+                "{{\"criteria\":{{\"event\":{{\"trigger\":\"minecraft:bee_nest_destroyed\",\"conditions\":{{\"num_bees_inside\":{bees}}}}}}},\"rewards\":{{\"function\":{}}}}}\n",
+                json_string(&dispatch)
+            );
+            self.files.push(file(
+                &format!("data/{namespace}/advancements/__bs/hooks/{index}_{bees}.json"),
                 advancement,
             ));
         }

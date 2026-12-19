@@ -1512,7 +1512,6 @@ fn current_backend_rejects_second_payloads_for_new_observers_and_remaining_event
         "hook player.filled_bucket(player, item) {}",
         "hook player.effects_changed(player, effect) {}",
         "hook player.used_ender_eye(player, target) {}",
-        "hook block.bee_nest_destroyed(player, position) {}",
         "hook player.fall_from_height(player, distance) {}",
         "hook player.bred_animals(player, child) {}",
         "hook player.slept_in_bed(player, bed) {}",
@@ -1618,7 +1617,7 @@ fn all_supported_observer_providers_compile_in_one_pack() {
         .iter()
         .filter(|file| file.path.starts_with(advancement_prefix))
         .count();
-    assert_eq!(advancement_count, providers.len() + 14);
+    assert_eq!(advancement_count, providers.len() + 16);
     for (index, (event, trigger)) in providers.iter().enumerate() {
         if *event == "player.target_hit" {
             for power in 1..=15 {
@@ -1631,6 +1630,20 @@ fn all_supported_observer_providers_compile_in_one_pack() {
                 assert!(file.contents.contains(
                     &format!("\"trigger\":\"minecraft:target_hit\",\"conditions\":{{\"signal_strength\":{power}}}")
                 ));
+            }
+            continue;
+        }
+        if *event == "block.bee_nest_destroyed" {
+            for bees in 1..=3 {
+                let path = format!("{advancement_prefix}{index}_{bees}.json");
+                let file = pack
+                    .files
+                    .iter()
+                    .find(|file| file.path == path)
+                    .unwrap_or_else(|| unreachable!("missing bee_nest advancement {bees}"));
+                assert!(file.contents.contains(&format!(
+                    "\"trigger\":\"minecraft:bee_nest_destroyed\",\"conditions\":{{\"num_bees_inside\":{bees}}}"
+                )));
             }
             continue;
         }
@@ -2263,6 +2276,29 @@ fn enchantability_folds_official_item_values() {
             .message
             .contains("unknown vanilla Minecraft 1.20.1 item")
     }));
+}
+
+#[test]
+fn bee_nest_destroyed_exposes_bee_count_through_three_advancements() {
+    let source = "namespace beehit; use std.exe; hook block.bee_nest_destroyed(player, bees) { tellraw(player, \"bees=\" + bees); } fn main() {}";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    for bees in 1..=3 {
+        assert!(pack.files.iter().any(|file| file.path
+            == format!("data/beehit/advancements/__bs/hooks/0_{bees}.json")
+            && file.contents.contains(&format!(
+                "\"trigger\":\"minecraft:bee_nest_destroyed\",\"conditions\":{{\"num_bees_inside\":{bees}}}"
+            ))));
+        assert!(pack.files.iter().any(|file| file.path
+            == format!("data/beehit/functions/__bs/hooks/0_{bees}.mcfunction")
+            && file.contents.contains(&format!(
+                "scoreboard players set #__bs_hook_0.__local.0 bs.beehit.vars {bees}"
+            ))));
+    }
+    assert!(pack.files.iter().any(|file| file.contents.contains(
+        "tellraw @s [{\"text\":\"bees=\"},{\"score\":{\"name\":\"#__bs_hook_0.__local.0\",\"objective\":\"bs.beehit.vars\"}}]"
+    )));
 }
 
 #[test]
