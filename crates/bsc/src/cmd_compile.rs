@@ -16,6 +16,7 @@ use crate::args::{
     parse_message_format, protect_stdin_marker,
 };
 use crate::runner::{BuildOptions, run_compile, usage_error};
+use crate::setups::{ResOptimizeEnabled, ResSelectedBackend};
 use crate::usage;
 
 /// Raw arguments passed after the hidden `__compile` word.
@@ -105,7 +106,11 @@ pub struct StateCompile {
 
 /// Runs the compiler and publishes the direct output directory.
 #[chain]
-pub fn handle_compile(state: StateCompile) -> Next {
+pub fn handle_compile(
+    state: StateCompile,
+    optimize: &ResOptimizeEnabled,
+    backend: &ResSelectedBackend,
+) -> Next {
     let StateCompile {
         source,
         stdin_filename,
@@ -120,6 +125,8 @@ pub fn handle_compile(state: StateCompile) -> Next {
         output: output.as_deref(),
         includes: &includes,
         level: None,
+        backend: backend.explicit(),
+        optimize: optimize.enabled(),
         json_output,
         current_dir: &current_dir,
     })

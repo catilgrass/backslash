@@ -16,6 +16,7 @@ use crate::args::{
     STDIN_SENTINEL, parse_message_format, protect_stdin_marker,
 };
 use crate::runner::{BuildOptions, run_build, usage_error};
+use crate::setups::{ResOptimizeEnabled, ResSelectedBackend};
 use crate::usage;
 
 /// Raw arguments passed after `bsc build`.
@@ -107,7 +108,11 @@ pub struct StateBuild {
 
 /// Runs the compiler and publishes its result through the shared report.
 #[chain]
-pub fn handle_build(state: StateBuild) -> Next {
+pub fn handle_build(
+    state: StateBuild,
+    optimize: &ResOptimizeEnabled,
+    backend: &ResSelectedBackend,
+) -> Next {
     let StateBuild {
         source,
         stdin_filename,
@@ -123,6 +128,8 @@ pub fn handle_build(state: StateBuild) -> Next {
         output: output.as_deref(),
         includes: &includes,
         level: level.as_deref(),
+        backend: backend.explicit(),
+        optimize: optimize.enabled(),
         json_output,
         current_dir: &current_dir,
     })

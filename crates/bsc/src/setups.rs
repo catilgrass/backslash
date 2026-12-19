@@ -1,12 +1,11 @@
 //! Program-wide argument setups shared by every command.
 
 use mingling::{
-    ProgramCollect,
+    Grouped, ProgramCollect, Wrap,
     picker::{PickerArg, PickerHelper, value::Flag},
     setup::ProgramSetup,
 };
 use std::io::Write as _;
-use std::sync::OnceLock;
 
 /// The only Minecraft backend currently implemented.
 pub const DEFAULT_BACKEND: &str = "1.20.1";
@@ -20,10 +19,31 @@ const ARG_VERBOSE: PickerArg<'static, Flag> = PickerArg::new(&["verbose"], Some(
 /// Global flag that enables optional IR optimization passes.
 const ARG_OPTIMIZE: PickerArg<'static, Flag> = PickerArg::new(&["optimize"], Some('O'), false);
 
-static SELECTED_BACKEND: OnceLock<Option<String>> = OnceLock::new();
-static OPTIMIZE_ENABLED: OnceLock<bool> = OnceLock::new();
+/// Explicit backend selection captured from the command line.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Grouped, Wrap)]
+pub struct ResSelectedBackend(Option<String>);
 
-/// Selects `--backend` before command dispatch and records the requested version.
+impl ResSelectedBackend {
+    /// Returns the backend version explicitly selected on the command line.
+    #[must_use]
+    pub fn explicit(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+}
+
+/// Whether optional IR optimization was requested.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Grouped, Wrap)]
+pub struct ResOptimizeEnabled(bool);
+
+impl ResOptimizeEnabled {
+    /// Returns whether `--optimize` or `-O` was requested.
+    #[must_use]
+    pub const fn enabled(&self) -> bool {
+        self.0
+    }
+}
+
+/// Selects `--backend` before command dispatch and stores it as a resource.
 ///
 /// Only `1.20.1` exists today. The value is validated by each compile runner so
 /// an unsupported version becomes a normal usage error instead of failing
@@ -36,32 +56,8 @@ where
 {
     fn setup(self, program: &mut mingling::Program<ThisProgram>) {
         let backend = program.pick_argument(&ARG_BACKEND);
-        let _ = SELECTED_BACKEND.set(backend);
+        program.with_resource(ResSelectedBackend(backend));
     }
-}
-
-/// Returns the backend selected for this process.
-#[must_use]
-pub fn selected_backend() -> &'static str {
-    SELECTED_BACKEND
-        .get()
-        .and_then(Option::as_deref)
-        .unwrap_or(DEFAULT_BACKEND)
-}
-
-/// Returns the backend explicitly selected on the command line, if any.
-#[must_use]
-pub fn explicit_backend() -> Option<&'static str> {
-    SELECTED_BACKEND.get().and_then(Option::as_deref)
-}
-
-/// Validates the selected backend against the versions this compiler implements.
-///
-/// # Errors
-///
-/// Returns a human-readable message naming the unsupported version.
-pub fn validate_backend() -> Result<(), String> {
-    validate_backend_value(selected_backend())
 }
 
 /// Validates one backend version string against the implemented versions.
@@ -79,7 +75,8 @@ pub fn validate_backend_value(selected: &str) -> Result<(), String> {
     }
 }
 
-/// Enables optional IR optimization passes before command dispatch.
+/// Enables optional IR optimization passes before command dispatch and stores
+/// the switch as a resource.
 ///
 /// `--optimize` and `-O` are one boolean switch; no optimization levels are
 /// accepted.
@@ -91,14 +88,8 @@ where
 {
     fn setup(self, program: &mut mingling::Program<ThisProgram>) {
         let optimize = matches!(program.pick_argument(&ARG_OPTIMIZE), Some(Flag::Active));
-        let _ = OPTIMIZE_ENABLED.set(optimize);
+        program.with_resource(ResOptimizeEnabled(optimize));
     }
-}
-
-/// Returns whether this process requested optional IR optimization.
-#[must_use]
-pub fn optimize_enabled() -> bool {
-    OPTIMIZE_ENABLED.get().copied().unwrap_or(false)
 }
 
 /// Initializes `env_logger` on stderr for the whole run.

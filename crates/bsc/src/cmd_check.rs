@@ -15,6 +15,7 @@ use crate::args::{
     protect_stdin_marker,
 };
 use crate::runner::{run_check, usage_error};
+use crate::setups::{ResOptimizeEnabled, ResSelectedBackend};
 use crate::usage;
 
 /// Raw arguments passed after `bsc check`.
@@ -86,11 +87,22 @@ pub struct StateCheck {
 
 /// Runs the compiler and converts its result into the shared renderable report.
 #[chain]
-pub fn handle_check(state: StateCheck) -> Next {
+pub fn handle_check(
+    state: StateCheck,
+    optimize: &ResOptimizeEnabled,
+    backend: &ResSelectedBackend,
+) -> Next {
     let StateCheck {
         source,
         stdin_filename,
         json_output,
     } = state;
-    run_check(&source, stdin_filename.as_deref(), json_output).into()
+    run_check(
+        &source,
+        stdin_filename.as_deref(),
+        json_output,
+        backend.explicit(),
+        optimize.enabled(),
+    )
+    .into()
 }

@@ -43,6 +43,10 @@ pub struct BuildOptions<'a> {
     pub includes: &'a [String],
     /// Save directory or `level.dat` path to install into.
     pub level: Option<&'a str>,
+    /// Explicit backend version selected on the command line, if any.
+    pub backend: Option<&'a str>,
+    /// Whether to run optional IR optimization passes.
+    pub optimize: bool,
     /// Whether to emit JSON Lines.
     pub json_output: bool,
     /// Directory used for relative paths and default output.
@@ -62,11 +66,14 @@ pub fn run_check(
     source_argument: &str,
     stdin_filename: Option<&str>,
     json_output: bool,
+    explicit_backend: Option<&str>,
+    optimize: bool,
 ) -> RunReport {
-    if let Err(message) = setups::validate_backend() {
+    let selected_backend = explicit_backend.unwrap_or(setups::DEFAULT_BACKEND);
+    if let Err(message) = setups::validate_backend_value(selected_backend) {
         return usage_error("check", &message);
     }
-    log::debug!("backend `{}` selected", setups::selected_backend());
+    log::debug!("backend `{selected_backend}` selected");
     log::trace!("check source argument `{source_argument}`");
     let input = match validate_and_read(source_argument, stdin_filename) {
         Ok(input) => input,
@@ -77,9 +84,7 @@ pub fn run_check(
         path: input.path.clone(),
         source: input.source.clone(),
     }];
-    let compile_options = CompileOptions {
-        optimize: setups::optimize_enabled(),
-    };
+    let compile_options = CompileOptions { optimize };
     log::debug!("optimization enabled: {}", compile_options.optimize);
     let output = compile_files_with_options(&files, compile_options);
     let mut report = RunReport::default();
@@ -121,14 +126,15 @@ fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) 
     } else {
         BackslashConfig::default()
     };
-    if let Err(message) = validate_backend(&config) {
+    let selected_backend = options.backend.unwrap_or(setups::DEFAULT_BACKEND);
+    if let Err(message) = validate_backend(&config, options.backend) {
         return usage_error(command, &message);
     }
     let resolved = match resolve_build(options, &config) {
         Ok(resolved) => resolved,
         Err(message) => return usage_error(command, &message),
     };
-    log::debug!("backend `{}` selected", setups::selected_backend());
+    log::debug!("backend `{selected_backend}` selected");
     log::debug!(
         "build source `{}`, output `{}`, {} include(s)",
         resolved.source,
@@ -155,7 +161,7 @@ fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) 
         log::debug!("requested level installation at `{level}`");
     }
     let compile_options = CompileOptions {
-        optimize: setups::optimize_enabled(),
+        optimize: options.optimize,
     };
     log::debug!("optimization enabled: {}", compile_options.optimize);
     let output = compile_files_with_options(&files, compile_options);
@@ -255,13 +261,16 @@ fn load_config(current_dir: &Path) -> Result<BackslashConfig, String> {
     Ok(config)
 }
 
-fn validate_backend(config: &BackslashConfig) -> Result<(), String> {
-    if setups::explicit_backend().is_none()
+fn validate_backend(
+    config: &BackslashConfig,
+    explicit_backend: Option<&str>,
+) -> Result<(), String> {
+    if explicit_backend.is_none()
         && let Some(backend) = config.backend.as_deref()
     {
         setups::validate_backend_value(backend)?;
     }
-    setups::validate_backend()
+    setups::validate_backend_value(explicit_backend.unwrap_or(setups::DEFAULT_BACKEND))
 }
 
 fn resolve_build(
