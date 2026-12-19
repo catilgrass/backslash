@@ -2215,6 +2215,57 @@ fn target_hit_power_exposes_signal_strength_through_fifteen_advancements() {
 }
 
 #[test]
+fn enchantability_folds_official_item_values() {
+    let cases = [
+        ("minecraft:wooden_sword", "15"),
+        ("minecraft:stone_sword", "5"),
+        ("minecraft:iron_sword", "14"),
+        ("minecraft:diamond_sword", "10"),
+        ("minecraft:golden_sword", "22"),
+        ("minecraft:netherite_sword", "15"),
+        ("minecraft:leather_helmet", "15"),
+        ("minecraft:chainmail_helmet", "12"),
+        ("minecraft:iron_helmet", "9"),
+        ("minecraft:diamond_helmet", "10"),
+        ("minecraft:golden_helmet", "25"),
+        ("minecraft:netherite_helmet", "15"),
+        ("minecraft:turtle_helmet", "9"),
+    ];
+    for (item, expected) in cases {
+        let source = format!(
+            "namespace enchantcheck; use std.exe; fn main() {{ tellraw(@a, \"v=\" + enchantability({item})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{item}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/enchantcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"v={expected}\"}}")),
+            "{item}: {}",
+            main.contents
+        );
+    }
+    let unknown = compile(
+        "namespace enchantcheck; use std.exe; fn main() { let x = enchantability(\"minecraft:not_an_item\"); }",
+    );
+    assert!(unknown.pack.is_none());
+    assert!(unknown.diagnostics.iter().any(|diagnostic| {
+        diagnostic
+            .message
+            .contains("unknown vanilla Minecraft 1.20.1 item")
+    }));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

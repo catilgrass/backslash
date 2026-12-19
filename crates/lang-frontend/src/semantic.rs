@@ -1743,6 +1743,7 @@ impl Analyzer {
             | IntExpr::Call { .. }
             | IntExpr::Gossip(_)
             | IntExpr::VibrationFrequency { .. }
+            | IntExpr::Enchantability { .. }
             | IntExpr::EnchantingPower { .. }
             | IntExpr::BeaconLevel { .. }
             | IntExpr::StorageSignal { .. } => false,
@@ -2048,7 +2049,7 @@ impl Analyzer {
                     kind: expression.kind,
                 })
             }
-            IntExpr::VibrationFrequency { .. } => {
+            IntExpr::VibrationFrequency { .. } | IntExpr::Enchantability { .. } => {
                 self.evaluate(expression).map(AnalyzedIntExpr::Literal)
             }
             IntExpr::EnchantingPower { x, y, z, .. } => {
@@ -2516,7 +2517,9 @@ impl Analyzer {
 
     fn int_expr_has_runtime_value(&self, expression: &IntExpr) -> bool {
         match expression {
-            IntExpr::Literal { .. } | IntExpr::VibrationFrequency { .. } => false,
+            IntExpr::Literal { .. }
+            | IntExpr::VibrationFrequency { .. }
+            | IntExpr::Enchantability { .. } => false,
             IntExpr::Constant(path) => {
                 if path.segments.len() == 1 {
                     let name = path.segments[0].text.as_str();
@@ -2715,6 +2718,18 @@ impl Analyzer {
                     return None;
                 };
                 Some(frequency)
+            }
+            IntExpr::Enchantability { item, span } => {
+                let Some(value) = enchantability(item) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        format!("unknown vanilla Minecraft 1.20.1 item `{item}`"),
+                    );
+                    return None;
+                };
+                Some(value)
             }
             IntExpr::EnchantingPower { span, .. } => {
                 self.error(
@@ -3171,6 +3186,13 @@ fn vibration_frequency(event: &str) -> Option<i32> {
     GAME_EVENT_FREQUENCIES
         .iter()
         .find_map(|(name, frequency)| (*name == short).then_some(*frequency))
+}
+
+fn enchantability(item: &str) -> Option<i32> {
+    let short = item.strip_prefix("minecraft:").unwrap_or(item);
+    crate::items::ENCHANTABILITY_ITEMS
+        .iter()
+        .find_map(|(name, value)| (*name == short).then_some(*value))
 }
 
 fn floor_division(left: i32, right: i32) -> i32 {

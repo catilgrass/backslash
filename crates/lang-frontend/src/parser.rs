@@ -1542,6 +1542,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "vibration_frequency" {
                     return self.parse_vibration_frequency(&callee);
                 }
+                if callee.joined() == "enchantability" {
+                    return self.parse_enchantability(&callee);
+                }
                 if callee.joined() == "enchanting_power" {
                     return self.parse_enchanting_power(&callee);
                 }
@@ -1669,6 +1672,37 @@ impl<'tokens> Parser<'tokens> {
         }
         let span = callee.span.join(self.previous_span());
         Some(IntExpr::VibrationFrequency { event, span })
+    }
+
+    fn parse_enchantability(&mut self, callee: &Path) -> Option<IntExpr> {
+        let item = match &self.current().kind {
+            TokenKind::Text(text) => {
+                let item = text.clone();
+                self.bump();
+                item
+            }
+            TokenKind::Identifier(namespace) => {
+                let namespace = namespace.clone();
+                self.bump();
+                if !self.expect_kind(&TokenKind::Colon, "`:` after the item namespace") {
+                    return None;
+                }
+                let path = self.expect_name("an item path after `:`")?;
+                format!("{namespace}:{}", path.text)
+            }
+            _ => {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "expected a vanilla item id such as `minecraft:golden_helmet` or a string literal");
+                return None;
+            }
+        };
+        if !self.expect_kind(&TokenKind::RParen, "`)` after the item id") {
+            return None;
+        }
+        Some(IntExpr::Enchantability {
+            item,
+            span: callee.span.join(self.previous_span()),
+        })
     }
 
     fn parse_enchanting_power(&mut self, callee: &Path) -> Option<IntExpr> {

@@ -539,6 +539,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// A compile-time vanilla item enchantability lookup.
+    Enchantability {
+        /// Resource location or short vanilla item id.
+        item: String,
+        /// Source span.
+        span: Span,
+    },
     /// A runtime enchanting-table bookshelf power query at fixed coordinates.
     EnchantingPower {
         /// X coordinate expression.
@@ -585,6 +592,7 @@ impl IntExpr {
             | Self::Group { span, .. }
             | Self::Call { span, .. }
             | Self::VibrationFrequency { span, .. }
+            | Self::Enchantability { span, .. }
             | Self::EnchantingPower { span, .. }
             | Self::BeaconLevel { span, .. }
             | Self::StorageSignal { span, .. } => *span,
