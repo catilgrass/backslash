@@ -384,7 +384,7 @@ impl NamespaceEmitter<'_> {
             let handler = function_id(namespace, &hook.function);
             let threshold = stat.threshold;
             let below_threshold = threshold.saturating_sub(1);
-            let check_lines = vec![
+            let mut check_lines = vec![
                 format!("scoreboard players add @s {phase_objective} 0"),
                 format!(
                     "execute if score @s {phase_objective} matches 0 if score @s {counter_objective} matches {threshold}.. run scoreboard players set @s {phase_objective} 2"
@@ -399,6 +399,11 @@ impl NamespaceEmitter<'_> {
                     "execute if score @s {phase_objective} matches 1 if score @s {counter_objective} matches {threshold}.. run scoreboard players set @s {phase_objective} 2"
                 ),
             ];
+            if stat.rearm {
+                check_lines.push(format!(
+                    "execute if score @s {phase_objective} matches 2 if score @s {counter_objective} matches ..{below_threshold} run scoreboard players set @s {phase_objective} 1"
+                ));
+            }
             self.files.push(file(
                 &format!("data/{namespace}/functions/__bs/hooks/{index}_stat.mcfunction"),
                 lines_to_text(&check_lines),

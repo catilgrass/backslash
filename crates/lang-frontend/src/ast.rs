@@ -751,6 +751,8 @@ pub struct StatHookSpec {
     pub id_span: Span,
     /// Compile-time threshold expression.
     pub threshold: IntExpr,
+    /// Whether dropping below the threshold re-arms the hook.
+    pub rearm: bool,
 }
 
 /// One hook payload binding.

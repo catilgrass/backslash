@@ -99,8 +99,10 @@ pub struct AnalyzedHookPayloadSlot {
 pub struct AnalyzedStatHook {
     /// Statistic resource location, such as `minecraft:tune_noteblock`.
     pub stat_id: String,
-    /// Threshold which fires the body once per player.
+    /// Threshold which fires the body when a player first reaches it.
     pub threshold: i32,
+    /// Whether observing the statistic below the threshold re-arms the hook.
+    pub rearm: bool,
 }
 
 /// One persistent hook state slot and its initial value.
@@ -1330,6 +1332,7 @@ impl Analyzer {
         Some(AnalyzedStatHook {
             stat_id: spec.id.clone(),
             threshold,
+            rearm: spec.rearm,
         })
     }
 

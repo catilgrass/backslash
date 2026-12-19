@@ -2023,6 +2023,83 @@ fn stat_hook_emits_per_player_threshold_watcher_and_persistent_state() {
     );
 }
 
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn stat_hook_rearm_adds_rearm_transition_only_when_requested() {
+    for (keyword, expected_rearm) in [("false", false), ("true", true)] {
+        let source = format!(
+            "namespace rearmstat; use std.exe; fn main() {{}} hook stat(\"minecraft:tune_noteblock\", reaches = 3, rearm = {keyword}, player) {{ tellraw(player, \"once\"); }}"
+        );
+        let output = compile(&source);
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let watcher = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/rearmstat/functions/__bs/hooks/0_stat.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing stat watcher"));
+        let rearm_line = "execute if score @s bs.rearmstat.sstate.0 matches 2 if score @s bs.rearmstat.stat.0 matches ..2 run scoreboard players set @s bs.rearmstat.sstate.0 1";
+        assert_eq!(
+            watcher.contents.contains(rearm_line),
+            expected_rearm,
+            "unexpected rearm transition for rearm = {keyword}"
+        );
+        assert!(watcher.contents.contains(
+            "execute if score @s bs.rearmstat.sstate.0 matches 0 if score @s bs.rearmstat.stat.0 matches 3.. run scoreboard players set @s bs.rearmstat.sstate.0 2"
+        ));
+    }
+}
+
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn stat_hook_rearm_rejects_invalid_option_syntax() {
+    for source in [
+        "namespace x; fn main() {} hook stat(\"minecraft:time_since_rest\", reaches = 72000, rearm = maybe, player) {}",
+        "namespace x; fn main() {} hook stat(\"minecraft:time_since_rest\", reaches = 72000, rearm =, player) {}",
+        "namespace x; fn main() {} hook stat(\"minecraft:time_since_rest\", reaches = 72000, rearm = true) {}",
+        "namespace x; fn main() {} hook stat(\"minecraft:time_since_rest\", reaches = 72000, rearm true, player) {}",
+    ] {
+        assert!(compile(source).pack.is_none(), "{source}");
+    }
+}
+
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn insomnia_warning_uses_rearming_time_since_rest_stat_hook() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/phantom_insomnia_warning.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing insomnia warning example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "scoreboard objectives add bs.insomniawarning.stat.0 minecraft.custom:minecraft.time_since_rest",
+        "scoreboard objectives add bs.insomniawarning.sstate.0 dummy",
+        "scoreboard players reset * bs.insomniawarning.sstate.0",
+        "execute as @a run function insomniawarning:__bs/hooks/0_stat",
+        "execute if score @s bs.insomniawarning.sstate.0 matches 0 if score @s bs.insomniawarning.stat.0 matches 72000.. run scoreboard players set @s bs.insomniawarning.sstate.0 2",
+        "execute if score @s bs.insomniawarning.sstate.0 matches 0 if score @s bs.insomniawarning.stat.0 matches ..71999 run scoreboard players set @s bs.insomniawarning.sstate.0 1",
+        "execute if score @s bs.insomniawarning.sstate.0 matches 1 if score @s bs.insomniawarning.stat.0 matches 72000.. run function insomniawarning:__bs/internal/__bs_hook_0",
+        "execute if score @s bs.insomniawarning.sstate.0 matches 2 if score @s bs.insomniawarning.stat.0 matches ..71999 run scoreboard players set @s bs.insomniawarning.sstate.0 1",
+        "execute at @s run function insomniawarning:__bs/internal/__bs_block_0",
+        "tellraw @s {\"text\":\"Insomnia warning: You have not slept for 3 days. Phantoms can now spawn at night.\"}",
+        "playsound minecraft:block.note_block.bell master @s ~ ~ ~ 1 1",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+}
+
 #[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";

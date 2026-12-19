@@ -562,6 +562,10 @@ impl<'tokens> Parser<'tokens> {
             self.skip_to_closing_paren();
             return None;
         }
+        let Some(rearm) = self.parse_stat_hook_rearm() else {
+            self.skip_to_closing_paren();
+            return None;
+        };
         let binding_span = self.current().span;
         if let TokenKind::Identifier(name) = &self.current().kind {
             let name = (name != "_").then(|| Name {
@@ -582,6 +586,7 @@ impl<'tokens> Parser<'tokens> {
                     id,
                     id_span,
                     threshold,
+                    rearm,
                 },
                 binding,
             ))
@@ -594,6 +599,43 @@ impl<'tokens> Parser<'tokens> {
             self.skip_to_closing_paren();
             None
         }
+    }
+
+    fn parse_stat_hook_rearm(&mut self) -> Option<bool> {
+        let rearm_option = matches!(
+            &self.current().kind,
+            TokenKind::Identifier(name) if name == "rearm"
+        ) && matches!(
+            self.tokens.get(self.position + 1),
+            Some(Token {
+                kind: TokenKind::Equal,
+                ..
+            })
+        );
+        if !rearm_option {
+            return Some(false);
+        }
+        self.bump();
+        self.bump();
+        let value_span = self.current().span;
+        let rearm = if self.check_keyword(Keyword::True) {
+            self.bump();
+            true
+        } else if self.check_keyword(Keyword::False) {
+            self.bump();
+            false
+        } else {
+            self.error(
+                codes::SYNTAX,
+                value_span,
+                "expected `true` or `false` after `rearm =`",
+            );
+            return None;
+        };
+        if !self.expect_kind(&TokenKind::Comma, "`,` after the `rearm` option") {
+            return None;
+        }
+        Some(rearm)
     }
 
     fn parse_hook_return_type(&mut self, before: bool) -> Option<()> {
