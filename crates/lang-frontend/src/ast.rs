@@ -314,6 +314,13 @@ pub enum Condition {
         /// Source span.
         span: Span,
     },
+    /// A compile-time vanilla piston pushability check for a block state.
+    PistonPushable {
+        /// Block state id, optionally with `[state=value,...]`.
+        block: String,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl Condition {
@@ -321,7 +328,9 @@ impl Condition {
     #[must_use]
     pub const fn span(&self) -> Span {
         match self {
-            Self::Bool { span, .. } | Self::Compare { span, .. } => *span,
+            Self::Bool { span, .. }
+            | Self::Compare { span, .. }
+            | Self::PistonPushable { span, .. } => *span,
         }
     }
 }

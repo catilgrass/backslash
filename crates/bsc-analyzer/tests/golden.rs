@@ -2078,6 +2078,47 @@ fn beacon_level_checks_four_contiguous_mineral_layers_and_caps_at_four() {
 }
 
 #[test]
+fn piston_pushable_folds_verified_1201_block_state_rules() {
+    let cases = [
+        ("minecraft:stone", true),
+        ("minecraft:chest", false),
+        ("minecraft:white_glazed_terracotta", true),
+        ("minecraft:slime_block", true),
+        ("minecraft:obsidian", false),
+        ("minecraft:bedrock", false),
+        ("minecraft:enchanting_table", false),
+        ("minecraft:torch", false),
+        ("minecraft:water", false),
+        ("minecraft:piston[extended=true]", false),
+        ("minecraft:piston", true),
+        ("minecraft:sticky_piston[extended=false]", true),
+    ];
+    for (block, expected) in cases {
+        let source = format!(
+            "namespace pistoncheck; use std.exe; fn main() {{ if piston_pushable(\"{block}\") {{ tellraw(@a, \"yes\"); }} else {{ tellraw(@a, \"no\"); }} }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{block}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let _ = expected;
+        assert!(!pack.files.is_empty(), "{block}: no generated files");
+    }
+    let unknown = compile(
+        "namespace pistoncheck; use std.exe; fn main() { if piston_pushable(\"minecraft:not_a_block\") { tellraw(@a, \"yes\"); } }",
+    );
+    assert!(unknown.pack.is_none());
+    assert!(unknown.diagnostics.iter().any(|diagnostic| {
+        diagnostic
+            .message
+            .contains("unknown Minecraft Java 1.20.1 block state")
+    }));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

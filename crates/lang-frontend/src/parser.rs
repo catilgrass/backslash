@@ -1217,6 +1217,17 @@ impl<'tokens> Parser<'tokens> {
                 span: start,
             });
         }
+        if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "piston_pushable")
+            && matches!(
+                self.tokens.get(self.position + 1),
+                Some(Token {
+                    kind: TokenKind::LParen,
+                    ..
+                })
+            )
+        {
+            return self.parse_piston_pushable_condition();
+        }
         let left = self.parse_int_expr()?;
         let op = match self.current().kind {
             TokenKind::Lt => CompareOp::Lt,
@@ -1243,6 +1254,46 @@ impl<'tokens> Parser<'tokens> {
             op,
             right,
             span,
+        })
+    }
+
+    fn parse_piston_pushable_condition(&mut self) -> Option<Condition> {
+        let callee = self.parse_path("a condition name")?;
+        if !self.expect_kind(&TokenKind::LParen, "`(` after piston_pushable") {
+            return None;
+        }
+        let block = match &self.current().kind {
+            TokenKind::Text(text) => {
+                let block = text.clone();
+                self.bump();
+                block
+            }
+            TokenKind::Identifier(namespace) => {
+                let namespace = namespace.clone();
+                self.bump();
+                if self.eat_kind(&TokenKind::Colon) {
+                    let path = self.expect_name("a block path after `:`")?;
+                    format!("{namespace}:{}", path.text)
+                } else {
+                    namespace
+                }
+            }
+            _ => {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "expected a block state id such as `minecraft:piston[extended=true]` as a string, or `minecraft:stone`",
+                );
+                return None;
+            }
+        };
+        if !self.expect_kind(&TokenKind::RParen, "`)` after the block state id") {
+            return None;
+        }
+        Some(Condition::PistonPushable {
+            block,
+            span: callee.span.join(self.previous_span()),
         })
     }
 

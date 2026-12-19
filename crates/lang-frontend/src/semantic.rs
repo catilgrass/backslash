@@ -1728,6 +1728,18 @@ impl Analyzer {
     fn analyze_condition(&mut self, condition: &Condition) -> Option<AnalyzedCondition> {
         match condition {
             Condition::Bool { value, .. } => Some(AnalyzedCondition::Bool(*value)),
+            Condition::PistonPushable { block, span } => {
+                let Some(pushable) = crate::piston::is_pushable(block) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        format!("unknown Minecraft Java 1.20.1 block state `{block}`"),
+                    );
+                    return None;
+                };
+                Some(AnalyzedCondition::Bool(pushable))
+            }
             Condition::Compare {
                 left,
                 op,

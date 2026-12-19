@@ -12,6 +12,7 @@ pub mod ast;
 pub mod diagnostic;
 pub mod lexer;
 pub mod parser;
+mod piston;
 pub mod semantic;
 pub mod span;
 
