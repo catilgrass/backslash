@@ -1,8 +1,8 @@
 //! Call-site signature help over a recovered syntax tree.
 
 use lang_frontend::{
-    Block, CallArgValue, CallStmt, Condition, FnDecl, HookDecl, IntExpr, Path, PredicateExpr,
-    Program, SelectExpr, SelectorValue, Span, Stmt, TextExpr, ValueType, lex, parse,
+    Block, CallArgValue, CallStmt, Condition, ConstExpr, FnDecl, HookDecl, IntExpr, Path,
+    PredicateExpr, Program, SelectExpr, SelectorValue, Span, Stmt, TextExpr, ValueType, lex, parse,
 };
 
 /// One active call signature with parameter labels and the active parameter.
@@ -72,7 +72,7 @@ pub fn signature_help(source: &str, offset: usize) -> Option<DocumentSignatureHe
 
 fn collect_program(program: &Program, candidates: &mut Vec<Candidate>) {
     for declaration in &program.constants {
-        collect_expression(&declaration.value, program, candidates);
+        collect_const_expr(&declaration.value, program, candidates);
     }
     for function in &program.functions {
         collect_block(&function.body, program, candidates);
@@ -97,7 +97,7 @@ fn collect_block(block: &Block, program: &Program, candidates: &mut Vec<Candidat
 
 fn collect_statement(statement: &Stmt, program: &Program, candidates: &mut Vec<Candidate>) {
     match statement {
-        Stmt::Const(declaration) => collect_expression(&declaration.value, program, candidates),
+        Stmt::Const(declaration) => collect_const_expr(&declaration.value, program, candidates),
         Stmt::Let(declaration) => collect_expression(&declaration.value, program, candidates),
         Stmt::LetText(declaration) => {
             collect_text_expression(&declaration.value, program, candidates);
@@ -239,6 +239,13 @@ fn collect_condition(condition: &Condition, program: &Program, candidates: &mut 
 fn collect_selector(value: &SelectorValue, program: &Program, candidates: &mut Vec<Candidate>) {
     if let SelectorValue::Select(select) = value {
         collect_select(select, program, candidates);
+    }
+}
+
+fn collect_const_expr(value: &ConstExpr, program: &Program, candidates: &mut Vec<Candidate>) {
+    match value {
+        ConstExpr::Int(expression) => collect_expression(expression, program, candidates),
+        ConstExpr::Selector(selector) => collect_selector(selector, program, candidates),
     }
 }
 

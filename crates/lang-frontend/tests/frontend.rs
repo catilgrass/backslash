@@ -525,6 +525,234 @@ fn compile_time_constant_errors_are_reported() {
 }
 
 #[test]
+fn selector_constants_fold_into_selector_and_argument_positions() {
+    let source = "\
+namespace ns;
+use std.exe;
+const ALL = @a;
+const NORMAL = select(@a, p => p.gamemode != \"spectator\");
+const ZOMBIES = select(@e, p => p.type == \"minecraft:zombie\" && p.scores.bs.count >= LIMIT);
+const LIMIT = 2;
+fn main() {
+    execute as NORMAL {
+        tellraw(ALL, \"inside\");
+    };
+    execute at ALL {
+        tellraw(@s, \"at\");
+    };
+    tellraw(NORMAL, \"outside\");
+    actionbar(ALL, \"bar\");
+    play_sound(NORMAL, \"minecraft:block.note_block.bell\", \"master\", 1, 1);
+    mc_kill(ZOMBIES);
+    let zombies = entity_count(ZOMBIES);
+}";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    let main = analyzed.main_function();
+    assert_eq!(main.statements.len(), 7);
+    let AnalyzedStmt::Execute {
+        selector,
+        at_selector,
+        function,
+        ..
+    } = &main.statements[0]
+    else {
+        unreachable!();
+    };
+    assert_eq!(selector.as_deref(), Some("@a[gamemode=!spectator]"));
+    assert!(at_selector.is_none());
+    let block = analyzed
+        .functions
+        .iter()
+        .find(|candidate| &candidate.name == function)
+        .unwrap_or_else(|| unreachable!());
+    assert!(matches!(
+        &block.statements[0],
+        AnalyzedStmt::Tellraw { selector, text, .. }
+            if selector == "@a" && text == "inside"
+    ));
+    assert!(matches!(
+        &main.statements[1],
+        AnalyzedStmt::Execute {
+            selector: None,
+            at_selector: Some(selector),
+            ..
+        } if selector == "@a"
+    ));
+    assert!(matches!(
+        &main.statements[2],
+        AnalyzedStmt::Tellraw { selector, text, .. }
+            if selector == "@a[gamemode=!spectator]" && text == "outside"
+    ));
+    assert!(matches!(
+        &main.statements[3],
+        AnalyzedStmt::Actionbar { selector, .. } if selector == "@a"
+    ));
+    assert!(matches!(
+        &main.statements[4],
+        AnalyzedStmt::PlaySound { selector, .. } if selector == "@a[gamemode=!spectator]"
+    ));
+    assert!(matches!(
+        &main.statements[5],
+        AnalyzedStmt::VanillaCommand { command, .. }
+            if command == "kill @e[type=minecraft:zombie,scores={bs.count=2..}]"
+    ));
+    assert!(matches!(
+        &main.statements[6],
+        AnalyzedStmt::Let {
+            value: AnalyzedIntExpr::EntityCount { selector },
+            ..
+        } if selector == "@e[type=minecraft:zombie,scores={bs.count=2..}]"
+    ));
+}
+
+#[test]
+fn local_selector_constants_follow_block_and_hook_scopes() {
+    let source = "\
+namespace ns;
+use std.exe;
+const GLOBAL = select(@e, p => p.type == \"minecraft:zombie\");
+fn main() {
+    const LOCAL = select(@a, p => p.gamemode == \"creative\");
+    tellraw(LOCAL, \"local\");
+    if true {
+        const INNER = @e;
+        execute as INNER {
+            tellraw(INNER, \"nested\");
+        };
+    };
+    tellraw(GLOBAL, \"global\");
+}
+hook tick {
+    const FAR = @a;
+    tellraw(FAR, \"hook\");
+}";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    let main = analyzed.main_function();
+    assert_eq!(main.statements.len(), 3);
+    assert!(matches!(
+        &main.statements[0],
+        AnalyzedStmt::Tellraw { selector, .. } if selector == "@a[gamemode=creative]"
+    ));
+    let AnalyzedStmt::If { then_branch, .. } = &main.statements[1] else {
+        unreachable!();
+    };
+    assert!(matches!(
+        &then_branch[0],
+        AnalyzedStmt::Execute {
+            selector: Some(selector),
+            ..
+        } if selector == "@e"
+    ));
+    assert!(matches!(
+        &main.statements[2],
+        AnalyzedStmt::Tellraw { selector, .. } if selector == "@e[type=minecraft:zombie]"
+    ));
+    assert_eq!(analyzed.hooks.len(), 1);
+    assert!(matches!(
+        &analyzed.hooks[0].body[0],
+        AnalyzedStmt::Tellraw { selector, .. } if selector == "@a"
+    ));
+}
+
+#[test]
+fn selector_constants_report_duplicate_type_and_scope_errors() {
+    assert_eq!(
+        diagnostic_codes("namespace ns; const A = @a; const A = @e; fn main() {}"),
+        vec![codes::DUPLICATE_CONSTANT]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; const A = 1; const A = @a; fn main() {}"),
+        vec![codes::DUPLICATE_CONSTANT]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; const A = @a; fn main() { const A = @e; }"),
+        vec![codes::DUPLICATE_CONSTANT]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; const A = @a; fn main() { let A = 1; }"),
+        vec![codes::DUPLICATE_VARIABLE]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; const A = @a; fn main() { const B = A; }"),
+        vec![codes::INVALID_ARGUMENT]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; const A = @a; fn main() { let x = A + 1; }"),
+        vec![codes::INVALID_ARGUMENT]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; const N = 1; fn main() { execute as N {}; }"),
+        vec![codes::INVALID_ARGUMENT]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; const S = @a; const N = S; fn main() {}"),
+        vec![codes::INVALID_ARGUMENT]
+    );
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; fn main() { if true { const TMP = @a; } execute as TMP {}; }"
+        ),
+        vec![codes::UNKNOWN_VARIABLE]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; use std.exe; fn main() { tellraw(NOPE, \"x\"); }"),
+        vec![codes::UNKNOWN_VARIABLE]
+    );
+    assert_eq!(
+        diagnostic_codes(
+            "namespace ns; const S = select(@a, p => p.scores.bs.x > MISSING); fn main() {}"
+        ),
+        vec![codes::UNKNOWN_NAME]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; const S = \"x\"; fn main() {}"),
+        vec![codes::UNSUPPORTED]
+    );
+}
+
+#[test]
+fn selector_constants_conflict_with_hook_entity_bindings() {
+    let mut capabilities = HookCapabilities::only_tick();
+    capabilities.insert_with_payloads("player.hurt", &[0]);
+    let top = "\
+namespace ns;
+use std.exe;
+const victim = @a;
+fn main() {}
+hook player.hurt(victim, _) {
+    tellraw(@s, \"x\");
+}";
+    let top_result = analyze_source_with_hook_capabilities(top, &capabilities);
+    assert_eq!(
+        top_result
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code)
+            .collect::<Vec<_>>(),
+        vec![codes::INVALID_HOOK]
+    );
+    let local = "\
+namespace ns;
+fn main() {}
+hook player.hurt(victim, _) {
+    const victim = @a;
+}";
+    let local_result = analyze_source_with_hook_capabilities(local, &capabilities);
+    assert_eq!(
+        local_result
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code)
+            .collect::<Vec<_>>(),
+        vec![codes::DUPLICATE_CONSTANT]
+    );
+}
+
+#[test]
 fn runtime_let_and_assignment_lower_to_slots() {
     let source = "\
 namespace ns;

@@ -39,7 +39,7 @@ pub struct Program {
     pub namespace: Option<Name>,
     /// All `use` declarations in source order.
     pub uses: Vec<UseDecl>,
-    /// Compile-time integer constants in declaration order.
+    /// Compile-time constants in declaration order.
     pub constants: Vec<ConstDecl>,
     /// All function declarations in source order.
     pub functions: Vec<FnDecl>,
@@ -56,15 +56,35 @@ pub struct UseDecl {
     pub span: Span,
 }
 
-/// A compile-time integer constant declaration.
+/// A compile-time constant declaration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConstDecl {
     /// Constant name.
     pub name: Name,
-    /// Compile-time integer expression.
-    pub value: IntExpr,
+    /// Compile-time initializer.
+    pub value: ConstExpr,
     /// Span of the whole declaration.
     pub span: Span,
+}
+
+/// A compile-time constant initializer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConstExpr {
+    /// An integer expression.
+    Int(IntExpr),
+    /// A selector literal or restricted `select` refinement.
+    Selector(SelectorValue),
+}
+
+impl ConstExpr {
+    /// Returns the source span of the initializer.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Int(expression) => expression.span(),
+            Self::Selector(selector) => selector.span(),
+        }
+    }
 }
 
 /// One function declaration.
@@ -120,7 +140,7 @@ pub enum Stmt {
     Await(AwaitStmt),
     /// A command-function call.
     Call(CallStmt),
-    /// A block-local compile-time integer constant.
+    /// A block-local compile-time constant.
     Const(ConstDecl),
     /// A runtime integer local declaration.
     Let(LetStmt),
@@ -196,11 +216,28 @@ pub struct NearestBlockTarget {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SelectorValue {
     /// A bare selector literal.
-    Literal(String),
+    Literal {
+        /// The selector text, such as `@a`.
+        value: String,
+        /// Source span of the literal.
+        span: Span,
+    },
     /// A hook primary entity binding, resolved to `@s` inside its hook.
     Binding(Name),
     /// A `select(base, p => predicate)` expression.
     Select(SelectExpr),
+}
+
+impl SelectorValue {
+    /// Returns the source span of the selector value.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Literal { span, .. } => *span,
+            Self::Binding(name) => name.span,
+            Self::Select(select) => select.span,
+        }
+    }
 }
 
 /// A restricted compile-time selector refinement.

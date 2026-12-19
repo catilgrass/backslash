@@ -2,9 +2,10 @@
 
 use crate::{CompileOutput, compile};
 use lang_frontend::{
-    Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, Diagnostic, ExecuteStmt, FnDecl,
-    HookDecl, IntExpr, Path, PredicateExpr, Program, SelectExpr, SelectorValue, Span, StateDecl,
-    Stmt, TextExpr, TokenKind, ValueType, WhileStmt, codes, lex, parse,
+    Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, ConstExpr, Diagnostic,
+    ExecuteStmt, FnDecl, HookDecl, IntExpr, Path, PredicateExpr, Program, SelectExpr,
+    SelectorValue, Span, StateDecl, Stmt, TextExpr, TokenKind, ValueType, WhileStmt, codes, lex,
+    parse,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -561,6 +562,9 @@ impl<'a> Resolver<'a> {
             });
             self.functions.insert(function.name.text.clone(), range);
         }
+        for declaration in &program.constants {
+            self.walk_const_expr(&declaration.value);
+        }
     }
 
     fn function_detail(function: &FnDecl) -> String {
@@ -633,7 +637,7 @@ impl<'a> Resolver<'a> {
         for statement in statements {
             match statement {
                 Stmt::Const(declaration) => {
-                    self.walk_int_expr(&declaration.value);
+                    self.walk_const_expr(&declaration.value);
                     let detail = format!(
                         "const {} = {}",
                         declaration.name.text,
@@ -1052,12 +1056,23 @@ impl<'a> Resolver<'a> {
 
     fn walk_selector(&mut self, value: &SelectorValue) {
         match value {
-            SelectorValue::Literal(_) => {}
+            SelectorValue::Literal { .. } => {}
             SelectorValue::Binding(name) => {
-                let target = self.hook_bindings.get(&name.text).copied();
+                let target = self
+                    .hook_bindings
+                    .get(&name.text)
+                    .copied()
+                    .or_else(|| self.lookup_constant(&name.text));
                 self.add_occurrence(&name.text, name.span, target, None);
             }
             SelectorValue::Select(select) => self.walk_select(select),
+        }
+    }
+
+    fn walk_const_expr(&mut self, value: &ConstExpr) {
+        match value {
+            ConstExpr::Int(expression) => self.walk_int_expr(expression),
+            ConstExpr::Selector(selector) => self.walk_selector(selector),
         }
     }
 

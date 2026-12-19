@@ -502,6 +502,56 @@ execute as @e[type=minecraft:zombie,tag=marked] run function sel:__bs/internal/_
 }
 
 #[test]
+fn selector_constants_lower_without_runtime_storage() {
+    let source = "\
+namespace selconst;
+use std.exe;
+const ALL = @a;
+const NORMAL = select(@a, p => p.gamemode != \"spectator\");
+const ZOMBIES = select(@e, p => p.type == \"minecraft:zombie\");
+fn main() {
+    execute as NORMAL {
+        tellraw(ALL, \"inside\");
+    };
+    tellraw(ALL, \"outside\");
+    mc_kill(ZOMBIES);
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let paths: Vec<&str> = pack
+        .files
+        .iter()
+        .map(|artifact| artifact.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![
+            "pack.mcmeta",
+            "data/selconst/functions/main.mcfunction",
+            "data/selconst/functions/__bs/internal/__bs_block_0.mcfunction",
+        ]
+    );
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/selconst/functions/main.mcfunction"),
+        "execute as @a[gamemode=!spectator] run function selconst:__bs/internal/__bs_block_0\n\
+tellraw @a {\"text\":\"outside\"}\n\
+kill @e[type=minecraft:zombie]\n"
+    );
+    assert_eq!(
+        contents("data/selconst/functions/__bs/internal/__bs_block_0.mcfunction"),
+        "tellraw @a {\"text\":\"inside\"}\n"
+    );
+}
+
+#[test]
 fn restricted_select_accepts_negative_type_and_tag_predicates() {
     let source = "\
 namespace selneg;

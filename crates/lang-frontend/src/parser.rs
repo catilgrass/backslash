@@ -2,7 +2,7 @@
 
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    ExecuteStmt, FnDecl, HookBinding, HookBlockFilter, HookDecl, HookDimensionFilter,
+    ConstExpr, ExecuteStmt, FnDecl, HookBinding, HookBlockFilter, HookDecl, HookDimensionFilter,
     HookTextFilter, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name, NearestBlockTarget, Param,
     Path, PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl,
     Stmt, TextExpr, UseDecl, ValueType, WhileStmt,
@@ -216,9 +216,20 @@ impl<'tokens> Parser<'tokens> {
             self.skip_to_statement_end();
             return None;
         }
-        let Some(value) = self.parse_int_expr() else {
-            self.skip_to_statement_end();
-            return None;
+        let value = if self.is_select_call_start()
+            || matches!(self.current().kind, TokenKind::Selector(_))
+        {
+            let Some(selector) = self.parse_const_selector() else {
+                self.skip_to_statement_end();
+                return None;
+            };
+            ConstExpr::Selector(selector)
+        } else {
+            let Some(value) = self.parse_int_expr() else {
+                self.skip_to_statement_end();
+                return None;
+            };
+            ConstExpr::Int(value)
         };
         let before_semicolon = self.previous_span();
         self.expect_semicolon("after the constant declaration");
@@ -227,6 +238,26 @@ impl<'tokens> Parser<'tokens> {
             value,
             span: start.join(before_semicolon),
         })
+    }
+
+    fn parse_const_selector(&mut self) -> Option<SelectorValue> {
+        if self.is_select_call_start() {
+            return self.parse_select_call().map(SelectorValue::Select);
+        }
+        if let TokenKind::Selector(value) = &self.current().kind {
+            let value = value.clone();
+            let span = self.current().span;
+            self.bump();
+            Some(SelectorValue::Literal { value, span })
+        } else {
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "expected a selector literal or `select(...)`",
+            );
+            None
+        }
     }
 
     fn parse_path(&mut self, role: &str) -> Option<Path> {
@@ -1240,12 +1271,17 @@ impl<'tokens> Parser<'tokens> {
         match &self.current().kind {
             TokenKind::Selector(selector) => {
                 let value = selector.clone();
+                let span = self.current().span;
                 self.bump();
-                Some(SelectorValue::Literal(value))
+                Some(SelectorValue::Literal { value, span })
             }
             TokenKind::Keyword(Keyword::SelfValue) => {
+                let span = self.current().span;
                 self.bump();
-                Some(SelectorValue::Literal("@s".to_owned()))
+                Some(SelectorValue::Literal {
+                    value: "@s".to_owned(),
+                    span,
+                })
             }
             TokenKind::Identifier(name) => {
                 let name = Name {

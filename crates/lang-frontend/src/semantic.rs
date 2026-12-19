@@ -2,8 +2,8 @@
 
 use crate::ast::{
     AssignStmt, AwaitStmt, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    ExecuteStmt, FnDecl, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name, Path,
-    PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, TextExpr,
+    ConstExpr, ExecuteStmt, FnDecl, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name,
+    Path, PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, TextExpr,
     ValueType, WhileStmt,
 };
 use crate::commands;
@@ -587,9 +587,12 @@ struct Analyzer {
     diagnostics: Vec<Diagnostic>,
     local_constants: BTreeMap<String, i32>,
     local_texts: BTreeMap<String, String>,
+    local_selectors: BTreeMap<String, String>,
     top_constants: BTreeMap<String, IntExpr>,
     top_constant_values: BTreeMap<String, i32>,
     top_constant_state: BTreeMap<String, u8>,
+    top_selectors: BTreeMap<String, SelectorValue>,
+    top_selector_values: BTreeMap<String, String>,
     variables: BTreeMap<String, u32>,
     next_local: u32,
     current_function: String,
@@ -736,9 +739,12 @@ impl Analyzer {
             diagnostics: Vec::new(),
             local_constants: BTreeMap::new(),
             local_texts: BTreeMap::new(),
+            local_selectors: BTreeMap::new(),
             top_constants: BTreeMap::new(),
             top_constant_values: BTreeMap::new(),
             top_constant_state: BTreeMap::new(),
+            top_selectors: BTreeMap::new(),
+            top_selector_values: BTreeMap::new(),
             variables: BTreeMap::new(),
             next_local: 0,
             current_function: String::new(),
@@ -799,6 +805,7 @@ impl Analyzer {
         for function in &program.functions {
             self.local_constants.clear();
             self.local_texts.clear();
+            self.local_selectors.clear();
             self.variables.clear();
             self.next_local = 0;
             self.anchors.clear();
@@ -1013,12 +1020,17 @@ impl Analyzer {
         self.top_constants.clear();
         self.top_constant_values.clear();
         self.top_constant_state.clear();
+        self.top_selectors.clear();
+        self.top_selector_values.clear();
         for declaration in constants {
             let name = declaration.name.text.clone();
             if !self.validate_constant_name(&declaration.name) {
                 continue;
             }
-            if self.top_constants.contains_key(&name) || functions.contains_key(&name) {
+            if self.top_constants.contains_key(&name)
+                || self.top_selectors.contains_key(&name)
+                || functions.contains_key(&name)
+            {
                 self.error(
                     codes::DUPLICATE_CONSTANT,
                     "name",
@@ -1027,12 +1039,25 @@ impl Analyzer {
                 );
                 continue;
             }
-            self.top_constants.insert(name, declaration.value.clone());
+            match &declaration.value {
+                ConstExpr::Int(expression) => {
+                    self.top_constants.insert(name, expression.clone());
+                }
+                ConstExpr::Selector(selector) => {
+                    self.top_selectors.insert(name, selector.clone());
+                }
+            }
         }
         let names: Vec<String> = self.top_constants.keys().cloned().collect();
         for name in names {
             let span = Span::point(0);
             let _ = self.resolve_top_constant(&name, span);
+        }
+        let selectors = self.top_selectors.clone();
+        for (name, selector) in selectors {
+            if let Some(value) = self.resolve_selector(&selector) {
+                self.top_selector_values.insert(name, value);
+            }
         }
     }
 
@@ -1070,9 +1095,11 @@ impl Analyzer {
         }
         if self.local_constants.contains_key(&name)
             || self.local_texts.contains_key(&name)
+            || self.local_selectors.contains_key(&name)
             || self.variables.contains_key(&name)
             || self.anchors.contains_key(&name)
             || self.top_constants.contains_key(&name)
+            || self.top_selectors.contains_key(&name)
             || functions.contains_key(&name)
         {
             self.error(
@@ -1083,8 +1110,26 @@ impl Analyzer {
             );
             return;
         }
-        if let Some(value) = self.evaluate(&declaration.value) {
-            self.local_constants.insert(name, value);
+        match &declaration.value {
+            ConstExpr::Int(expression) => {
+                if let Some(value) = self.evaluate(expression) {
+                    self.local_constants.insert(name, value);
+                }
+            }
+            ConstExpr::Selector(selector) => {
+                if self.hook_entity_bindings.contains(&name) {
+                    self.error(
+                        codes::DUPLICATE_CONSTANT,
+                        "name",
+                        declaration.name.span,
+                        format!("selector constant `{name}` conflicts with a hook entity binding"),
+                    );
+                    return;
+                }
+                if let Some(value) = self.resolve_selector(selector) {
+                    self.local_selectors.insert(name, value);
+                }
+            }
         }
     }
 
@@ -1105,7 +1150,9 @@ impl Analyzer {
             if self.variables.contains_key(name)
                 || self.anchors.contains_key(name)
                 || self.local_constants.contains_key(name)
+                || self.local_selectors.contains_key(name)
                 || self.top_constants.contains_key(name)
+                || self.top_selectors.contains_key(name)
                 || declared.contains_key(name)
             {
                 self.error(
@@ -1214,6 +1261,7 @@ impl Analyzer {
         let saved_variables = self.variables.clone();
         let saved_constants = self.local_constants.clone();
         let saved_texts = self.local_texts.clone();
+        let saved_selectors = self.local_selectors.clone();
         let saved_anchors = self.anchors.clone();
         let saved_next_local = self.next_local;
         let saved_next_anchor = self.next_anchor;
@@ -1225,6 +1273,7 @@ impl Analyzer {
         let saved_hook_entity_bindings = self.hook_entity_bindings.clone();
         self.local_constants.clear();
         self.local_texts.clear();
+        self.local_selectors.clear();
         self.variables.clear();
         self.anchors.clear();
         self.next_local = 0;
@@ -1261,6 +1310,7 @@ impl Analyzer {
         self.variables = saved_variables;
         self.local_constants = saved_constants;
         self.local_texts = saved_texts;
+        self.local_selectors = saved_selectors;
         self.anchors = saved_anchors;
         self.next_local = saved_next_local;
         self.next_anchor = saved_next_anchor;
@@ -1459,19 +1509,8 @@ impl Analyzer {
             );
             return None;
         }
-        let mut seen_bindings = BTreeSet::new();
-        for binding in &hook.bindings {
-            if let Some(name) = &binding.name
-                && !seen_bindings.insert(name.text.clone())
-            {
-                self.error(
-                    codes::INVALID_HOOK,
-                    "name",
-                    binding.span,
-                    format!("duplicate hook binding `{}`", name.text),
-                );
-                return None;
-            }
+        if !self.validate_hook_bindings(hook) {
+            return None;
         }
         if !self.hook_capabilities.supports(&event) {
             self.error(
@@ -1528,6 +1567,39 @@ impl Analyzer {
         Some((period, block_filter))
     }
 
+    fn validate_hook_bindings(&mut self, hook: &HookDecl) -> bool {
+        let mut seen_bindings = BTreeSet::new();
+        for binding in &hook.bindings {
+            if let Some(name) = &binding.name
+                && !seen_bindings.insert(name.text.clone())
+            {
+                self.error(
+                    codes::INVALID_HOOK,
+                    "name",
+                    binding.span,
+                    format!("duplicate hook binding `{}`", name.text),
+                );
+                return false;
+            }
+        }
+        if let Some(binding) = hook.bindings.first()
+            && let Some(name) = &binding.name
+            && self.top_selectors.contains_key(&name.text)
+        {
+            self.error(
+                codes::INVALID_HOOK,
+                "name",
+                binding.span,
+                format!(
+                    "hook binding `{}` conflicts with a selector constant",
+                    name.text
+                ),
+            );
+            return false;
+        }
+        true
+    }
+
     fn check_hook_state(
         &mut self,
         declaration: &StateDecl,
@@ -1542,7 +1614,9 @@ impl Analyzer {
             || self.anchors.contains_key(name)
             || self.local_constants.contains_key(name)
             || self.local_texts.contains_key(name)
+            || self.local_selectors.contains_key(name)
             || self.top_constants.contains_key(name)
+            || self.top_selectors.contains_key(name)
             || declared.contains_key(name)
         {
             self.error(
@@ -1575,12 +1649,14 @@ impl Analyzer {
         let outer_variables = self.variables.clone();
         let outer_constants = self.local_constants.clone();
         let outer_texts = self.local_texts.clone();
+        let outer_selectors = self.local_selectors.clone();
         let outer_anchors = self.anchors.clone();
         self.control_depth += 1;
         let then_branch = self.check_statements(&statement.then_branch.statements, declared);
         self.variables = outer_variables.clone();
         self.local_constants = outer_constants.clone();
         self.local_texts = outer_texts.clone();
+        self.local_selectors = outer_selectors.clone();
         self.anchors = outer_anchors.clone();
         let else_branch = statement
             .else_branch
@@ -1592,6 +1668,7 @@ impl Analyzer {
         self.variables = outer_variables;
         self.local_constants = outer_constants;
         self.local_texts = outer_texts;
+        self.local_selectors = outer_selectors;
         self.anchors = outer_anchors;
         Some(AnalyzedStmt::If {
             condition,
@@ -1610,6 +1687,7 @@ impl Analyzer {
         let outer_variables = self.variables.clone();
         let outer_constants = self.local_constants.clone();
         let outer_texts = self.local_texts.clone();
+        let outer_selectors = self.local_selectors.clone();
         let outer_anchors = self.anchors.clone();
         self.control_depth += 1;
         let body = self.check_statements(&statement.body.statements, declared);
@@ -1617,6 +1695,7 @@ impl Analyzer {
         self.variables = outer_variables;
         self.local_constants = outer_constants;
         self.local_texts = outer_texts;
+        self.local_selectors = outer_selectors;
         self.anchors = outer_anchors;
         Some(AnalyzedStmt::While {
             condition,
@@ -1803,6 +1882,7 @@ impl Analyzer {
         let saved_variables = self.variables.clone();
         let saved_constants = self.local_constants.clone();
         let saved_texts = self.local_texts.clone();
+        let saved_selectors = self.local_selectors.clone();
         let saved_anchors = self.anchors.clone();
         let saved_next_local = self.next_local;
         let saved_next_anchor = self.next_anchor;
@@ -1834,6 +1914,7 @@ impl Analyzer {
         self.variables = saved_variables;
         self.local_constants = saved_constants;
         self.local_texts = saved_texts;
+        self.local_selectors = saved_selectors;
         self.anchors = saved_anchors;
         self.next_local = saved_next_local;
         self.next_anchor = saved_next_anchor;
@@ -1856,22 +1937,49 @@ impl Analyzer {
 
     fn resolve_selector(&mut self, value: &SelectorValue) -> Option<String> {
         match value {
-            SelectorValue::Literal(selector) => Some(selector.clone()),
-            SelectorValue::Binding(name) => {
-                if self.hook_entity_bindings.contains(&name.text) {
-                    Some("@s".to_owned())
-                } else {
-                    self.error(
-                        codes::UNKNOWN_VARIABLE,
-                        "name",
-                        name.span,
-                        format!("unknown hook entity binding `{}`", name.text),
-                    );
-                    None
-                }
-            }
+            SelectorValue::Literal { value, .. } => Some(value.clone()),
+            SelectorValue::Binding(name) => self.resolve_selector_binding(name),
             SelectorValue::Select(select) => self.compile_select(select),
         }
+    }
+
+    fn resolve_selector_binding(&mut self, name: &Name) -> Option<String> {
+        if let Some(selector) = self.local_selectors.get(&name.text) {
+            return Some(selector.clone());
+        }
+        if let Some(selector) = self.top_selector_values.get(&name.text) {
+            return Some(selector.clone());
+        }
+        if self.top_selectors.contains_key(&name.text) {
+            return None;
+        }
+        if self.hook_entity_bindings.contains(&name.text) {
+            return Some("@s".to_owned());
+        }
+        if self.local_constants.contains_key(&name.text)
+            || self.top_constants.contains_key(&name.text)
+        {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                name.span,
+                format!(
+                    "integer constant `{}` cannot be used as a selector",
+                    name.text
+                ),
+            );
+            return None;
+        }
+        self.error(
+            codes::UNKNOWN_VARIABLE,
+            "name",
+            name.span,
+            format!(
+                "unknown selector constant or hook entity binding `{}`",
+                name.text
+            ),
+        );
+        None
     }
 
     fn compile_select(&mut self, select: &SelectExpr) -> Option<String> {
@@ -2349,7 +2457,9 @@ impl Analyzer {
             || self.anchors.contains_key(name)
             || self.local_constants.contains_key(name)
             || self.local_texts.contains_key(name)
+            || self.local_selectors.contains_key(name)
             || self.top_constants.contains_key(name)
+            || self.top_selectors.contains_key(name)
             || functions.contains_key(name)
         {
             self.error(
@@ -2431,7 +2541,9 @@ impl Analyzer {
             || self.anchors.contains_key(name)
             || self.local_constants.contains_key(name)
             || self.local_texts.contains_key(name)
+            || self.local_selectors.contains_key(name)
             || self.top_constants.contains_key(name)
+            || self.top_selectors.contains_key(name)
             || functions.contains_key(name)
         {
             self.error(
@@ -3065,6 +3177,15 @@ impl Analyzer {
                     if self.hook_entity_bindings.contains(name) {
                         return Some("@s".to_owned());
                     }
+                    if let Some(selector) = self.local_selectors.get(name) {
+                        return Some(selector.clone());
+                    }
+                    if let Some(selector) = self.top_selector_values.get(name) {
+                        return Some(selector.clone());
+                    }
+                    if self.top_selectors.contains_key(name) {
+                        return None;
+                    }
                     if self.variables.contains_key(name) || self.anchors.contains_key(name) {
                         self.error(
                             codes::INVALID_ARGUMENT,
@@ -3194,11 +3315,8 @@ impl Analyzer {
             CallArgValue::SelfValue if self.in_execute_block || self.hook_self_available => {
                 "@s".to_owned()
             }
-            CallArgValue::Int(IntExpr::Constant(path))
-                if path.segments.len() == 1
-                    && self.hook_entity_bindings.contains(&path.segments[0].text) =>
-            {
-                "@s".to_owned()
+            CallArgValue::Int(IntExpr::Constant(path)) if path.segments.len() == 1 => {
+                self.resolve_selector(&SelectorValue::Binding(path.segments[0].clone()))?
             }
             CallArgValue::SelfValue => {
                 self.error(
@@ -3214,7 +3332,7 @@ impl Analyzer {
                     codes::INVALID_ARGUMENT,
                     "type",
                     statement.args[0].span,
-                    "the first argument to `tellraw` must be a selector literal",
+                    "the first argument to `tellraw` must be a selector or a compile-time selector constant",
                 );
                 return None;
             }
@@ -3275,11 +3393,8 @@ impl Analyzer {
             CallArgValue::SelfValue if self.in_execute_block || self.hook_self_available => {
                 Some("@s".to_owned())
             }
-            CallArgValue::Int(IntExpr::Constant(path))
-                if path.segments.len() == 1
-                    && self.hook_entity_bindings.contains(&path.segments[0].text) =>
-            {
-                Some("@s".to_owned())
+            CallArgValue::Int(IntExpr::Constant(path)) if path.segments.len() == 1 => {
+                self.resolve_selector(&SelectorValue::Binding(path.segments[0].clone()))
             }
             CallArgValue::SelfValue => {
                 self.error(
@@ -3295,7 +3410,9 @@ impl Analyzer {
                     codes::INVALID_ARGUMENT,
                     "type",
                     argument.span,
-                    format!("the first argument to `{channel}` must be a selector literal"),
+                    format!(
+                        "the first argument to `{channel}` must be a selector or a compile-time selector constant"
+                    ),
                 );
                 None
             }
@@ -4092,6 +4209,15 @@ impl Analyzer {
             }
             if self.top_constants.contains_key(&name) {
                 return self.resolve_top_constant(&name, path.span);
+            }
+            if self.local_selectors.contains_key(&name) || self.top_selectors.contains_key(&name) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    path.span,
+                    format!("selector constant `{name}` cannot be used as an integer"),
+                );
+                return None;
             }
         }
         let segments: Vec<&str> = path

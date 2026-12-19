@@ -133,6 +133,58 @@ hook player.hurt(player, _) {
 }
 
 #[test]
+fn selector_constants_resolve_in_document_queries() {
+    let source = "\
+namespace demo;
+use std.exe;
+const ALL = @a;
+const NORMAL = select(@a, p => p.gamemode != \"spectator\");
+fn main() {
+    execute as NORMAL {
+        tellraw(ALL, \"hi\");
+    };
+}
+";
+    let analysis = analyze_document(source);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let find_definition = |name: &str| {
+        analysis
+            .definitions
+            .iter()
+            .find(|definition| definition.name == name)
+            .unwrap_or_else(|| unreachable!("missing definition {name}"))
+    };
+    let all = find_definition("ALL");
+    assert_eq!(all.kind, DocumentSymbolKind::Constant);
+    assert_eq!(all.detail, "const ALL = @a");
+    let normal = find_definition("NORMAL");
+    assert_eq!(normal.kind, DocumentSymbolKind::Constant);
+    assert_eq!(
+        normal.detail,
+        "const NORMAL = select(@a, p => p.gamemode != \"spectator\")"
+    );
+    let binder = find_definition("p");
+    assert_eq!(binder.detail, "selector binder p");
+
+    let normal_offset = source.find("execute as NORMAL").unwrap() + "execute as ".len();
+    let normal_target = analysis
+        .target_at(normal_offset)
+        .unwrap_or_else(|| unreachable!("missing NORMAL reference"));
+    assert_eq!(normal_target.name, "NORMAL");
+    assert_eq!(normal_target.range, normal.range);
+    let all_offset = source.find("tellraw(ALL").unwrap() + "tellraw(".len();
+    let all_target = analysis
+        .target_at(all_offset)
+        .unwrap_or_else(|| unreachable!("missing ALL reference"));
+    assert_eq!(all_target.name, "ALL");
+    assert_eq!(all_target.range, all.range);
+}
+
+#[test]
 fn completion_context_suppresses_strings_selectors_and_line_comments() {
     let source = "namespace demo;\nuse std.exe;\nfn main() {\n    let x = 1;\n    tellraw(@a, \"hello\");\n    // comment text\n    let y = x;\n}\n";
     let code = source.find("let x").unwrap();
