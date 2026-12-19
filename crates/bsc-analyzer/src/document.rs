@@ -884,6 +884,7 @@ impl<'a> Resolver<'a> {
                 self.walk_int_expr(z);
             }
             IntExpr::VillagerLevel { xp, .. } => self.walk_int_expr(xp),
+            IntExpr::EffectInterval { amplifier, .. } => self.walk_int_expr(amplifier),
         }
     }
 

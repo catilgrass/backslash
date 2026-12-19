@@ -594,6 +594,15 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// A periodic status-effect interval derived from a compile-time effect id.
+    EffectInterval {
+        /// Effect resource location.
+        effect: String,
+        /// Amplifier expression (0 = level I).
+        amplifier: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl IntExpr {
@@ -611,7 +620,8 @@ impl IntExpr {
             | Self::EnchantingPower { span, .. }
             | Self::BeaconLevel { span, .. }
             | Self::StorageSignal { span, .. }
-            | Self::VillagerLevel { span, .. } => *span,
+            | Self::VillagerLevel { span, .. }
+            | Self::EffectInterval { span, .. } => *span,
             Self::Constant(path) => path.span,
             Self::Gossip(expression) => expression.span,
         }

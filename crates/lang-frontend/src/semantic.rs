@@ -320,6 +320,13 @@ pub enum AnalyzedIntExpr {
     },
     /// A runtime villager trading level derived from cumulative Xp.
     VillagerLevel(Box<Self>),
+    /// Runtime periodic interval of a status effect at an amplifier.
+    EffectInterval {
+        /// Base interval in game ticks.
+        base: i32,
+        /// Amplifier expression (0 = level I).
+        amplifier: Box<Self>,
+    },
     /// Wrapping unary minus.
     Neg(Box<Self>),
     /// Wrapping arithmetic or guarded floor division/remainder.
@@ -1744,6 +1751,9 @@ impl Analyzer {
                     || self.selector_bound_uses_runtime_local(right)
             }
             IntExpr::VillagerLevel { xp, .. } => self.selector_bound_uses_runtime_local(xp),
+            IntExpr::EffectInterval { amplifier, .. } => {
+                self.selector_bound_uses_runtime_local(amplifier)
+            }
             IntExpr::Literal { .. }
             | IntExpr::Call { .. }
             | IntExpr::Gossip(_)
@@ -2020,6 +2030,37 @@ impl Analyzer {
         })
     }
 
+    fn analyze_effect_interval(
+        &mut self,
+        effect: &str,
+        amplifier: &IntExpr,
+        span: Span,
+    ) -> Option<AnalyzedIntExpr> {
+        let base = effect_interval_base(effect);
+        let amplifier = self.analyze_runtime_expr(amplifier)?;
+        if base == 0 {
+            return Some(AnalyzedIntExpr::Literal(0));
+        }
+        match amplifier {
+            AnalyzedIntExpr::Literal(value) => {
+                if value < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        span,
+                        "effect_interval amplifier must be nonnegative",
+                    );
+                    return None;
+                }
+                Some(AnalyzedIntExpr::Literal(effect_interval_value(base, value)))
+            }
+            other => Some(AnalyzedIntExpr::EffectInterval {
+                base,
+                amplifier: Box::new(other),
+            }),
+        }
+    }
+
     fn analyze_villager_level(&mut self, xp: &IntExpr) -> Option<AnalyzedIntExpr> {
         let xp = self.analyze_runtime_expr(xp)?;
         match xp {
@@ -2030,6 +2071,8 @@ impl Analyzer {
         }
     }
 
+    // The explicit per-expression match arms are kept together for readability.
+    #[allow(clippy::too_many_lines)]
     fn analyze_runtime_expr(&mut self, expression: &IntExpr) -> Option<AnalyzedIntExpr> {
         match expression {
             IntExpr::Literal { value, .. } => Some(AnalyzedIntExpr::Literal(*value)),
@@ -2092,6 +2135,11 @@ impl Analyzer {
                 Some(AnalyzedIntExpr::StorageSignal { x, y, z })
             }
             IntExpr::VillagerLevel { xp, .. } => self.analyze_villager_level(xp),
+            IntExpr::EffectInterval {
+                effect,
+                amplifier,
+                span,
+            } => self.analyze_effect_interval(effect, amplifier, *span),
             IntExpr::Binary {
                 op,
                 left,
@@ -2549,6 +2597,7 @@ impl Analyzer {
             | IntExpr::VibrationFrequency { .. }
             | IntExpr::Enchantability { .. } => false,
             IntExpr::VillagerLevel { xp, .. } => self.int_expr_has_runtime_value(xp),
+            IntExpr::EffectInterval { amplifier, .. } => self.int_expr_has_runtime_value(amplifier),
             IntExpr::Constant(path) => {
                 if path.segments.len() == 1 {
                     let name = path.segments[0].text.as_str();
@@ -2733,6 +2782,8 @@ impl Analyzer {
         }
     }
 
+    // The explicit per-expression match arms are kept together for readability.
+    #[allow(clippy::too_many_lines)]
     fn evaluate(&mut self, expression: &IntExpr) -> Option<i32> {
         match expression {
             IntExpr::Literal { value, .. } => Some(*value),
@@ -2811,6 +2862,28 @@ impl Analyzer {
                     return None;
                 }
                 Some(villager_level_value(value))
+            }
+            IntExpr::EffectInterval {
+                effect,
+                amplifier,
+                span,
+            } => {
+                let amplifier = self.evaluate(amplifier)?;
+                if amplifier < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "effect_interval amplifier must be nonnegative",
+                    );
+                    return None;
+                }
+                let base = effect_interval_base(effect);
+                if base == 0 {
+                    Some(0)
+                } else {
+                    Some(effect_interval_value(base, amplifier))
+                }
             }
             IntExpr::Call { span, .. } => {
                 self.error(
@@ -2995,7 +3068,11 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::EnchantingPower { .. }
         | AnalyzedIntExpr::BeaconLevel { .. }
         | AnalyzedIntExpr::StorageSignal { .. } => {}
-        AnalyzedIntExpr::VillagerLevel(inner) | AnalyzedIntExpr::Neg(inner) => {
+        AnalyzedIntExpr::VillagerLevel(inner)
+        | AnalyzedIntExpr::Neg(inner)
+        | AnalyzedIntExpr::EffectInterval {
+            amplifier: inner, ..
+        } => {
             collect_expression_call(caller, inner, calls);
         }
         AnalyzedIntExpr::Binary { left, right, .. } => {
@@ -3284,6 +3361,24 @@ const fn villager_level_value(xp: i32) -> i32 {
         2
     } else {
         1
+    }
+}
+
+fn effect_interval_base(effect: &str) -> i32 {
+    match effect.strip_prefix("minecraft:").unwrap_or(effect) {
+        "regeneration" => 50,
+        "poison" => 25,
+        "wither" => 40,
+        _ => 0,
+    }
+}
+
+const fn effect_interval_value(base: i32, amplifier: i32) -> i32 {
+    if amplifier >= 31 {
+        1
+    } else {
+        let shifted = base >> amplifier;
+        if shifted < 1 { 1 } else { shifted }
     }
 }
 

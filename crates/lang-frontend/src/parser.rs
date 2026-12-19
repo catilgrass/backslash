@@ -1610,6 +1610,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "villager_level" {
                     return self.parse_villager_level(&callee);
                 }
+                if callee.joined() == "effect_interval" {
+                    return self.parse_effect_interval(&callee);
+                }
                 let mut args = Vec::new();
                 if !self.check_kind(&TokenKind::RParen) {
                     loop {
@@ -1842,6 +1845,46 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(IntExpr::VillagerLevel {
             xp: Box::new(xp),
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_effect_interval(&mut self, callee: &Path) -> Option<IntExpr> {
+        let effect = match &self.current().kind {
+            TokenKind::Text(text) => {
+                let effect = text.clone();
+                self.bump();
+                effect
+            }
+            TokenKind::Identifier(namespace) => {
+                let namespace = namespace.clone();
+                self.bump();
+                if !self.expect_kind(&TokenKind::Colon, "`:` after the effect namespace") {
+                    return None;
+                }
+                let path = self.expect_name("an effect path after `:`")?;
+                format!("{namespace}:{}", path.text)
+            }
+            _ => {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "expected a status effect id or string literal",
+                );
+                return None;
+            }
+        };
+        if !self.expect_kind(&TokenKind::Comma, "`,` after the effect id") {
+            return None;
+        }
+        let amplifier = self.parse_int_expr()?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after effect_interval arguments") {
+            return None;
+        }
+        Some(IntExpr::EffectInterval {
+            effect,
+            amplifier: Box::new(amplifier),
             span: callee.span.join(self.previous_span()),
         })
     }

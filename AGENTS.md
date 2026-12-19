@@ -235,3 +235,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/111-suspicious-stew-flower-effect-lookup.md` | suspicious_stew_effect(flower): compile-time text query for 1.20.1 flower effect IDs or none; no text comparison |
 
 | `docs/112-villager-level-xp-threshold-expression.md` | villager_level(xp): integer thresholds 10/70/150/250 to 1..5, const folding and runtime comparisons; real villager probe pending |
+
+| `docs/113-status-effect-interval-expression.md` | effect_interval(effect,amplifier): regen/poison/wither ticks via guarded shift, runtime piecewise comparisons; 21 rows golden |

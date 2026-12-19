@@ -2415,6 +2415,69 @@ fn villager_level_folds_thresholds_and_lowers_runtime_comparisons() {
 }
 
 #[test]
+fn effect_interval_folds_all_amplifier_rows_and_runtime_local() {
+    let rows = [
+        ("regeneration", [50, 25, 12, 6, 3, 1, 1]),
+        ("poison", [25, 12, 6, 3, 1, 1, 1]),
+        ("wither", [40, 20, 10, 5, 2, 1, 1]),
+    ];
+    for (effect, values) in rows {
+        for (amplifier, interval) in values.iter().enumerate() {
+            let source = format!(
+                "namespace eicheck; use std.exe; fn main() {{ tellraw(@a, \"i=\" + effect_interval(minecraft:{effect}, {amplifier})); }}"
+            );
+            let output = compile(&source);
+            assert!(
+                output.diagnostics.is_empty(),
+                "{effect}/{amplifier}: {:?}",
+                output.diagnostics
+            );
+            let pack = output.pack.unwrap_or_else(|| unreachable!());
+            let main = pack
+                .files
+                .iter()
+                .find(|file| file.path == "data/eicheck/functions/main.mcfunction")
+                .unwrap_or_else(|| unreachable!("missing main"));
+            assert!(
+                main.contents
+                    .contains(&format!("{{\"text\":\"i={interval}\"}}"))
+            );
+        }
+    }
+    let speed = compile(
+        "namespace eicheck; use std.exe; fn main() { tellraw(@a, \"i=\" + effect_interval(minecraft:speed, 0)); }",
+    );
+    assert!(speed.diagnostics.is_empty(), "{:?}", speed.diagnostics);
+    let pack = speed.pack.unwrap_or_else(|| unreachable!());
+    assert!(
+        pack.files
+            .iter()
+            .any(|file| file.contents.contains("{\"text\":\"i=0\"}"))
+    );
+    let runtime = compile(
+        "namespace eicheck; use std.exe; fn main() { let amp = 1; let i = effect_interval(minecraft:poison, amp); tellraw(@a, \"i=\" + i); }",
+    );
+    assert!(runtime.diagnostics.is_empty(), "{:?}", runtime.diagnostics);
+    let pack = runtime.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/eicheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing runtime main"));
+    assert!(main.contents.contains("execute if score #main.__local.0 bs.eicheck.vars matches 0 run scoreboard players set #main.__tmp.0 bs.eicheck.vars 25"));
+    assert!(main.contents.contains("execute if score #main.__local.0 bs.eicheck.vars matches 3 run scoreboard players set #main.__tmp.0 bs.eicheck.vars 3"));
+    assert!(
+        !main
+            .contents
+            .contains("matches 4 run scoreboard players set #main.__tmp.0 bs.eicheck.vars 0")
+    );
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.0 bs.eicheck.vars 1")
+    );
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

@@ -765,9 +765,11 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::EnchantingPower { .. }
         | AnalyzedIntExpr::BeaconLevel { .. }
         | AnalyzedIntExpr::StorageSignal { .. } => false,
-        AnalyzedIntExpr::VillagerLevel(inner) | AnalyzedIntExpr::Neg(inner) => {
-            uses_player_health(inner)
-        }
+        AnalyzedIntExpr::VillagerLevel(inner)
+        | AnalyzedIntExpr::Neg(inner)
+        | AnalyzedIntExpr::EffectInterval {
+            amplifier: inner, ..
+        } => uses_player_health(inner),
         AnalyzedIntExpr::Binary { left, right, .. } => {
             uses_player_health(left) || uses_player_health(right)
         }
@@ -1123,6 +1125,9 @@ fn emit_int_expression(
         AnalyzedIntExpr::VillagerLevel(xp) => {
             emit_villager_level(lines, program, xp, function, objective, next_temp)
         }
+        AnalyzedIntExpr::EffectInterval { base, amplifier } => emit_effect_interval(
+            lines, *base, amplifier, program, function, objective, next_temp,
+        ),
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1278,6 +1283,31 @@ fn emit_beacon_level(
     lines.push(format!(
         "execute unless block {x} {y} {z} minecraft:beacon run scoreboard players set {result} {objective} 0"
     ));
+    Operand::Holder(result)
+}
+
+fn emit_effect_interval(
+    lines: &mut Vec<String>,
+    base: i32,
+    amplifier: &AnalyzedIntExpr,
+    program: &Program,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let amplifier = emit_int_expression(lines, program, amplifier, function, objective, next_temp);
+    let amplifier = materialize(lines, amplifier, function, objective, next_temp);
+    let result = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} 1"));
+    for level in 0..31 {
+        let interval = base >> level;
+        if interval <= 1 {
+            break;
+        }
+        lines.push(format!(
+            "execute if score {amplifier} {objective} matches {level} run scoreboard players set {result} {objective} {interval}"
+        ));
+    }
     Operand::Holder(result)
 }
 
