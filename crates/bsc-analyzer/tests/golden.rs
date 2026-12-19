@@ -4310,6 +4310,78 @@ fn moon_phase_folds_eight_day_cycle_and_rejects_negative() {
 }
 
 #[test]
+fn is_arthropod_folds_official_mob_type_entries() {
+    let cases = [
+        ("spider", true),
+        ("cave_spider", true),
+        ("silverfish", true),
+        ("endermite", true),
+        ("bee", true),
+        ("zombie", false),
+        ("skeleton", false),
+        ("creeper", false),
+        ("enderman", false),
+        ("warden", false),
+        ("iron_golem", false),
+        ("cow", false),
+        ("player", false),
+        ("shulker", false),
+        ("allay", false),
+    ];
+    for (entity_type, expected) in cases {
+        let source = format!(
+            "namespace arthropodcheck; use std.exe; fn main() {{ if is_arthropod(minecraft:{entity_type}) {{ tellraw(@a, \"yes\"); }} else {{ tellraw(@a, \"no\"); }} }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{entity_type}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/arthropodcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        let mut called = Vec::new();
+        for line in main.contents.lines() {
+            let Some(id) = line.strip_prefix("function ") else {
+                continue;
+            };
+            let Some((namespace, path)) = id.split_once(':') else {
+                continue;
+            };
+            let file_path = format!("data/{namespace}/functions/{path}.mcfunction");
+            let Some(file) = pack.files.iter().find(|file| file.path == file_path) else {
+                continue;
+            };
+            called.push(file.contents.clone());
+        }
+        let expected_text = if expected { "\"yes\"" } else { "\"no\"" };
+        let other_text = if expected { "\"no\"" } else { "\"yes\"" };
+        assert!(
+            called
+                .iter()
+                .any(|contents| contents.contains(expected_text)),
+            "{entity_type}: expected {expected_text}, main={}",
+            main.contents
+        );
+        assert!(
+            !called.iter().any(|contents| contents.contains(other_text)),
+            "{entity_type}: unexpected {other_text}"
+        );
+    }
+    for invalid in ["minecraft:not_an_entity", "minecraft:stone"] {
+        let source = format!(
+            "namespace arthropodcheck; use std.exe; fn main() {{ if is_arthropod({invalid}) {{ tellraw(@a, \"yes\"); }} }}"
+        );
+        let output = compile(&source);
+        assert!(output.pack.is_none(), "{invalid} should be rejected");
+    }
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

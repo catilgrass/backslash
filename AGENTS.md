@@ -297,3 +297,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/142-tool-tier-level-lookup.md` | tool_tier_level(item): official material levels 0..4 for 30 tools, -1 for other items, compile-time lookup |
 
 | `docs/143-moon-phase-expression.md` | moon_phase(day): day mod 8 const folding and runtime division-based remainder, negative validation |
+
+| `docs/144-is-arthropod-condition.md` | is_arthropod(type): compile-time condition for 5 arthropod entity types, 124-entity registry validation |

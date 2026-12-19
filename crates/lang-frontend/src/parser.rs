@@ -1262,6 +1262,17 @@ impl<'tokens> Parser<'tokens> {
         {
             return self.parse_is_repair_material_condition();
         }
+        if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "is_arthropod")
+            && matches!(
+                self.tokens.get(self.position + 1),
+                Some(Token {
+                    kind: TokenKind::LParen,
+                    ..
+                })
+            )
+        {
+            return self.parse_is_arthropod_condition();
+        }
         let left = self.parse_int_expr()?;
         let op = match self.current().kind {
             TokenKind::Lt => CompareOp::Lt,
@@ -1404,6 +1415,21 @@ impl<'tokens> Parser<'tokens> {
         Some(Condition::IsRepairMaterial {
             item,
             material,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_is_arthropod_condition(&mut self) -> Option<Condition> {
+        let callee = self.parse_path("a condition name")?;
+        if !self.expect_kind(&TokenKind::LParen, "`(` after is_arthropod") {
+            return None;
+        }
+        let entity_type = self.parse_item_id_argument()?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after is_arthropod entity type") {
+            return None;
+        }
+        Some(Condition::IsArthropod {
+            entity_type,
             span: callee.span.join(self.previous_span()),
         })
     }

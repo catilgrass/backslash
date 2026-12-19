@@ -1975,6 +1975,18 @@ impl Analyzer {
                 };
                 Some(AnalyzedCondition::Bool(valid))
             }
+            Condition::IsArthropod { entity_type, span } => {
+                let Some(arthropod) = is_arthropod(entity_type) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        format!("unknown vanilla Minecraft 1.20.1 entity type `{entity_type}`"),
+                    );
+                    return None;
+                };
+                Some(AnalyzedCondition::Bool(arthropod))
+            }
             Condition::Compare {
                 left,
                 op,
@@ -4792,6 +4804,19 @@ fn is_repair_material(item: &str, material: &str) -> Option<bool> {
         _ => return Some(false),
     };
     Some(material == expected)
+}
+
+fn is_arthropod(entity_type: &str) -> Option<bool> {
+    let short = entity_type
+        .strip_prefix("minecraft:")
+        .unwrap_or(entity_type);
+    if !crate::items::ENTITY_TYPES.contains(&short) {
+        return None;
+    }
+    Some(matches!(
+        short,
+        "spider" | "cave_spider" | "silverfish" | "endermite" | "bee"
+    ))
 }
 
 fn suspicious_stew_effect(flower: &str) -> Option<&'static str> {

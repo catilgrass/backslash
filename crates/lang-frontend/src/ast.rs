@@ -344,6 +344,13 @@ pub enum Condition {
         /// Source span.
         span: Span,
     },
+    /// A compile-time check for arthropod entity types.
+    IsArthropod {
+        /// Entity type resource location.
+        entity_type: String,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl Condition {
@@ -356,7 +363,8 @@ impl Condition {
             | Self::PistonPushable { span, .. }
             | Self::PotionCanBeUpgraded { span, .. }
             | Self::TreasureEnchantment { span, .. }
-            | Self::IsRepairMaterial { span, .. } => *span,
+            | Self::IsRepairMaterial { span, .. }
+            | Self::IsArthropod { span, .. } => *span,
         }
     }
 }
