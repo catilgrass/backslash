@@ -1196,7 +1196,7 @@ impl<'tokens> Parser<'tokens> {
         }
         let field = self.expect_name("a predicate field")?;
         match field.text.as_str() {
-            "type" | "tag" => {
+            "type" | "tag" | "gamemode" => {
                 let negated = match self.current().kind {
                     TokenKind::EqEq => {
                         self.bump();
@@ -1222,6 +1222,8 @@ impl<'tokens> Parser<'tokens> {
                     ("type", true) => Some(PredicateExpr::TypeNe { value, span }),
                     ("tag", false) => Some(PredicateExpr::TagEq { value, span }),
                     ("tag", true) => Some(PredicateExpr::TagNe { value, span }),
+                    ("gamemode", false) => Some(PredicateExpr::GamemodeEq { value, span }),
+                    ("gamemode", true) => Some(PredicateExpr::GamemodeNe { value, span }),
                     _ => None,
                 }
             }
@@ -1405,6 +1407,7 @@ impl<'tokens> Parser<'tokens> {
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn parse_call_statement(&mut self) -> Option<CallStmt> {
         let start = self.current().span;
         let Some(callee) = self.parse_path("a function name") else {
@@ -1462,11 +1465,28 @@ impl<'tokens> Parser<'tokens> {
                         CallArgValue::SelfValue
                     }
                     _ => {
-                        let Some(expression) = self.parse_int_expr() else {
-                            self.skip_to_statement_end();
-                            return None;
-                        };
-                        CallArgValue::Int(expression)
+                        if self.is_entity_nbt_text_call_start() {
+                            let Some(atom) = self.parse_text_atom() else {
+                                self.skip_to_statement_end();
+                                return None;
+                            };
+                            let expression = if self.check_kind(&TokenKind::Plus) {
+                                let Some(expression) = self.finish_text_expr(atom) else {
+                                    self.skip_to_statement_end();
+                                    return None;
+                                };
+                                expression
+                            } else {
+                                atom
+                            };
+                            CallArgValue::TextExpr(expression)
+                        } else {
+                            let Some(expression) = self.parse_int_expr() else {
+                                self.skip_to_statement_end();
+                                return None;
+                            };
+                            CallArgValue::Int(expression)
+                        }
                     }
                 }
             };
@@ -1529,11 +1549,43 @@ impl<'tokens> Parser<'tokens> {
             self.bump();
             return Some(TextExpr::Literal { value, span: start });
         }
+        if self.is_entity_nbt_text_call_start() {
+            return self.parse_entity_nbt_text();
+        }
         let value = self.parse_term()?;
         let span = start.join(value.span());
         Some(TextExpr::Interpolate {
             value: Box::new(value),
             span,
+        })
+    }
+
+    fn is_entity_nbt_text_call_start(&self) -> bool {
+        matches!(
+            &self.current().kind,
+            TokenKind::Identifier(name) if name == "entity_nbt_text"
+        ) && matches!(
+            self.tokens.get(self.position + 1),
+            Some(Token {
+                kind: TokenKind::LParen,
+                ..
+            })
+        )
+    }
+
+    fn parse_entity_nbt_text(&mut self) -> Option<TextExpr> {
+        let start = self.current().span;
+        self.bump();
+        if !self.expect_kind(&TokenKind::LParen, "`(` after `entity_nbt_text`") {
+            return None;
+        }
+        let (path, _path_span) = self.parse_text_literal()?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after entity_nbt_text NBT path") {
+            return None;
+        }
+        Some(TextExpr::EntityNbtText {
+            path,
+            span: start.join(self.previous_span()),
         })
     }
 
@@ -1832,6 +1884,8 @@ const fn predicate_span(predicate: &PredicateExpr) -> Span {
         | PredicateExpr::TypeNe { span, .. }
         | PredicateExpr::TagEq { span, .. }
         | PredicateExpr::TagNe { span, .. }
+        | PredicateExpr::GamemodeEq { span, .. }
+        | PredicateExpr::GamemodeNe { span, .. }
         | PredicateExpr::Score { span, .. }
         | PredicateExpr::Distance { span, .. }
         | PredicateExpr::And { span, .. } => *span,

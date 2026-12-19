@@ -179,7 +179,7 @@ fn collect_text_expression(
     candidates: &mut Vec<Candidate>,
 ) {
     match expression {
-        TextExpr::Literal { .. } => {}
+        TextExpr::Literal { .. } | TextExpr::EntityNbtText { .. } => {}
         TextExpr::Interpolate { value, .. } => collect_expression(value, program, candidates),
         TextExpr::Concat { left, right, .. } => {
             collect_text_expression(left, program, candidates);
@@ -247,7 +247,9 @@ fn collect_predicate(
         PredicateExpr::TypeEq { .. }
         | PredicateExpr::TypeNe { .. }
         | PredicateExpr::TagEq { .. }
-        | PredicateExpr::TagNe { .. } => {}
+        | PredicateExpr::TagNe { .. }
+        | PredicateExpr::GamemodeEq { .. }
+        | PredicateExpr::GamemodeNe { .. } => {}
         PredicateExpr::Score { value, .. } | PredicateExpr::Distance { value, .. } => {
             collect_expression(value, program, candidates);
         }

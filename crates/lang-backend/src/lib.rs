@@ -724,7 +724,7 @@ fn function_uses_player_health(function: &Function) -> bool {
             | Operation::SetEntityScore { value, .. } => uses_player_health(value),
             Operation::TellrawParts { parts, .. } | Operation::Actionbar { parts, .. } => {
                 parts.iter().any(|part| match part {
-                    AnalyzedTextPart::Text(_) => false,
+                    AnalyzedTextPart::Text(_) | AnalyzedTextPart::EntityNbtText { .. } => false,
                     AnalyzedTextPart::Score(expression) => uses_player_health(expression),
                 })
             }
@@ -1276,6 +1276,12 @@ fn render_text_components(
                             .push(format!("{{\"text\":{}}}", json_string(&value.to_string())));
                     }
                 }
+            }
+            AnalyzedTextPart::EntityNbtText { path } => {
+                components.push(format!(
+                    "{{\"nbt\":{},\"entity\":\"@s\",\"interpret\":false}}",
+                    json_string(path)
+                ));
             }
         }
     }

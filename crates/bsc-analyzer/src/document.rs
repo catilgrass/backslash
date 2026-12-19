@@ -1025,7 +1025,7 @@ impl<'a> Resolver<'a> {
 
     fn walk_text_expr(&mut self, expression: &TextExpr) {
         match expression {
-            TextExpr::Literal { .. } => {}
+            TextExpr::Literal { .. } | TextExpr::EntityNbtText { .. } => {}
             TextExpr::Interpolate { value, .. } => self.walk_int_expr(value),
             TextExpr::Concat { left, right, .. } => {
                 self.walk_text_expr(left);
@@ -1063,7 +1063,9 @@ impl<'a> Resolver<'a> {
             PredicateExpr::TypeEq { .. }
             | PredicateExpr::TypeNe { .. }
             | PredicateExpr::TagEq { .. }
-            | PredicateExpr::TagNe { .. } => {}
+            | PredicateExpr::TagNe { .. }
+            | PredicateExpr::GamemodeEq { .. }
+            | PredicateExpr::GamemodeNe { .. } => {}
             PredicateExpr::Score { value, .. } | PredicateExpr::Distance { value, .. } => {
                 self.walk_int_expr(value);
             }

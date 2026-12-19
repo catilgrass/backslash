@@ -2180,3 +2180,48 @@ fn general_position_and_state_primitives_reject_invalid_inputs() {
         assert!(output.pack.is_none(), "{source}");
     }
 }
+
+#[test]
+fn despawn_rescue_alert_uses_general_entity_text_and_gamemode() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/despawn_rescue_alert.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing despawn rescue example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "execute as @e[type=minecraft:item] at @s run function",
+        "data get entity @s Age",
+        "data get entity @s Item.Count",
+        "data get entity @s Pos[0]",
+        "tellraw @a[distance=..32,gamemode=!spectator]",
+        r#"{"nbt":"Item.id","entity":"@s","interpret":false}"#,
+        "playsound minecraft:block.note_block.bell master @a[distance=..32,gamemode=!spectator] ~ ~ ~ 1 1",
+        "scoreboard players set @s bs.despawnrescue.u.despawn_alerted 1",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+}
+
+#[test]
+fn entity_nbt_text_and_gamemode_reject_invalid_inputs() {
+    for source in [
+        "namespace x; use std.exe; fn main() { tellraw(@a, entity_nbt_text(\"bad path\")); }",
+        "namespace x; use std.exe; fn main() { let msg = \"x\" + entity_nbt_text(\"Item.id\"); }",
+        "namespace x; use std.exe; fn main() { tellraw(select(@a, p => p.gamemode == \"walking\"), \"x\"); }",
+        "namespace x; use std.exe; fn main() { tellraw(select(@a, p => p.gamemode != \"spectator\" && p.gamemode == \"survival\"), \"x\"); }",
+    ] {
+        let output = compile(source);
+        assert!(output.pack.is_none(), "{source}");
+    }
+}

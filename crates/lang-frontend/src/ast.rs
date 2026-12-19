@@ -243,6 +243,20 @@ pub enum PredicateExpr {
         /// Source span.
         span: Span,
     },
+    /// `p.gamemode == "mode"`
+    GamemodeEq {
+        /// Game mode name.
+        value: String,
+        /// Source span.
+        span: Span,
+    },
+    /// `p.gamemode != "mode"`
+    GamemodeNe {
+        /// Game mode name to exclude.
+        value: String,
+        /// Source span.
+        span: Span,
+    },
     /// `p.scores.objective <op> constant`
     Score {
         /// Scoreboard objective name.
@@ -459,6 +473,13 @@ pub enum TextExpr {
         /// Source span.
         span: Span,
     },
+    /// `entity_nbt_text("path")` runtime NBT string interpolation.
+    EntityNbtText {
+        /// NBT path in the current execution entity.
+        path: String,
+        /// Source span.
+        span: Span,
+    },
     /// `left + right` text concatenation.
     Concat {
         /// Left operand.
@@ -477,6 +498,7 @@ impl TextExpr {
         match self {
             Self::Literal { span, .. }
             | Self::Interpolate { span, .. }
+            | Self::EntityNbtText { span, .. }
             | Self::Concat { span, .. } => *span,
         }
     }

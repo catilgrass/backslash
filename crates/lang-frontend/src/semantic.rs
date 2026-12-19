@@ -334,6 +334,11 @@ pub enum AnalyzedTextPart {
     Text(String),
     /// Runtime integer snapshot rendered as a scoreboard text component.
     Score(AnalyzedIntExpr),
+    /// Runtime entity NBT string rendered as an NBT text component.
+    EntityNbtText {
+        /// NBT path in the current execution entity.
+        path: String,
+    },
 }
 
 /// A checked conditional expression.
@@ -530,6 +535,7 @@ struct SelectorParts {
     tags: BTreeSet<String>,
     scores: BTreeMap<String, (Option<i64>, Option<i64>)>,
     distance: Option<(Option<i64>, Option<i64>)>,
+    gamemode: Option<(String, bool)>,
 }
 
 fn format_score_range(low: Option<i64>, high: Option<i64>) -> String {
@@ -1627,6 +1633,12 @@ impl Analyzer {
         if let Some((low, high)) = parts.distance {
             arguments.push(format!("distance={}", format_score_range(low, high)));
         }
+        if let Some((gamemode, negated)) = &parts.gamemode {
+            arguments.push(format!(
+                "gamemode={}{gamemode}",
+                if *negated { "!" } else { "" }
+            ));
+        }
         if arguments.is_empty() {
             Some(select.base.clone())
         } else {
@@ -1663,6 +1675,12 @@ impl Analyzer {
             }
             PredicateExpr::Distance { op, value, span } => {
                 self.apply_distance_predicate(*op, value, *span, parts)?;
+            }
+            PredicateExpr::GamemodeEq { value, span } => {
+                self.apply_gamemode_predicate(value, false, *span, parts)?;
+            }
+            PredicateExpr::GamemodeNe { value, span } => {
+                self.apply_gamemode_predicate(value, true, *span, parts)?;
             }
             PredicateExpr::And { left, right, .. } => {
                 self.apply_selector_predicate(left, parts)?;
@@ -1884,6 +1902,35 @@ impl Analyzer {
         Some(())
     }
 
+    fn apply_gamemode_predicate(
+        &mut self,
+        value: &str,
+        negated: bool,
+        span: Span,
+        parts: &mut SelectorParts,
+    ) -> Option<()> {
+        if !matches!(value, "survival" | "creative" | "adventure" | "spectator") {
+            self.error(
+                codes::SELECT_UNSUPPORTED,
+                "type",
+                span,
+                "gamemode must be `survival`, `creative`, `adventure`, or `spectator`",
+            );
+            return None;
+        }
+        if parts.gamemode.is_some() {
+            self.error(
+                codes::SELECT_UNSUPPORTED,
+                "type",
+                span,
+                "only one gamemode predicate is supported in one selector",
+            );
+            return None;
+        }
+        parts.gamemode = Some((value.to_owned(), negated));
+        Some(())
+    }
+
     fn selector_bound_uses_runtime_local(&self, value: &IntExpr) -> bool {
         match value {
             IntExpr::Constant(path) => {
@@ -2028,6 +2075,15 @@ impl Analyzer {
                     }
                 }
                 self.evaluate(value).map(|number| number.to_string())
+            }
+            TextExpr::EntityNbtText { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    *span,
+                    "`entity_nbt_text(...)` is a runtime entity query and cannot be used in compile-time text expressions",
+                );
+                None
             }
         }
     }
@@ -3038,6 +3094,18 @@ impl Analyzer {
                 }
                 let number = self.evaluate(value)?;
                 Some(vec![AnalyzedTextPart::Text(number.to_string())])
+            }
+            TextExpr::EntityNbtText { path, span } => {
+                if !is_valid_nbt_path(path) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        "entity_nbt_text expects a nonempty NBT path containing only letters, digits, `_`, `.`, `[`, and `]`",
+                    );
+                    return None;
+                }
+                Some(vec![AnalyzedTextPart::EntityNbtText { path: path.clone() }])
             }
         }
     }
