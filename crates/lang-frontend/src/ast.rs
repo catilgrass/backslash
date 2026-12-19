@@ -638,6 +638,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// A compile-time vanilla enchantment max-level lookup.
+    MaxEnchantmentLevel {
+        /// Resource location or short vanilla enchantment id.
+        enchantment: String,
+        /// Source span.
+        span: Span,
+    },
     /// Anvil material repair result from max damage, current damage, and material count.
     AnvilMaterialRepair {
         /// Maximum durability expression.
@@ -756,6 +763,7 @@ impl IntExpr {
             | Self::FluidTickDelay { span, .. }
             | Self::LlamaStorageSlots { span, .. }
             | Self::FoodNutrition { span, .. }
+            | Self::MaxEnchantmentLevel { span, .. }
             | Self::AnvilMaterialRepair { span, .. }
             | Self::XpDroppedOnDeath { span, .. }
             | Self::AnvilPriorWorkPenalty { span, .. }

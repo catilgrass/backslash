@@ -3426,6 +3426,74 @@ fn xp_dropped_on_death_folds_seven_per_level_and_cap() {
 }
 
 #[test]
+fn max_enchantment_level_folds_official_enchantment_registry() {
+    let cases = [
+        ("protection", 4),
+        ("feather_falling", 4),
+        ("respiration", 3),
+        ("aqua_affinity", 1),
+        ("thorns", 3),
+        ("depth_strider", 3),
+        ("frost_walker", 2),
+        ("binding_curse", 1),
+        ("soul_speed", 3),
+        ("swift_sneak", 3),
+        ("sharpness", 5),
+        ("smite", 5),
+        ("bane_of_arthropods", 5),
+        ("knockback", 2),
+        ("fire_aspect", 2),
+        ("looting", 3),
+        ("efficiency", 5),
+        ("silk_touch", 1),
+        ("fortune", 3),
+        ("power", 5),
+        ("punch", 2),
+        ("flame", 1),
+        ("infinity", 1),
+        ("loyalty", 3),
+        ("impaling", 5),
+        ("riptide", 3),
+        ("channeling", 1),
+        ("multishot", 1),
+        ("quick_charge", 3),
+        ("piercing", 4),
+        ("mending", 1),
+        ("vanishing_curse", 1),
+    ];
+    for (enchantment, expected) in cases {
+        let source = format!(
+            "namespace enchcheck; use std.exe; fn main() {{ tellraw(@a, \"e=\" + max_enchantment_level(minecraft:{enchantment})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{enchantment}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/enchcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"e={expected}\"}}")),
+            "{enchantment}: {}",
+            main.contents
+        );
+    }
+    for invalid in ["minecraft:not_an_enchantment", "minecraft:stone"] {
+        let source = format!(
+            "namespace enchcheck; use std.exe; fn main() {{ let e = max_enchantment_level({invalid}); }}"
+        );
+        let output = compile(&source);
+        assert!(output.pack.is_none(), "{invalid} should be rejected");
+    }
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

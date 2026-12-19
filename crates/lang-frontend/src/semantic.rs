@@ -1858,6 +1858,7 @@ impl Analyzer {
             | IntExpr::CompostChance { .. }
             | IntExpr::FluidTickDelay { .. }
             | IntExpr::FoodNutrition { .. }
+            | IntExpr::MaxEnchantmentLevel { .. }
             | IntExpr::EnchantingPower { .. }
             | IntExpr::BeaconLevel { .. }
             | IntExpr::StorageSignal { .. } => false,
@@ -2569,7 +2570,8 @@ impl Analyzer {
             | IntExpr::FuelBurnTime { .. }
             | IntExpr::CompostChance { .. }
             | IntExpr::FluidTickDelay { .. }
-            | IntExpr::FoodNutrition { .. } => {
+            | IntExpr::FoodNutrition { .. }
+            | IntExpr::MaxEnchantmentLevel { .. } => {
                 self.evaluate(expression).map(AnalyzedIntExpr::Literal)
             }
             IntExpr::EnchantingPower { x, y, z, .. } => {
@@ -3092,7 +3094,8 @@ impl Analyzer {
             | IntExpr::FuelBurnTime { .. }
             | IntExpr::CompostChance { .. }
             | IntExpr::FluidTickDelay { .. }
-            | IntExpr::FoodNutrition { .. } => false,
+            | IntExpr::FoodNutrition { .. }
+            | IntExpr::MaxEnchantmentLevel { .. } => false,
             IntExpr::VillagerLevel { xp, .. } => self.int_expr_has_runtime_value(xp),
             IntExpr::EffectInterval { amplifier, .. }
             | IntExpr::InstantEffectDelta { amplifier, .. } => {
@@ -3421,6 +3424,18 @@ impl Analyzer {
                         "const",
                         *span,
                         format!("unknown vanilla Minecraft 1.20.1 item `{item}`"),
+                    );
+                    return None;
+                };
+                Some(value)
+            }
+            IntExpr::MaxEnchantmentLevel { enchantment, span } => {
+                let Some(value) = enchantment_max_level(enchantment) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        format!("unknown vanilla Minecraft 1.20.1 enchantment `{enchantment}`"),
                     );
                     return None;
                 };
@@ -4198,6 +4213,15 @@ fn food_nutrition(item: &str) -> Option<i32> {
             .find_map(|(name, value)| (*name == short).then_some(*value))
             .unwrap_or(0),
     )
+}
+
+fn enchantment_max_level(enchantment: &str) -> Option<i32> {
+    let short = enchantment
+        .strip_prefix("minecraft:")
+        .unwrap_or(enchantment);
+    crate::items::ENCHANTMENT_MAX_LEVEL_ITEMS
+        .iter()
+        .find_map(|(name, value)| (*name == short).then_some(*value))
 }
 
 fn suspicious_stew_effect(flower: &str) -> Option<&'static str> {

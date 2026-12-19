@@ -867,7 +867,8 @@ impl<'a> Resolver<'a> {
             | IntExpr::FuelBurnTime { .. }
             | IntExpr::CompostChance { .. }
             | IntExpr::FluidTickDelay { .. }
-            | IntExpr::FoodNutrition { .. } => {}
+            | IntExpr::FoodNutrition { .. }
+            | IntExpr::MaxEnchantmentLevel { .. } => {}
             IntExpr::Constant(path) => self.reference_constant(path),
             IntExpr::Call { callee, args, .. } => {
                 self.reference_callee(callee);

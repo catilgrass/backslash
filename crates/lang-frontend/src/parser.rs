@@ -1634,6 +1634,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "food_nutrition" {
                     return self.parse_food_nutrition(&callee);
                 }
+                if callee.joined() == "max_enchantment_level" {
+                    return self.parse_max_enchantment_level(&callee);
+                }
                 if callee.joined() == "anvil_material_repair" {
                     return self.parse_anvil_material_repair(&callee);
                 }
@@ -2151,6 +2154,41 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(IntExpr::FoodNutrition {
             item,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_max_enchantment_level(&mut self, callee: &Path) -> Option<IntExpr> {
+        let enchantment = match &self.current().kind {
+            TokenKind::Text(text) => {
+                let enchantment = text.clone();
+                self.bump();
+                enchantment
+            }
+            TokenKind::Identifier(namespace) => {
+                let namespace = namespace.clone();
+                self.bump();
+                if !self.expect_kind(&TokenKind::Colon, "`:` after the enchantment namespace") {
+                    return None;
+                }
+                let path = self.expect_name("an enchantment path after `:`")?;
+                format!("{namespace}:{}", path.text)
+            }
+            _ => {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "expected an enchantment id or string literal",
+                );
+                return None;
+            }
+        };
+        if !self.expect_kind(&TokenKind::RParen, "`)` after the enchantment id") {
+            return None;
+        }
+        Some(IntExpr::MaxEnchantmentLevel {
+            enchantment,
             span: callee.span.join(self.previous_span()),
         })
     }

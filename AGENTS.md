@@ -269,3 +269,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/128-anvil-material-repair-expression.md` | anvil_material_repair(max,damage,materials): step=max/4, repaired=min(damage,materials*step), const validation and runtime scoreboard |
 
 | `docs/129-xp-dropped-on-death-expression.md` | xp_dropped_on_death(level): min(7*level,100), const folding and runtime scoreboard clamp |
+
+| `docs/130-max-enchantment-level-lookup.md` | max_enchantment_level(id): official enchantment registry max-level table (39 entries), compile-time lookup |
