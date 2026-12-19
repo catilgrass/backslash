@@ -785,7 +785,10 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         }
         | AnalyzedIntExpr::LlamaStorageSlots(inner)
         | AnalyzedIntExpr::MapScaleSpan(inner)
-        | AnalyzedIntExpr::BlazePowderNeeded(inner) => uses_player_health(inner),
+        | AnalyzedIntExpr::BlazePowderNeeded(inner)
+        | AnalyzedIntExpr::NetherScaledCoordinate {
+            coordinate: inner, ..
+        } => uses_player_health(inner),
         AnalyzedIntExpr::GrindstoneDurability {
             max_damage,
             remaining_a,
@@ -1240,6 +1243,12 @@ fn emit_int_expression(
         AnalyzedIntExpr::BlazePowderNeeded(brew_rounds) => {
             emit_blaze_powder_needed(lines, program, brew_rounds, function, objective, next_temp)
         }
+        AnalyzedIntExpr::NetherScaledCoordinate {
+            coordinate,
+            to_nether,
+        } => emit_nether_scaled_coordinate(
+            lines, program, coordinate, *to_nether, function, objective, next_temp,
+        ),
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1395,6 +1404,39 @@ fn emit_beacon_level(
     lines.push(format!(
         "execute unless block {x} {y} {z} minecraft:beacon run scoreboard players set {result} {objective} 0"
     ));
+    Operand::Holder(result)
+}
+
+fn emit_nether_scaled_coordinate(
+    lines: &mut Vec<String>,
+    program: &Program,
+    coordinate: &AnalyzedIntExpr,
+    to_nether: bool,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let coordinate =
+        emit_int_expression(lines, program, coordinate, function, objective, next_temp);
+    let coordinate = materialize(lines, coordinate, function, objective, next_temp);
+    let result = allocate_temp(next_temp, function);
+    let constant = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} = {coordinate} {objective}"
+    ));
+    lines.push(format!("scoreboard players set {constant} {objective} 8"));
+    if to_nether {
+        lines.push(format!(
+            "execute if score {coordinate} {objective} matches ..-1 run scoreboard players remove {result} {objective} 7"
+        ));
+        lines.push(format!(
+            "scoreboard players operation {result} {objective} /= {constant} {objective}"
+        ));
+    } else {
+        lines.push(format!(
+            "scoreboard players operation {result} {objective} *= {constant} {objective}"
+        ));
+    }
     Operand::Holder(result)
 }
 

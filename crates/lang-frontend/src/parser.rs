@@ -1643,6 +1643,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "blaze_powder_needed" {
                     return self.parse_blaze_powder_needed(&callee);
                 }
+                if callee.joined() == "nether_scaled_coordinate" {
+                    return self.parse_nether_scaled_coordinate(&callee);
+                }
                 if callee.joined() == "anvil_material_repair" {
                     return self.parse_anvil_material_repair(&callee);
                 }
@@ -2220,6 +2223,28 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(IntExpr::BlazePowderNeeded {
             brew_rounds: Box::new(brew_rounds),
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_nether_scaled_coordinate(&mut self, callee: &Path) -> Option<IntExpr> {
+        let coordinate = self.parse_int_expr()?;
+        if !self.expect_kind(
+            &TokenKind::Comma,
+            "`,` after nether_scaled_coordinate coordinate",
+        ) {
+            return None;
+        }
+        let to_nether = self.parse_bool_literal("to_nether")?;
+        if !self.expect_kind(
+            &TokenKind::RParen,
+            "`)` after nether_scaled_coordinate arguments",
+        ) {
+            return None;
+        }
+        Some(IntExpr::NetherScaledCoordinate {
+            coordinate: Box::new(coordinate),
+            to_nether,
             span: callee.span.join(self.previous_span()),
         })
     }

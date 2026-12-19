@@ -3608,6 +3608,85 @@ fn blaze_powder_needed_folds_twenty_round_groups_and_rejects_negative() {
 }
 
 #[test]
+fn nether_scaled_coordinate_floors_negatives_and_scales_both_directions() {
+    let cases = [
+        (0, true, 0),
+        (7, true, 0),
+        (8, true, 1),
+        (15, true, 1),
+        (100, true, 12),
+        (-1, true, -1),
+        (-7, true, -1),
+        (-8, true, -1),
+        (-9, true, -2),
+        (-100, true, -13),
+        (0, false, 0),
+        (1, false, 8),
+        (12, false, 96),
+        (-13, false, -104),
+        (100, false, 800),
+    ];
+    for (coordinate, to_nether, expected) in cases {
+        let source = format!(
+            "namespace nethercheck; use std.exe; fn main() {{ tellraw(@a, \"n=\" + nether_scaled_coordinate({coordinate}, {to_nether})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{coordinate}/{to_nether}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/nethercheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"n={expected}\"}}")),
+            "{coordinate}/{to_nether}: {}",
+            main.contents
+        );
+    }
+    let to_nether = compile(
+        "namespace nethercheck; use std.exe; fn main() { let x = -9; let y = nether_scaled_coordinate(x, true); tellraw(@a, \"n=\" + y); }",
+    );
+    assert!(
+        to_nether.diagnostics.is_empty(),
+        "{:?}",
+        to_nether.diagnostics
+    );
+    let pack = to_nether.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/nethercheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing runtime main"));
+    assert!(main.contents.contains("execute if score #main.__local.0 bs.nethercheck.vars matches ..-1 run scoreboard players remove #main.__tmp.0 bs.nethercheck.vars 7"));
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.nethercheck.vars /= #main.__tmp.1 bs.nethercheck.vars"));
+    let to_overworld = compile(
+        "namespace nethercheck; use std.exe; fn main() { let x = -13; let y = nether_scaled_coordinate(x, false); tellraw(@a, \"n=\" + y); }",
+    );
+    assert!(
+        to_overworld.diagnostics.is_empty(),
+        "{:?}",
+        to_overworld.diagnostics
+    );
+    let pack = to_overworld.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/nethercheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing reverse main"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.1 bs.nethercheck.vars 8")
+    );
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.nethercheck.vars *= #main.__tmp.1 bs.nethercheck.vars"));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

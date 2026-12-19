@@ -659,6 +659,15 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Nether coordinate scaling between overworld and nether.
+    NetherScaledCoordinate {
+        /// Horizontal coordinate expression.
+        coordinate: Box<Self>,
+        /// Whether converting from overworld to nether.
+        to_nether: bool,
+        /// Source span.
+        span: Span,
+    },
     /// Anvil material repair result from max damage, current damage, and material count.
     AnvilMaterialRepair {
         /// Maximum durability expression.
@@ -780,6 +789,7 @@ impl IntExpr {
             | Self::MaxEnchantmentLevel { span, .. }
             | Self::MapScaleSpan { span, .. }
             | Self::BlazePowderNeeded { span, .. }
+            | Self::NetherScaledCoordinate { span, .. }
             | Self::AnvilMaterialRepair { span, .. }
             | Self::XpDroppedOnDeath { span, .. }
             | Self::AnvilPriorWorkPenalty { span, .. }

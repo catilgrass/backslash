@@ -374,6 +374,13 @@ pub enum AnalyzedIntExpr {
     MapScaleSpan(Box<Self>),
     /// Runtime blaze powder count for brewing rounds.
     BlazePowderNeeded(Box<Self>),
+    /// Runtime nether coordinate scaling.
+    NetherScaledCoordinate {
+        /// Horizontal coordinate expression.
+        coordinate: Box<Self>,
+        /// Whether converting from overworld to nether.
+        to_nether: bool,
+    },
     /// Runtime grindstone merged durability calculation.
     GrindstoneDurability {
         /// Maximum durability expression.
@@ -1836,6 +1843,9 @@ impl Analyzer {
             | IntExpr::XpDroppedOnDeath { level, .. }
             | IntExpr::BlazePowderNeeded {
                 brew_rounds: level, ..
+            }
+            | IntExpr::NetherScaledCoordinate {
+                coordinate: level, ..
             } => self.selector_bound_uses_runtime_local(level),
             IntExpr::GrindstoneDurability {
                 max_damage,
@@ -2175,6 +2185,31 @@ impl Analyzer {
                 amplifier: Box::new(other),
             }),
         }
+    }
+
+    fn analyze_nether_scaled_coordinate(
+        &mut self,
+        coordinate: &IntExpr,
+        to_nether: bool,
+        span: Span,
+    ) -> Option<AnalyzedIntExpr> {
+        let coordinate = self.analyze_runtime_expr(coordinate)?;
+        if let AnalyzedIntExpr::Literal(value) = &coordinate {
+            let Some(scaled) = nether_scaled_coordinate_value(*value, to_nether) else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    span,
+                    "nether_scaled_coordinate result overflows a 32-bit integer",
+                );
+                return None;
+            };
+            return Some(AnalyzedIntExpr::Literal(scaled));
+        }
+        Some(AnalyzedIntExpr::NetherScaledCoordinate {
+            coordinate: Box::new(coordinate),
+            to_nether,
+        })
     }
 
     fn analyze_blaze_powder_needed(
@@ -2684,6 +2719,11 @@ impl Analyzer {
             IntExpr::BlazePowderNeeded { brew_rounds, span } => {
                 self.analyze_blaze_powder_needed(brew_rounds, *span)
             }
+            IntExpr::NetherScaledCoordinate {
+                coordinate,
+                to_nether,
+                span,
+            } => self.analyze_nether_scaled_coordinate(coordinate, *to_nether, *span),
             IntExpr::Binary {
                 op,
                 left,
@@ -3167,6 +3207,9 @@ impl Analyzer {
             | IntExpr::XpDroppedOnDeath { level, .. }
             | IntExpr::BlazePowderNeeded {
                 brew_rounds: level, ..
+            }
+            | IntExpr::NetherScaledCoordinate {
+                coordinate: level, ..
             } => self.int_expr_has_runtime_value(level),
             IntExpr::GrindstoneDurability {
                 max_damage,
@@ -3756,6 +3799,23 @@ impl Analyzer {
                 }
                 blaze_powder_needed_value(brew_rounds)
             }
+            IntExpr::NetherScaledCoordinate {
+                coordinate,
+                to_nether,
+                span,
+            } => {
+                let coordinate = self.evaluate(coordinate)?;
+                let Some(scaled) = nether_scaled_coordinate_value(coordinate, *to_nether) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "nether_scaled_coordinate result overflows a 32-bit integer",
+                    );
+                    return None;
+                };
+                Some(scaled)
+            }
             IntExpr::Call { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -3958,7 +4018,10 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         }
         | AnalyzedIntExpr::LlamaStorageSlots(inner)
         | AnalyzedIntExpr::MapScaleSpan(inner)
-        | AnalyzedIntExpr::BlazePowderNeeded(inner) => {
+        | AnalyzedIntExpr::BlazePowderNeeded(inner)
+        | AnalyzedIntExpr::NetherScaledCoordinate {
+            coordinate: inner, ..
+        } => {
             collect_expression_call(caller, inner, calls);
         }
         AnalyzedIntExpr::GrindstoneDurability {
@@ -4386,6 +4449,15 @@ fn blaze_powder_needed_value(brew_rounds: i32) -> Option<i32> {
         return None;
     }
     i32::try_from((i64::from(brew_rounds) + 19) / 20).ok()
+}
+
+fn nether_scaled_coordinate_value(coordinate: i32, to_nether: bool) -> Option<i32> {
+    let value = if to_nether {
+        i64::from(coordinate).div_euclid(8)
+    } else {
+        i64::from(coordinate) * 8
+    };
+    i32::try_from(value).ok()
 }
 
 fn instant_effect_signed_base(effect: &str, undead: bool) -> i32 {

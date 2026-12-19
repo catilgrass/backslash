@@ -275,3 +275,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/131-map-scale-span-expression.md` | map_scale_span(scale): 128<<scale for 0..4, const validation and runtime -1 + broadcast |
 
 | `docs/132-blaze-powder-needed-expression.md` | blaze_powder_needed(rounds): ceil(rounds/20), const folding and runtime scoreboard; negative runtime broadcast+-1 |
+
+| `docs/133-nether-scaled-coordinate-expression.md` | nether_scaled_coordinate(c,to_nether): floor division by 8 for negatives and x8 reverse; const folding and runtime scoreboard |

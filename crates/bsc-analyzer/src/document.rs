@@ -910,6 +910,9 @@ impl<'a> Resolver<'a> {
             | IntExpr::MapScaleSpan { scale: level, .. }
             | IntExpr::BlazePowderNeeded {
                 brew_rounds: level, ..
+            }
+            | IntExpr::NetherScaledCoordinate {
+                coordinate: level, ..
             } => self.walk_int_expr(level),
             IntExpr::GrindstoneDurability {
                 max_damage,
