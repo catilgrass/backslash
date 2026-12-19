@@ -3837,6 +3837,43 @@ fn pillager_patrol_captain_alert_uses_leader_nbt_and_entity_dedup() {
 
 #[allow(clippy::literal_string_with_formatting_args)]
 #[test]
+fn charged_creeper_alert_uses_powered_nbt_and_entity_dedup() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/charged_creeper_alert.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing charged creeper example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "execute as @e[type=minecraft:creeper,nbt={powered:1b}] at @s run function",
+        "scoreboard objectives add bs.chargedcreeperalert.u.creeper_alerted dummy",
+        "run scoreboard players get @s bs.chargedcreeperalert.u.creeper_alerted",
+        "if entity @a[distance=..64,gamemode=!spectator]",
+        "data get entity @s Pos[0]",
+        "data get entity @s Pos[1]",
+        "data get entity @s Pos[2]",
+        "scoreboard players set @s bs.chargedcreeperalert.u.creeper_alerted 1",
+        "scoreboard players set #__bs_hook_0.timer bs.chargedcreeperalert.vars 10",
+        "\"Charged creeper spotted at \"",
+        "tellraw @a[distance=..64,gamemode=!spectator]",
+        "playsound minecraft:event.raid.horn master @a[distance=..64,gamemode=!spectator] ~ ~ ~ 5 1",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+}
+
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
 fn anvil_repair_penalty_check_reads_selected_main_hand_and_computes_next_penalty() {
     let source = fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
