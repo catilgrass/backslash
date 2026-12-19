@@ -1912,6 +1912,20 @@ impl Analyzer {
                 };
                 Some(AnalyzedCondition::Bool(pushable))
             }
+            Condition::PotionCanBeUpgraded { effect, span } => {
+                let Some(upgradeable) = potion_can_be_upgraded(effect) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        format!(
+                            "`{effect}` is not a base brewable potion in vanilla Minecraft 1.20.1"
+                        ),
+                    );
+                    return None;
+                };
+                Some(AnalyzedCondition::Bool(upgradeable))
+            }
             Condition::Compare {
                 left,
                 op,
@@ -4494,6 +4508,28 @@ fn brewable_potion_duration(effect: &str) -> Option<i32> {
     crate::items::BREWABLE_POTION_DURATIONS
         .iter()
         .find_map(|(name, value)| (*name == short).then_some(*value))
+}
+
+fn potion_can_be_upgraded(effect: &str) -> Option<bool> {
+    let short = effect.strip_prefix("minecraft:").unwrap_or(effect);
+    if !crate::items::BREWABLE_POTION_DURATIONS
+        .iter()
+        .any(|(name, _)| *name == short)
+    {
+        return None;
+    }
+    Some(matches!(
+        short,
+        "leaping"
+            | "swiftness"
+            | "slowness"
+            | "turtle_master"
+            | "healing"
+            | "harming"
+            | "poison"
+            | "regeneration"
+            | "strength"
+    ))
 }
 
 fn suspicious_stew_effect(flower: &str) -> Option<&'static str> {

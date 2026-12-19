@@ -281,3 +281,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/134-brewable-potion-duration-lookup.md` | brewable_potion_duration(effect): 15 base brewable potion durations in ticks, compile-time lookup |
 
 | `docs/135-sleepers-needed-expression.md` | sleepers_needed(count,percentage): ceil(count*pct/100), count 0 -> 0, percentage 1..100 validation |
+
+| `docs/136-potion-can-be-upgraded-condition.md` | potion_can_be_upgraded(effect): compile-time boolean condition for 9 glowstone-upgradeable base potions |

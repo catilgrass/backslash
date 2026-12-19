@@ -3814,6 +3814,78 @@ fn sleepers_needed_folds_percentage_ceil_and_validates_range() {
 }
 
 #[test]
+fn potion_can_be_upgraded_folds_glowstone_upgrade_table() {
+    let cases = [
+        ("leaping", true),
+        ("swiftness", true),
+        ("slowness", true),
+        ("turtle_master", true),
+        ("healing", true),
+        ("harming", true),
+        ("poison", true),
+        ("regeneration", true),
+        ("strength", true),
+        ("night_vision", false),
+        ("invisibility", false),
+        ("fire_resistance", false),
+        ("water_breathing", false),
+        ("weakness", false),
+        ("slow_falling", false),
+    ];
+    for (effect, expected) in cases {
+        let source = format!(
+            "namespace potionupcheck; use std.exe; fn main() {{ if potion_can_be_upgraded(minecraft:{effect}) {{ tellraw(@a, \"yes\"); }} else {{ tellraw(@a, \"no\"); }} }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{effect}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/potionupcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        let mut called = Vec::new();
+        for line in main.contents.lines() {
+            let Some(id) = line.strip_prefix("function ") else {
+                continue;
+            };
+            let Some((namespace, path)) = id.split_once(':') else {
+                continue;
+            };
+            let file_path = format!("data/{namespace}/functions/{path}.mcfunction");
+            let Some(file) = pack.files.iter().find(|file| file.path == file_path) else {
+                continue;
+            };
+            called.push(file.contents.clone());
+        }
+        let expected_text = if expected { "\"yes\"" } else { "\"no\"" };
+        let other_text = if expected { "\"no\"" } else { "\"yes\"" };
+        assert!(
+            called
+                .iter()
+                .any(|contents| contents.contains(expected_text)),
+            "{effect}: expected {expected_text}, main={}",
+            main.contents
+        );
+        assert!(
+            !called.iter().any(|contents| contents.contains(other_text)),
+            "{effect}: unexpected {other_text}"
+        );
+    }
+    for invalid in ["minecraft:luck", "minecraft:bad_omen", "minecraft:stone"] {
+        let source = format!(
+            "namespace potionupcheck; use std.exe; fn main() {{ if potion_can_be_upgraded({invalid}) {{ tellraw(@a, \"yes\"); }} }}"
+        );
+        let output = compile(&source);
+        assert!(output.pack.is_none(), "{invalid} should be rejected");
+    }
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

@@ -321,6 +321,13 @@ pub enum Condition {
         /// Source span.
         span: Span,
     },
+    /// A compile-time check for whether a base potion has a glowstone upgrade.
+    PotionCanBeUpgraded {
+        /// Base brewable potion/effect id.
+        effect: String,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl Condition {
@@ -330,7 +337,8 @@ impl Condition {
         match self {
             Self::Bool { span, .. }
             | Self::Compare { span, .. }
-            | Self::PistonPushable { span, .. } => *span,
+            | Self::PistonPushable { span, .. }
+            | Self::PotionCanBeUpgraded { span, .. } => *span,
         }
     }
 }
