@@ -2,9 +2,10 @@
 
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    ExecuteStmt, FnDecl, HookBinding, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name,
-    NearestBlockTarget, Param, Path, PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue,
-    StatHookSpec, StateDecl, Stmt, TextExpr, UseDecl, ValueType, WhileStmt,
+    ExecuteStmt, FnDecl, HookBinding, HookBlockFilter, HookDecl, IfStmt, IntExpr, IntOp, LetStmt,
+    LetTextStmt, Name, NearestBlockTarget, Param, Path, PredicateExpr, Program, ReturnStmt,
+    SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, TextExpr, UseDecl, ValueType,
+    WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -345,6 +346,7 @@ impl<'tokens> Parser<'tokens> {
         let event = self.parse_path("a hook event after `hook`")?;
         let mut bindings = Vec::new();
         let mut period = None;
+        let mut block_filter = None;
         let mut stat_spec = None;
         if event.joined() == "stat" {
             let (spec, binding) = self.parse_stat_hook_arguments()?;
@@ -371,41 +373,32 @@ impl<'tokens> Parser<'tokens> {
                 period = Some(expression);
                 self.expect_kind(&TokenKind::RParen, "`)` after the tick period");
             } else {
-                if !self.check_kind(&TokenKind::RParen) {
-                    loop {
+                if let TokenKind::Text(block) = &self.current().kind {
+                    let block = block.clone();
+                    let span = self.current().span;
+                    self.bump();
+                    block_filter = Some(HookBlockFilter { block, span });
+                    if !self.eat_kind(&TokenKind::Comma) {
                         let span = self.current().span;
-                        if let TokenKind::Identifier(name) = &self.current().kind {
-                            let name = (name != "_").then(|| Name {
-                                text: name.clone(),
-                                span,
-                            });
-                            self.bump();
-                            bindings.push(HookBinding { name, span });
-                        } else {
-                            self.error(
-                                codes::SYNTAX,
-                                span,
-                                "expected a hook payload binding or `_`",
-                            );
-                            self.skip_to_closing_paren();
-                            return None;
-                        }
-                        if self.eat_kind(&TokenKind::Comma) {
-                            if self.check_kind(&TokenKind::RParen) {
-                                let span = self.current().span;
-                                self.error(
-                                    codes::SYNTAX,
-                                    span,
-                                    "expected a hook binding after `,`",
-                                );
-                                return None;
-                            }
-                            continue;
-                        }
-                        break;
+                        self.error(
+                            codes::SYNTAX,
+                            span,
+                            "expected `,` after the hook block filter",
+                        );
+                        self.skip_to_closing_paren();
+                        return None;
+                    }
+                    if self.check_kind(&TokenKind::RParen) {
+                        let span = self.current().span;
+                        self.error(
+                            codes::SYNTAX,
+                            span,
+                            "expected a hook payload binding after the block filter",
+                        );
+                        return None;
                     }
                 }
-                self.expect_kind(&TokenKind::RParen, "`)` after the hook bindings");
+                bindings = self.parse_hook_bindings()?;
             }
         }
         self.parse_hook_return_type(before)?;
@@ -416,10 +409,47 @@ impl<'tokens> Parser<'tokens> {
             event,
             bindings,
             period,
+            block_filter,
             stat: stat_spec,
             body,
             span: start.join(end),
         })
+    }
+
+    fn parse_hook_bindings(&mut self) -> Option<Vec<HookBinding>> {
+        let mut bindings = Vec::new();
+        if !self.check_kind(&TokenKind::RParen) {
+            loop {
+                let span = self.current().span;
+                if let TokenKind::Identifier(name) = &self.current().kind {
+                    let name = (name != "_").then(|| Name {
+                        text: name.clone(),
+                        span,
+                    });
+                    self.bump();
+                    bindings.push(HookBinding { name, span });
+                } else {
+                    self.error(
+                        codes::SYNTAX,
+                        span,
+                        "expected a hook payload binding or `_`",
+                    );
+                    self.skip_to_closing_paren();
+                    return None;
+                }
+                if self.eat_kind(&TokenKind::Comma) {
+                    if self.check_kind(&TokenKind::RParen) {
+                        let span = self.current().span;
+                        self.error(codes::SYNTAX, span, "expected a hook binding after `,`");
+                        return None;
+                    }
+                    continue;
+                }
+                break;
+            }
+        }
+        self.expect_kind(&TokenKind::RParen, "`)` after the hook bindings");
+        Some(bindings)
     }
 
     fn parse_stat_hook_arguments(&mut self) -> Option<(StatHookSpec, HookBinding)> {

@@ -40,6 +40,8 @@ pub struct Hook {
     pub event: String,
     /// Effective tick period.
     pub period: u32,
+    /// Optional compile-time block id filter on the provider location.
+    pub block_filter: Option<String>,
     /// Statistic threshold watcher specification for `hook stat`.
     pub stat: Option<AnalyzedStatHook>,
     /// Named non-primary payload bindings and their local slots.
@@ -543,6 +545,7 @@ fn lower_hook(analyzed: &AnalyzedHook) -> Hook {
     Hook {
         event: analyzed.event.clone(),
         period: analyzed.period,
+        block_filter: analyzed.block_filter.clone(),
         stat: analyzed.stat.clone(),
         payloads: analyzed.payloads.clone(),
         states: analyzed

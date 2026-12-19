@@ -687,11 +687,22 @@ pub struct HookDecl {
     pub bindings: Vec<HookBinding>,
     /// Optional compile-time `period = expr` for tick hooks.
     pub period: Option<IntExpr>,
+    /// Optional leading compile-time block filter on a block interaction hook.
+    pub block_filter: Option<HookBlockFilter>,
     /// Optional statistic threshold specification for `hook stat(...)`.
     pub stat: Option<StatHookSpec>,
     /// Hook body.
     pub body: Block,
     /// Span of the whole declaration.
+    pub span: Span,
+}
+
+/// Compile-time block id filter for an event hook.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HookBlockFilter {
+    /// Vanilla block id used to restrict the provider location predicate.
+    pub block: String,
+    /// Source span of the block id.
     pub span: Span,
 }
 

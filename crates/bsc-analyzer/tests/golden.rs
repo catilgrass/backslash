@@ -1070,6 +1070,48 @@ function pet:__bs/internal/__bs_hook_0\n"
 }
 
 #[test]
+fn block_interact_hook_accepts_a_generic_block_id_filter() {
+    let source = "\
+namespace interactfilter;
+use std.exe;
+fn main() {}
+hook block.interact(\"minecraft:beacon\", user, _) {
+    tellraw(user, \"used\");
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let contents = |path: &str| {
+        pack.files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    assert_eq!(
+        contents("data/interactfilter/advancements/__bs/hooks/0.json"),
+        "{\"criteria\":{\"event\":{\"trigger\":\"minecraft:item_used_on_block\",\"conditions\":{\"location\":[{\"condition\":\"minecraft:location_check\",\"predicate\":{\"block\":{\"blocks\":[\"minecraft:beacon\"]}}}]}}},\"rewards\":{\"function\":\"interactfilter:__bs/hooks/0\"}}\n"
+    );
+    assert_eq!(
+        contents("data/interactfilter/functions/__bs/internal/__bs_hook_0.mcfunction"),
+        "tellraw @s {\"text\":\"used\"}\n"
+    );
+}
+
+#[test]
+fn block_interact_filter_rejects_unknown_blocks_states_tags_and_other_events() {
+    for source in [
+        "namespace x; use std.exe; fn main() {} hook block.interact(\"minecraft:not_a_block\", player, _) { };",
+        "namespace x; use std.exe; fn main() {} hook block.interact(\"minecraft:oak_stairs[facing=north]\", player, _) { };",
+        "namespace x; use std.exe; fn main() {} hook block.interact(\"#minecraft:beacon_base_blocks\", player, _) { };",
+        "namespace x; use std.exe; fn main() {} hook player.hurt(\"minecraft:stone\", primary, _) { };",
+    ] {
+        let output = compile(source);
+        assert!(output.pack.is_none(), "{source}");
+    }
+}
+
+#[test]
 fn item_consume_advancement_provider_uses_the_primary_player_binding() {
     let source = "\
 namespace consume;
@@ -2428,12 +2470,51 @@ fn block_scan_block_state_and_position_primitives_reject_invalid_inputs() {
         "namespace x; use std.exe; fn main() { execute in \"minecraft:overworld\" at each_block(\"minecraft:stone\", 1) { }; }",
         "namespace x; use std.exe; fn main() { execute as @a at each_block(\"minecraft:stone\", 1) { }; }",
         "namespace x; use std.exe; fn main() { execute at each_block(\"minecraft:not_a_block\", 1) { }; }",
+        "namespace x; use std.exe; fn main() { execute at each_block(\"#minecraft:\", 1) { }; }",
         "namespace x; use std.exe; const B = block_matches(\"minecraft:stone\"); fn main() {}",
         "namespace x; use std.exe; fn main() { let b = block_matches(\"not a block\"); }",
+        "namespace x; use std.exe; fn main() { let b = block_matches(\"#not a tag\"); }",
         "namespace x; use std.exe; fn main() { let p = position_int(\"w\"); }",
     ] {
         let output = compile(source);
         assert!(output.pack.is_none(), "{source}");
+    }
+}
+
+#[test]
+fn block_search_and_match_targets_accept_vanilla_block_tags() {
+    let source = "\
+namespace blocktags;
+use std.exe;
+fn main() {
+    execute at each_block(\"#minecraft:beacon_base_blocks\", 7) {
+        let matched = block_matches(\"#minecraft:beacon_base_blocks\");
+        if matched == 1 {
+            execute at nearest_block(\"#minecraft:iron_block\", 2) {
+                tellraw(@a, \"tagged\");
+            };
+        };
+    };
+}
+";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "if block ~ ~ ~ #minecraft:beacon_base_blocks positioned ~0.5 ~0.5 ~0.5 run function",
+        "if block ~ ~ ~ #minecraft:beacon_base_blocks",
+        "if block ~ ~ ~ #minecraft:iron_block run summon minecraft:marker",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated block tag fragment: {expected}"
+        );
     }
 }
 
@@ -2929,6 +3010,55 @@ fn bell_restock_report_counts_current_villagers_around_the_ringing_bell() {
         "{\"text\":\" done\"}",
         "scoreboard players operation #__bs_block_0.__tmp.15 bs.bellrestock.vars -= #__bs_block_0.__local.1 bs.bellrestock.vars",
         "scoreboard players operation #__bs_block_0.__tmp.19 bs.bellrestock.vars -= #__bs_block_0.__local.7 bs.bellrestock.vars",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+}
+
+#[allow(clippy::literal_string_with_formatting_args)]
+#[test]
+fn beacon_pyramid_check_filters_block_use_and_counts_all_four_layers() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/beacon_pyramid_check.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing beacon pyramid example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "\"trigger\":\"minecraft:item_used_on_block\"",
+        "\"predicate\":{\"block\":{\"blocks\":[\"minecraft:beacon\"]}}",
+        "execute store result score #__bs_hook_0.__tmp.0 bs.beaconcheck.vars if entity @s[gamemode=!spectator]",
+        "minecraft:beacon run summon minecraft:marker",
+        "execute at @e[type=minecraft:marker,tag=bsnb_beaconcheck___bs_block_0,limit=1,sort=nearest,distance=..5] run function beaconcheck:__bs/internal/__bs_block_0",
+        "positioned ~4 ~-4 ~4 if block ~ ~ ~ #minecraft:beacon_base_blocks positioned ~0.5 ~0.5 ~0.5 run function beaconcheck:__bs/internal/__bs_block_1",
+        "scoreboard players set @s bs.beaconcheck.u.l1_valid 0",
+        "scoreboard players set @s bs.beaconcheck.u.l2_valid 0",
+        "scoreboard players set @s bs.beaconcheck.u.l3_valid 0",
+        "scoreboard players set @s bs.beaconcheck.u.l4_valid 0",
+        "scoreboard players set #__bs_block_0.__tmp.4 bs.beaconcheck.vars 9",
+        "scoreboard players set #__bs_block_0.__tmp.7 bs.beaconcheck.vars 25",
+        "scoreboard players set #__bs_block_0.__tmp.10 bs.beaconcheck.vars 49",
+        "scoreboard players set #__bs_block_0.__tmp.13 bs.beaconcheck.vars 81",
+        "scoreboard players operation @s bs.beaconcheck.u.l1_valid = #count_base_block.__tmp.23 bs.beaconcheck.vars",
+        "scoreboard players operation @s bs.beaconcheck.u.l2_valid = #count_base_block.__tmp.36 bs.beaconcheck.vars",
+        "scoreboard players operation @s bs.beaconcheck.u.l3_valid = #count_base_block.__tmp.49 bs.beaconcheck.vars",
+        "scoreboard players operation @s bs.beaconcheck.u.l4_valid = #count_base_block.__tmp.60 bs.beaconcheck.vars",
+        "{\"text\":\"Beacon check: tier \"}",
+        "{\"text\":\" | L1 \"}",
+        "{\"text\":\" | L2 \"}",
+        "{\"text\":\" | L3 \"}",
+        "{\"text\":\" | L4 \"}",
+        "{\"text\":\" missing\"}",
     ] {
         assert!(
             all.contains(expected),

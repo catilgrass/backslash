@@ -566,8 +566,12 @@ impl NamespaceEmitter<'_> {
             dispatch,
         ));
         let criteria = if requires_location {
+            let predicate = hook.block_filter.as_deref().map_or_else(
+                || "{}".to_owned(),
+                |block| format!("{{\"block\":{{\"blocks\":[{}]}}}}", json_string(block)),
+            );
             format!(
-                "{{\"trigger\":\"{trigger}\",\"conditions\":{{\"location\":[{{\"condition\":\"minecraft:location_check\",\"predicate\":{{}}}}]}}}}"
+                "{{\"trigger\":\"{trigger}\",\"conditions\":{{\"location\":[{{\"condition\":\"minecraft:location_check\",\"predicate\":{predicate}}}]}}}}"
             )
         } else {
             format!("{{\"trigger\":\"{trigger}\"}}")

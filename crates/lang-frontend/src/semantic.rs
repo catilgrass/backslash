@@ -51,6 +51,8 @@ pub struct AnalyzedHook {
     pub event: String,
     /// Effective tick period.
     pub period: u32,
+    /// Optional compile-time block id filter on the trigger location.
+    pub block_filter: Option<String>,
     /// Statistic threshold watcher specification for `hook stat`.
     pub stat: Option<AnalyzedStatHook>,
     /// Named non-primary payload bindings and their local slots.
@@ -1146,7 +1148,7 @@ impl Analyzer {
         declared: &BTreeMap<String, bool>,
     ) -> Option<AnalyzedHook> {
         let event = hook.event.joined();
-        let period = self.validate_hook_declaration(hook)?;
+        let (period, block_filter) = self.validate_hook_declaration(hook)?;
         let stat = if event == "stat" {
             Some(self.analyze_stat_hook(hook)?)
         } else {
@@ -1216,6 +1218,7 @@ impl Analyzer {
             function_name,
             event,
             period,
+            block_filter,
             stat,
             payloads,
             states,
@@ -1275,7 +1278,36 @@ impl Analyzer {
         })
     }
 
-    fn validate_hook_declaration(&mut self, hook: &HookDecl) -> Option<u32> {
+    fn validate_hook_block_filter(
+        &mut self,
+        hook: &HookDecl,
+        event: &str,
+    ) -> Result<Option<String>, ()> {
+        let Some(filter) = &hook.block_filter else {
+            return Ok(None);
+        };
+        if event != "block.interact" {
+            self.error(
+                codes::INVALID_HOOK,
+                "type",
+                filter.span,
+                "a block filter is only supported on `hook block.interact`",
+            );
+            return Err(());
+        }
+        let Some(block) = canonical_hook_block_filter(&filter.block) else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                filter.span,
+                "block.interact filter expects a known Java 1.20.1 block id without states or tags",
+            );
+            return Err(());
+        };
+        Ok(Some(block))
+    }
+
+    fn validate_hook_declaration(&mut self, hook: &HookDecl) -> Option<(u32, Option<String>)> {
         if hook.before {
             self.error(
                 codes::HOOK_UNSUPPORTED,
@@ -1330,6 +1362,7 @@ impl Analyzer {
             );
             return None;
         }
+        let block_filter = self.validate_hook_block_filter(hook, &event).ok()?;
         for (index, binding) in hook.bindings.iter().enumerate() {
             if let Some(name) = &binding.name
                 && !self.hook_capabilities.supports_payload(&event, index)
@@ -1372,7 +1405,7 @@ impl Analyzer {
         } else {
             1
         };
-        Some(period)
+        Some((period, block_filter))
     }
 
     fn check_hook_state(
@@ -1572,13 +1605,13 @@ impl Analyzer {
                 );
                 return None;
             }
-            if crate::piston::is_pushable(&target.block).is_none() {
+            if !is_valid_block_search_target(&target.block) {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
                     target.span,
                     format!(
-                        "unknown Minecraft Java 1.20.1 block state `{}`",
+                        "unknown Minecraft Java 1.20.1 block id or block tag `{}`",
                         target.block
                     ),
                 );
@@ -1616,13 +1649,13 @@ impl Analyzer {
                 );
                 return None;
             }
-            if crate::piston::is_pushable(&target.block).is_none() {
+            if !is_valid_block_search_target(&target.block) {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
                     target.span,
                     format!(
-                        "unknown Minecraft Java 1.20.1 block state `{}`",
+                        "unknown Minecraft Java 1.20.1 block id or block tag `{}`",
                         target.block
                     ),
                 );
@@ -3969,8 +4002,32 @@ fn is_valid_resource_location(value: &str) -> bool {
         })
 }
 
+fn is_valid_block_search_target(value: &str) -> bool {
+    let trimmed = value.trim();
+    if let Some(tag) = trimmed.strip_prefix('#') {
+        return is_valid_resource_location(tag);
+    }
+    crate::piston::is_pushable(trimmed).is_some()
+}
+
+fn canonical_hook_block_filter(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.contains('[') || trimmed.contains(']') {
+        return None;
+    }
+    crate::piston::is_pushable(trimmed)?;
+    if trimmed.contains(':') {
+        Some(trimmed.to_owned())
+    } else {
+        Some(format!("minecraft:{trimmed}"))
+    }
+}
+
 fn is_valid_block_predicate(value: &str) -> bool {
     let trimmed = value.trim();
+    if let Some(tag) = trimmed.strip_prefix('#') {
+        return is_valid_resource_location(tag);
+    }
     let (block, properties) = match trimmed.split_once('[') {
         Some((block, rest)) => {
             let Some(properties) = rest.strip_suffix(']') else {
