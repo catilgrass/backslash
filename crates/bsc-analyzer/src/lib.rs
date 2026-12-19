@@ -41,12 +41,14 @@ pub struct CompileOutput {
 /// Optional behavior of the compile-session pipeline.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct CompileOptions {
-    /// Whether to run the optional IR optimization pipeline before textual IR
-    /// encoding or data-pack emission.
+    /// Whether to run the optional aggressive optimization pipeline before
+    /// textual IR encoding or data-pack emission.
     ///
-    /// A session skips the pipeline when any source may invoke a function through
-    /// a raw `function` command. The default keeps the unoptimized IR and emitted
-    /// pack unchanged.
+    /// The IR passes run first, followed by target-level backend optimization
+    /// when emission completes. A session skips the pipeline when any source may
+    /// invoke a function through a raw `function` command, and raw-containing
+    /// functions keep their local writes and block boundaries. The default keeps
+    /// the unoptimized IR and emitted pack unchanged.
     pub optimize: bool,
 }
 
@@ -148,7 +150,13 @@ pub fn compile_files_with_options(
 ) -> CompileFilesOutput {
     let (diagnostics, programs) = lower_source_files(files, options);
     let pack = if diagnostics.is_empty() {
-        Some(lang_backend::emit_many(&programs))
+        let optimize_emit = options.optimize && !programs.iter().any(ir::has_opaque_function_calls);
+        Some(lang_backend::emit_many_with_options(
+            &programs,
+            lang_backend::EmitOptions {
+                optimize: optimize_emit,
+            },
+        ))
     } else {
         None
     };
@@ -241,7 +249,13 @@ pub fn compile_ir_files_with_options(
     }
     let programs = optimize_programs(programs, options, &mut diagnostics);
     let pack = if diagnostics.is_empty() {
-        Some(lang_backend::emit_many(&programs))
+        let optimize_emit = options.optimize && !programs.iter().any(ir::has_opaque_function_calls);
+        Some(lang_backend::emit_many_with_options(
+            &programs,
+            lang_backend::EmitOptions {
+                optimize: optimize_emit,
+            },
+        ))
     } else {
         None
     };

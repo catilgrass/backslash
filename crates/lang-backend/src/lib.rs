@@ -15,6 +15,8 @@ use lang_frontend::{AnalyzedCondition, AnalyzedIntExpr, AnalyzedTextPart, Compar
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+mod optimize;
+
 const PACK_FORMAT: u32 = 15;
 const PACK_DESCRIPTION: &str = "backslash data pack";
 const MAX_TICKS: u32 = 1_000_000;
@@ -136,6 +138,14 @@ pub struct Pack {
     pub entry: String,
 }
 
+/// Options controlling backend emission.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct EmitOptions {
+    /// Enables aggressive target-level command and generated-function
+    /// optimization. The default emits the conservative pack unchanged.
+    pub optimize: bool,
+}
+
 /// Lowers and renders one validated IR program.
 ///
 /// # Panics
@@ -156,6 +166,17 @@ pub fn emit(program: &Program) -> Pack {
 /// pack and is rejected earlier by the analyzer.
 #[must_use]
 pub fn emit_many(programs: &[Program]) -> Pack {
+    emit_many_with_options(programs, EmitOptions::default())
+}
+
+/// Lowers and renders all included namespace programs with explicit emission
+/// options.
+///
+/// With `options.optimize`, the backend emits simplified expressions and
+/// branches and then removes redundant generated block functions. The default
+/// options produce the same pack as [`emit_many`].
+#[must_use]
+pub fn emit_many_with_options(programs: &[Program], options: EmitOptions) -> Pack {
     let Some(first) = programs.first() else {
         return Pack {
             namespace: String::new(),
@@ -177,7 +198,7 @@ pub fn emit_many(programs: &[Program]) -> Pack {
         if program.namespace == first.namespace {
             entry = function_path(&program.namespace, program.main_function());
         }
-        emit_namespace(program, &mut files, &mut load, &mut tick);
+        emit_namespace(program, &mut files, &mut load, &mut tick, options.optimize);
     }
     if !load.is_empty() {
         files.push(file(
@@ -191,12 +212,17 @@ pub fn emit_many(programs: &[Program]) -> Pack {
             tag_json(&tick),
         ));
     }
-    Pack {
+    let mut pack = Pack {
         namespace: first.namespace.clone(),
         namespaces,
         files,
         entry,
+    };
+    if options.optimize {
+        let raw_functions = raw_function_names(programs);
+        optimize::optimize_pack(&mut pack, &raw_functions);
     }
+    pack
 }
 
 /// Returns whether `ticks` is in the v0.1 wait range.
@@ -205,11 +231,38 @@ pub const fn is_valid_wait(ticks: u32) -> bool {
     ticks >= 1 && ticks <= MAX_TICKS
 }
 
+fn raw_function_names(programs: &[Program]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for program in programs {
+        for function in &program.functions {
+            if function_has_raw(function) {
+                names.insert(function.name.clone());
+            }
+        }
+        for hook in &program.hooks {
+            if function_has_raw(&hook.function) {
+                names.insert(hook.function.name.clone());
+            }
+        }
+    }
+    names
+}
+
+fn function_has_raw(function: &Function) -> bool {
+    function.blocks.iter().any(|block| {
+        block
+            .operations
+            .iter()
+            .any(|operation| matches!(operation, Operation::Raw { .. }))
+    })
+}
+
 fn emit_namespace(
     program: &Program,
     files: &mut Vec<Artifact>,
     load: &mut Vec<String>,
     tick: &mut Vec<String>,
+    optimize: bool,
 ) {
     NamespaceEmitter {
         program,
@@ -217,6 +270,7 @@ fn emit_namespace(
         files,
         load,
         tick,
+        optimize,
     }
     .emit();
 }
@@ -227,6 +281,7 @@ struct NamespaceEmitter<'a> {
     files: &'a mut Vec<Artifact>,
     load: &'a mut Vec<String>,
     tick: &'a mut Vec<String>,
+    optimize: bool,
 }
 
 impl NamespaceEmitter<'_> {
@@ -422,12 +477,14 @@ impl NamespaceEmitter<'_> {
     ) {
         let namespace = self.namespace;
         let mut next_temp = 0_u32;
+        let optimize = self.optimize && !function_has_raw(function);
         let context = BlockContext {
             program: self.program,
             function,
             namespace,
             vars_objective,
             coroutine_main: true,
+            optimize,
         };
         let mut main_lines = vec![
             format!("execute unless score #main.state {objective} matches 0 run return 0"),
@@ -440,6 +497,7 @@ impl NamespaceEmitter<'_> {
             vars_objective,
             &mut next_temp,
             &function.entry().operations,
+            optimize,
         );
         append_terminator(
             &mut main_lines,
@@ -475,6 +533,7 @@ impl NamespaceEmitter<'_> {
                 vars_objective,
                 &mut next_temp,
                 &block.operations,
+                optimize,
             );
             append_terminator(&mut lines, block, Some(objective), &context, &mut next_temp);
             self.files.push(file(
@@ -488,12 +547,14 @@ impl NamespaceEmitter<'_> {
     fn emit_sync_function(&mut self, function: &Function, vars_objective: &str) {
         let namespace = self.namespace;
         let mut next_temp = 0_u32;
+        let optimize = self.optimize && !function_has_raw(function);
         let context = BlockContext {
             program: self.program,
             function,
             namespace,
             vars_objective,
             coroutine_main: false,
+            optimize,
         };
         let mut lines = Vec::new();
         append_operations(
@@ -503,6 +564,7 @@ impl NamespaceEmitter<'_> {
             vars_objective,
             &mut next_temp,
             &function.entry().operations,
+            optimize,
         );
         append_terminator(&mut lines, function.entry(), None, &context, &mut next_temp);
         self.files.push(file(
@@ -519,6 +581,7 @@ impl NamespaceEmitter<'_> {
                 vars_objective,
                 &mut next_temp,
                 &block.operations,
+                optimize,
             );
             append_terminator(&mut lines, block, None, &context, &mut next_temp);
             self.files.push(file(
@@ -895,8 +958,29 @@ fn append_operations(
     vars_objective: &str,
     next_temp: &mut u32,
     operations: &[Operation],
+    optimize: bool,
 ) {
-    for operation in operations {
+    let mut index = 0_usize;
+    while index < operations.len() {
+        if optimize {
+            let mut end = index;
+            while end < operations.len() && position_write(&operations[end]).is_some() {
+                end += 1;
+            }
+            if end - index >= 2 {
+                append_position_run(
+                    lines,
+                    program,
+                    function,
+                    vars_objective,
+                    next_temp,
+                    &operations[index..end],
+                );
+                index = end;
+                continue;
+            }
+        }
+        let operation = &operations[index];
         match operation {
             Operation::Tellraw { selector, text } => {
                 lines.push(format!(
@@ -913,6 +997,7 @@ fn append_operations(
                     next_temp,
                     selector,
                     parts,
+                    optimize,
                 );
             }
             Operation::Actionbar { selector, parts } => {
@@ -924,6 +1009,7 @@ fn append_operations(
                     next_temp,
                     selector,
                     parts,
+                    optimize,
                 );
             }
             Operation::Raw { command } => lines.push(command.clone()),
@@ -947,6 +1033,20 @@ fn append_operations(
                 ));
             }
             Operation::SetLocationScore { key, value } => {
+                if optimize
+                    && emit_score_store_optimized(
+                        lines,
+                        program,
+                        function,
+                        vars_objective,
+                        next_temp,
+                        ScoreTarget::Location(key),
+                        value,
+                    )
+                {
+                    index += 1;
+                    continue;
+                }
                 let operand = emit_int_expression(
                     lines,
                     program,
@@ -954,10 +1054,25 @@ fn append_operations(
                     &function.name,
                     vars_objective,
                     next_temp,
+                    optimize,
                 );
                 append_set_location_score(lines, &program.namespace, key, operand, vars_objective);
             }
             Operation::SetEntityScore { key, value } => {
+                if optimize
+                    && emit_score_store_optimized(
+                        lines,
+                        program,
+                        function,
+                        vars_objective,
+                        next_temp,
+                        ScoreTarget::Entity(key),
+                        value,
+                    )
+                {
+                    index += 1;
+                    continue;
+                }
                 let operand = emit_int_expression(
                     lines,
                     program,
@@ -965,10 +1080,25 @@ fn append_operations(
                     &function.name,
                     vars_objective,
                     next_temp,
+                    optimize,
                 );
                 append_set_entity_score(lines, &program.namespace, key, operand, vars_objective);
             }
             Operation::SetGlobalScore { key, value } => {
+                if optimize
+                    && emit_score_store_optimized(
+                        lines,
+                        program,
+                        function,
+                        vars_objective,
+                        next_temp,
+                        ScoreTarget::Global(key),
+                        value,
+                    )
+                {
+                    index += 1;
+                    continue;
+                }
                 let operand = emit_int_expression(
                     lines,
                     program,
@@ -976,6 +1106,7 @@ fn append_operations(
                     &function.name,
                     vars_objective,
                     next_temp,
+                    optimize,
                 );
                 append_set_global_score(lines, &program.namespace, key, operand, vars_objective);
             }
@@ -1002,6 +1133,7 @@ fn append_operations(
                     next_temp,
                     callee,
                     arguments,
+                    optimize,
                 );
             }
             Operation::ExecuteBlock {
@@ -1033,6 +1165,20 @@ fn append_operations(
                 function: callee,
             } => append_execute_at_each_block(lines, program, block, *radius, callee),
             Operation::Let { slot, value } | Operation::Assign { slot, value } => {
+                if optimize
+                    && emit_local_store_optimized(
+                        lines,
+                        program,
+                        function,
+                        vars_objective,
+                        next_temp,
+                        *slot,
+                        value,
+                    )
+                {
+                    index += 1;
+                    continue;
+                }
                 let operand = emit_int_expression(
                     lines,
                     program,
@@ -1040,6 +1186,7 @@ fn append_operations(
                     &function.name,
                     vars_objective,
                     next_temp,
+                    optimize,
                 );
                 assign_local(lines, &function.name, *slot, operand, vars_objective);
             }
@@ -1073,9 +1220,116 @@ fn append_operations(
                 lines.push(format!("kill {}", anchor_selector(&tag)));
             }
         }
+        index += 1;
     }
 }
 
+enum PositionWriteKind<'a> {
+    Local(u32),
+    Entity(&'a str),
+    Global(&'a str),
+    Location(&'a str),
+}
+
+struct PositionWrite<'a> {
+    kind: PositionWriteKind<'a>,
+    axis: u8,
+}
+
+fn position_write(operation: &Operation) -> Option<PositionWrite<'_>> {
+    match operation {
+        Operation::Let {
+            slot,
+            value: AnalyzedIntExpr::PositionInt { axis },
+        }
+        | Operation::Assign {
+            slot,
+            value: AnalyzedIntExpr::PositionInt { axis },
+        } => Some(PositionWrite {
+            kind: PositionWriteKind::Local(*slot),
+            axis: *axis,
+        }),
+        Operation::SetEntityScore {
+            key,
+            value: AnalyzedIntExpr::PositionInt { axis },
+        } => Some(PositionWrite {
+            kind: PositionWriteKind::Entity(key),
+            axis: *axis,
+        }),
+        Operation::SetGlobalScore {
+            key,
+            value: AnalyzedIntExpr::PositionInt { axis },
+        } => Some(PositionWrite {
+            kind: PositionWriteKind::Global(key),
+            axis: *axis,
+        }),
+        Operation::SetLocationScore {
+            key,
+            value: AnalyzedIntExpr::PositionInt { axis },
+        } => Some(PositionWrite {
+            kind: PositionWriteKind::Location(key),
+            axis: *axis,
+        }),
+        _ => None,
+    }
+}
+
+fn append_position_run(
+    lines: &mut Vec<String>,
+    program: &Program,
+    function: &Function,
+    vars_objective: &str,
+    next_temp: &mut u32,
+    operations: &[Operation],
+) {
+    let marker_temp = allocate_temp(next_temp, &function.name);
+    let tag = format!(
+        "bsposf_{}_{}",
+        sanitize_tag_part(&program.namespace),
+        sanitize_tag_part(&marker_temp)
+    );
+    lines.push(format!(
+        "summon minecraft:marker ~ ~ ~ {{Tags:[\"{tag}\"]}}"
+    ));
+    let selector =
+        format!("@e[type=minecraft:marker,tag={tag},limit=1,sort=nearest,distance=..0.01]");
+    for operation in operations {
+        let Some(write) = position_write(operation) else {
+            continue;
+        };
+        let (destination, destination_objective) = match write.kind {
+            PositionWriteKind::Local(slot) => (
+                local_holder(&function.name, slot),
+                vars_objective.to_owned(),
+            ),
+            PositionWriteKind::Entity(key) => (
+                "@s".to_owned(),
+                entity_score_objective(&program.namespace, key),
+            ),
+            PositionWriteKind::Global(key) => (
+                global_score_holder().to_owned(),
+                global_score_objective(&program.namespace, key),
+            ),
+            PositionWriteKind::Location(key) => {
+                let location_tag = location_score_tag(&program.namespace, key);
+                let objective = location_score_objective(&program.namespace, key);
+                ensure_location_marker(lines, &location_tag, &objective);
+                (
+                    format!("@e[type=minecraft:marker,tag={location_tag},distance=..0.1,limit=1]"),
+                    objective,
+                )
+            }
+        };
+        assign_literal(lines, &destination, &destination_objective, 0);
+        lines.push(format!(
+            "execute store result score {destination} {destination_objective} run data get entity {selector} Pos[{}]",
+            write.axis
+        ));
+    }
+    lines.push(format!("kill @e[type=minecraft:marker,tag={tag}]"));
+}
+
+#[allow(clippy::too_many_arguments)]
 fn append_call_operation(
     lines: &mut Vec<String>,
     program: &Program,
@@ -1084,6 +1338,7 @@ fn append_call_operation(
     next_temp: &mut u32,
     callee: &str,
     arguments: &[AnalyzedIntExpr],
+    optimize: bool,
 ) {
     let Some(target) = program
         .functions
@@ -1102,6 +1357,7 @@ fn append_call_operation(
                 function,
                 vars_objective,
                 next_temp,
+                optimize,
             )
         })
         .collect::<Vec<_>>();
@@ -1226,7 +1482,7 @@ fn append_set_location_score(
                 "scoreboard players set @e[type=minecraft:marker,tag={tag},distance=..0.1,limit=1] {objective} {value}"
             ));
         }
-        Operand::Holder(holder) => {
+        Operand::Holder(holder) | Operand::Temp(holder) => {
             lines.push(format!(
                 "scoreboard players operation @e[type=minecraft:marker,tag={tag},distance=..0.1,limit=1] {objective} = {holder} {vars_objective}"
             ));
@@ -1246,7 +1502,7 @@ fn append_set_entity_score(
         Operand::Literal(value) => {
             lines.push(format!("scoreboard players set @s {objective} {value}"));
         }
-        Operand::Holder(holder) => {
+        Operand::Holder(holder) | Operand::Temp(holder) => {
             lines.push(format!(
                 "scoreboard players operation @s {objective} = {holder} {vars_objective}"
             ));
@@ -1269,7 +1525,7 @@ fn append_set_global_score(
                 "scoreboard players set {holder} {objective} {value}"
             ));
         }
-        Operand::Holder(source) => {
+        Operand::Holder(source) | Operand::Temp(source) => {
             lines.push(format!(
                 "scoreboard players operation {holder} {objective} = {source} {vars_objective}"
             ));
@@ -1379,8 +1635,10 @@ fn append_execute_at_each_block(
 enum Operand {
     Literal(i32),
     Holder(String),
+    Temp(String),
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_tellraw_parts(
     lines: &mut Vec<String>,
     program: &Program,
@@ -1389,12 +1647,21 @@ fn append_tellraw_parts(
     next_temp: &mut u32,
     selector: &str,
     parts: &[AnalyzedTextPart],
+    optimize: bool,
 ) {
-    let components =
-        render_text_components(lines, program, function, vars_objective, next_temp, parts);
+    let components = render_text_components(
+        lines,
+        program,
+        function,
+        vars_objective,
+        next_temp,
+        parts,
+        optimize,
+    );
     lines.push(format!("tellraw {selector} [{}]", components.join(",")));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_actionbar_parts(
     lines: &mut Vec<String>,
     program: &Program,
@@ -1403,9 +1670,17 @@ fn append_actionbar_parts(
     next_temp: &mut u32,
     selector: &str,
     parts: &[AnalyzedTextPart],
+    optimize: bool,
 ) {
-    let components =
-        render_text_components(lines, program, function, vars_objective, next_temp, parts);
+    let components = render_text_components(
+        lines,
+        program,
+        function,
+        vars_objective,
+        next_temp,
+        parts,
+        optimize,
+    );
     lines.push(format!(
         "title {selector} actionbar [{}]",
         components.join(",")
@@ -1419,6 +1694,7 @@ fn render_text_components(
     vars_objective: &str,
     next_temp: &mut u32,
     parts: &[AnalyzedTextPart],
+    optimize: bool,
 ) -> Vec<String> {
     let mut components = Vec::new();
     for part in parts {
@@ -1434,9 +1710,10 @@ fn render_text_components(
                     function,
                     vars_objective,
                     next_temp,
+                    optimize,
                 );
                 match operand {
-                    Operand::Holder(holder) => components.push(format!(
+                    Operand::Holder(holder) | Operand::Temp(holder) => components.push(format!(
                         "{{\"score\":{{\"name\":{},\"objective\":{}}}}}",
                         json_string(&holder),
                         json_string(vars_objective)
@@ -1466,7 +1743,13 @@ fn emit_int_expression(
     function: &str,
     objective: &str,
     next_temp: &mut u32,
+    optimize: bool,
 ) -> Operand {
+    if optimize {
+        return emit_int_expression_optimized(
+            lines, program, expression, function, objective, next_temp,
+        );
+    }
     match expression {
         AnalyzedIntExpr::Literal(value) => Operand::Literal(*value),
         AnalyzedIntExpr::Local(slot) => Operand::Holder(local_holder(function, *slot)),
@@ -1547,7 +1830,8 @@ fn emit_int_expression(
             emit_gamerule_int(lines, rule, function, objective, next_temp)
         }
         AnalyzedIntExpr::Neg(inner) => {
-            let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
+            let inner =
+                emit_int_expression(lines, program, inner, function, objective, next_temp, false);
             let source = materialize(lines, inner, function, objective, next_temp);
             let destination = allocate_temp(next_temp, function);
             lines.push(format!(
@@ -1559,8 +1843,10 @@ fn emit_int_expression(
             Operand::Holder(destination)
         }
         AnalyzedIntExpr::Binary { op, left, right } => {
-            let left = emit_int_expression(lines, program, left, function, objective, next_temp);
-            let right = emit_int_expression(lines, program, right, function, objective, next_temp);
+            let left =
+                emit_int_expression(lines, program, left, function, objective, next_temp, false);
+            let right =
+                emit_int_expression(lines, program, right, function, objective, next_temp, false);
             let left = materialize(lines, left, function, objective, next_temp);
             let right = materialize(lines, right, function, objective, next_temp);
             let destination = allocate_temp(next_temp, function);
@@ -1604,7 +1890,9 @@ fn emit_int_expression(
             let operands = arguments
                 .iter()
                 .map(|argument| {
-                    emit_int_expression(lines, program, argument, function, objective, next_temp)
+                    emit_int_expression(
+                        lines, program, argument, function, objective, next_temp, false,
+                    )
                 })
                 .collect::<Vec<_>>();
             assign_call_arguments(lines, &target.name, operands, objective);
@@ -1618,6 +1906,1269 @@ fn emit_int_expression(
                 "scoreboard players operation {destination} {objective} = {result} {objective}"
             ));
             Operand::Holder(destination)
+        }
+    }
+}
+
+fn own_operand(operand: Operand) -> Operand {
+    match operand {
+        Operand::Holder(holder) | Operand::Temp(holder) => Operand::Temp(holder),
+        literal @ Operand::Literal(_) => literal,
+    }
+}
+
+fn operand_holder(operand: &Operand) -> Option<&str> {
+    match operand {
+        Operand::Holder(holder) | Operand::Temp(holder) => Some(holder),
+        Operand::Literal(_) => None,
+    }
+}
+
+fn assign_literal(lines: &mut Vec<String>, target: &str, objective: &str, value: i32) {
+    lines.push(format!(
+        "scoreboard players set {target} {objective} {value}"
+    ));
+}
+
+fn copy_operand(
+    lines: &mut Vec<String>,
+    target: &str,
+    target_objective: &str,
+    operand: Operand,
+    vars_objective: &str,
+) {
+    match operand {
+        Operand::Literal(value) => assign_literal(lines, target, target_objective, value),
+        Operand::Holder(holder) | Operand::Temp(holder) => lines.push(format!(
+            "scoreboard players operation {target} {target_objective} = {holder} {vars_objective}"
+        )),
+    }
+}
+
+fn add_constant(
+    lines: &mut Vec<String>,
+    holder: &str,
+    objective: &str,
+    delta: i32,
+    function: &str,
+    vars_objective: &str,
+    next_temp: &mut u32,
+) {
+    if delta == 0 {
+        return;
+    }
+    if delta > 0 {
+        lines.push(format!(
+            "scoreboard players add {holder} {objective} {delta}"
+        ));
+    } else if let Some(magnitude) = delta.checked_neg() {
+        lines.push(format!(
+            "scoreboard players remove {holder} {objective} {magnitude}"
+        ));
+    } else {
+        let temp = allocate_temp(next_temp, function);
+        assign_literal(lines, &temp, vars_objective, delta);
+        lines.push(format!(
+            "scoreboard players operation {holder} {objective} += {temp} {vars_objective}"
+        ));
+    }
+}
+
+fn materialize_constant(
+    lines: &mut Vec<String>,
+    value: i32,
+    function: &str,
+    vars_objective: &str,
+    next_temp: &mut u32,
+) -> String {
+    let temp = allocate_temp(next_temp, function);
+    assign_literal(lines, &temp, vars_objective, value);
+    temp
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_binary_operator(
+    lines: &mut Vec<String>,
+    holder: &str,
+    holder_objective: &str,
+    op: IntOp,
+    right: Operand,
+    function: &str,
+    vars_objective: &str,
+    next_temp: &mut u32,
+) {
+    match op {
+        IntOp::Add => match right {
+            Operand::Literal(value) => {
+                add_constant(
+                    lines,
+                    holder,
+                    holder_objective,
+                    value,
+                    function,
+                    vars_objective,
+                    next_temp,
+                );
+            }
+            Operand::Holder(source) | Operand::Temp(source) => lines.push(format!(
+                "scoreboard players operation {holder} {holder_objective} += {source} {vars_objective}"
+            )),
+        },
+        IntOp::Sub => match right {
+            Operand::Literal(value) => {
+                if let Some(delta) = value.checked_neg() {
+                    add_constant(
+                        lines,
+                        holder,
+                        holder_objective,
+                        delta,
+                        function,
+                        vars_objective,
+                        next_temp,
+                    );
+                } else {
+                    let temp = materialize_constant(lines, value, function, vars_objective, next_temp);
+                    lines.push(format!(
+                        "scoreboard players operation {holder} {holder_objective} -= {temp} {vars_objective}"
+                    ));
+                }
+            }
+            Operand::Holder(source) | Operand::Temp(source) => lines.push(format!(
+                "scoreboard players operation {holder} {holder_objective} -= {source} {vars_objective}"
+            )),
+        },
+        IntOp::Mul => match right {
+            Operand::Literal(0) => assign_literal(lines, holder, holder_objective, 0),
+            Operand::Literal(1) => {}
+            Operand::Literal(value) => {
+                let temp = materialize_constant(lines, value, function, vars_objective, next_temp);
+                lines.push(format!(
+                    "scoreboard players operation {holder} {holder_objective} *= {temp} {vars_objective}"
+                ));
+            }
+            Operand::Holder(source) | Operand::Temp(source) => lines.push(format!(
+                "scoreboard players operation {holder} {holder_objective} *= {source} {vars_objective}"
+            )),
+        },
+        IntOp::Div | IntOp::Rem => {
+            let symbol = if op == IntOp::Div { "/=" } else { "%=" };
+            match right {
+                Operand::Literal(1) if op == IntOp::Div => {}
+                Operand::Literal(0 | 1) => assign_literal(lines, holder, holder_objective, 0),
+                Operand::Literal(value) => {
+                    let temp = materialize_constant(lines, value, function, vars_objective, next_temp);
+                    lines.push(format!(
+                        "scoreboard players operation {holder} {holder_objective} {symbol} {temp} {vars_objective}"
+                    ));
+                }
+                Operand::Holder(source) | Operand::Temp(source) => {
+                    lines.push(format!(
+                        "execute if score {source} {vars_objective} matches 0 run scoreboard players set {holder} {holder_objective} 0"
+                    ));
+                    lines.push(format!(
+                        "execute unless score {source} {vars_objective} matches 0 run scoreboard players operation {holder} {holder_objective} {symbol} {source} {vars_objective}"
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn fold_literal_binary(op: IntOp, left: i32, right: i32) -> i32 {
+    match op {
+        IntOp::Add => left.wrapping_add(right),
+        IntOp::Sub => left.wrapping_sub(right),
+        IntOp::Mul => left.wrapping_mul(right),
+        IntOp::Div | IntOp::Rem if right == 0 => 0,
+        IntOp::Div => floor_division(left, right),
+        IntOp::Rem => floor_remainder(left, right),
+    }
+}
+
+fn floor_division(left: i32, right: i32) -> i32 {
+    let left = i64::from(left);
+    let right = i64::from(right);
+    let mut quotient = left / right;
+    let remainder = left % right;
+    if remainder != 0 && ((remainder < 0) != (right < 0)) {
+        quotient -= 1;
+    }
+    i32::try_from(quotient).unwrap_or(i32::MIN)
+}
+
+fn floor_remainder(left: i32, right: i32) -> i32 {
+    let left = i64::from(left);
+    let right = i64::from(right);
+    let mut remainder = left % right;
+    if remainder != 0 && ((remainder < 0) != (right < 0)) {
+        remainder += right;
+    }
+    i32::try_from(remainder).unwrap_or(0)
+}
+
+#[allow(clippy::too_many_lines)]
+fn emit_int_expression_optimized(
+    lines: &mut Vec<String>,
+    program: &Program,
+    expression: &AnalyzedIntExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    match expression {
+        AnalyzedIntExpr::Literal(value) => Operand::Literal(*value),
+        AnalyzedIntExpr::Local(slot) => Operand::Holder(local_holder(function, *slot)),
+        AnalyzedIntExpr::PlayerHealth => {
+            let destination = allocate_temp(next_temp, function);
+            lines.push(format!(
+                "scoreboard players set {destination} {objective} 0"
+            ));
+            lines.push(format!(
+                "execute store result score {destination} {objective} run data get entity @s Health"
+            ));
+            Operand::Temp(destination)
+        }
+        AnalyzedIntExpr::PlayerY => {
+            let destination = allocate_temp(next_temp, function);
+            lines.push(format!(
+                "scoreboard players set {destination} {objective} 0"
+            ));
+            lines.push(format!(
+                "execute store result score {destination} {objective} run data get entity @s Pos[1]"
+            ));
+            Operand::Temp(destination)
+        }
+        AnalyzedIntExpr::EntityNbtInt { path } => own_operand(emit_entity_nbt_int(
+            lines, path, function, objective, next_temp,
+        )),
+        AnalyzedIntExpr::BlockNbtInt { path } => own_operand(emit_block_nbt_int(
+            lines, path, function, objective, next_temp,
+        )),
+        AnalyzedIntExpr::EntityScore { key } => own_operand(emit_entity_score(
+            lines,
+            &program.namespace,
+            key,
+            function,
+            objective,
+            next_temp,
+        )),
+        AnalyzedIntExpr::EntityCount { selector } => own_operand(emit_entity_count(
+            lines, selector, function, objective, next_temp,
+        )),
+        AnalyzedIntExpr::BlockMatches { block } => own_operand(emit_block_matches(
+            lines, block, function, objective, next_temp,
+        )),
+        AnalyzedIntExpr::PositionInt { axis } => own_operand(emit_position_int(
+            lines,
+            &program.namespace,
+            *axis,
+            function,
+            objective,
+            next_temp,
+        )),
+        AnalyzedIntExpr::LocationScore { key } => own_operand(emit_location_score(
+            lines,
+            &program.namespace,
+            key,
+            function,
+            objective,
+            next_temp,
+        )),
+        AnalyzedIntExpr::GlobalScore { key } => own_operand(emit_global_score(
+            lines,
+            &program.namespace,
+            key,
+            function,
+            objective,
+            next_temp,
+        )),
+        AnalyzedIntExpr::PredicateMatches { index } => own_operand(emit_predicate_matches(
+            lines,
+            &program.namespace,
+            *index,
+            function,
+            objective,
+            next_temp,
+        )),
+        AnalyzedIntExpr::GameTime => {
+            own_operand(emit_game_time(lines, function, objective, next_temp))
+        }
+        AnalyzedIntExpr::GameRule { rule } => own_operand(emit_gamerule_int(
+            lines, rule, function, objective, next_temp,
+        )),
+        AnalyzedIntExpr::Neg(inner) => {
+            let inner = emit_int_expression_optimized(
+                lines, program, inner, function, objective, next_temp,
+            );
+            match inner {
+                Operand::Literal(value) => Operand::Literal(value.wrapping_neg()),
+                Operand::Holder(source) | Operand::Temp(source) => {
+                    let destination = allocate_temp(next_temp, function);
+                    lines.push(format!(
+                        "scoreboard players set {destination} {objective} 0"
+                    ));
+                    lines.push(format!(
+                        "scoreboard players operation {destination} {objective} -= {source} {objective}"
+                    ));
+                    Operand::Temp(destination)
+                }
+            }
+        }
+        AnalyzedIntExpr::Binary { op, left, right } => {
+            let left =
+                emit_int_expression_optimized(lines, program, left, function, objective, next_temp);
+            let right = emit_int_expression_optimized(
+                lines, program, right, function, objective, next_temp,
+            );
+            if let (Operand::Literal(left_value), Operand::Literal(right_value)) = (&left, &right) {
+                return Operand::Literal(fold_literal_binary(*op, *left_value, *right_value));
+            }
+            if matches!(op, IntOp::Div | IntOp::Rem)
+                && (matches!(left, Operand::Literal(0)) || matches!(right, Operand::Literal(1)))
+            {
+                return Operand::Literal(0);
+            }
+            let (destination, right_operand) = match (left, op) {
+                (Operand::Temp(holder), _) => (holder, right),
+                (Operand::Literal(value), IntOp::Add | IntOp::Mul) => match right {
+                    Operand::Temp(holder) => (holder, Operand::Literal(value)),
+                    other => {
+                        let destination = allocate_temp(next_temp, function);
+                        assign_literal(lines, &destination, objective, value);
+                        (destination, other)
+                    }
+                },
+                (left, _) => {
+                    let destination = allocate_temp(next_temp, function);
+                    match left {
+                        Operand::Literal(value) => {
+                            assign_literal(lines, &destination, objective, value);
+                        }
+                        Operand::Holder(holder) | Operand::Temp(holder) => lines.push(format!(
+                            "scoreboard players operation {destination} {objective} = {holder} {objective}"
+                        )),
+                    }
+                    (destination, right)
+                }
+            };
+            apply_binary_operator(
+                lines,
+                &destination,
+                objective,
+                *op,
+                right_operand,
+                function,
+                objective,
+                next_temp,
+            );
+            Operand::Temp(destination)
+        }
+        AnalyzedIntExpr::Call {
+            function: callee,
+            arguments,
+            ..
+        } => {
+            let Some(target) = program
+                .functions
+                .iter()
+                .find(|candidate| &candidate.name == callee)
+            else {
+                return Operand::Literal(0);
+            };
+            let operands = arguments
+                .iter()
+                .map(|argument| {
+                    emit_int_expression_optimized(
+                        lines, program, argument, function, objective, next_temp,
+                    )
+                })
+                .collect::<Vec<_>>();
+            assign_call_arguments(lines, &target.name, operands, objective);
+            lines.push(format!(
+                "function {}",
+                function_id(&program.namespace, target)
+            ));
+            let result = result_holder(&target.name);
+            let destination = allocate_temp(next_temp, function);
+            lines.push(format!(
+                "scoreboard players operation {destination} {objective} = {result} {objective}"
+            ));
+            Operand::Temp(destination)
+        }
+    }
+}
+
+fn expression_reads_local(expression: &AnalyzedIntExpr, slot: u32) -> bool {
+    match expression {
+        AnalyzedIntExpr::Local(candidate) => *candidate == slot,
+        AnalyzedIntExpr::Neg(inner) => expression_reads_local(inner, slot),
+        AnalyzedIntExpr::Binary { left, right, .. } => {
+            expression_reads_local(left, slot) || expression_reads_local(right, slot)
+        }
+        AnalyzedIntExpr::Call { arguments, .. } => arguments
+            .iter()
+            .any(|argument| expression_reads_local(argument, slot)),
+        _ => false,
+    }
+}
+
+fn expression_contains_call(expression: &AnalyzedIntExpr) -> bool {
+    match expression {
+        AnalyzedIntExpr::Call { .. } => true,
+        AnalyzedIntExpr::Neg(inner) => expression_contains_call(inner),
+        AnalyzedIntExpr::Binary { left, right, .. } => {
+            expression_contains_call(left) || expression_contains_call(right)
+        }
+        _ => false,
+    }
+}
+
+fn expression_observes_scores(expression: &AnalyzedIntExpr) -> bool {
+    match expression {
+        AnalyzedIntExpr::PredicateMatches { .. } | AnalyzedIntExpr::EntityCount { .. } => true,
+        AnalyzedIntExpr::Neg(inner) => expression_observes_scores(inner),
+        AnalyzedIntExpr::Binary { left, right, .. } => {
+            expression_observes_scores(left) || expression_observes_scores(right)
+        }
+        AnalyzedIntExpr::Call { arguments, .. } => arguments.iter().any(expression_observes_scores),
+        _ => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn emit_expression_into_holder(
+    lines: &mut Vec<String>,
+    program: &Program,
+    expression: &AnalyzedIntExpr,
+    function: &str,
+    vars_objective: &str,
+    next_temp: &mut u32,
+    destination: &str,
+    destination_objective: &str,
+) {
+    if emit_query_into_holder(
+        lines,
+        program,
+        expression,
+        function,
+        destination,
+        destination_objective,
+    ) {
+        return;
+    }
+    match expression {
+        AnalyzedIntExpr::Literal(value) => {
+            assign_literal(lines, destination, destination_objective, *value);
+        }
+        AnalyzedIntExpr::Local(slot) => {
+            let source = local_holder(function, *slot);
+            if destination != source || destination_objective != vars_objective {
+                lines.push(format!(
+                    "scoreboard players operation {destination} {destination_objective} = {source} {vars_objective}"
+                ));
+            }
+        }
+        AnalyzedIntExpr::Neg(inner) => {
+            let inner = emit_int_expression_optimized(
+                lines,
+                program,
+                inner,
+                function,
+                vars_objective,
+                next_temp,
+            );
+            match inner {
+                Operand::Literal(value) => {
+                    assign_literal(
+                        lines,
+                        destination,
+                        destination_objective,
+                        value.wrapping_neg(),
+                    );
+                }
+                Operand::Holder(source) | Operand::Temp(source) => {
+                    assign_literal(lines, destination, destination_objective, 0);
+                    lines.push(format!(
+                        "scoreboard players operation {destination} {destination_objective} -= {source} {vars_objective}"
+                    ));
+                }
+            }
+        }
+        AnalyzedIntExpr::Binary { op, left, right } => {
+            emit_expression_into_holder(
+                lines,
+                program,
+                left,
+                function,
+                vars_objective,
+                next_temp,
+                destination,
+                destination_objective,
+            );
+            let right = emit_int_expression_optimized(
+                lines,
+                program,
+                right,
+                function,
+                vars_objective,
+                next_temp,
+            );
+            apply_binary_operator(
+                lines,
+                destination,
+                destination_objective,
+                *op,
+                right,
+                function,
+                vars_objective,
+                next_temp,
+            );
+        }
+        AnalyzedIntExpr::Call {
+            function: callee,
+            arguments,
+            ..
+        } => {
+            let Some(target) = program
+                .functions
+                .iter()
+                .find(|candidate| &candidate.name == callee)
+            else {
+                assign_literal(lines, destination, destination_objective, 0);
+                return;
+            };
+            let operands = arguments
+                .iter()
+                .map(|argument| {
+                    emit_int_expression_optimized(
+                        lines,
+                        program,
+                        argument,
+                        function,
+                        vars_objective,
+                        next_temp,
+                    )
+                })
+                .collect::<Vec<_>>();
+            assign_call_arguments(lines, &target.name, operands, vars_objective);
+            lines.push(format!(
+                "function {}",
+                function_id(&program.namespace, target)
+            ));
+            lines.push(format!(
+                "scoreboard players operation {destination} {destination_objective} = {} {vars_objective}",
+                result_holder(&target.name)
+            ));
+        }
+        _ => {
+            let operand = emit_int_expression_optimized(
+                lines,
+                program,
+                expression,
+                function,
+                vars_objective,
+                next_temp,
+            );
+            copy_operand(
+                lines,
+                destination,
+                destination_objective,
+                operand,
+                vars_objective,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn emit_query_into_holder(
+    lines: &mut Vec<String>,
+    program: &Program,
+    expression: &AnalyzedIntExpr,
+    function: &str,
+    destination: &str,
+    destination_objective: &str,
+) -> bool {
+    match expression {
+        AnalyzedIntExpr::PlayerHealth => {
+            assign_literal(lines, destination, destination_objective, 0);
+            lines.push(format!(
+                "execute store result score {destination} {destination_objective} run data get entity @s Health"
+            ));
+        }
+        AnalyzedIntExpr::PlayerY => {
+            assign_literal(lines, destination, destination_objective, 0);
+            lines.push(format!(
+                "execute store result score {destination} {destination_objective} run data get entity @s Pos[1]"
+            ));
+        }
+        AnalyzedIntExpr::EntityNbtInt { path } => {
+            assign_literal(lines, destination, destination_objective, 0);
+            lines.push(format!(
+                "execute store result score {destination} {destination_objective} run data get entity @s {path}"
+            ));
+        }
+        AnalyzedIntExpr::BlockNbtInt { path } => {
+            assign_literal(lines, destination, destination_objective, 0);
+            lines.push(format!(
+                "execute store result score {destination} {destination_objective} run data get block ~ ~ ~ {path}"
+            ));
+        }
+        AnalyzedIntExpr::EntityScore { key } => {
+            let score_objective = entity_score_objective(&program.namespace, key);
+            assign_literal(lines, destination, destination_objective, 0);
+            lines.push(format!(
+                "execute store result score {destination} {destination_objective} run scoreboard players get @s {score_objective}"
+            ));
+        }
+        AnalyzedIntExpr::GlobalScore { key } => {
+            let score_objective = global_score_objective(&program.namespace, key);
+            assign_literal(lines, destination, destination_objective, 0);
+            lines.push(format!(
+                "execute store result score {destination} {destination_objective} run scoreboard players get {} {score_objective}",
+                global_score_holder()
+            ));
+        }
+        AnalyzedIntExpr::LocationScore { key } => {
+            let tag = location_score_tag(&program.namespace, key);
+            let score_objective = location_score_objective(&program.namespace, key);
+            ensure_location_marker(lines, &tag, &score_objective);
+            assign_literal(lines, destination, destination_objective, 0);
+            lines.push(format!(
+                "execute store result score {destination} {destination_objective} run scoreboard players get @e[type=minecraft:marker,tag={tag},distance=..0.1,limit=1] {score_objective}"
+            ));
+        }
+        AnalyzedIntExpr::PredicateMatches { index } => {
+            assign_literal(lines, destination, destination_objective, 0);
+            lines.push(format!(
+                "execute store result score {destination} {destination_objective} if predicate {}",
+                predicate_resource_id(&program.namespace, *index)
+            ));
+        }
+        AnalyzedIntExpr::EntityCount { selector } => {
+            assign_literal(lines, destination, destination_objective, 0);
+            lines.push(format!(
+                "execute store result score {destination} {destination_objective} if entity {selector}"
+            ));
+        }
+        AnalyzedIntExpr::BlockMatches { block } => {
+            assign_literal(lines, destination, destination_objective, 0);
+            lines.push(format!(
+                "execute store result score {destination} {destination_objective} if block ~ ~ ~ {block}"
+            ));
+        }
+        AnalyzedIntExpr::PositionInt { axis } => {
+            let tag = format!(
+                "bspos_{}_{}_{}",
+                sanitize_tag_part(&program.namespace),
+                sanitize_tag_part(function),
+                sanitize_tag_part(destination)
+            );
+            lines.push(format!(
+                "summon minecraft:marker ~ ~ ~ {{Tags:[\"{tag}\"]}}"
+            ));
+            assign_literal(lines, destination, destination_objective, 0);
+            lines.push(format!(
+                "execute store result score {destination} {destination_objective} run data get entity @e[type=minecraft:marker,tag={tag},limit=1,sort=nearest,distance=..0.01] Pos[{axis}]"
+            ));
+            lines.push(format!("kill @e[type=minecraft:marker,tag={tag}]"));
+        }
+        AnalyzedIntExpr::GameTime => {
+            assign_literal(lines, destination, destination_objective, 0);
+            lines.push(format!(
+                "execute store result score {destination} {destination_objective} run time query gametime"
+            ));
+        }
+        AnalyzedIntExpr::GameRule { rule } => {
+            assign_literal(lines, destination, destination_objective, 0);
+            lines.push(format!(
+                "execute store result score {destination} {destination_objective} run gamerule {rule}"
+            ));
+        }
+        _ => return false,
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_local_store_optimized(
+    lines: &mut Vec<String>,
+    program: &Program,
+    function: &Function,
+    vars_objective: &str,
+    next_temp: &mut u32,
+    slot: u32,
+    value: &AnalyzedIntExpr,
+) -> bool {
+    let destination = local_holder(&function.name, slot);
+    if !expression_reads_local(value, slot) {
+        emit_expression_into_holder(
+            lines,
+            program,
+            value,
+            &function.name,
+            vars_objective,
+            next_temp,
+            &destination,
+            vars_objective,
+        );
+        return true;
+    }
+    if let AnalyzedIntExpr::Binary { op, left, right } = value {
+        if matches!(**left, AnalyzedIntExpr::Local(candidate) if candidate == slot) {
+            let right = emit_int_expression_optimized(
+                lines,
+                program,
+                right,
+                &function.name,
+                vars_objective,
+                next_temp,
+            );
+            apply_binary_operator(
+                lines,
+                &destination,
+                vars_objective,
+                *op,
+                right,
+                &function.name,
+                vars_objective,
+                next_temp,
+            );
+            return true;
+        }
+        if matches!(**right, AnalyzedIntExpr::Local(candidate) if candidate == slot) {
+            let left = emit_int_expression_optimized(
+                lines,
+                program,
+                left,
+                &function.name,
+                vars_objective,
+                next_temp,
+            );
+            match op {
+                IntOp::Add | IntOp::Mul => {
+                    apply_binary_operator(
+                        lines,
+                        &destination,
+                        vars_objective,
+                        *op,
+                        left,
+                        &function.name,
+                        vars_objective,
+                        next_temp,
+                    );
+                    return true;
+                }
+                IntOp::Sub => {
+                    let temp = allocate_temp(next_temp, &function.name);
+                    copy_operand(lines, &temp, vars_objective, left, vars_objective);
+                    lines.push(format!(
+                        "scoreboard players operation {temp} {vars_objective} -= {destination} {vars_objective}"
+                    ));
+                    lines.push(format!(
+                        "scoreboard players operation {destination} {vars_objective} = {temp} {vars_objective}"
+                    ));
+                    return true;
+                }
+                IntOp::Div | IntOp::Rem => {}
+            }
+        }
+    }
+    if let AnalyzedIntExpr::Neg(inner) = value
+        && matches!(**inner, AnalyzedIntExpr::Local(candidate) if candidate == slot)
+    {
+        let temp = allocate_temp(next_temp, &function.name);
+        assign_literal(lines, &temp, vars_objective, 0);
+        lines.push(format!(
+            "scoreboard players operation {temp} {vars_objective} -= {destination} {vars_objective}"
+        ));
+        lines.push(format!(
+            "scoreboard players operation {destination} {vars_objective} = {temp} {vars_objective}"
+        ));
+        return true;
+    }
+    let operand = emit_int_expression_optimized(
+        lines,
+        program,
+        value,
+        &function.name,
+        vars_objective,
+        next_temp,
+    );
+    assign_holder(lines, &destination, operand, vars_objective);
+    true
+}
+
+#[derive(Clone, Copy)]
+enum ScoreTarget<'a> {
+    Entity(&'a str),
+    Global(&'a str),
+    Location(&'a str),
+}
+
+impl ScoreTarget<'_> {
+    fn parts(&self, namespace: &str) -> (String, String, Option<String>) {
+        match self {
+            Self::Entity(key) => (
+                "@s".to_owned(),
+                entity_score_objective(namespace, key),
+                None,
+            ),
+            Self::Global(key) => (
+                global_score_holder().to_owned(),
+                global_score_objective(namespace, key),
+                None,
+            ),
+            Self::Location(key) => (
+                format!(
+                    "@e[type=minecraft:marker,tag={},distance=..0.1,limit=1]",
+                    location_score_tag(namespace, key)
+                ),
+                location_score_objective(namespace, key),
+                Some(location_score_tag(namespace, key)),
+            ),
+        }
+    }
+
+    fn is_self_score(&self, expression: &AnalyzedIntExpr) -> bool {
+        match (self, expression) {
+            (Self::Entity(key), AnalyzedIntExpr::EntityScore { key: value })
+            | (Self::Global(key), AnalyzedIntExpr::GlobalScore { key: value })
+            | (Self::Location(key), AnalyzedIntExpr::LocationScore { key: value }) => *key == value,
+            _ => false,
+        }
+    }
+
+    fn expression_reads(&self, expression: &AnalyzedIntExpr) -> bool {
+        if self.is_self_score(expression) {
+            return true;
+        }
+        match expression {
+            AnalyzedIntExpr::Neg(inner) => self.expression_reads(inner),
+            AnalyzedIntExpr::Binary { left, right, .. } => {
+                self.expression_reads(left) || self.expression_reads(right)
+            }
+            AnalyzedIntExpr::Call { arguments, .. } => arguments
+                .iter()
+                .any(|argument| self.expression_reads(argument)),
+            _ => false,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_score_store_optimized(
+    lines: &mut Vec<String>,
+    program: &Program,
+    function: &Function,
+    vars_objective: &str,
+    next_temp: &mut u32,
+    target: ScoreTarget<'_>,
+    value: &AnalyzedIntExpr,
+) -> bool {
+    let (destination, destination_objective, location_tag) = target.parts(&program.namespace);
+    if let Some(tag) = &location_tag {
+        ensure_location_marker(lines, tag, &destination_objective);
+    }
+    if let AnalyzedIntExpr::Binary { op, left, right } = value {
+        let left_is_target = target.is_self_score(left);
+        let right_is_target = target.is_self_score(right);
+        if left_is_target || (right_is_target && matches!(op, IntOp::Add | IntOp::Mul)) {
+            let operand_expression = if left_is_target {
+                right.as_ref()
+            } else {
+                left.as_ref()
+            };
+            let operand = emit_int_expression_optimized(
+                lines,
+                program,
+                operand_expression,
+                &function.name,
+                vars_objective,
+                next_temp,
+            );
+            apply_binary_operator(
+                lines,
+                &destination,
+                &destination_objective,
+                *op,
+                operand,
+                &function.name,
+                vars_objective,
+                next_temp,
+            );
+            return true;
+        }
+        if right_is_target && *op == IntOp::Sub {
+            let left = emit_int_expression_optimized(
+                lines,
+                program,
+                left,
+                &function.name,
+                vars_objective,
+                next_temp,
+            );
+            let temp = allocate_temp(next_temp, &function.name);
+            copy_operand(lines, &temp, vars_objective, left, vars_objective);
+            lines.push(format!(
+                "scoreboard players operation {temp} {vars_objective} -= {destination} {destination_objective}"
+            ));
+            lines.push(format!(
+                "scoreboard players operation {destination} {destination_objective} = {temp} {vars_objective}"
+            ));
+            return true;
+        }
+    }
+    let direct = !target.expression_reads(value)
+        && !expression_contains_call(value)
+        && !expression_observes_scores(value)
+        && !matches!(
+            value,
+            AnalyzedIntExpr::Local(_) | AnalyzedIntExpr::Literal(_)
+        );
+    if direct {
+        emit_expression_into_holder(
+            lines,
+            program,
+            value,
+            &function.name,
+            vars_objective,
+            next_temp,
+            &destination,
+            &destination_objective,
+        );
+        return true;
+    }
+    let operand = emit_int_expression_optimized(
+        lines,
+        program,
+        value,
+        &function.name,
+        vars_objective,
+        next_temp,
+    );
+    copy_operand(
+        lines,
+        &destination,
+        &destination_objective,
+        operand,
+        vars_objective,
+    );
+    true
+}
+
+enum ConditionTests {
+    Always(bool),
+    Test { positive: String, negative: String },
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_condition_tests(
+    lines: &mut Vec<String>,
+    program: &Program,
+    condition: &AnalyzedCondition,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> ConditionTests {
+    match condition {
+        AnalyzedCondition::Bool(value) => ConditionTests::Always(*value),
+        AnalyzedCondition::Compare { op, left, right } => {
+            let left =
+                emit_int_expression_optimized(lines, program, left, function, objective, next_temp);
+            let right = emit_int_expression_optimized(
+                lines, program, right, function, objective, next_temp,
+            );
+            match (&left, &right) {
+                (Operand::Literal(left_value), Operand::Literal(right_value)) => {
+                    ConditionTests::Always(compare_literal_ints(*op, *left_value, *right_value))
+                }
+                (Operand::Literal(value), Operand::Holder(_) | Operand::Temp(_)) => {
+                    let flipped = flip_compare_op(*op);
+                    build_holder_literal_tests(flipped, right_holder(&right), objective, *value)
+                }
+                (Operand::Holder(_) | Operand::Temp(_), Operand::Literal(value)) => {
+                    build_holder_literal_tests(*op, right_holder(&left), objective, *value)
+                }
+                (Operand::Holder(_) | Operand::Temp(_), Operand::Holder(_) | Operand::Temp(_)) => {
+                    let left_holder = right_holder(&left);
+                    let right_holder = right_holder(&right);
+                    let symbol = match op {
+                        CompareOp::Lt => "<",
+                        CompareOp::Le => "<=",
+                        CompareOp::Gt => ">",
+                        CompareOp::Ge => ">=",
+                        CompareOp::Eq | CompareOp::Ne => "=",
+                    };
+                    let positive = if *op == CompareOp::Ne {
+                        format!(
+                            "unless score {left_holder} {objective} {symbol} {right_holder} {objective}"
+                        )
+                    } else {
+                        format!(
+                            "if score {left_holder} {objective} {symbol} {right_holder} {objective}"
+                        )
+                    };
+                    let negative = if *op == CompareOp::Ne {
+                        format!(
+                            "if score {left_holder} {objective} {symbol} {right_holder} {objective}"
+                        )
+                    } else {
+                        format!(
+                            "unless score {left_holder} {objective} {symbol} {right_holder} {objective}"
+                        )
+                    };
+                    ConditionTests::Test { positive, negative }
+                }
+            }
+        }
+    }
+}
+
+const fn compare_literal_ints(op: CompareOp, left: i32, right: i32) -> bool {
+    match op {
+        CompareOp::Lt => left < right,
+        CompareOp::Le => left <= right,
+        CompareOp::Gt => left > right,
+        CompareOp::Ge => left >= right,
+        CompareOp::Eq => left == right,
+        CompareOp::Ne => left != right,
+    }
+}
+
+const fn flip_compare_op(op: CompareOp) -> CompareOp {
+    match op {
+        CompareOp::Lt => CompareOp::Gt,
+        CompareOp::Le => CompareOp::Ge,
+        CompareOp::Gt => CompareOp::Lt,
+        CompareOp::Ge => CompareOp::Le,
+        CompareOp::Eq => CompareOp::Eq,
+        CompareOp::Ne => CompareOp::Ne,
+    }
+}
+
+fn right_holder(operand: &Operand) -> &str {
+    operand_holder(operand).unwrap_or("#__bs_missing")
+}
+
+fn build_holder_literal_tests(
+    op: CompareOp,
+    holder: &str,
+    objective: &str,
+    value: i32,
+) -> ConditionTests {
+    match op {
+        CompareOp::Eq => ConditionTests::Test {
+            positive: format!("if score {holder} {objective} matches {value}"),
+            negative: format!("unless score {holder} {objective} matches {value}"),
+        },
+        CompareOp::Ne => ConditionTests::Test {
+            positive: format!("unless score {holder} {objective} matches {value}"),
+            negative: format!("if score {holder} {objective} matches {value}"),
+        },
+        CompareOp::Le => {
+            if value == i32::MAX {
+                ConditionTests::Always(true)
+            } else {
+                let range = format!("..{value}");
+                ConditionTests::Test {
+                    positive: format!("if score {holder} {objective} matches {range}"),
+                    negative: format!("unless score {holder} {objective} matches {range}"),
+                }
+            }
+        }
+        CompareOp::Ge => {
+            if value == i32::MIN {
+                ConditionTests::Always(true)
+            } else {
+                let range = format!("{value}..");
+                ConditionTests::Test {
+                    positive: format!("if score {holder} {objective} matches {range}"),
+                    negative: format!("unless score {holder} {objective} matches {range}"),
+                }
+            }
+        }
+        CompareOp::Lt => {
+            if value == i32::MIN {
+                ConditionTests::Always(false)
+            } else {
+                let range = format!("..{}", value - 1);
+                ConditionTests::Test {
+                    positive: format!("if score {holder} {objective} matches {range}"),
+                    negative: format!("unless score {holder} {objective} matches {range}"),
+                }
+            }
+        }
+        CompareOp::Gt => {
+            if value == i32::MAX {
+                ConditionTests::Always(false)
+            } else {
+                let range = format!("{}..", value + 1);
+                ConditionTests::Test {
+                    positive: format!("if score {holder} {objective} matches {range}"),
+                    negative: format!("unless score {holder} {objective} matches {range}"),
+                }
+            }
+        }
+    }
+}
+
+fn is_noop_block(function: &Function, index: usize, coroutine_main: bool) -> bool {
+    if coroutine_main {
+        return false;
+    }
+    let is_loop_exit = function.blocks.iter().any(|block| {
+        matches!(
+            &block.terminator,
+            Terminator::LoopBranch { exit_block, .. } if *exit_block == index
+        )
+    });
+    !is_loop_exit
+        && function.blocks.get(index).is_some_and(|block| {
+            block.operations.is_empty() && matches!(block.terminator, Terminator::Return)
+        })
+}
+
+fn append_branch_optimized(
+    lines: &mut Vec<String>,
+    condition: &AnalyzedCondition,
+    targets: (usize, usize),
+    context: &BlockContext<'_>,
+    next_temp: &mut u32,
+) {
+    let (then_block, else_block) = targets;
+    let function = context.function;
+    let objective = context.vars_objective;
+    let then_noop = is_noop_block(function, then_block, context.coroutine_main);
+    let else_noop = is_noop_block(function, else_block, context.coroutine_main);
+    if then_noop && else_noop {
+        return;
+    }
+    let then_id = block_target_id(
+        context.namespace,
+        function,
+        then_block,
+        context.coroutine_main,
+    );
+    let else_id = block_target_id(
+        context.namespace,
+        function,
+        else_block,
+        context.coroutine_main,
+    );
+    let tests = build_condition_tests(
+        lines,
+        context.program,
+        condition,
+        &function.name,
+        objective,
+        next_temp,
+    );
+    if then_noop || else_noop {
+        let (call, run_when_true) = if then_noop {
+            (else_id, false)
+        } else {
+            (then_id, true)
+        };
+        match tests {
+            ConditionTests::Always(value) => {
+                if value == run_when_true {
+                    lines.push(format!("function {call}"));
+                }
+            }
+            ConditionTests::Test { positive, negative } => {
+                let clause = if run_when_true { positive } else { negative };
+                lines.push(format!("execute {clause} run function {call}"));
+            }
+        }
+        return;
+    }
+    match tests {
+        ConditionTests::Always(true) => lines.push(format!("function {then_id}")),
+        ConditionTests::Always(false) => lines.push(format!("function {else_id}")),
+        ConditionTests::Test { positive, .. } => {
+            let flag = allocate_temp(next_temp, &function.name);
+            lines.push(format!("scoreboard players set {flag} {objective} 0"));
+            lines.push(format!(
+                "execute {positive} run scoreboard players set {flag} {objective} 1"
+            ));
+            lines.push(format!(
+                "execute if score {flag} {objective} matches 1 run function {then_id}"
+            ));
+            lines.push(format!(
+                "execute if score {flag} {objective} matches 0 run function {else_id}"
+            ));
+        }
+    }
+}
+
+fn append_loop_branch_optimized(
+    lines: &mut Vec<String>,
+    condition: &AnalyzedCondition,
+    targets: (usize, usize),
+    remaining_slot: u32,
+    context: &BlockContext<'_>,
+    next_temp: &mut u32,
+) {
+    let function = context.function;
+    let objective = context.vars_objective;
+    let (body_block, exit_block) = targets;
+    let body_id = block_target_id(
+        context.namespace,
+        function,
+        body_block,
+        context.coroutine_main,
+    );
+    let exit_id = block_target_id(
+        context.namespace,
+        function,
+        exit_block,
+        context.coroutine_main,
+    );
+    let counter = local_holder(&function.name, remaining_slot);
+    if matches!(condition, AnalyzedCondition::Bool(false)) {
+        lines.push(format!("function {exit_id}"));
+        return;
+    }
+    lines.push(format!(
+        "execute if score {counter} {objective} matches ..0 run function {exit_id}"
+    ));
+    match condition {
+        AnalyzedCondition::Bool(_) => {
+            lines.push(format!(
+                "execute if score {counter} {objective} matches 1.. run function {body_id}"
+            ));
+        }
+        AnalyzedCondition::Compare { .. } => {
+            let tests = build_condition_tests(
+                lines,
+                context.program,
+                condition,
+                &function.name,
+                objective,
+                next_temp,
+            );
+            match tests {
+                ConditionTests::Always(false) => lines.push(format!(
+                    "execute if score {counter} {objective} matches 1.. run function {exit_id}"
+                )),
+                ConditionTests::Always(true) => lines.push(format!(
+                    "execute if score {counter} {objective} matches 1.. run function {body_id}"
+                )),
+                ConditionTests::Test { positive, .. } => {
+                    let flag = allocate_temp(next_temp, &function.name);
+                    lines.push(format!("scoreboard players set {flag} {objective} 0"));
+                    lines.push(format!(
+                        "execute if score {counter} {objective} matches 1.. {positive} run scoreboard players set {flag} {objective} 1"
+                    ));
+                    lines.push(format!(
+                        "execute if score {counter} {objective} matches 1.. if score {flag} {objective} matches 1 run function {body_id}"
+                    ));
+                    lines.push(format!(
+                        "execute if score {counter} {objective} matches 1.. if score {flag} {objective} matches 0 run function {exit_id}"
+                    ));
+                }
+            }
         }
     }
 }
@@ -1816,7 +3367,7 @@ fn materialize(
     next_temp: &mut u32,
 ) -> String {
     match operand {
-        Operand::Holder(holder) => holder,
+        Operand::Holder(holder) | Operand::Temp(holder) => holder,
         Operand::Literal(value) => {
             let holder = allocate_temp(next_temp, function);
             lines.push(format!(
@@ -1856,7 +3407,7 @@ fn assign_holder(lines: &mut Vec<String>, target: &str, operand: Operand, object
                 "scoreboard players set {target} {objective} {value}"
             ));
         }
-        Operand::Holder(holder) => {
+        Operand::Holder(holder) | Operand::Temp(holder) => {
             lines.push(format!(
                 "scoreboard players operation {target} {objective} = {holder} {objective}"
             ));
@@ -1937,6 +3488,7 @@ fn append_terminator(
                 &function.name,
                 context.vars_objective,
                 next_temp,
+                context.optimize,
             );
             assign_holder(
                 lines,
@@ -1954,6 +3506,7 @@ struct BlockContext<'a> {
     namespace: &'a str,
     vars_objective: &'a str,
     coroutine_main: bool,
+    optimize: bool,
 }
 
 fn append_branch(
@@ -1978,6 +3531,10 @@ fn append_branch(
         else_block,
         context.coroutine_main,
     );
+    if context.optimize {
+        append_branch_optimized(lines, condition, targets, context, next_temp);
+        return;
+    }
     match condition {
         AnalyzedCondition::Bool(true) => lines.push(format!("function {then_id}")),
         AnalyzedCondition::Bool(false) => lines.push(format!("function {else_id}")),
@@ -1989,6 +3546,7 @@ fn append_branch(
                 &function.name,
                 objective,
                 next_temp,
+                false,
             );
             let right = emit_int_expression(
                 lines,
@@ -1997,6 +3555,7 @@ fn append_branch(
                 &function.name,
                 objective,
                 next_temp,
+                false,
             );
             let left = materialize(lines, left, &function.name, objective, next_temp);
             let right = materialize(lines, right, &function.name, objective, next_temp);
@@ -2036,6 +3595,17 @@ fn append_loop_branch(
     context: &BlockContext<'_>,
     next_temp: &mut u32,
 ) {
+    if context.optimize {
+        append_loop_branch_optimized(
+            lines,
+            condition,
+            targets,
+            remaining_slot,
+            context,
+            next_temp,
+        );
+        return;
+    }
     let function = context.function;
     let objective = context.vars_objective;
     let (body_block, exit_block) = targets;
@@ -2073,6 +3643,7 @@ fn append_loop_branch(
                 &function.name,
                 objective,
                 next_temp,
+                false,
             );
             let right = emit_int_expression(
                 lines,
@@ -2081,6 +3652,7 @@ fn append_loop_branch(
                 &function.name,
                 objective,
                 next_temp,
+                false,
             );
             let left = materialize(lines, left, &function.name, objective, next_temp);
             let right = materialize(lines, right, &function.name, objective, next_temp);

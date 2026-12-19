@@ -1,10 +1,13 @@
 //! Compile-session tests for the opt-in IR optimization pipeline.
 
 use bsc_analyzer::{
-    CompileOptions, SourceFile, compile, compile_files_to_ir_with_options,
+    CompileOptions, Pack, SourceFile, compile, compile_files_to_ir_with_options,
     compile_files_with_options, compile_ir_files, compile_ir_files_with_options,
     compile_with_options,
 };
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
 
 const SOURCE: &str = "\
 namespace optimize;
@@ -23,11 +26,172 @@ fn main() {
     };
 }";
 
-fn artifact<'a>(pack: &'a bsc_analyzer::Pack, path: &str) -> Option<&'a str> {
+fn artifact<'a>(pack: &'a Pack, path: &str) -> Option<&'a str> {
     pack.files
         .iter()
         .find(|file| file.path == path)
         .map(|file| file.contents.as_str())
+}
+
+fn all_mcfunction_text(pack: &Pack) -> String {
+    pack.files
+        .iter()
+        .filter(|file| file.path.ends_with(".mcfunction"))
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn count_occurrences(text: &str, needle: &str) -> usize {
+    text.match_indices(needle).count()
+}
+
+fn function_id_from_path(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("data/")?;
+    let (namespace, file) = rest.split_once("/functions/")?;
+    let relative = file.strip_suffix(".mcfunction")?;
+    Some(format!("{namespace}:{relative}"))
+}
+
+fn parse_call_id(line: &str) -> Option<&str> {
+    if let Some(id) = line.strip_prefix("function ")
+        && !id.is_empty()
+        && !id.chars().any(char::is_whitespace)
+    {
+        return Some(id);
+    }
+    let (prefix, id) = line.rsplit_once(" run function ")?;
+    if prefix.starts_with("execute ") && !id.is_empty() && !id.chars().any(char::is_whitespace) {
+        Some(id)
+    } else {
+        None
+    }
+}
+
+fn validate_optimized_pack(pack: &Pack, strict_generated: bool) {
+    let mut functions: BTreeMap<String, &str> = BTreeMap::new();
+    for artifact in &pack.files {
+        if artifact.path.ends_with(".mcfunction")
+            && let Some(id) = function_id_from_path(&artifact.path)
+        {
+            functions.insert(id, artifact.contents.as_str());
+        }
+    }
+    for artifact in &pack.files {
+        if !artifact.path.ends_with(".mcfunction") {
+            continue;
+        }
+        let generated =
+            artifact.path.contains("/__bs/blocks/") || artifact.path.contains("/__bs/state/");
+        if strict_generated && generated {
+            assert!(
+                !artifact.contents.is_empty(),
+                "optimized pack kept an empty generated function {}",
+                artifact.path
+            );
+            let only_line = artifact.contents.trim_end();
+            assert!(
+                artifact.contents.lines().count() != 1
+                    || !only_line.starts_with("function ")
+                    || parse_call_id(only_line).is_none(),
+                "optimized pack kept an alias function {}",
+                artifact.path
+            );
+        }
+        for line in artifact.contents.lines() {
+            if let Some(id) = parse_call_id(line) {
+                assert!(
+                    functions.contains_key(id),
+                    "{} calls missing function {id}",
+                    artifact.path
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn optimized_backend_fuses_queries_and_simplifies_conditions() {
+    let source = "\
+namespace backendopt;
+use std.exe;
+fn main() {
+    let x = position_int(\"x\");
+    let y = position_int(\"y\");
+    set_entity_score(\"hits\", entity_score(\"hits\") + 1);
+    if entity_score(\"hits\") > 10 {
+        tellraw(@a, \"high \" + x + \",\" + y);
+    };
+}";
+    let plain = compile(source);
+    assert!(plain.diagnostics.is_empty(), "{:?}", plain.diagnostics);
+    let plain_pack = plain
+        .pack
+        .as_ref()
+        .unwrap_or_else(|| unreachable!("missing plain pack"));
+    let plain_text = all_mcfunction_text(plain_pack);
+    let optimized = compile_with_options(source, CompileOptions { optimize: true });
+    assert!(
+        optimized.diagnostics.is_empty(),
+        "{:?}",
+        optimized.diagnostics
+    );
+    let optimized_pack = optimized
+        .pack
+        .as_ref()
+        .unwrap_or_else(|| unreachable!("missing optimized pack"));
+    let optimized_text = all_mcfunction_text(optimized_pack);
+    validate_optimized_pack(optimized_pack, true);
+    assert!(
+        optimized_text.contains("scoreboard players add @s bs.backendopt.u.hits 1"),
+        "{optimized_text}"
+    );
+    assert!(optimized_text.contains("matches 11.."), "{optimized_text}");
+    assert!(
+        count_occurrences(&optimized_text, "summon minecraft:marker ~ ~ ~")
+            < count_occurrences(&plain_text, "summon minecraft:marker ~ ~ ~"),
+        "consecutive position reads should share one marker"
+    );
+}
+
+#[test]
+fn every_example_compiles_to_a_deterministic_optimized_pack() {
+    let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("examples");
+    let mut count = 0_usize;
+    for entry in fs::read_dir(&examples).unwrap_or_else(|error| panic!("read examples: {error}")) {
+        let path = entry
+            .unwrap_or_else(|error| panic!("read example entry: {error}"))
+            .path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("bsl") {
+            continue;
+        }
+        let source = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        let first = compile_with_options(&source, CompileOptions { optimize: true });
+        assert!(
+            first.diagnostics.is_empty(),
+            "{}: {:?}",
+            path.display(),
+            first.diagnostics
+        );
+        let second = compile_with_options(&source, CompileOptions { optimize: true });
+        assert_eq!(
+            first.pack,
+            second.pack,
+            "{} optimization must be deterministic",
+            path.display()
+        );
+        let pack = first
+            .pack
+            .as_ref()
+            .unwrap_or_else(|| unreachable!("missing optimized pack"));
+        validate_optimized_pack(pack, false);
+        count += 1;
+    }
+    assert!(count >= 20, "expected repository examples, found {count}");
 }
 
 #[test]

@@ -1,16 +1,17 @@
 //! Optional optimization passes over lowered IR.
 
 use crate::{Block, Function, Operation, Program, Terminator};
-use lang_frontend::{AnalyzedCondition, AnalyzedIntExpr, AnalyzedTextPart};
+use lang_frontend::{AnalyzedCondition, AnalyzedIntExpr, AnalyzedTextPart, CompareOp, IntOp};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Runs the optional optimization pipeline over a validated program.
 ///
 /// The pipeline removes unreachable blocks and pure local writes, removes
-/// unreachable functions, merges single-predecessor unconditional jumps except
-/// loop-exit blocks, and inlines private functions that have exactly one call
-/// site. Functions containing raw commands keep their local writes and block
-/// boundaries. The result is deterministic for a given input.
+/// unreachable functions, threads and merges unconditional jumps except
+/// loop-exit blocks, simplifies integer expressions and constant branches,
+/// and inlines private functions that have exactly one call site. Functions
+/// containing raw commands keep their local writes and block boundaries. The
+/// result is deterministic for a given input.
 #[must_use]
 pub fn optimize(program: &Program) -> Program {
     let mut optimized = program.clone();
@@ -19,7 +20,11 @@ pub fn optimize(program: &Program) -> Program {
     let mut refused_inlines = BTreeSet::new();
     loop {
         let mut changed = false;
+        changed |= simplify_expressions(&mut optimized);
         changed |= simplify_constant_branches(&mut optimized);
+        changed |= simplify_redundant_branches(&mut optimized);
+        changed |= simplify_empty_return_jumps(&mut optimized);
+        changed |= thread_trivial_jumps(&mut optimized);
         changed |= prune_unreachable_blocks(&mut optimized);
         changed |= merge_unconditional_jumps(&mut optimized);
         changed |= remove_dead_local_writes(&mut optimized);
@@ -49,6 +54,194 @@ fn all_functions_mut(program: &mut Program) -> impl Iterator<Item = &mut Functio
         .chain(hooks.iter_mut().map(|hook| &mut hook.function))
 }
 
+fn simplify_expressions(program: &mut Program) -> bool {
+    let mut changed = false;
+    for function in all_functions_mut(program) {
+        if function_has_raw(function) {
+            continue;
+        }
+        for block in &mut function.blocks {
+            for operation in &mut block.operations {
+                changed |= simplify_operation(operation);
+            }
+            changed |= simplify_terminator_expression(&mut block.terminator);
+        }
+    }
+    changed
+}
+
+fn simplify_operation(operation: &mut Operation) -> bool {
+    match operation {
+        Operation::TellrawParts { parts, .. } | Operation::Actionbar { parts, .. } => {
+            simplify_text_parts(parts)
+        }
+        Operation::SetLocationScore { value, .. }
+        | Operation::SetEntityScore { value, .. }
+        | Operation::SetGlobalScore { value, .. }
+        | Operation::Let { value, .. }
+        | Operation::Assign { value, .. } => simplify_expression(value),
+        Operation::Call { arguments, .. } => {
+            let mut changed = false;
+            for argument in arguments {
+                changed |= simplify_expression(argument);
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+fn simplify_text_parts(parts: &mut [AnalyzedTextPart]) -> bool {
+    let mut changed = false;
+    for part in parts {
+        if let AnalyzedTextPart::Score(expression) = part {
+            changed |= simplify_expression(expression);
+        }
+    }
+    changed
+}
+
+fn simplify_terminator_expression(terminator: &mut Terminator) -> bool {
+    match terminator {
+        Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
+            simplify_condition(condition)
+        }
+        Terminator::ReturnValue { value } => simplify_expression(value),
+        Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => false,
+    }
+}
+
+fn simplify_condition(condition: &mut AnalyzedCondition) -> bool {
+    let AnalyzedCondition::Compare { op, left, right } = condition else {
+        return false;
+    };
+    let mut changed = simplify_expression(left);
+    changed |= simplify_expression(right);
+    let folded = match (&*left, &*right) {
+        (AnalyzedIntExpr::Literal(left), AnalyzedIntExpr::Literal(right)) => {
+            Some(AnalyzedCondition::Bool(compare_ints(*op, *left, *right)))
+        }
+        _ => None,
+    };
+    if let Some(folded) = folded {
+        *condition = folded;
+        changed = true;
+    }
+    changed
+}
+
+const fn compare_ints(op: CompareOp, left: i32, right: i32) -> bool {
+    match op {
+        CompareOp::Lt => left < right,
+        CompareOp::Le => left <= right,
+        CompareOp::Gt => left > right,
+        CompareOp::Ge => left >= right,
+        CompareOp::Eq => left == right,
+        CompareOp::Ne => left != right,
+    }
+}
+
+fn simplify_expression(expression: &mut AnalyzedIntExpr) -> bool {
+    let mut changed = match expression {
+        AnalyzedIntExpr::Neg(inner) => simplify_expression(inner),
+        AnalyzedIntExpr::Binary { left, right, .. } => {
+            let left_changed = simplify_expression(left);
+            let right_changed = simplify_expression(right);
+            left_changed || right_changed
+        }
+        AnalyzedIntExpr::Call { arguments, .. } => {
+            let mut changed = false;
+            for argument in arguments {
+                changed |= simplify_expression(argument);
+            }
+            changed
+        }
+        _ => false,
+    };
+    let replacement = simplified_replacement(expression);
+    if let Some(replacement) = replacement {
+        *expression = replacement;
+        changed = true;
+    }
+    changed
+}
+
+fn simplified_replacement(expression: &AnalyzedIntExpr) -> Option<AnalyzedIntExpr> {
+    match expression {
+        AnalyzedIntExpr::Neg(inner) => match &**inner {
+            AnalyzedIntExpr::Literal(value) => Some(AnalyzedIntExpr::Literal(value.wrapping_neg())),
+            AnalyzedIntExpr::Neg(double) => Some((**double).clone()),
+            _ => None,
+        },
+        AnalyzedIntExpr::Binary { op, left, right } => simplified_binary(*op, left, right),
+        _ => None,
+    }
+}
+
+fn simplified_binary(
+    op: IntOp,
+    left: &AnalyzedIntExpr,
+    right: &AnalyzedIntExpr,
+) -> Option<AnalyzedIntExpr> {
+    if let (AnalyzedIntExpr::Literal(left), AnalyzedIntExpr::Literal(right)) = (left, right) {
+        let folded = match op {
+            IntOp::Add => Some(left.wrapping_add(*right)),
+            IntOp::Sub => Some(left.wrapping_sub(*right)),
+            IntOp::Mul => Some(left.wrapping_mul(*right)),
+            IntOp::Div if *right != 0 => Some(floor_division(*left, *right)),
+            IntOp::Rem if *right != 0 => Some(floor_remainder(*left, *right)),
+            IntOp::Div | IntOp::Rem => None,
+        }?;
+        return Some(AnalyzedIntExpr::Literal(folded));
+    }
+    match (op, left, right) {
+        (IntOp::Add, AnalyzedIntExpr::Literal(0), other)
+        | (IntOp::Add | IntOp::Sub, other, AnalyzedIntExpr::Literal(0))
+        | (IntOp::Mul, AnalyzedIntExpr::Literal(1), other)
+        | (IntOp::Mul | IntOp::Div, other, AnalyzedIntExpr::Literal(1)) => Some(other.clone()),
+        (IntOp::Mul | IntOp::Rem, AnalyzedIntExpr::Literal(0), other)
+        | (IntOp::Mul, other, AnalyzedIntExpr::Literal(0))
+        | (IntOp::Rem, other, AnalyzedIntExpr::Literal(1))
+            if is_side_effect_free(other) =>
+        {
+            Some(AnalyzedIntExpr::Literal(0))
+        }
+        _ => None,
+    }
+}
+
+fn is_side_effect_free(expression: &AnalyzedIntExpr) -> bool {
+    match expression {
+        AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) => true,
+        AnalyzedIntExpr::Neg(inner) => is_side_effect_free(inner),
+        AnalyzedIntExpr::Binary { left, right, .. } => {
+            is_side_effect_free(left) && is_side_effect_free(right)
+        }
+        _ => false,
+    }
+}
+
+fn floor_division(left: i32, right: i32) -> i32 {
+    let left = i64::from(left);
+    let right = i64::from(right);
+    let mut quotient = left / right;
+    let remainder = left % right;
+    if remainder != 0 && ((remainder < 0) != (right < 0)) {
+        quotient -= 1;
+    }
+    i32::try_from(quotient).unwrap_or(i32::MIN)
+}
+
+fn floor_remainder(left: i32, right: i32) -> i32 {
+    let left = i64::from(left);
+    let right = i64::from(right);
+    let mut remainder = left % right;
+    if remainder != 0 && ((remainder < 0) != (right < 0)) {
+        remainder += right;
+    }
+    i32::try_from(remainder).unwrap_or(0)
+}
+
 fn simplify_constant_branches(program: &mut Program) -> bool {
     let mut changed = false;
     for function in all_functions_mut(program) {
@@ -66,6 +259,179 @@ fn simplify_constant_branches(program: &mut Program) -> bool {
                 changed = true;
             }
         }
+    }
+    changed
+}
+
+fn simplify_redundant_branches(program: &mut Program) -> bool {
+    let mut changed = false;
+    for function in all_functions_mut(program) {
+        if function_has_raw(function) {
+            continue;
+        }
+        for block in &mut function.blocks {
+            let target = match &block.terminator {
+                Terminator::Branch {
+                    then_block,
+                    else_block,
+                    ..
+                } if then_block == else_block => Some(*then_block),
+                _ => None,
+            };
+            if let Some(target) = target {
+                block.terminator = Terminator::Jump { target };
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn simplify_empty_return_jumps(program: &mut Program) -> bool {
+    let mut changed = false;
+    for function in all_functions_mut(program) {
+        if function.is_coroutine() || function_has_raw(function) {
+            continue;
+        }
+        let mut loop_exits = BTreeSet::new();
+        for block in &function.blocks {
+            if let Terminator::LoopBranch { exit_block, .. } = &block.terminator {
+                loop_exits.insert(*exit_block);
+            }
+        }
+        let empty_returns: BTreeSet<usize> = function
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, block)| {
+                block.operations.is_empty() && matches!(block.terminator, Terminator::Return)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for block in &mut function.blocks {
+            let target = match &block.terminator {
+                Terminator::Jump { target } => *target,
+                _ => continue,
+            };
+            if empty_returns.contains(&target) && !loop_exits.contains(&target) {
+                block.terminator = Terminator::Return;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn thread_trivial_jumps(program: &mut Program) -> bool {
+    let mut changed = false;
+    for function in all_functions_mut(program) {
+        changed |= thread_function_jumps(function);
+    }
+    changed
+}
+
+fn thread_function_jumps(function: &mut Function) -> bool {
+    if function.blocks.len() <= 1 || function_has_raw(function) {
+        return false;
+    }
+    // Loop-exit and suspend targets own generated entry wrappers in the
+    // backend, so they keep their own block function.
+    let mut protected = BTreeSet::new();
+    for block in &function.blocks {
+        match &block.terminator {
+            Terminator::LoopBranch { exit_block, .. } => {
+                protected.insert(*exit_block);
+            }
+            Terminator::Suspend { next, .. } => {
+                protected.insert(*next);
+            }
+            _ => {}
+        }
+    }
+    let mut redirects = BTreeMap::new();
+    for (index, block) in function.blocks.iter().enumerate() {
+        if index == 0 || protected.contains(&index) || !block.operations.is_empty() {
+            continue;
+        }
+        let Terminator::Jump { target } = block.terminator else {
+            continue;
+        };
+        if target == index {
+            continue;
+        }
+        let mut seen = BTreeSet::new();
+        seen.insert(index);
+        let mut current = target;
+        loop {
+            if current >= function.blocks.len() || !seen.insert(current) {
+                break;
+            }
+            let Some(next_block) = function.blocks.get(current) else {
+                break;
+            };
+            let next_is_trivial =
+                current != 0 && !protected.contains(&current) && next_block.operations.is_empty();
+            match &next_block.terminator {
+                Terminator::Jump {
+                    target: next_target,
+                } if next_is_trivial => {
+                    if *next_target == current {
+                        break;
+                    }
+                    current = *next_target;
+                }
+                _ => {
+                    if current != index {
+                        redirects.insert(index, current);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if redirects.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    for block in &mut function.blocks {
+        changed |= rewrite_terminator_targets(&mut block.terminator, &redirects);
+    }
+    changed
+}
+
+fn rewrite_terminator_targets(
+    terminator: &mut Terminator,
+    redirects: &BTreeMap<usize, usize>,
+) -> bool {
+    let mut changed = false;
+    let mut replace = |target: &mut usize| {
+        if let Some(new_target) = redirects.get(target)
+            && *target != *new_target
+        {
+            *target = *new_target;
+            changed = true;
+        }
+    };
+    match terminator {
+        Terminator::Suspend { next, .. } => replace(next),
+        Terminator::Jump { target } => replace(target),
+        Terminator::Branch {
+            then_block,
+            else_block,
+            ..
+        } => {
+            replace(then_block);
+            replace(else_block);
+        }
+        Terminator::LoopBranch {
+            body_block,
+            exit_block,
+            ..
+        } => {
+            replace(body_block);
+            replace(exit_block);
+        }
+        Terminator::Return | Terminator::ReturnValue { .. } => {}
     }
     changed
 }

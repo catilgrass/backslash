@@ -4,7 +4,7 @@
 (--stdin-filename <path>) "Logical source path used for diagnostics when <source> is `-`"
 (--message-format <format>) "Output format: `human` (default) or `json`"
 (--backend <version>) "Minecraft backend version; only `1.20.1` is implemented"
-(--optimize|-O) "Enable optional IR optimization passes; a single boolean switch with no -O1/-O2 levels"
+(--optimize|-O) "Enable the optional aggressive optimization pipeline; one boolean switch with no -O1/-O2 levels"
 (--emit-ir) "Not supported by check; textual IR is written by build or direct compilation"
 (--no-log) "Disable runtime logs on stderr"
 (-v|--verbose) "Raise runtime logs to debug and trace"

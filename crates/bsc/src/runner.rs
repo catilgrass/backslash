@@ -48,7 +48,7 @@ pub struct BuildOptions<'a> {
     pub level: Option<&'a str>,
     /// Explicit backend version selected on the command line, if any.
     pub backend: Option<&'a str>,
-    /// Whether to run optional IR optimization passes.
+    /// Whether to run the optional aggressive optimization pipeline.
     pub optimize: bool,
     /// Whether to emit textual IR instead of a data pack.
     pub emit_ir: bool,

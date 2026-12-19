@@ -16,7 +16,7 @@ const ARG_BACKEND: PickerArg<'static, String> = PickerArg::new(&["backend"], Non
 const ARG_NO_LOG: PickerArg<'static, Flag> = PickerArg::new(&["no-log"], None, false);
 /// Global flag that raises logging to debug and trace records.
 const ARG_VERBOSE: PickerArg<'static, Flag> = PickerArg::new(&["verbose"], Some('v'), false);
-/// Global flag that enables optional IR optimization passes.
+/// Global flag that enables the optional aggressive optimization pipeline.
 const ARG_OPTIMIZE: PickerArg<'static, Flag> = PickerArg::new(&["optimize"], Some('O'), false);
 /// Global flag that selects textual IR output instead of a data pack.
 const ARG_EMIT_IR: PickerArg<'static, Flag> = PickerArg::new(&["emit-ir"], None, false);
@@ -33,7 +33,7 @@ impl ResSelectedBackend {
     }
 }
 
-/// Whether optional IR optimization was requested.
+/// Whether optional aggressive optimization was requested.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Grouped, Wrap)]
 pub struct ResOptimizeEnabled(bool);
 
@@ -89,8 +89,8 @@ pub fn validate_backend_value(selected: &str) -> Result<(), String> {
     }
 }
 
-/// Enables optional IR optimization passes before command dispatch and stores
-/// the switch as a resource.
+/// Enables the optional aggressive optimization pipeline before command
+/// dispatch and stores the switch as a resource.
 ///
 /// `--optimize` and `-O` are one boolean switch; no optimization levels are
 /// accepted.

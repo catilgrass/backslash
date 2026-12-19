@@ -6,7 +6,7 @@
 {build} [source] [options] "Build a data pack; without a source, uses backslash.json or src/main.bsl / src/lib.bsl"
 :OPTIONS
 (--backend <version>) "Minecraft backend version; only `1.20.1` is implemented"
-(--optimize|-O) "Enable optional IR optimization passes; a single boolean switch with no -O1/-O2 levels"
+(--optimize|-O) "Enable the optional aggressive optimization pipeline; one boolean switch with no -O1/-O2 levels"
 (--emit-ir) "Write textual IR instead of a data pack for build and direct compilation"
 (--no-log) "Disable runtime logs on stderr"
 (-v|--verbose) "Raise runtime logs to debug and trace"

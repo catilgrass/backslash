@@ -4,8 +4,10 @@
 effects and `await` transitions. It is the shared control-flow representation used
 by target backends. It also exposes an opt-in optimization pass: `ir::optimize`
 removes unreachable blocks and pure local writes, removes unreachable private
-functions, merges single-predecessor unconditional jumps (except loop exits), and
-inlines private raw-free functions with exactly one call site.
+functions, threads jump-only blocks, folds redundant branches and empty-return
+jumps, simplifies integer expressions, merges single-predecessor unconditional
+jumps (except loop exits), and inlines private raw-free functions with exactly one
+call site.
 
 The `bslir` module provides the versioned textual `.bslir` encoding and
 decoding used to inspect or recompile a lowered program. The text names operations

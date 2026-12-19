@@ -289,6 +289,70 @@ fn main() {
 }
 
 #[test]
+fn threads_jump_only_blocks_and_simplifies_expressions() {
+    let source = "\
+namespace aggressive;
+use std.exe;
+fn main() {
+    let x = 1;
+    let y = x + 0;
+    let z = -(-y);
+    let unused = y * 1;
+    if z > 5 {
+        if z == 6 {
+            tellraw(@a, \"six\");
+        };
+    } else {
+        tellraw(@a, \"other\");
+    };
+}";
+    let before = lower(source);
+    let program = optimized(source);
+    let main = &program.functions[0];
+    assert!(
+        main.blocks.len() < before.functions[0].blocks.len(),
+        "jump threading should remove jump-only blocks"
+    );
+    for function in &program.functions {
+        for block in &function.blocks {
+            assert!(
+                !(block.operations.is_empty()
+                    && matches!(block.terminator, Terminator::Jump { .. })),
+                "jump-only blocks must be threaded away"
+            );
+            for operation in &block.operations {
+                match operation {
+                    Operation::Let { value, .. } | Operation::Assign { value, .. } => {
+                        assert!(
+                            !contains_binary_or_neg(value),
+                            "identities should simplify expressions"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            match &block.terminator {
+                Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
+                    if let AnalyzedCondition::Compare { left, right, .. } = condition {
+                        assert!(!contains_binary_or_neg(left));
+                        assert!(!contains_binary_or_neg(right));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn contains_binary_or_neg(expression: &AnalyzedIntExpr) -> bool {
+    match expression {
+        AnalyzedIntExpr::Neg(_) | AnalyzedIntExpr::Binary { .. } => true,
+        AnalyzedIntExpr::Call { arguments, .. } => arguments.iter().any(contains_binary_or_neg),
+        _ => false,
+    }
+}
+
+#[test]
 fn preserves_function_boundaries_when_raw_code_calls_functions() {
     let program = optimized(
         "\
