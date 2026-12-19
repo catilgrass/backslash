@@ -381,6 +381,8 @@ pub enum AnalyzedIntExpr {
     BlazePowderNeeded(Box<Self>),
     /// Runtime mending experience cost from a durability gap.
     MendingXpCost(Box<Self>),
+    /// Runtime moon phase from a whole day index.
+    MoonPhase(Box<Self>),
     /// Runtime sleeping players needed from count and percentage.
     SleepersNeeded {
         /// Eligible player count expression.
@@ -1862,6 +1864,9 @@ impl Analyzer {
                 durability_missing: level,
                 ..
             }
+            | IntExpr::MoonPhase {
+                day_index: level, ..
+            }
             | IntExpr::NetherScaledCoordinate {
                 coordinate: level, ..
             } => self.selector_bound_uses_runtime_local(level),
@@ -2334,6 +2339,23 @@ impl Analyzer {
             coordinate: Box::new(coordinate),
             to_nether,
         })
+    }
+
+    fn analyze_moon_phase(&mut self, day_index: &IntExpr, span: Span) -> Option<AnalyzedIntExpr> {
+        let day_index = self.analyze_runtime_expr(day_index)?;
+        if let AnalyzedIntExpr::Literal(value) = &day_index {
+            if *value < 0 {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    span,
+                    "moon_phase requires nonnegative day_index",
+                );
+                return None;
+            }
+            return Some(AnalyzedIntExpr::Literal(*value % 8));
+        }
+        Some(AnalyzedIntExpr::MoonPhase(Box::new(day_index)))
     }
 
     fn analyze_mending_xp_cost(
@@ -2875,6 +2897,7 @@ impl Analyzer {
                 durability_missing,
                 span,
             } => self.analyze_mending_xp_cost(durability_missing, *span),
+            IntExpr::MoonPhase { day_index, span } => self.analyze_moon_phase(day_index, *span),
             IntExpr::NetherScaledCoordinate {
                 coordinate,
                 to_nether,
@@ -3375,6 +3398,9 @@ impl Analyzer {
             | IntExpr::MendingXpCost {
                 durability_missing: level,
                 ..
+            }
+            | IntExpr::MoonPhase {
+                day_index: level, ..
             }
             | IntExpr::NetherScaledCoordinate {
                 coordinate: level, ..
@@ -4039,6 +4065,19 @@ impl Analyzer {
                 }
                 Some(mending_xp_cost_value(durability_missing))
             }
+            IntExpr::MoonPhase { day_index, span } => {
+                let day_index = self.evaluate(day_index)?;
+                if day_index < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "moon_phase requires nonnegative day_index",
+                    );
+                    return None;
+                }
+                Some(day_index % 8)
+            }
             IntExpr::NetherScaledCoordinate {
                 coordinate,
                 to_nether,
@@ -4279,6 +4318,7 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::MapScaleSpan(inner)
         | AnalyzedIntExpr::BlazePowderNeeded(inner)
         | AnalyzedIntExpr::MendingXpCost(inner)
+        | AnalyzedIntExpr::MoonPhase(inner)
         | AnalyzedIntExpr::NetherScaledCoordinate {
             coordinate: inner, ..
         } => {

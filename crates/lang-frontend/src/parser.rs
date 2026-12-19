@@ -1799,6 +1799,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "tool_tier_level" {
                     return self.parse_tool_tier_level(&callee);
                 }
+                if callee.joined() == "moon_phase" {
+                    return self.parse_moon_phase(&callee);
+                }
                 if callee.joined() == "sleepers_needed" {
                     return self.parse_sleepers_needed(&callee);
                 }
@@ -2491,6 +2494,17 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(IntExpr::ToolTierLevel {
             item,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_moon_phase(&mut self, callee: &Path) -> Option<IntExpr> {
+        let day_index = self.parse_int_expr()?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after moon_phase day_index") {
+            return None;
+        }
+        Some(IntExpr::MoonPhase {
+            day_index: Box::new(day_index),
             span: callee.span.join(self.previous_span()),
         })
     }

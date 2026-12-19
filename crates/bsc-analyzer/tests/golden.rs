@@ -4260,6 +4260,56 @@ fn tool_tier_level_folds_official_material_levels() {
 }
 
 #[test]
+fn moon_phase_folds_eight_day_cycle_and_rejects_negative() {
+    for day in [0, 1, 4, 7, 8, 11, 16, 23, 24] {
+        let expected = day % 8;
+        let source = format!(
+            "namespace mooncheck; use std.exe; fn main() {{ tellraw(@a, \"m=\" + moon_phase({day})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{day}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/mooncheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"m={expected}\"}}")),
+            "{day}: {}",
+            main.contents
+        );
+    }
+    let negative =
+        compile("namespace mooncheck; use std.exe; fn main() { let p = moon_phase(-1); }");
+    assert!(negative.pack.is_none());
+    let runtime = compile(
+        "namespace mooncheck; use std.exe; fn main() { let day = 11; let p = moon_phase(day); tellraw(@a, \"m=\" + p); }",
+    );
+    assert!(runtime.diagnostics.is_empty(), "{:?}", runtime.diagnostics);
+    let pack = runtime.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/mooncheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing runtime main"));
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.1 bs.mooncheck.vars = #main.__tmp.0 bs.mooncheck.vars"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.2 bs.mooncheck.vars 8")
+    );
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.1 bs.mooncheck.vars /= #main.__tmp.2 bs.mooncheck.vars"));
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.1 bs.mooncheck.vars *= #main.__tmp.2 bs.mooncheck.vars"));
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.mooncheck.vars -= #main.__tmp.1 bs.mooncheck.vars"));
+    assert!(main.contents.contains("execute if score #main.__local.0 bs.mooncheck.vars matches ..-1 run scoreboard players set #main.__tmp.0 bs.mooncheck.vars -1"));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

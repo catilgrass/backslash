@@ -722,6 +722,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Vanilla moon phase for a whole world day index.
+    MoonPhase {
+        /// Whole day index expression.
+        day_index: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
     /// Sleeping players needed to skip the night at a percentage threshold.
     SleepersNeeded {
         /// Eligible player count expression.
@@ -859,6 +866,7 @@ impl IntExpr {
             | Self::MaxStackSize { span, .. }
             | Self::MendingXpCost { span, .. }
             | Self::ToolTierLevel { span, .. }
+            | Self::MoonPhase { span, .. }
             | Self::SleepersNeeded { span, .. }
             | Self::AnvilMaterialRepair { span, .. }
             | Self::XpDroppedOnDeath { span, .. }

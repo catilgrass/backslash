@@ -927,6 +927,9 @@ impl<'a> Resolver<'a> {
                 durability_missing: level,
                 ..
             }
+            | IntExpr::MoonPhase {
+                day_index: level, ..
+            }
             | IntExpr::NetherScaledCoordinate {
                 coordinate: level, ..
             } => self.walk_int_expr(level),

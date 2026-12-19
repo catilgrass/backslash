@@ -253,6 +253,9 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
             durability_missing: level,
             ..
         }
+        | IntExpr::MoonPhase {
+            day_index: level, ..
+        }
         | IntExpr::NetherScaledCoordinate {
             coordinate: level, ..
         } => {

@@ -788,6 +788,7 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::MapScaleSpan(inner)
         | AnalyzedIntExpr::BlazePowderNeeded(inner)
         | AnalyzedIntExpr::MendingXpCost(inner)
+        | AnalyzedIntExpr::MoonPhase(inner)
         | AnalyzedIntExpr::NetherScaledCoordinate {
             coordinate: inner, ..
         } => uses_player_health(inner),
@@ -1260,6 +1261,9 @@ fn emit_int_expression(
             objective,
             next_temp,
         ),
+        AnalyzedIntExpr::MoonPhase(day_index) => {
+            emit_moon_phase(lines, program, day_index, function, objective, next_temp)
+        }
         AnalyzedIntExpr::NetherScaledCoordinate {
             coordinate,
             to_nether,
@@ -1580,6 +1584,44 @@ fn emit_mending_xp_cost(
     ));
     lines.push(format!(
         "execute if score {durability_missing} {objective} matches ..-1 run tellraw @a {{\"text\":\"mending_xp_cost requires nonnegative durability_missing\"}}"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_moon_phase(
+    lines: &mut Vec<String>,
+    program: &Program,
+    day_index: &AnalyzedIntExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let day_index = emit_int_expression(lines, program, day_index, function, objective, next_temp);
+    let day_index = materialize(lines, day_index, function, objective, next_temp);
+    let result = allocate_temp(next_temp, function);
+    let quotient = allocate_temp(next_temp, function);
+    let constant = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} = {day_index} {objective}"
+    ));
+    lines.push(format!(
+        "scoreboard players operation {quotient} {objective} = {result} {objective}"
+    ));
+    lines.push(format!("scoreboard players set {constant} {objective} 8"));
+    lines.push(format!(
+        "scoreboard players operation {quotient} {objective} /= {constant} {objective}"
+    ));
+    lines.push(format!(
+        "scoreboard players operation {quotient} {objective} *= {constant} {objective}"
+    ));
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} -= {quotient} {objective}"
+    ));
+    lines.push(format!(
+        "execute if score {day_index} {objective} matches ..-1 run scoreboard players set {result} {objective} -1"
+    ));
+    lines.push(format!(
+        "execute if score {day_index} {objective} matches ..-1 run tellraw @a {{\"text\":\"moon_phase requires nonnegative day_index\"}}"
     ));
     Operand::Holder(result)
 }
