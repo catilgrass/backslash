@@ -11,7 +11,7 @@
 
 use lang_frontend::{
     AnalyzedCondition, AnalyzedFunction, AnalyzedHook, AnalyzedIntExpr, AnalyzedProgram,
-    AnalyzedStmt, AnalyzedTextPart,
+    AnalyzedStatHook, AnalyzedStmt, AnalyzedTextPart,
 };
 
 /// Iterations allowed by a generated `while` loop before it exits silently.
@@ -35,6 +35,8 @@ pub struct Hook {
     pub event: String,
     /// Effective tick period.
     pub period: u32,
+    /// Statistic threshold watcher specification for `hook stat`.
+    pub stat: Option<AnalyzedStatHook>,
     /// Persistent state initializers.
     pub states: Vec<HookState>,
     /// Generated handler function.
@@ -462,6 +464,7 @@ fn lower_hook(analyzed: &AnalyzedHook) -> Hook {
     Hook {
         event: analyzed.event.clone(),
         period: analyzed.period,
+        stat: analyzed.stat.clone(),
         states: analyzed
             .states
             .iter()

@@ -1851,6 +1851,61 @@ fn player_y_condition_lowers_to_pos_data_get_in_execute_context() {
 }
 
 #[test]
+fn stat_hook_emits_per_player_threshold_watcher_and_persistent_state() {
+    let source = "namespace statcheck; use std.exe; fn main() {} hook stat(\"minecraft:tune_noteblock\", reaches = 3, player) { tellraw(player, \"third\"); }";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let init = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/statcheck/functions/__bs/init.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing init"));
+    assert!(init.contents.contains(
+        "scoreboard objectives add bs.statcheck.stat.0 minecraft.custom:minecraft.tune_noteblock"
+    ));
+    assert!(
+        init.contents
+            .contains("scoreboard objectives add bs.statcheck.sstate.0 dummy")
+    );
+    assert!(
+        init.contents
+            .contains("scoreboard players reset * bs.statcheck.sstate.0")
+    );
+    let tick = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/statcheck/functions/__bs/tick.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing tick"));
+    assert!(
+        tick.contents
+            .contains("execute as @a run function statcheck:__bs/hooks/0_stat")
+    );
+    let watcher = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/statcheck/functions/__bs/hooks/0_stat.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing stat watcher"));
+    assert!(watcher.contents.contains(
+        "execute if score @s bs.statcheck.sstate.0 matches 0 if score @s bs.statcheck.stat.0 matches 3.. run scoreboard players set @s bs.statcheck.sstate.0 2"
+    ));
+    assert!(watcher.contents.contains(
+        "execute if score @s bs.statcheck.sstate.0 matches 0 if score @s bs.statcheck.stat.0 matches ..2 run scoreboard players set @s bs.statcheck.sstate.0 1"
+    ));
+    assert!(watcher.contents.contains(
+        "execute if score @s bs.statcheck.sstate.0 matches 1 if score @s bs.statcheck.stat.0 matches 3.. run function statcheck:__bs/internal/__bs_hook_0"
+    ));
+    assert!(watcher.contents.contains(
+        "execute if score @s bs.statcheck.sstate.0 matches 1 if score @s bs.statcheck.stat.0 matches 3.. run scoreboard players set @s bs.statcheck.sstate.0 2"
+    ));
+    assert!(
+        pack.files
+            .iter()
+            .any(|file| file.contents.contains("tellraw @s {\"text\":\"third\"}"))
+    );
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

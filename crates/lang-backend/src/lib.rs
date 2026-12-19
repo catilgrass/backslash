@@ -23,6 +23,7 @@ const MAX_TICKS: u32 = 1_000_000;
 #[must_use]
 pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
     let mut capabilities = lang_frontend::HookCapabilities::only_tick();
+    capabilities.insert_with_payloads("stat", &[0]);
     capabilities.insert_with_payloads("player.hurt", &[0]);
     capabilities.insert_with_payloads("player.hurt_entity", &[0]);
     capabilities.insert_with_payloads("player.kill_entity", &[0]);
@@ -241,9 +242,10 @@ impl NamespaceEmitter<'_> {
             .hooks
             .iter()
             .any(|hook| mined_stat_block(&hook.event).is_some());
-        let has_tick_dispatch = has_tick_hooks || has_mined_stat_hooks;
+        let has_stat_hooks = self.program.hooks.iter().any(|hook| hook.event == "stat");
+        let has_tick_dispatch = has_tick_hooks || has_mined_stat_hooks || has_stat_hooks;
         let has_hook_vars = self.program.hooks.iter().any(|hook| {
-            hook.event == "tick"
+            matches!(hook.event.as_str(), "tick" | "stat")
                 || mined_stat_block(&hook.event).is_some()
                 || hook.function.local_count > 0
                 || hook.function.returns_int
@@ -332,6 +334,7 @@ impl NamespaceEmitter<'_> {
     }
 
     fn append_mined_stat_checks(&mut self, lines: &mut Vec<String>, namespace: &str) {
+        self.append_player_stat_checks(lines, namespace);
         for (index, hook) in self.program.hooks.iter().enumerate() {
             if mined_stat_block(&hook.event).is_none() {
                 continue;
@@ -354,6 +357,40 @@ impl NamespaceEmitter<'_> {
             ];
             self.files.push(file(
                 &format!("data/{namespace}/functions/__bs/hooks/{index}_tick.mcfunction"),
+                lines_to_text(&check_lines),
+            ));
+            lines.push(format!("execute as @a run function {check}"));
+        }
+    }
+
+    fn append_player_stat_checks(&mut self, lines: &mut Vec<String>, namespace: &str) {
+        for (index, hook) in self.program.hooks.iter().enumerate() {
+            let Some(stat) = &hook.stat else {
+                continue;
+            };
+            let counter_objective = format!("bs.{namespace}.stat.{index}");
+            let phase_objective = format!("bs.{namespace}.sstate.{index}");
+            let check = format!("{namespace}:__bs/hooks/{index}_stat");
+            let handler = function_id(namespace, &hook.function);
+            let threshold = stat.threshold;
+            let below_threshold = threshold.saturating_sub(1);
+            let check_lines = vec![
+                format!("scoreboard players add @s {phase_objective} 0"),
+                format!(
+                    "execute if score @s {phase_objective} matches 0 if score @s {counter_objective} matches {threshold}.. run scoreboard players set @s {phase_objective} 2"
+                ),
+                format!(
+                    "execute if score @s {phase_objective} matches 0 if score @s {counter_objective} matches ..{below_threshold} run scoreboard players set @s {phase_objective} 1"
+                ),
+                format!(
+                    "execute if score @s {phase_objective} matches 1 if score @s {counter_objective} matches {threshold}.. run function {handler}"
+                ),
+                format!(
+                    "execute if score @s {phase_objective} matches 1 if score @s {counter_objective} matches {threshold}.. run scoreboard players set @s {phase_objective} 2"
+                ),
+            ];
+            self.files.push(file(
+                &format!("data/{namespace}/functions/__bs/hooks/{index}_stat.mcfunction"),
                 lines_to_text(&check_lines),
             ));
             lines.push(format!("execute as @a run function {check}"));
@@ -714,6 +751,21 @@ fn hook_init_lines(program: &Program, namespace: &str, vars_objective: &str) -> 
             lines.push(format!(
                 "scoreboard players set {} {vars_objective} 0",
                 hook_timer_holder(index)
+            ));
+        }
+        if let Some(stat) = &hook.stat {
+            let criterion = stat.stat_id.split_once(':').map_or_else(
+                || stat.stat_id.clone(),
+                |(namespace, path)| format!("minecraft.custom:{namespace}.{path}"),
+            );
+            lines.push(format!(
+                "scoreboard objectives add bs.{namespace}.stat.{index} {criterion}"
+            ));
+            lines.push(format!(
+                "scoreboard objectives add bs.{namespace}.sstate.{index} dummy"
+            ));
+            lines.push(format!(
+                "scoreboard players reset * bs.{namespace}.sstate.{index}"
             ));
         }
         if let Some(block) = mined_stat_block(&hook.event) {

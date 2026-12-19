@@ -3,8 +3,8 @@
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
     ExecuteStmt, FnDecl, HookBinding, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name,
-    Param, Path, PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt,
-    TextExpr, UseDecl, ValueType, WhileStmt,
+    Param, Path, PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue, StatHookSpec,
+    StateDecl, Stmt, TextExpr, UseDecl, ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -345,7 +345,12 @@ impl<'tokens> Parser<'tokens> {
         let event = self.parse_path("a hook event after `hook`")?;
         let mut bindings = Vec::new();
         let mut period = None;
-        if self.eat_kind(&TokenKind::LParen) {
+        let mut stat_spec = None;
+        if event.joined() == "stat" {
+            let (spec, binding) = self.parse_stat_hook_arguments()?;
+            bindings.push(binding);
+            stat_spec = Some(spec);
+        } else if self.eat_kind(&TokenKind::LParen) {
             let period_start = matches!(
                 &self.current().kind,
                 TokenKind::Identifier(name) if name == "period"
@@ -411,9 +416,86 @@ impl<'tokens> Parser<'tokens> {
             event,
             bindings,
             period,
+            stat: stat_spec,
             body,
             span: start.join(end),
         })
+    }
+
+    fn parse_stat_hook_arguments(&mut self) -> Option<(StatHookSpec, HookBinding)> {
+        if !self.expect_kind(&TokenKind::LParen, "`(` after hook stat") {
+            return None;
+        }
+        let (id, id_span) = if let TokenKind::Text(text) = &self.current().kind {
+            let id = text.clone();
+            let span = self.current().span;
+            self.bump();
+            (id, span)
+        } else {
+            let span = self.current().span;
+            self.error(codes::SYNTAX, span, "expected a statistic id string");
+            self.skip_to_closing_paren();
+            return None;
+        };
+        if !self.expect_kind(&TokenKind::Comma, "`,` after the statistic id") {
+            self.skip_to_closing_paren();
+            return None;
+        }
+        let reaches = matches!(
+            &self.current().kind,
+            TokenKind::Identifier(name) if name == "reaches"
+        );
+        if !reaches {
+            let span = self.current().span;
+            self.error(codes::SYNTAX, span, "expected `reaches = <threshold>`");
+            self.skip_to_closing_paren();
+            return None;
+        }
+        self.bump();
+        if !self.expect_kind(&TokenKind::Equal, "`=` after `reaches`") {
+            self.skip_to_closing_paren();
+            return None;
+        }
+        let Some(threshold) = self.parse_int_expr() else {
+            self.skip_to_closing_paren();
+            return None;
+        };
+        if !self.expect_kind(&TokenKind::Comma, "`,` after the statistic threshold") {
+            self.skip_to_closing_paren();
+            return None;
+        }
+        let binding_span = self.current().span;
+        if let TokenKind::Identifier(name) = &self.current().kind {
+            let name = (name != "_").then(|| Name {
+                text: name.clone(),
+                span: binding_span,
+            });
+            self.bump();
+            let binding = HookBinding {
+                name,
+                span: binding_span,
+            };
+            if !self.expect_kind(&TokenKind::RParen, "`)` after hook stat arguments") {
+                self.skip_to_closing_paren();
+                return None;
+            }
+            Some((
+                StatHookSpec {
+                    id,
+                    id_span,
+                    threshold,
+                },
+                binding,
+            ))
+        } else {
+            self.error(
+                codes::SYNTAX,
+                binding_span,
+                "expected a hook payload binding or `_`",
+            );
+            self.skip_to_closing_paren();
+            None
+        }
     }
 
     fn parse_hook_return_type(&mut self, before: bool) -> Option<()> {

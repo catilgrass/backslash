@@ -47,6 +47,8 @@ pub struct AnalyzedHook {
     pub event: String,
     /// Effective tick period.
     pub period: u32,
+    /// Statistic threshold watcher specification for `hook stat`.
+    pub stat: Option<AnalyzedStatHook>,
     /// Persistent hook state declarations.
     pub states: Vec<AnalyzedState>,
     /// Hook body statements.
@@ -57,6 +59,15 @@ pub struct AnalyzedHook {
     pub anchor_count: u32,
     /// Source span.
     pub span: Span,
+}
+
+/// A checked per-player vanilla statistic threshold hook.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnalyzedStatHook {
+    /// Statistic resource location, such as `minecraft:tune_noteblock`.
+    pub stat_id: String,
+    /// Threshold which fires the body once per player.
+    pub threshold: i32,
 }
 
 /// One persistent hook state slot and its initial value.
@@ -501,7 +512,7 @@ fn hook_binding_count(event: &str) -> Option<usize> {
         | "block.break"
         | "block.place"
         | "block.interact" => Some(2),
-        "entity.death" | "player.join" | "player.leave" | "item.use" => Some(1),
+        "stat" | "entity.death" | "player.join" | "player.leave" | "item.use" => Some(1),
         _ => None,
     }
 }
@@ -967,6 +978,11 @@ impl Analyzer {
     ) -> Option<AnalyzedHook> {
         let event = hook.event.joined();
         let period = self.validate_hook_declaration(hook)?;
+        let stat = if event == "stat" {
+            Some(self.analyze_stat_hook(hook)?)
+        } else {
+            None
+        };
         let function_name = format!("__bs_hook_{index}");
         let saved_variables = self.variables.clone();
         let saved_constants = self.local_constants.clone();
@@ -1022,11 +1038,61 @@ impl Analyzer {
             function_name,
             event,
             period,
+            stat,
             states,
             body,
             local_count,
             anchor_count,
             span: hook.span,
+        })
+    }
+
+    fn analyze_stat_hook(&mut self, hook: &HookDecl) -> Option<AnalyzedStatHook> {
+        let Some(spec) = &hook.stat else {
+            self.error(
+                codes::INVALID_HOOK,
+                "type",
+                hook.span,
+                "a stat hook requires a statistic id and threshold; use `hook stat(\"minecraft:tune_noteblock\", reaches = 3, player) { ... }`",
+            );
+            return None;
+        };
+        let valid = spec.id.split_once(':').is_some_and(|(namespace, path)| {
+            !namespace.is_empty()
+                && !path.is_empty()
+                && namespace.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'_' | b'-' | b'.')
+                })
+                && path.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'_' | b'-' | b'.' | b'/')
+                })
+        });
+        if !valid {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                spec.id_span,
+                "statistic id must be a lowercase `namespace:path` resource location",
+            );
+            return None;
+        }
+        let threshold = self.evaluate(&spec.threshold)?;
+        if threshold < 1 {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                spec.threshold.span(),
+                "statistic threshold must be at least 1",
+            );
+            return None;
+        }
+        Some(AnalyzedStatHook {
+            stat_id: spec.id.clone(),
+            threshold,
         })
     }
 

@@ -322,8 +322,9 @@ fn supported_hook_events_match_the_backend_capability_set() {
     assert!(events.contains(&"player.mined_blackstone".to_owned()));
     assert!(events.contains(&"player.mined_end_stone".to_owned()));
     assert!(events.contains(&"player.mined_obsidian".to_owned()));
+    assert!(events.contains(&"stat".to_owned()));
     assert!(!events.contains(&"block.break".to_owned()));
-    assert_eq!(events.len(), 57);
+    assert_eq!(events.len(), 58);
 }
 
 #[test]

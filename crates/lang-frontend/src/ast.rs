@@ -549,10 +549,23 @@ pub struct HookDecl {
     pub bindings: Vec<HookBinding>,
     /// Optional compile-time `period = expr` for tick hooks.
     pub period: Option<IntExpr>,
+    /// Optional statistic threshold specification for `hook stat(...)`.
+    pub stat: Option<StatHookSpec>,
     /// Hook body.
     pub body: Block,
     /// Span of the whole declaration.
     pub span: Span,
+}
+
+/// Statistic id and compile-time threshold for a `hook stat` declaration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StatHookSpec {
+    /// Vanilla statistic resource location such as `minecraft:tune_noteblock`.
+    pub id: String,
+    /// Source span of the statistic id.
+    pub id_span: Span,
+    /// Compile-time threshold expression.
+    pub threshold: IntExpr,
 }
 
 /// One hook payload binding.
