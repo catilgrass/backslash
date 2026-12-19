@@ -604,6 +604,17 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Natural regeneration pulse interval from food, saturation, and hurt state.
+    NaturalRegenInterval {
+        /// Food level expression.
+        food_level: Box<Self>,
+        /// Whether saturation is strictly positive.
+        has_saturation: bool,
+        /// Whether the player is hurt.
+        is_hurt: bool,
+        /// Source span.
+        span: Span,
+    },
     /// Anvil prior-work penalty (`RepairCost`) accumulated after operations.
     AnvilPriorWorkPenalty {
         /// Number of prior anvil operations.
@@ -698,6 +709,7 @@ impl IntExpr {
             | Self::CompostChance { span, .. }
             | Self::WeightedPlateSignal { span, .. }
             | Self::RequiredSlots { span, .. }
+            | Self::NaturalRegenInterval { span, .. }
             | Self::AnvilPriorWorkPenalty { span, .. }
             | Self::GrindstoneDurability { span, .. }
             | Self::EnchantingPower { span, .. }

@@ -3037,6 +3037,65 @@ fn required_slots_folds_item_stack_sizes_and_ceil_division() {
 }
 
 #[test]
+fn natural_regen_interval_folds_food_saturation_and_hurt_rules() {
+    let cases = [
+        (20, true, true, 10),
+        (20, false, true, 80),
+        (19, true, true, 80),
+        (19, false, true, 80),
+        (18, true, true, 80),
+        (18, false, true, 80),
+        (17, true, true, 0),
+        (10, true, true, 0),
+        (20, true, false, 0),
+        (18, false, false, 0),
+    ];
+    for (food, saturation, hurt, expected) in cases {
+        let source = format!(
+            "namespace regencheck; use std.exe; fn main() {{ tellraw(@a, \"r=\" + natural_regen_interval({food}, {saturation}, {hurt})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{food}/{saturation}/{hurt}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/regencheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"r={expected}\"}}")),
+            "{food}/{saturation}/{hurt}: {}",
+            main.contents
+        );
+    }
+    let negative = compile(
+        "namespace regencheck; use std.exe; fn main() { let r = natural_regen_interval(-1, true, true); }",
+    );
+    assert!(negative.pack.is_none());
+    let runtime = compile(
+        "namespace regencheck; use std.exe; fn main() { let food = 19; let r = natural_regen_interval(food, true, true); tellraw(@a, \"r=\" + r); }",
+    );
+    assert!(runtime.diagnostics.is_empty(), "{:?}", runtime.diagnostics);
+    let pack = runtime.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/regencheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing runtime main"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.0 bs.regencheck.vars 0")
+    );
+    assert!(main.contents.contains("execute if score #main.__local.0 bs.regencheck.vars matches 18.. run scoreboard players set #main.__tmp.0 bs.regencheck.vars 80"));
+    assert!(main.contents.contains("execute if score #main.__local.0 bs.regencheck.vars matches 20.. run scoreboard players set #main.__tmp.0 bs.regencheck.vars 10"));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

@@ -220,7 +220,10 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         }
         IntExpr::TotalXpForLevel { level, .. }
         | IntExpr::WeightedPlateSignal { count: level, .. }
-        | IntExpr::RequiredSlots { amount: level, .. } => {
+        | IntExpr::RequiredSlots { amount: level, .. }
+        | IntExpr::NaturalRegenInterval {
+            food_level: level, ..
+        } => {
             collect_expression(level, program, candidates);
         }
         IntExpr::GrindstoneDurability {

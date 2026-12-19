@@ -1618,6 +1618,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "required_slots" {
                     return self.parse_required_slots(&callee);
                 }
+                if callee.joined() == "natural_regen_interval" {
+                    return self.parse_natural_regen_interval(&callee);
+                }
                 if callee.joined() == "anvil_prior_work_penalty" {
                     return self.parse_anvil_prior_work_penalty(&callee);
                 }
@@ -2002,6 +2005,54 @@ impl<'tokens> Parser<'tokens> {
             amount: Box::new(amount),
             span: callee.span.join(self.previous_span()),
         })
+    }
+
+    fn parse_natural_regen_interval(&mut self, callee: &Path) -> Option<IntExpr> {
+        let food_level = self.parse_int_expr()?;
+        if !self.expect_kind(
+            &TokenKind::Comma,
+            "`,` after natural_regen_interval food_level",
+        ) {
+            return None;
+        }
+        let has_saturation = self.parse_bool_literal("has_saturation")?;
+        if !self.expect_kind(
+            &TokenKind::Comma,
+            "`,` after natural_regen_interval has_saturation",
+        ) {
+            return None;
+        }
+        let is_hurt = self.parse_bool_literal("is_hurt")?;
+        if !self.expect_kind(
+            &TokenKind::RParen,
+            "`)` after natural_regen_interval arguments",
+        ) {
+            return None;
+        }
+        Some(IntExpr::NaturalRegenInterval {
+            food_level: Box::new(food_level),
+            has_saturation,
+            is_hurt,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_bool_literal(&mut self, role: &str) -> Option<bool> {
+        if self.check_keyword(Keyword::True) {
+            self.bump();
+            Some(true)
+        } else if self.check_keyword(Keyword::False) {
+            self.bump();
+            Some(false)
+        } else {
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                format!("expected `true` or `false` for {role}"),
+            );
+            None
+        }
     }
 
     fn parse_anvil_prior_work_penalty(&mut self, callee: &Path) -> Option<IntExpr> {

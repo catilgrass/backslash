@@ -776,7 +776,10 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         }
         | AnalyzedIntExpr::AnvilPriorWorkPenalty(inner)
         | AnalyzedIntExpr::WeightedPlateSignal { count: inner, .. }
-        | AnalyzedIntExpr::RequiredSlots { amount: inner, .. } => uses_player_health(inner),
+        | AnalyzedIntExpr::RequiredSlots { amount: inner, .. }
+        | AnalyzedIntExpr::NaturalRegenInterval {
+            food_level: inner, ..
+        } => uses_player_health(inner),
         AnalyzedIntExpr::GrindstoneDurability {
             max_damage,
             remaining_a,
@@ -1182,6 +1185,19 @@ fn emit_int_expression(
         AnalyzedIntExpr::RequiredSlots { stack, amount } => emit_required_slots(
             lines, program, *stack, amount, function, objective, next_temp,
         ),
+        AnalyzedIntExpr::NaturalRegenInterval {
+            has_saturation,
+            food_level,
+            ..
+        } => emit_natural_regen_interval(
+            lines,
+            program,
+            food_level,
+            *has_saturation,
+            function,
+            objective,
+            next_temp,
+        ),
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1337,6 +1353,31 @@ fn emit_beacon_level(
     lines.push(format!(
         "execute unless block {x} {y} {z} minecraft:beacon run scoreboard players set {result} {objective} 0"
     ));
+    Operand::Holder(result)
+}
+
+fn emit_natural_regen_interval(
+    lines: &mut Vec<String>,
+    program: &Program,
+    food_level: &AnalyzedIntExpr,
+    has_saturation: bool,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let food_level =
+        emit_int_expression(lines, program, food_level, function, objective, next_temp);
+    let food_level = materialize(lines, food_level, function, objective, next_temp);
+    let result = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} 0"));
+    lines.push(format!(
+        "execute if score {food_level} {objective} matches 18.. run scoreboard players set {result} {objective} 80"
+    ));
+    if has_saturation {
+        lines.push(format!(
+            "execute if score {food_level} {objective} matches 20.. run scoreboard players set {result} {objective} 10"
+        ));
+    }
     Operand::Holder(result)
 }
 

@@ -352,6 +352,15 @@ pub enum AnalyzedIntExpr {
         /// Amount expression.
         amount: Box<Self>,
     },
+    /// Runtime natural regeneration pulse interval.
+    NaturalRegenInterval {
+        /// Whether saturation is strictly positive.
+        has_saturation: bool,
+        /// Whether the player is hurt.
+        is_hurt: bool,
+        /// Food level expression.
+        food_level: Box<Self>,
+    },
     /// Runtime grindstone merged durability calculation.
     GrindstoneDurability {
         /// Maximum durability expression.
@@ -1794,9 +1803,10 @@ impl Analyzer {
                 operations: level, ..
             }
             | IntExpr::WeightedPlateSignal { count: level, .. }
-            | IntExpr::RequiredSlots { amount: level, .. } => {
-                self.selector_bound_uses_runtime_local(level)
-            }
+            | IntExpr::RequiredSlots { amount: level, .. }
+            | IntExpr::NaturalRegenInterval {
+                food_level: level, ..
+            } => self.selector_bound_uses_runtime_local(level),
             IntExpr::GrindstoneDurability {
                 max_damage,
                 remaining_a,
@@ -2127,6 +2137,40 @@ impl Analyzer {
         }
     }
 
+    fn analyze_natural_regen_interval(
+        &mut self,
+        food_level: &IntExpr,
+        has_saturation: bool,
+        is_hurt: bool,
+        span: Span,
+    ) -> Option<AnalyzedIntExpr> {
+        let food_level = self.analyze_runtime_expr(food_level)?;
+        if let AnalyzedIntExpr::Literal(value) = &food_level {
+            if *value < 0 {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    span,
+                    "natural_regen_interval requires a nonnegative food level",
+                );
+                return None;
+            }
+            return Some(AnalyzedIntExpr::Literal(natural_regen_interval_value(
+                *value,
+                has_saturation,
+                is_hurt,
+            )));
+        }
+        if !is_hurt {
+            return Some(AnalyzedIntExpr::Literal(0));
+        }
+        Some(AnalyzedIntExpr::NaturalRegenInterval {
+            has_saturation,
+            is_hurt,
+            food_level: Box::new(food_level),
+        })
+    }
+
     fn analyze_required_slots(
         &mut self,
         item: &str,
@@ -2446,6 +2490,12 @@ impl Analyzer {
             IntExpr::RequiredSlots { item, amount, span } => {
                 self.analyze_required_slots(item, amount, *span)
             }
+            IntExpr::NaturalRegenInterval {
+                food_level,
+                has_saturation,
+                is_hurt,
+                span,
+            } => self.analyze_natural_regen_interval(food_level, *has_saturation, *is_hurt, *span),
             IntExpr::Binary {
                 op,
                 left,
@@ -2915,9 +2965,10 @@ impl Analyzer {
                 operations: level, ..
             }
             | IntExpr::WeightedPlateSignal { count: level, .. }
-            | IntExpr::RequiredSlots { amount: level, .. } => {
-                self.int_expr_has_runtime_value(level)
-            }
+            | IntExpr::RequiredSlots { amount: level, .. }
+            | IntExpr::NaturalRegenInterval {
+                food_level: level, ..
+            } => self.int_expr_has_runtime_value(level),
             IntExpr::GrindstoneDurability {
                 max_damage,
                 remaining_a,
@@ -3356,6 +3407,28 @@ impl Analyzer {
                 }
                 required_slots_value(amount, stack)
             }
+            IntExpr::NaturalRegenInterval {
+                food_level,
+                has_saturation,
+                is_hurt,
+                span,
+            } => {
+                let food_level = self.evaluate(food_level)?;
+                if food_level < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "natural_regen_interval requires a nonnegative food level",
+                    );
+                    return None;
+                }
+                Some(natural_regen_interval_value(
+                    food_level,
+                    *has_saturation,
+                    *is_hurt,
+                ))
+            }
             IntExpr::Call { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -3550,7 +3623,10 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
             amplifier: inner, ..
         }
         | AnalyzedIntExpr::WeightedPlateSignal { count: inner, .. }
-        | AnalyzedIntExpr::RequiredSlots { amount: inner, .. } => {
+        | AnalyzedIntExpr::RequiredSlots { amount: inner, .. }
+        | AnalyzedIntExpr::NaturalRegenInterval {
+            food_level: inner, ..
+        } => {
             collect_expression_call(caller, inner, calls);
         }
         AnalyzedIntExpr::GrindstoneDurability {
@@ -3994,6 +4070,18 @@ fn required_slots_value(amount: i32, stack: i32) -> Option<i32> {
     }
     let slots = (i64::from(amount) + i64::from(stack) - 1) / i64::from(stack);
     i32::try_from(slots).ok()
+}
+
+const fn natural_regen_interval_value(food_level: i32, has_saturation: bool, is_hurt: bool) -> i32 {
+    if !is_hurt {
+        0
+    } else if food_level >= 20 && has_saturation {
+        10
+    } else if food_level >= 18 {
+        80
+    } else {
+        0
+    }
 }
 
 fn floor_division(left: i32, right: i32) -> i32 {
