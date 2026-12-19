@@ -169,6 +169,8 @@ pub struct ExecuteStmt {
     pub position: Option<[IntExpr; 3]>,
     /// Optional anchor variable or entity selector for `execute at`.
     pub at: Option<SelectorValue>,
+    /// Optional compile-time dimension id for `execute in`.
+    pub dimension: Option<String>,
     /// Optional nearest-block search target for `execute at nearest_block(...)`.
     pub at_nearest: Option<NearestBlockTarget>,
     /// Block body.
@@ -586,6 +588,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Number of entities matched by a selector at the current context.
+    EntityCount {
+        /// Selector whose matching entities are counted.
+        selector: Box<SelectorValue>,
+        /// Source span.
+        span: Span,
+    },
     /// Persistent integer value keyed by the current execution position.
     LocationScore {
         /// Compiler-managed score key.
@@ -612,6 +621,7 @@ impl IntExpr {
             | Self::EntityNbtInt { span, .. }
             | Self::BlockNbtInt { span, .. }
             | Self::EntityScore { span, .. }
+            | Self::EntityCount { span, .. }
             | Self::LocationScore { span, .. }
             | Self::GameTime { span }
             | Self::Call { span, .. } => *span,

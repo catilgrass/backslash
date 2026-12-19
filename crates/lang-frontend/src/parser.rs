@@ -829,6 +829,7 @@ impl<'tokens> Parser<'tokens> {
         let mut selector = None;
         let mut position = None;
         let mut at = None;
+        let mut dimension = None;
         let mut at_nearest = None;
         while !self.check_kind(&TokenKind::LBrace) {
             if self.at_eof() {
@@ -922,12 +923,29 @@ impl<'tokens> Parser<'tokens> {
                     self.skip_statement();
                     return None;
                 }
+            } else if self.check_keyword(Keyword::In) {
+                self.bump();
+                if dimension.is_some() {
+                    let span = self.current().span;
+                    self.error(
+                        codes::SYNTAX,
+                        span,
+                        "duplicate `in` clause in execute block",
+                    );
+                    self.skip_statement();
+                    return None;
+                }
+                let Some((value, _value_span)) = self.parse_text_literal() else {
+                    self.skip_statement();
+                    return None;
+                };
+                dimension = Some(value);
             } else {
                 let span = self.current().span;
                 self.error(
                     codes::SYNTAX,
                     span,
-                    "expected `as`, `positioned`, `at`, or `{` after `execute`",
+                    "expected `as`, `positioned`, `at`, `in`, or `{` after `execute`",
                 );
                 self.skip_statement();
                 return None;
@@ -940,6 +958,7 @@ impl<'tokens> Parser<'tokens> {
             selector,
             position,
             at,
+            dimension,
             at_nearest,
             body,
             span: start.join(end),
@@ -1676,6 +1695,16 @@ impl<'tokens> Parser<'tokens> {
                 }
                 if callee.joined() == "entity_score" {
                     return self.parse_entity_score(&callee);
+                }
+                if callee.joined() == "entity_count" {
+                    let selector = self.parse_selector_value()?;
+                    if !self.expect_kind(&TokenKind::RParen, "`)` after entity_count selector") {
+                        return None;
+                    }
+                    return Some(IntExpr::EntityCount {
+                        selector: Box::new(selector),
+                        span: callee.span.join(self.previous_span()),
+                    });
                 }
                 if callee.joined() == "location_score" {
                     return self.parse_location_score(&callee);

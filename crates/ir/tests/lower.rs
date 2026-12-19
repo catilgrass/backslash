@@ -280,6 +280,7 @@ fn main() {
         Operation::ExecuteBlock {
             selector: Some(selector),
             position: Some([0, 64, 0]),
+            dimension: None,
             at_anchor: None,
             at_selector: None,
             function,

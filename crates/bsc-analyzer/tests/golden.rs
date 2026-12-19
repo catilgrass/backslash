@@ -2318,3 +2318,78 @@ fn target_practice_scoreboard_uses_power_payload_and_persistent_player_scores() 
         );
     }
 }
+
+#[test]
+fn dimension_execution_and_entity_count_lower_to_general_commands() {
+    let source = r#"namespace counts; use std.exe; hook tick(period = 10) { execute in "minecraft:the_nether" { let n = entity_count(select(@e, p => p.type == "minecraft:trader_llama")); if n > 0 { tellraw(@a, "n=" + n); }; }; } fn main() {}"#;
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "execute in minecraft:the_nether run function",
+        "if entity @e[type=minecraft:trader_llama]",
+        "tellraw @a",
+        "\"score\"",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+}
+
+#[test]
+fn dimension_and_entity_count_reject_invalid_inputs() {
+    for source in [
+        "namespace x; use std.exe; fn main() { execute in \"minecraft\" { }; }",
+        "namespace x; use std.exe; fn main() { execute in \"minecraft:the_nether\" at nearest_block(\"minecraft:stone\", 1) { }; }",
+        "namespace x; use std.exe; const N = entity_count(select(@e, p => p.type == \"minecraft:pig\")); fn main() {}",
+    ] {
+        let output = compile(source);
+        assert!(output.pack.is_none(), "{source}");
+    }
+}
+
+#[test]
+fn wandering_trader_alert_uses_dimension_count_and_entity_dedup() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/wandering_trader_alert.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing wandering trader example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "execute in minecraft:overworld run function",
+        "execute in minecraft:the_nether run function",
+        "execute in minecraft:the_end run function",
+        "execute as @e[type=minecraft:wandering_trader] at @s run function",
+        "scoreboard objectives add bs.wanderingtraderalert.u.trader_alerted dummy",
+        "execute store result score",
+        "if entity @a[distance=..64,gamemode=!spectator]",
+        "if entity @e[type=minecraft:trader_llama,distance=..16]",
+        "data get entity @s Pos[0]",
+        "scoreboard players set @s bs.wanderingtraderalert.u.trader_alerted 1",
+        "\"Wandering trader spotted at \"",
+        "\" (trader llamas: \"",
+        "tellraw @a[distance=..64,gamemode=!spectator]",
+        "playsound minecraft:block.note_block.bell master @a[distance=..64,gamemode=!spectator] ~ ~ ~ 5 1",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+}

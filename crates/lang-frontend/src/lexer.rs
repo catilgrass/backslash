@@ -40,6 +40,8 @@ pub enum Keyword {
     As,
     /// `at`
     At,
+    /// `in`
+    In,
     /// `positioned`
     Positioned,
     /// `self`
@@ -70,6 +72,7 @@ impl Keyword {
             "execute" => Self::Execute,
             "as" => Self::As,
             "at" => Self::At,
+            "in" => Self::In,
             "positioned" => Self::Positioned,
             "self" => Self::SelfValue,
             "true" => Self::True,

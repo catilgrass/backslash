@@ -399,6 +399,8 @@ pub enum Operation {
         selector: Option<String>,
         /// Optional compile-time coordinates for `execute positioned`.
         position: Option<[i32; 3]>,
+        /// Optional compile-time dimension id for `execute in`.
+        dimension: Option<String>,
         /// Optional runtime anchor slot for `execute at`.
         at_anchor: Option<u32>,
         /// Optional entity selector for `execute at`.
@@ -686,6 +688,7 @@ impl BlockBuilder {
                 AnalyzedStmt::Execute {
                     selector,
                     position,
+                    dimension,
                     at_anchor,
                     at_selector,
                     function,
@@ -706,6 +709,7 @@ impl BlockBuilder {
                             .push(Operation::ExecuteBlock {
                                 selector: selector.clone(),
                                 position: *position,
+                                dimension: dimension.clone(),
                                 at_anchor: *at_anchor,
                                 at_selector: at_selector.clone(),
                                 function: function.clone(),

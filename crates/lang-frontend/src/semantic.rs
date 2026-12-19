@@ -281,6 +281,8 @@ pub enum AnalyzedStmt {
         selector: Option<String>,
         /// Optional compile-time coordinates for `execute positioned`.
         position: Option<[i32; 3]>,
+        /// Optional compile-time dimension id for `execute in`.
+        dimension: Option<String>,
         /// Optional local anchor slot for `execute at`.
         at_anchor: Option<u32>,
         /// Optional entity selector for `execute at`.
@@ -393,6 +395,11 @@ pub enum AnalyzedIntExpr {
     EntityScore {
         /// Compiler-managed score key.
         key: String,
+    },
+    /// Number of entities matched by a selector at the current context.
+    EntityCount {
+        /// Compiled selector.
+        selector: String,
     },
     /// Persistent integer value keyed by the current execution position.
     LocationScore {
@@ -1494,6 +1501,20 @@ impl Analyzer {
         } else {
             None
         };
+        let dimension = if let Some(dimension) = &statement.dimension {
+            if !is_valid_resource_location(dimension) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    statement.span,
+                    "dimension id must be a lowercase `namespace:path` resource location",
+                );
+                return None;
+            }
+            Some(dimension.clone())
+        } else {
+            None
+        };
         let mut at_anchor = None;
         let mut at_selector = None;
         if let Some(target) = &statement.at {
@@ -1507,12 +1528,16 @@ impl Analyzer {
             }
         }
         let at_nearest = if let Some(target) = &statement.at_nearest {
-            if selector.is_some() || position.is_some() || statement.at.is_some() {
+            if selector.is_some()
+                || position.is_some()
+                || dimension.is_some()
+                || statement.at.is_some()
+            {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
                     target.span,
-                    "`at nearest_block` cannot be combined with `as`, `positioned`, or another `at` clause",
+                    "`at nearest_block` cannot be combined with `in`, `as`, `positioned`, or another `at` clause",
                 );
                 return None;
             }
@@ -1591,6 +1616,7 @@ impl Analyzer {
         Some(AnalyzedStmt::Execute {
             selector,
             position,
+            dimension,
             at_anchor,
             at_selector,
             at_nearest,
@@ -1971,6 +1997,7 @@ impl Analyzer {
             | IntExpr::EntityNbtInt { .. }
             | IntExpr::BlockNbtInt { .. }
             | IntExpr::EntityScore { .. }
+            | IntExpr::EntityCount { .. }
             | IntExpr::LocationScore { .. }
             | IntExpr::GameTime { .. } => false,
         }
@@ -2299,6 +2326,10 @@ impl Analyzer {
                 }
                 self.entity_score_keys.insert(key.clone());
                 Some(AnalyzedIntExpr::EntityScore { key: key.clone() })
+            }
+            IntExpr::EntityCount { selector, .. } => {
+                let selector = self.resolve_selector(selector)?;
+                Some(AnalyzedIntExpr::EntityCount { selector })
             }
             IntExpr::LocationScore { key, span } => {
                 if !is_valid_state_key(key) {
@@ -3089,6 +3120,7 @@ impl Analyzer {
             | IntExpr::EntityNbtInt { .. }
             | IntExpr::BlockNbtInt { .. }
             | IntExpr::EntityScore { .. }
+            | IntExpr::EntityCount { .. }
             | IntExpr::LocationScore { .. }
             | IntExpr::GameTime { .. } => true,
         }
@@ -3404,6 +3436,15 @@ impl Analyzer {
                 );
                 None
             }
+            IntExpr::EntityCount { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    "`entity_count(...)` is a runtime selector query and cannot be used in compile-time expressions",
+                );
+                None
+            }
             IntExpr::GameTime { span } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -3615,6 +3656,7 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::EntityNbtInt { .. }
         | AnalyzedIntExpr::BlockNbtInt { .. }
         | AnalyzedIntExpr::EntityScore { .. }
+        | AnalyzedIntExpr::EntityCount { .. }
         | AnalyzedIntExpr::LocationScore { .. }
         | AnalyzedIntExpr::GameTime => {}
         AnalyzedIntExpr::Neg(inner) => collect_expression_call(caller, inner, calls),

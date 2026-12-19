@@ -872,6 +872,7 @@ impl<'a> Resolver<'a> {
             | IntExpr::EntityScore { .. }
             | IntExpr::LocationScore { .. }
             | IntExpr::GameTime { .. } => {}
+            IntExpr::EntityCount { selector, .. } => self.walk_selector(selector),
             IntExpr::Constant(path) => self.reference_constant(path),
             IntExpr::Call { callee, args, .. } => {
                 self.reference_callee(callee);

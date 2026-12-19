@@ -732,6 +732,7 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::EntityNbtInt { .. }
         | AnalyzedIntExpr::BlockNbtInt { .. }
         | AnalyzedIntExpr::EntityScore { .. }
+        | AnalyzedIntExpr::EntityCount { .. }
         | AnalyzedIntExpr::LocationScore { .. }
         | AnalyzedIntExpr::GameTime => true,
         AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) => false,
@@ -955,6 +956,7 @@ fn append_operations(
             Operation::ExecuteBlock {
                 selector,
                 position,
+                dimension,
                 at_anchor,
                 at_selector,
                 function: callee,
@@ -964,6 +966,7 @@ fn append_operations(
                 function,
                 selector.as_deref(),
                 *position,
+                dimension.as_deref(),
                 *at_anchor,
                 at_selector.as_deref(),
                 callee,
@@ -1060,6 +1063,7 @@ fn append_execute_block(
     function: &Function,
     selector: Option<&str>,
     position: Option<[i32; 3]>,
+    dimension: Option<&str>,
     at_anchor: Option<u32>,
     at_selector: Option<&str>,
     callee: &str,
@@ -1072,11 +1076,19 @@ fn append_execute_block(
         return;
     };
     let target_id = function_id(&program.namespace, target);
-    if selector.is_none() && position.is_none() && at_anchor.is_none() && at_selector.is_none() {
+    if selector.is_none()
+        && position.is_none()
+        && dimension.is_none()
+        && at_anchor.is_none()
+        && at_selector.is_none()
+    {
         lines.push(format!("function {target_id}"));
         return;
     }
     let mut prefix = String::from("execute");
+    if let Some(dimension) = dimension {
+        let _ = write!(prefix, " in {dimension}");
+    }
     if let Some(selector) = selector {
         let _ = write!(prefix, " as {selector}");
     }
@@ -1372,6 +1384,9 @@ fn emit_int_expression(
             objective,
             next_temp,
         ),
+        AnalyzedIntExpr::EntityCount { selector } => {
+            emit_entity_count(lines, selector, function, objective, next_temp)
+        }
         AnalyzedIntExpr::LocationScore { key } => emit_location_score(
             lines,
             &program.namespace,
@@ -1500,6 +1515,21 @@ fn emit_entity_score(
     lines.push(format!("scoreboard players set {result} {objective} 0"));
     lines.push(format!(
         "execute store result score {result} {objective} run scoreboard players get @s {score_objective}"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_entity_count(
+    lines: &mut Vec<String>,
+    selector: &str,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let result = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} 0"));
+    lines.push(format!(
+        "execute store result score {result} {objective} if entity {selector}"
     ));
     Operand::Holder(result)
 }
