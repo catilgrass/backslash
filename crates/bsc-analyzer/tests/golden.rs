@@ -3872,6 +3872,44 @@ fn charged_creeper_alert_uses_powered_nbt_and_entity_dedup() {
     }
 }
 
+#[test]
+fn elytra_flight_record_counts_fall_flying_ticks_and_persists_best() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/elytra_flight_record.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing elytra record example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "scoreboard objectives add bs.elytrarecord.u.flight_best dummy",
+        "scoreboard objectives add bs.elytrarecord.u.flight_ticks dummy",
+        "scoreboard objectives add bs.elytrarecord.u.gliding dummy",
+        "scoreboard players set #__bs_hook_0.timer bs.elytrarecord.vars 1",
+        "execute as @a[gamemode=spectator] run function",
+        "run data get entity @s FallFlying",
+        "scoreboard players set @s bs.elytrarecord.u.gliding 1",
+        "scoreboard players set @s bs.elytrarecord.u.flight_ticks 1",
+        "scoreboard players operation @s bs.elytrarecord.u.flight_best =",
+        "\"Elytra flight: \"",
+        "\" ticks | NEW BEST\"",
+        "\" ticks | best: \"",
+        "tellraw @s",
+        "playsound minecraft:entity.player.levelup master @s ~ ~ ~ 1 1",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+}
+
 #[allow(clippy::literal_string_with_formatting_args)]
 #[test]
 fn anvil_repair_penalty_check_reads_selected_main_hand_and_computes_next_penalty() {
