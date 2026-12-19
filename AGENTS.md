@@ -279,3 +279,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/133-nether-scaled-coordinate-expression.md` | nether_scaled_coordinate(c,to_nether): floor division by 8 for negatives and x8 reverse; const folding and runtime scoreboard |
 
 | `docs/134-brewable-potion-duration-lookup.md` | brewable_potion_duration(effect): 15 base brewable potion durations in ticks, compile-time lookup |
+
+| `docs/135-sleepers-needed-expression.md` | sleepers_needed(count,percentage): ceil(count*pct/100), count 0 -> 0, percentage 1..100 validation |

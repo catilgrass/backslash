@@ -870,6 +870,14 @@ impl<'a> Resolver<'a> {
             | IntExpr::FoodNutrition { .. }
             | IntExpr::MaxEnchantmentLevel { .. }
             | IntExpr::BrewablePotionDuration { .. } => {}
+            IntExpr::SleepersNeeded {
+                player_count,
+                percentage,
+                ..
+            } => {
+                self.walk_int_expr(player_count);
+                self.walk_int_expr(percentage);
+            }
             IntExpr::Constant(path) => self.reference_constant(path),
             IntExpr::Call { callee, args, .. } => {
                 self.reference_callee(callee);

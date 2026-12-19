@@ -3743,6 +3743,77 @@ fn brewable_potion_duration_folds_base_potion_durations() {
 }
 
 #[test]
+fn sleepers_needed_folds_percentage_ceil_and_validates_range() {
+    for (count, percentage, expected) in [
+        (0, 100, 0),
+        (1, 100, 1),
+        (2, 100, 2),
+        (3, 33, 1),
+        (3, 34, 2),
+        (3, 50, 2),
+        (4, 50, 2),
+        (5, 50, 3),
+        (5, 20, 1),
+        (6, 25, 2),
+        (10, 10, 1),
+    ] {
+        let source = format!(
+            "namespace sleepcheck; use std.exe; fn main() {{ tellraw(@a, \"s=\" + sleepers_needed({count}, {percentage})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{count}/{percentage}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/sleepcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"s={expected}\"}}")),
+            "{count}/{percentage}: {}",
+            main.contents
+        );
+    }
+    for (count, percentage) in [(-1, 50), (5, 0), (5, 101)] {
+        let source = format!(
+            "namespace sleepcheck; use std.exe; fn main() {{ let s = sleepers_needed({count}, {percentage}); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.pack.is_none(),
+            "{count}/{percentage} should be rejected"
+        );
+    }
+    let runtime = compile(
+        "namespace sleepcheck; use std.exe; fn main() { let count = 5; let pct = 50; let s = sleepers_needed(count, pct); tellraw(@a, \"s=\" + s); }",
+    );
+    assert!(runtime.diagnostics.is_empty(), "{:?}", runtime.diagnostics);
+    let pack = runtime.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/sleepcheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing runtime main"));
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.sleepcheck.vars = #main.__local.0 bs.sleepcheck.vars"));
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.sleepcheck.vars *= #main.__local.1 bs.sleepcheck.vars"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.1 bs.sleepcheck.vars 99")
+    );
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.1 bs.sleepcheck.vars 100")
+    );
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.sleepcheck.vars /= #main.__tmp.1 bs.sleepcheck.vars"));
+    assert!(main.contents.contains("execute unless score #main.__local.1 bs.sleepcheck.vars matches 1..100 run scoreboard players set #main.__tmp.0 bs.sleepcheck.vars -1"));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

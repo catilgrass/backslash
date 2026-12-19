@@ -675,6 +675,15 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Sleeping players needed to skip the night at a percentage threshold.
+    SleepersNeeded {
+        /// Eligible player count expression.
+        player_count: Box<Self>,
+        /// `playersSleepingPercentage` expression.
+        percentage: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
     /// Anvil material repair result from max damage, current damage, and material count.
     AnvilMaterialRepair {
         /// Maximum durability expression.
@@ -798,6 +807,7 @@ impl IntExpr {
             | Self::BlazePowderNeeded { span, .. }
             | Self::NetherScaledCoordinate { span, .. }
             | Self::BrewablePotionDuration { span, .. }
+            | Self::SleepersNeeded { span, .. }
             | Self::AnvilMaterialRepair { span, .. }
             | Self::XpDroppedOnDeath { span, .. }
             | Self::AnvilPriorWorkPenalty { span, .. }

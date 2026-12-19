@@ -1649,6 +1649,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "brewable_potion_duration" {
                     return self.parse_brewable_potion_duration(&callee);
                 }
+                if callee.joined() == "sleepers_needed" {
+                    return self.parse_sleepers_needed(&callee);
+                }
                 if callee.joined() == "anvil_material_repair" {
                     return self.parse_anvil_material_repair(&callee);
                 }
@@ -2259,6 +2262,22 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(IntExpr::BrewablePotionDuration {
             effect,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_sleepers_needed(&mut self, callee: &Path) -> Option<IntExpr> {
+        let player_count = self.parse_int_expr()?;
+        if !self.expect_kind(&TokenKind::Comma, "`,` after sleepers_needed player_count") {
+            return None;
+        }
+        let percentage = self.parse_int_expr()?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after sleepers_needed arguments") {
+            return None;
+        }
+        Some(IntExpr::SleepersNeeded {
+            player_count: Box::new(player_count),
+            percentage: Box::new(percentage),
             span: callee.span.join(self.previous_span()),
         })
     }

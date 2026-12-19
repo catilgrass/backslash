@@ -200,6 +200,14 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         | IntExpr::FoodNutrition { .. }
         | IntExpr::MaxEnchantmentLevel { .. }
         | IntExpr::BrewablePotionDuration { .. } => {}
+        IntExpr::SleepersNeeded {
+            player_count,
+            percentage,
+            ..
+        } => {
+            collect_expression(player_count, program, candidates);
+            collect_expression(percentage, program, candidates);
+        }
         IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
             collect_expression(operand, program, candidates);
         }

@@ -374,6 +374,13 @@ pub enum AnalyzedIntExpr {
     MapScaleSpan(Box<Self>),
     /// Runtime blaze powder count for brewing rounds.
     BlazePowderNeeded(Box<Self>),
+    /// Runtime sleeping players needed from count and percentage.
+    SleepersNeeded {
+        /// Eligible player count expression.
+        player_count: Box<Self>,
+        /// `playersSleepingPercentage` expression.
+        percentage: Box<Self>,
+    },
     /// Runtime nether coordinate scaling.
     NetherScaledCoordinate {
         /// Horizontal coordinate expression.
@@ -1847,6 +1854,14 @@ impl Analyzer {
             | IntExpr::NetherScaledCoordinate {
                 coordinate: level, ..
             } => self.selector_bound_uses_runtime_local(level),
+            IntExpr::SleepersNeeded {
+                player_count,
+                percentage,
+                ..
+            } => {
+                self.selector_bound_uses_runtime_local(player_count)
+                    || self.selector_bound_uses_runtime_local(percentage)
+            }
             IntExpr::GrindstoneDurability {
                 max_damage,
                 remaining_a,
@@ -2186,6 +2201,56 @@ impl Analyzer {
                 amplifier: Box::new(other),
             }),
         }
+    }
+
+    fn analyze_sleepers_needed(
+        &mut self,
+        player_count: &IntExpr,
+        percentage: &IntExpr,
+        span: Span,
+    ) -> Option<AnalyzedIntExpr> {
+        let player_count = self.analyze_runtime_expr(player_count)?;
+        let percentage = self.analyze_runtime_expr(percentage)?;
+        if let AnalyzedIntExpr::Literal(value) = &player_count
+            && *value < 0
+        {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "const",
+                span,
+                "sleepers_needed requires nonnegative player_count",
+            );
+            return None;
+        }
+        if let AnalyzedIntExpr::Literal(value) = &percentage
+            && !(1..=100).contains(value)
+        {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "const",
+                span,
+                "sleepers_needed requires sleeping_percentage in 1..=100",
+            );
+            return None;
+        }
+        if let (AnalyzedIntExpr::Literal(player_count), AnalyzedIntExpr::Literal(percentage)) =
+            (&player_count, &percentage)
+        {
+            let Some(value) = sleepers_needed_value(*player_count, *percentage) else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    span,
+                    "sleepers_needed result overflows a 32-bit integer",
+                );
+                return None;
+            };
+            return Some(AnalyzedIntExpr::Literal(value));
+        }
+        Some(AnalyzedIntExpr::SleepersNeeded {
+            player_count: Box::new(player_count),
+            percentage: Box::new(percentage),
+        })
     }
 
     fn analyze_nether_scaled_coordinate(
@@ -2726,6 +2791,11 @@ impl Analyzer {
                 to_nether,
                 span,
             } => self.analyze_nether_scaled_coordinate(coordinate, *to_nether, *span),
+            IntExpr::SleepersNeeded {
+                player_count,
+                percentage,
+                span,
+            } => self.analyze_sleepers_needed(player_count, percentage, *span),
             IntExpr::Binary {
                 op,
                 left,
@@ -3214,6 +3284,14 @@ impl Analyzer {
             | IntExpr::NetherScaledCoordinate {
                 coordinate: level, ..
             } => self.int_expr_has_runtime_value(level),
+            IntExpr::SleepersNeeded {
+                player_count,
+                percentage,
+                ..
+            } => {
+                self.int_expr_has_runtime_value(player_count)
+                    || self.int_expr_has_runtime_value(percentage)
+            }
             IntExpr::GrindstoneDurability {
                 max_damage,
                 remaining_a,
@@ -3833,6 +3911,24 @@ impl Analyzer {
                 };
                 Some(scaled)
             }
+            IntExpr::SleepersNeeded {
+                player_count,
+                percentage,
+                span,
+            } => {
+                let player_count = self.evaluate(player_count)?;
+                let percentage = self.evaluate(percentage)?;
+                if player_count < 0 || !(1..=100).contains(&percentage) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "sleepers_needed requires nonnegative player_count and sleeping_percentage in 1..=100",
+                    );
+                    return None;
+                }
+                sleepers_needed_value(player_count, percentage)
+            }
             IntExpr::Call { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -4040,6 +4136,13 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
             coordinate: inner, ..
         } => {
             collect_expression_call(caller, inner, calls);
+        }
+        AnalyzedIntExpr::SleepersNeeded {
+            player_count,
+            percentage,
+        } => {
+            collect_expression_call(caller, player_count, calls);
+            collect_expression_call(caller, percentage, calls);
         }
         AnalyzedIntExpr::GrindstoneDurability {
             max_damage,
@@ -4482,6 +4585,16 @@ fn nether_scaled_coordinate_value(coordinate: i32, to_nether: bool) -> Option<i3
         i64::from(coordinate) * 8
     };
     i32::try_from(value).ok()
+}
+
+fn sleepers_needed_value(player_count: i32, percentage: i32) -> Option<i32> {
+    if player_count < 0 || !(1..=100).contains(&percentage) {
+        return None;
+    }
+    if player_count == 0 {
+        return Some(0);
+    }
+    i32::try_from((i64::from(player_count) * i64::from(percentage) + 99) / 100).ok()
 }
 
 fn instant_effect_signed_base(effect: &str, undead: bool) -> i32 {

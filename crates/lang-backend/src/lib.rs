@@ -789,6 +789,10 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::NetherScaledCoordinate {
             coordinate: inner, ..
         } => uses_player_health(inner),
+        AnalyzedIntExpr::SleepersNeeded {
+            player_count,
+            percentage,
+        } => uses_player_health(player_count) || uses_player_health(percentage),
         AnalyzedIntExpr::GrindstoneDurability {
             max_damage,
             remaining_a,
@@ -1249,6 +1253,18 @@ fn emit_int_expression(
         } => emit_nether_scaled_coordinate(
             lines, program, coordinate, *to_nether, function, objective, next_temp,
         ),
+        AnalyzedIntExpr::SleepersNeeded {
+            player_count,
+            percentage,
+        } => emit_sleepers_needed(
+            lines,
+            program,
+            player_count,
+            percentage,
+            function,
+            objective,
+            next_temp,
+        ),
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1403,6 +1419,49 @@ fn emit_beacon_level(
     }
     lines.push(format!(
         "execute unless block {x} {y} {z} minecraft:beacon run scoreboard players set {result} {objective} 0"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_sleepers_needed(
+    lines: &mut Vec<String>,
+    program: &Program,
+    player_count: &AnalyzedIntExpr,
+    percentage: &AnalyzedIntExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let player_count =
+        emit_int_expression(lines, program, player_count, function, objective, next_temp);
+    let player_count = materialize(lines, player_count, function, objective, next_temp);
+    let percentage =
+        emit_int_expression(lines, program, percentage, function, objective, next_temp);
+    let percentage = materialize(lines, percentage, function, objective, next_temp);
+    let result = allocate_temp(next_temp, function);
+    let constant = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} = {player_count} {objective}"
+    ));
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} *= {percentage} {objective}"
+    ));
+    lines.push(format!("scoreboard players set {constant} {objective} 99"));
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} += {constant} {objective}"
+    ));
+    lines.push(format!("scoreboard players set {constant} {objective} 100"));
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} /= {constant} {objective}"
+    ));
+    lines.push(format!(
+        "execute unless score {player_count} {objective} matches 0.. run scoreboard players set {result} {objective} -1"
+    ));
+    lines.push(format!(
+        "execute unless score {percentage} {objective} matches 1..100 run scoreboard players set {result} {objective} -1"
+    ));
+    lines.push(format!(
+        "execute if score {result} {objective} matches ..-1 run tellraw @a {{\"text\":\"sleepers_needed: player_count must be nonnegative and sleeping_percentage in 1..100\"}}"
     ));
     Operand::Holder(result)
 }
