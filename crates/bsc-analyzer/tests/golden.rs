@@ -3494,6 +3494,57 @@ fn max_enchantment_level_folds_official_enchantment_registry() {
 }
 
 #[test]
+fn map_scale_span_folds_power_of_two_spans_and_rejects_out_of_range() {
+    for (scale, span) in [(0, 128), (1, 256), (2, 512), (3, 1024), (4, 2048)] {
+        let source = format!(
+            "namespace mapcheck; use std.exe; fn main() {{ tellraw(@a, \"m=\" + map_scale_span({scale})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{scale}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/mapcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"m={span}\"}}")),
+            "{scale}: {}",
+            main.contents
+        );
+    }
+    for scale in [-1, 5] {
+        let source = format!(
+            "namespace mapcheck; use std.exe; fn main() {{ let m = map_scale_span({scale}); }}"
+        );
+        let output = compile(&source);
+        assert!(output.pack.is_none(), "{scale} should be rejected");
+    }
+    let runtime = compile(
+        "namespace mapcheck; use std.exe; fn main() { let s = 2; let m = map_scale_span(s); tellraw(@a, \"m=\" + m); }",
+    );
+    assert!(runtime.diagnostics.is_empty(), "{:?}", runtime.diagnostics);
+    let pack = runtime.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/mapcheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing runtime main"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.0 bs.mapcheck.vars -1")
+    );
+    assert!(main.contents.contains("execute if score #main.__local.0 bs.mapcheck.vars matches 0 run scoreboard players set #main.__tmp.0 bs.mapcheck.vars 128"));
+    assert!(main.contents.contains("execute if score #main.__local.0 bs.mapcheck.vars matches 4 run scoreboard players set #main.__tmp.0 bs.mapcheck.vars 2048"));
+    assert!(main.contents.contains("execute unless score #main.__tmp.0 bs.mapcheck.vars matches 0.. run tellraw @a {\"text\":\"map_scale_span: scale must be in 0..4\"}"));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

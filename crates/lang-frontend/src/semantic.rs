@@ -370,6 +370,8 @@ pub enum AnalyzedIntExpr {
     },
     /// Runtime llama storage slots from a Strength value.
     LlamaStorageSlots(Box<Self>),
+    /// Runtime map side length from a scale level.
+    MapScaleSpan(Box<Self>),
     /// Runtime grindstone merged durability calculation.
     GrindstoneDurability {
         /// Maximum durability expression.
@@ -1828,6 +1830,7 @@ impl Analyzer {
             | IntExpr::LlamaStorageSlots {
                 strength: level, ..
             }
+            | IntExpr::MapScaleSpan { scale: level, .. }
             | IntExpr::XpDroppedOnDeath { level, .. } => {
                 self.selector_bound_uses_runtime_local(level)
             }
@@ -2169,6 +2172,23 @@ impl Analyzer {
                 amplifier: Box::new(other),
             }),
         }
+    }
+
+    fn analyze_map_scale_span(&mut self, scale: &IntExpr, span: Span) -> Option<AnalyzedIntExpr> {
+        let scale = self.analyze_runtime_expr(scale)?;
+        if let AnalyzedIntExpr::Literal(value) = &scale {
+            if !(0..=4).contains(value) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    span,
+                    "map_scale_span scale must be in 0..=4",
+                );
+                return None;
+            }
+            return Some(AnalyzedIntExpr::Literal(128 << *value));
+        }
+        Some(AnalyzedIntExpr::MapScaleSpan(Box::new(scale)))
     }
 
     fn analyze_llama_storage_slots(
@@ -2634,6 +2654,7 @@ impl Analyzer {
             IntExpr::LlamaStorageSlots { strength, span } => {
                 self.analyze_llama_storage_slots(strength, *span)
             }
+            IntExpr::MapScaleSpan { scale, span } => self.analyze_map_scale_span(scale, *span),
             IntExpr::Binary {
                 op,
                 left,
@@ -3113,6 +3134,7 @@ impl Analyzer {
             | IntExpr::LlamaStorageSlots {
                 strength: level, ..
             }
+            | IntExpr::MapScaleSpan { scale: level, .. }
             | IntExpr::XpDroppedOnDeath { level, .. } => self.int_expr_has_runtime_value(level),
             IntExpr::GrindstoneDurability {
                 max_damage,
@@ -3676,6 +3698,19 @@ impl Analyzer {
                 }
                 Some(strength * 3)
             }
+            IntExpr::MapScaleSpan { scale, span } => {
+                let scale = self.evaluate(scale)?;
+                if !(0..=4).contains(&scale) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "map_scale_span scale must be in 0..=4",
+                    );
+                    return None;
+                }
+                Some(128 << scale)
+            }
             IntExpr::Call { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -3876,7 +3911,8 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::NaturalRegenInterval {
             food_level: inner, ..
         }
-        | AnalyzedIntExpr::LlamaStorageSlots(inner) => {
+        | AnalyzedIntExpr::LlamaStorageSlots(inner)
+        | AnalyzedIntExpr::MapScaleSpan(inner) => {
             collect_expression_call(caller, inner, calls);
         }
         AnalyzedIntExpr::GrindstoneDurability {

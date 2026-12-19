@@ -645,6 +645,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Map side length in blocks from a map scale level (0..=4).
+    MapScaleSpan {
+        /// Map scale expression.
+        scale: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
     /// Anvil material repair result from max damage, current damage, and material count.
     AnvilMaterialRepair {
         /// Maximum durability expression.
@@ -764,6 +771,7 @@ impl IntExpr {
             | Self::LlamaStorageSlots { span, .. }
             | Self::FoodNutrition { span, .. }
             | Self::MaxEnchantmentLevel { span, .. }
+            | Self::MapScaleSpan { span, .. }
             | Self::AnvilMaterialRepair { span, .. }
             | Self::XpDroppedOnDeath { span, .. }
             | Self::AnvilPriorWorkPenalty { span, .. }

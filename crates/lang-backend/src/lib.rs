@@ -783,7 +783,8 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::NaturalRegenInterval {
             food_level: inner, ..
         }
-        | AnalyzedIntExpr::LlamaStorageSlots(inner) => uses_player_health(inner),
+        | AnalyzedIntExpr::LlamaStorageSlots(inner)
+        | AnalyzedIntExpr::MapScaleSpan(inner) => uses_player_health(inner),
         AnalyzedIntExpr::GrindstoneDurability {
             max_damage,
             remaining_a,
@@ -1232,6 +1233,9 @@ fn emit_int_expression(
         AnalyzedIntExpr::LlamaStorageSlots(strength) => {
             emit_llama_storage_slots(lines, program, strength, function, objective, next_temp)
         }
+        AnalyzedIntExpr::MapScaleSpan(scale) => {
+            emit_map_scale_span(lines, program, scale, function, objective, next_temp)
+        }
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1386,6 +1390,29 @@ fn emit_beacon_level(
     }
     lines.push(format!(
         "execute unless block {x} {y} {z} minecraft:beacon run scoreboard players set {result} {objective} 0"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_map_scale_span(
+    lines: &mut Vec<String>,
+    program: &Program,
+    scale: &AnalyzedIntExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let scale = emit_int_expression(lines, program, scale, function, objective, next_temp);
+    let scale = materialize(lines, scale, function, objective, next_temp);
+    let result = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} -1"));
+    for (level, span) in [(0, 128), (1, 256), (2, 512), (3, 1024), (4, 2048)] {
+        lines.push(format!(
+            "execute if score {scale} {objective} matches {level} run scoreboard players set {result} {objective} {span}"
+        ));
+    }
+    lines.push(format!(
+        "execute unless score {result} {objective} matches 0.. run tellraw @a {{\"text\":\"map_scale_span: scale must be in 0..4\"}}"
     ));
     Operand::Holder(result)
 }

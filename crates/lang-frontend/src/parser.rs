@@ -1637,6 +1637,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "max_enchantment_level" {
                     return self.parse_max_enchantment_level(&callee);
                 }
+                if callee.joined() == "map_scale_span" {
+                    return self.parse_map_scale_span(&callee);
+                }
                 if callee.joined() == "anvil_material_repair" {
                     return self.parse_anvil_material_repair(&callee);
                 }
@@ -2189,6 +2192,17 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(IntExpr::MaxEnchantmentLevel {
             enchantment,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_map_scale_span(&mut self, callee: &Path) -> Option<IntExpr> {
+        let scale = self.parse_int_expr()?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after map_scale_span scale") {
+            return None;
+        }
+        Some(IntExpr::MapScaleSpan {
+            scale: Box::new(scale),
             span: callee.span.join(self.previous_span()),
         })
     }

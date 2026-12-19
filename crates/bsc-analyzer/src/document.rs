@@ -906,7 +906,8 @@ impl<'a> Resolver<'a> {
             }
             | IntExpr::LlamaStorageSlots {
                 strength: level, ..
-            } => self.walk_int_expr(level),
+            }
+            | IntExpr::MapScaleSpan { scale: level, .. } => self.walk_int_expr(level),
             IntExpr::GrindstoneDurability {
                 max_damage,
                 remaining_a,

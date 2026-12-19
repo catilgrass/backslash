@@ -271,3 +271,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/129-xp-dropped-on-death-expression.md` | xp_dropped_on_death(level): min(7*level,100), const folding and runtime scoreboard clamp |
 
 | `docs/130-max-enchantment-level-lookup.md` | max_enchantment_level(id): official enchantment registry max-level table (39 entries), compile-time lookup |
+
+| `docs/131-map-scale-span-expression.md` | map_scale_span(scale): 128<<scale for 0..4, const validation and runtime -1 + broadcast |
