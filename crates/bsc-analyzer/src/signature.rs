@@ -196,7 +196,8 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         | IntExpr::MaxDurability { .. }
         | IntExpr::FuelBurnTime { .. }
         | IntExpr::CompostChance { .. }
-        | IntExpr::FluidTickDelay { .. } => {}
+        | IntExpr::FluidTickDelay { .. }
+        | IntExpr::FoodNutrition { .. } => {}
         IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
             collect_expression(operand, program, candidates);
         }

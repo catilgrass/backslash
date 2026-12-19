@@ -631,6 +631,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// A compile-time vanilla food nutrition lookup.
+    FoodNutrition {
+        /// Resource location or short vanilla item id.
+        item: String,
+        /// Source span.
+        span: Span,
+    },
     /// Runtime allay duplication cooldown query for one entity selector.
     AllayDuplicationCooldown(Box<AllayDuplicationCooldownExpr>),
     /// Anvil prior-work penalty (`RepairCost`) accumulated after operations.
@@ -730,6 +737,7 @@ impl IntExpr {
             | Self::NaturalRegenInterval { span, .. }
             | Self::FluidTickDelay { span, .. }
             | Self::LlamaStorageSlots { span, .. }
+            | Self::FoodNutrition { span, .. }
             | Self::AnvilPriorWorkPenalty { span, .. }
             | Self::GrindstoneDurability { span, .. }
             | Self::EnchantingPower { span, .. }

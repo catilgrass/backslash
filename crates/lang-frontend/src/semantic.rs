@@ -1837,6 +1837,7 @@ impl Analyzer {
             | IntExpr::FuelBurnTime { .. }
             | IntExpr::CompostChance { .. }
             | IntExpr::FluidTickDelay { .. }
+            | IntExpr::FoodNutrition { .. }
             | IntExpr::EnchantingPower { .. }
             | IntExpr::BeaconLevel { .. }
             | IntExpr::StorageSignal { .. } => false,
@@ -2483,7 +2484,8 @@ impl Analyzer {
             | IntExpr::MaxDurability { .. }
             | IntExpr::FuelBurnTime { .. }
             | IntExpr::CompostChance { .. }
-            | IntExpr::FluidTickDelay { .. } => {
+            | IntExpr::FluidTickDelay { .. }
+            | IntExpr::FoodNutrition { .. } => {
                 self.evaluate(expression).map(AnalyzedIntExpr::Literal)
             }
             IntExpr::EnchantingPower { x, y, z, .. } => {
@@ -2996,7 +2998,8 @@ impl Analyzer {
             | IntExpr::MaxDurability { .. }
             | IntExpr::FuelBurnTime { .. }
             | IntExpr::CompostChance { .. }
-            | IntExpr::FluidTickDelay { .. } => false,
+            | IntExpr::FluidTickDelay { .. }
+            | IntExpr::FoodNutrition { .. } => false,
             IntExpr::VillagerLevel { xp, .. } => self.int_expr_has_runtime_value(xp),
             IntExpr::EffectInterval { amplifier, .. }
             | IntExpr::InstantEffectDelta { amplifier, .. } => {
@@ -3306,6 +3309,18 @@ impl Analyzer {
                         "const",
                         *span,
                         "fluid_tick_delay requires water/lava and overworld/the_nether/the_end",
+                    );
+                    return None;
+                };
+                Some(value)
+            }
+            IntExpr::FoodNutrition { item, span } => {
+                let Some(value) = food_nutrition(item) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        format!("unknown vanilla Minecraft 1.20.1 item `{item}`"),
                     );
                     return None;
                 };
@@ -4028,6 +4043,22 @@ fn fluid_tick_delay(fluid: &str, dimension: &str) -> Option<i32> {
         "lava" => Some(30),
         _ => None,
     }
+}
+
+fn food_nutrition(item: &str) -> Option<i32> {
+    let short = item.strip_prefix("minecraft:").unwrap_or(item);
+    if !crate::items::ENCHANTABILITY_ITEMS
+        .iter()
+        .any(|(name, _)| *name == short)
+    {
+        return None;
+    }
+    Some(
+        crate::items::FOOD_NUTRITION_ITEMS
+            .iter()
+            .find_map(|(name, value)| (*name == short).then_some(*value))
+            .unwrap_or(0),
+    )
 }
 
 fn suspicious_stew_effect(flower: &str) -> Option<&'static str> {

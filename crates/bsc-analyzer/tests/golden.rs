@@ -3236,6 +3236,71 @@ fn llama_storage_slots_folds_strength_and_rejects_out_of_range_constants() {
 }
 
 #[test]
+fn food_nutrition_folds_official_food_values_and_non_foods() {
+    let cases = [
+        ("rabbit_stew", 10),
+        ("cooked_beef", 8),
+        ("cooked_porkchop", 8),
+        ("pumpkin_pie", 8),
+        ("bread", 5),
+        ("baked_potato", 5),
+        ("cooked_cod", 5),
+        ("cooked_rabbit", 5),
+        ("apple", 4),
+        ("golden_apple", 4),
+        ("enchanted_golden_apple", 4),
+        ("chorus_fruit", 4),
+        ("rotten_flesh", 4),
+        ("carrot", 3),
+        ("cooked_chicken", 6),
+        ("cooked_mutton", 6),
+        ("golden_carrot", 6),
+        ("honey_bottle", 6),
+        ("mushroom_stew", 6),
+        ("beetroot_soup", 6),
+        ("suspicious_stew", 6),
+        ("cookie", 2),
+        ("melon_slice", 2),
+        ("sweet_berries", 2),
+        ("glow_berries", 2),
+        ("spider_eye", 2),
+        ("potato", 1),
+        ("beetroot", 1),
+        ("dried_kelp", 1),
+        ("pufferfish", 1),
+        ("stone", 0),
+        ("iron_ingot", 0),
+    ];
+    for (item, expected) in cases {
+        let source = format!(
+            "namespace foodcheck; use std.exe; fn main() {{ tellraw(@a, \"f=\" + food_nutrition(minecraft:{item})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{item}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/foodcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"f={expected}\"}}")),
+            "{item}: {}",
+            main.contents
+        );
+    }
+    let unknown = compile(
+        "namespace foodcheck; use std.exe; fn main() { let f = food_nutrition(\"minecraft:not_an_item\"); }",
+    );
+    assert!(unknown.pack.is_none());
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);
