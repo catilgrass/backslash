@@ -279,6 +279,7 @@ fn main() {
             selector: Some(selector),
             position: Some([0, 64, 0]),
             at_anchor: None,
+            at_selector: None,
             function,
         } if selector == "@a" && function == "__bs_block_0"
     ));

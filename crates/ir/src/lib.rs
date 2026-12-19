@@ -324,6 +324,20 @@ pub enum Operation {
         /// Single command line without leading slash or newlines.
         command: String,
     },
+    /// Fill or clear a relative block region around the current entity.
+    FillRelative {
+        /// First corner offsets.
+        from: [i32; 3],
+        /// Second corner offsets.
+        to: [i32; 3],
+        /// Block state to place.
+        block: String,
+    },
+    /// Translate the current entity relative to the execution position.
+    Translate {
+        /// Relative offsets in blocks.
+        offset: [i32; 3],
+    },
     /// Call another function in the same namespace.
     Call {
         /// Callee name in the same namespace.
@@ -339,6 +353,8 @@ pub enum Operation {
         position: Option<[i32; 3]>,
         /// Optional runtime anchor slot for `execute at`.
         at_anchor: Option<u32>,
+        /// Optional entity selector for `execute at`.
+        at_selector: Option<String>,
         /// Generated block function name.
         function: String,
     },
@@ -527,6 +543,7 @@ impl BlockBuilder {
         index
     }
 
+    #[allow(clippy::too_many_lines)]
     fn lower_statements(&mut self, statements: &[AnalyzedStmt], mut current: usize) -> usize {
         for statement in statements {
             match statement {
@@ -550,6 +567,22 @@ impl BlockBuilder {
                         command: command.clone(),
                     });
                 }
+                AnalyzedStmt::FillRelative {
+                    from, to, block, ..
+                } => {
+                    self.blocks[current]
+                        .operations
+                        .push(Operation::FillRelative {
+                            from: *from,
+                            to: *to,
+                            block: block.clone(),
+                        });
+                }
+                AnalyzedStmt::Translate { offset, .. } => {
+                    self.blocks[current]
+                        .operations
+                        .push(Operation::Translate { offset: *offset });
+                }
                 AnalyzedStmt::Call {
                     function,
                     arguments,
@@ -564,6 +597,7 @@ impl BlockBuilder {
                     selector,
                     position,
                     at_anchor,
+                    at_selector,
                     function,
                     ..
                 } => {
@@ -573,6 +607,7 @@ impl BlockBuilder {
                             selector: selector.clone(),
                             position: *position,
                             at_anchor: *at_anchor,
+                            at_selector: at_selector.clone(),
                             function: function.clone(),
                         });
                 }

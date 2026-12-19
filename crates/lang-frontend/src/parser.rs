@@ -915,7 +915,7 @@ impl<'tokens> Parser<'tokens> {
         })
     }
 
-    fn parse_at_clause(&mut self, at: &mut Option<Name>, has_position: bool) -> bool {
+    fn parse_at_clause(&mut self, at: &mut Option<SelectorValue>, has_position: bool) -> bool {
         self.bump();
         if at.is_some() {
             let span = self.current().span;
@@ -935,10 +935,10 @@ impl<'tokens> Parser<'tokens> {
             );
             return false;
         }
-        let Some(anchor) = self.expect_name("an anchor variable after `at`") else {
+        let Some(value) = self.parse_selector_value() else {
             return false;
         };
-        *at = Some(anchor);
+        *at = Some(value);
         true
     }
 
@@ -1803,6 +1803,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "villager_restocks_today" {
                     return self.parse_villager_restocks_today(&callee);
                 }
+                if callee.joined() == "entity_nbt_int" {
+                    return self.parse_entity_nbt_int(&callee);
+                }
                 if callee.joined() == "vibration_frequency" {
                     return self.parse_vibration_frequency(&callee);
                 }
@@ -2025,6 +2028,29 @@ impl<'tokens> Parser<'tokens> {
                 span: callee.span.join(self.previous_span()),
             },
         )))
+    }
+
+    fn parse_entity_nbt_int(&mut self, callee: &Path) -> Option<IntExpr> {
+        let path = if let TokenKind::Text(text) = &self.current().kind {
+            let path = text.clone();
+            self.bump();
+            path
+        } else {
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "expected an NBT path string literal for entity_nbt_int",
+            );
+            return None;
+        };
+        if !self.expect_kind(&TokenKind::RParen, "`)` after entity_nbt_int NBT path") {
+            return None;
+        }
+        Some(IntExpr::EntityNbtInt {
+            path,
+            span: callee.span.join(self.previous_span()),
+        })
     }
 
     fn parse_vibration_frequency(&mut self, callee: &Path) -> Option<IntExpr> {

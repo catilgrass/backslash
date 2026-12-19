@@ -193,6 +193,7 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         | IntExpr::Gossip(_)
         | IntExpr::AllayDuplicationCooldown(_)
         | IntExpr::VillagerRestocksToday(_)
+        | IntExpr::EntityNbtInt { .. }
         | IntExpr::VibrationFrequency { .. }
         | IntExpr::Enchantability { .. }
         | IntExpr::MaxDurability { .. }
@@ -337,6 +338,11 @@ fn signature_for_path(path: &Path, program: &Program) -> Option<(String, Vec<Str
             Some(("tellraw(selector, text)", vec!["selector", "text"]))
         }
         "raw" | "std.exe.raw" => Some(("raw(command)", vec!["command"])),
+        "fill_relative" | "std.exe.fill_relative" => Some((
+            "fill_relative(x1, y1, z1, x2, y2, z2, block)",
+            vec!["x1", "y1", "z1", "x2", "y2", "z2", "block"],
+        )),
+        "translate" | "std.exe.translate" => Some(("translate(x, y, z)", vec!["x", "y", "z"])),
         "wait" | "std.time.wait" => Some(("wait(ticks)", vec!["ticks"])),
         "anchor.spawn" | "std.anchor.spawn" => Some(("anchor.spawn(x, y, z)", vec!["x", "y", "z"])),
         "anchor.destroy" | "std.anchor.destroy" => Some(("anchor.destroy(anchor)", vec!["anchor"])),

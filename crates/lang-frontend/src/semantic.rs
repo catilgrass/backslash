@@ -132,6 +132,24 @@ pub enum AnalyzedStmt {
         /// Source span.
         span: Span,
     },
+    /// Fill or clear a relative block region around the current entity.
+    FillRelative {
+        /// First corner offsets.
+        from: [i32; 3],
+        /// Second corner offsets.
+        to: [i32; 3],
+        /// Block state to place.
+        block: String,
+        /// Source span.
+        span: Span,
+    },
+    /// Translate the current entity relative to the execution position.
+    Translate {
+        /// Relative offsets in blocks.
+        offset: [i32; 3],
+        /// Source span.
+        span: Span,
+    },
     /// Suspend the main coroutine for a compile-time number of ticks.
     Wait {
         /// Tick count in `1..=1_000_000`.
@@ -201,6 +219,8 @@ pub enum AnalyzedStmt {
         position: Option<[i32; 3]>,
         /// Optional local anchor slot for `execute at`.
         at_anchor: Option<u32>,
+        /// Optional entity selector for `execute at`.
+        at_selector: Option<String>,
         /// Generated block function name.
         function: String,
         /// Source span.
@@ -232,6 +252,8 @@ impl AnalyzedStmt {
             Self::Tellraw { span, .. }
             | Self::TellrawParts { span, .. }
             | Self::Raw { span, .. }
+            | Self::FillRelative { span, .. }
+            | Self::Translate { span, .. }
             | Self::Wait { span, .. }
             | Self::Call { span, .. }
             | Self::Let { span, .. }
@@ -300,6 +322,11 @@ pub enum AnalyzedIntExpr {
     VillagerRestocksToday {
         /// Resolved entity selector.
         selector: String,
+    },
+    /// Runtime integer NBT query for the current execution entity.
+    EntityNbtInt {
+        /// NBT path in the current entity.
+        path: String,
     },
     /// Current bookshelf power around an enchanting table at fixed coordinates.
     EnchantingPower {
@@ -1500,20 +1527,18 @@ impl Analyzer {
         } else {
             None
         };
-        let at_anchor = if let Some(anchor) = &statement.at {
-            let Some(slot) = self.anchors.get(&anchor.text).copied() else {
-                self.error(
-                    codes::UNKNOWN_VARIABLE,
-                    "name",
-                    anchor.span,
-                    format!("unknown runtime anchor `{}`", anchor.text),
-                );
-                return None;
-            };
-            Some(slot)
-        } else {
-            None
-        };
+        let mut at_anchor = None;
+        let mut at_selector = None;
+        if let Some(target) = &statement.at {
+            match target {
+                SelectorValue::Binding(name) if self.anchors.contains_key(&name.text) => {
+                    at_anchor = self.anchors.get(&name.text).copied();
+                }
+                _ => {
+                    at_selector = Some(self.resolve_selector(target)?);
+                }
+            }
+        }
         let function = format!("__bs_block_{}", self.block_counter);
         self.block_counter += 1;
         let saved_variables = self.variables.clone();
@@ -1561,6 +1586,7 @@ impl Analyzer {
             selector,
             position,
             at_anchor,
+            at_selector,
             function,
             span: statement.span,
         })
@@ -1899,6 +1925,7 @@ impl Analyzer {
             | IntExpr::Gossip(_)
             | IntExpr::AllayDuplicationCooldown(_)
             | IntExpr::VillagerRestocksToday(_)
+            | IntExpr::EntityNbtInt { .. }
             | IntExpr::VibrationFrequency { .. }
             | IntExpr::Enchantability { .. }
             | IntExpr::MaxDurability { .. }
@@ -2848,6 +2875,18 @@ impl Analyzer {
                 let selector = self.resolve_selector(&expression.selector)?;
                 Some(AnalyzedIntExpr::VillagerRestocksToday { selector })
             }
+            IntExpr::EntityNbtInt { path, span } => {
+                if !is_valid_nbt_path(path) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        "entity_nbt_int expects a nonempty NBT path containing only letters, digits, `_`, `.`, `[`, and `]`",
+                    );
+                    return None;
+                }
+                Some(AnalyzedIntExpr::EntityNbtInt { path: path.clone() })
+            }
             IntExpr::VibrationFrequency { .. }
             | IntExpr::Enchantability { .. }
             | IntExpr::MaxDurability { .. }
@@ -3110,7 +3149,7 @@ impl Analyzer {
     fn check_await(&mut self, statement: &AwaitStmt) -> Option<AnalyzedStmt> {
         match self.lookup_builtin(&statement.callee) {
             Some(Builtin::Wait) => {}
-            Some(Builtin::Tellraw | Builtin::Raw) => {
+            Some(Builtin::Tellraw | Builtin::Raw | Builtin::FillRelative | Builtin::Translate) => {
                 self.error(
                     codes::INVALID_AWAIT,
                     "type",
@@ -3255,6 +3294,8 @@ impl Analyzer {
             }
             Builtin::Tellraw => self.check_tellraw(statement),
             Builtin::Raw => self.check_raw(statement),
+            Builtin::FillRelative => self.check_fill_relative(statement),
+            Builtin::Translate => self.check_translate(statement),
         }
     }
 
@@ -3483,6 +3524,7 @@ impl Analyzer {
             | IntExpr::Gossip(_)
             | IntExpr::AllayDuplicationCooldown(_)
             | IntExpr::VillagerRestocksToday(_)
+            | IntExpr::EntityNbtInt { .. }
             | IntExpr::EnchantingPower { .. }
             | IntExpr::BeaconLevel { .. }
             | IntExpr::StorageSignal { .. } => true,
@@ -3529,6 +3571,85 @@ impl Analyzer {
         }
     }
 
+    fn check_fill_relative(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
+        if statement.args.len() != 7 {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                statement.span,
+                "`fill_relative` expects six integer offsets and a block id string",
+            );
+            return None;
+        }
+        let mut offsets = [0_i32; 6];
+        for (index, argument) in statement.args[..6].iter().enumerate() {
+            let CallArgValue::Int(expression) = &argument.value else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    "the first six arguments to `fill_relative` must be compile-time integer offsets",
+                );
+                return None;
+            };
+            let value = self.evaluate(expression)?;
+            offsets[index] = value;
+        }
+        let CallArgValue::Text(block) = &statement.args[6].value else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.args[6].span,
+                "the seventh argument to `fill_relative` must be a block id string literal",
+            );
+            return None;
+        };
+        if crate::piston::is_pushable(block).is_none() {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.args[6].span,
+                format!("unknown Minecraft Java 1.20.1 block state `{block}`"),
+            );
+            return None;
+        }
+        Some(AnalyzedStmt::FillRelative {
+            from: [offsets[0], offsets[1], offsets[2]],
+            to: [offsets[3], offsets[4], offsets[5]],
+            block: block.clone(),
+            span: statement.span,
+        })
+    }
+
+    fn check_translate(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
+        if statement.args.len() != 3 {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                statement.span,
+                "`translate` expects three compile-time integer offsets",
+            );
+            return None;
+        }
+        let mut offset = [0_i32; 3];
+        for (index, argument) in statement.args.iter().enumerate() {
+            let CallArgValue::Int(expression) = &argument.value else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    "the arguments to `translate` must be compile-time integer offsets",
+                );
+                return None;
+            };
+            offset[index] = self.evaluate(expression)?;
+        }
+        Some(AnalyzedStmt::Translate {
+            offset,
+            span: statement.span,
+        })
+    }
+
     fn check_raw(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
         if statement.args.len() != 1 {
             self.error(
@@ -3569,9 +3690,13 @@ impl Analyzer {
         match segments.as_slice() {
             ["tellraw"] if self.imports.contains("std.exe") => Some(Builtin::Tellraw),
             ["raw"] if self.imports.contains("std.exe") => Some(Builtin::Raw),
+            ["fill_relative"] if self.imports.contains("std.exe") => Some(Builtin::FillRelative),
+            ["translate"] if self.imports.contains("std.exe") => Some(Builtin::Translate),
             ["wait"] if self.imports.contains("std.time") => Some(Builtin::Wait),
             ["std", "exe", "tellraw"] => Some(Builtin::Tellraw),
             ["std", "exe", "raw"] => Some(Builtin::Raw),
+            ["std", "exe", "fill_relative"] => Some(Builtin::FillRelative),
+            ["std", "exe", "translate"] => Some(Builtin::Translate),
             ["std", "time", "wait"] => Some(Builtin::Wait),
             _ => None,
         }
@@ -3586,7 +3711,7 @@ impl Analyzer {
         let joined = path.joined();
         if Self::builtin_is_known(path) {
             let module = match segments.as_slice() {
-                ["tellraw" | "raw"] => "std.exe",
+                ["tellraw" | "raw" | "fill_relative" | "translate"] => "std.exe",
                 ["wait"] => "std.time",
                 _ => "the matching std module",
             };
@@ -3619,8 +3744,12 @@ impl Analyzer {
             .collect();
         matches!(
             segments.as_slice(),
-            ["tellraw" | "raw" | "wait"]
-                | ["std", "exe", "tellraw" | "raw"]
+            ["tellraw" | "raw" | "fill_relative" | "translate" | "wait"]
+                | [
+                    "std",
+                    "exe",
+                    "tellraw" | "raw" | "fill_relative" | "translate"
+                ]
                 | ["std", "time", "wait"]
         )
     }
@@ -3681,6 +3810,15 @@ impl Analyzer {
                     "const",
                     expression.span,
                     "`villager_restocks_today(...)` is a runtime entity query and cannot be used in compile-time expressions",
+                );
+                None
+            }
+            IntExpr::EntityNbtInt { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    "`entity_nbt_int(...)` is a runtime entity query and cannot be used in compile-time expressions",
                 );
                 None
             }
@@ -4222,6 +4360,8 @@ impl Analyzer {
 enum Builtin {
     Tellraw,
     Raw,
+    FillRelative,
+    Translate,
     Wait,
 }
 
@@ -4308,6 +4448,8 @@ fn collect_statement_calls(caller: &str, statements: &[AnalyzedStmt], calls: &mu
             }
             AnalyzedStmt::Tellraw { .. }
             | AnalyzedStmt::Raw { .. }
+            | AnalyzedStmt::FillRelative { .. }
+            | AnalyzedStmt::Translate { .. }
             | AnalyzedStmt::Wait { .. }
             | AnalyzedStmt::AnchorSpawn { .. }
             | AnalyzedStmt::AnchorDestroy { .. } => {}
@@ -4341,6 +4483,7 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::Gossip { .. }
         | AnalyzedIntExpr::AllayDuplicationCooldown { .. }
         | AnalyzedIntExpr::VillagerRestocksToday { .. }
+        | AnalyzedIntExpr::EntityNbtInt { .. }
         | AnalyzedIntExpr::EnchantingPower { .. }
         | AnalyzedIntExpr::BeaconLevel { .. }
         | AnalyzedIntExpr::StorageSignal { .. } => {}
@@ -4433,6 +4576,13 @@ fn visit_call_graph(
         }
     }
     states.insert(function.to_owned(), 2);
+}
+
+fn is_valid_nbt_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | '[' | ']')
+        })
 }
 
 fn validate_raw_command(command: &str) -> Result<String, String> {

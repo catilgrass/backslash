@@ -612,6 +612,12 @@ const STDLIB_COMPLETIONS: &[(&str, u32, &str)] = &[
     ("std.anchor", 9, "runtime anchor module"),
     ("tellraw", 3, "tellraw(selector, text)"),
     ("raw", 3, "raw(command)"),
+    (
+        "fill_relative",
+        3,
+        "fill_relative(x1, y1, z1, x2, y2, z2, block)",
+    ),
+    ("translate", 3, "translate(x, y, z)"),
     ("wait", 3, "wait(ticks)"),
     ("anchor.spawn", 3, "anchor.spawn(x, y, z)"),
     ("anchor.destroy", 3, "anchor.destroy(anchor)"),
@@ -834,6 +840,8 @@ fn valid_rename(name: &str) -> bool {
             | "false"
             | "tellraw"
             | "raw"
+            | "fill_relative"
+            | "translate"
             | "wait"
     )
 }

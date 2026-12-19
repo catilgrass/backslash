@@ -744,8 +744,13 @@ impl<'a> Resolver<'a> {
                 self.walk_int_expr(coordinate);
             }
         }
-        if let Some(anchor) = &statement.at {
-            self.reference_anchor(&anchor.text, anchor.span);
+        if let Some(target) = &statement.at {
+            match target {
+                SelectorValue::Binding(name) if self.lookup_anchor(&name.text).is_some() => {
+                    self.reference_anchor(&name.text, name.span);
+                }
+                _ => self.walk_selector(target),
+            }
         }
         self.execute_depth += 1;
         self.walk_block(&statement.body);
@@ -862,6 +867,7 @@ impl<'a> Resolver<'a> {
             | IntExpr::Gossip(_)
             | IntExpr::AllayDuplicationCooldown(_)
             | IntExpr::VillagerRestocksToday(_)
+            | IntExpr::EntityNbtInt { .. }
             | IntExpr::VibrationFrequency { .. }
             | IntExpr::Enchantability { .. }
             | IntExpr::MaxDurability { .. }
@@ -971,9 +977,15 @@ impl<'a> Resolver<'a> {
                 Some("builtin tellraw(selector, text)")
             }
             "raw" if self.imports.contains("std.exe") => Some("builtin raw(command)"),
+            "fill_relative" if self.imports.contains("std.exe") => {
+                Some("builtin fill_relative(x1, y1, z1, x2, y2, z2, block)")
+            }
+            "translate" if self.imports.contains("std.exe") => Some("builtin translate(x, y, z)"),
             "wait" if self.imports.contains("std.time") => Some("builtin wait(ticks)"),
             "std.exe.tellraw" => Some("builtin tellraw(selector, text)"),
             "std.exe.raw" => Some("builtin raw(command)"),
+            "std.exe.fill_relative" => Some("builtin fill_relative(x1, y1, z1, x2, y2, z2, block)"),
+            "std.exe.translate" => Some("builtin translate(x, y, z)"),
             "std.time.wait" => Some("builtin wait(ticks)"),
             "anchor.spawn" if self.imports.contains("std.anchor") => {
                 Some("builtin anchor.spawn(x, y, z)")

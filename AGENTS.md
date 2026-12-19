@@ -12,6 +12,8 @@ Implementation has started at the user's request. The current active slice is th
 - The design documents in `bsc-docs` are written in Chinese. They are the specification, not text to copy into this repository.
 - Reply to the user in the user's language. Keep code identifiers, command names, paths, type names, diagnostic codes, and machine protocol fields unchanged.
 - Use plain ASCII punctuation in English prose. Avoid em dashes, ellipses, and decorative symbols.
+- User-facing backslash scripts must contain no `raw(...)` commands. When a requested behavior needs a command or operation that the language cannot express yet, add a general typed language primitive and lower it in the backend instead of embedding a raw command string. The long-term target is raw-free scripts; do not add new script examples or installed behaviors that use `raw`. Existing compiler tests for the legacy `raw` builtin may keep using it only to test that legacy surface.
+- Keep API design general. When a proposed function or command has only one narrow purpose, evaluate whether it is frequent enough to justify a dedicated language-level primitive. The threshold for adding a narrow dedicated primitive is concrete: at least 8 of 10 scripts must need it. Below that threshold, prefer composing general primitives in scripts or libraries.
 
 # Boundaries
 
@@ -303,3 +305,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/145-is-profession-workstation-condition.md` | is_profession_workstation(profession,block): compile-time condition for official villager job-site pairs and block validation |
 
 | `docs/146-totem-effect-duration-lookup.md` | totem_effect_duration(effect): 900/800/100/0 lookup, 33-effect registry validation |
+
+| `docs/147-raw-free-language-primitives-and-villager-launch.md` | raw-free script policy; entity_nbt_int, fill_relative, translate, execute at selector |

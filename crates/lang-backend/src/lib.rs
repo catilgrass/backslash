@@ -761,7 +761,8 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         AnalyzedIntExpr::PlayerHealth
         | AnalyzedIntExpr::PlayerY
         | AnalyzedIntExpr::AllayDuplicationCooldown { .. }
-        | AnalyzedIntExpr::VillagerRestocksToday { .. } => true,
+        | AnalyzedIntExpr::VillagerRestocksToday { .. }
+        | AnalyzedIntExpr::EntityNbtInt { .. } => true,
         AnalyzedIntExpr::Literal(_)
         | AnalyzedIntExpr::Local(_)
         | AnalyzedIntExpr::Gossip { .. }
@@ -905,6 +906,7 @@ fn hook_init_lines(program: &Program, namespace: &str, vars_objective: &str) -> 
     lines
 }
 
+#[allow(clippy::too_many_lines)]
 fn append_operations(
     lines: &mut Vec<String>,
     program: &Program,
@@ -933,6 +935,25 @@ fn append_operations(
                 );
             }
             Operation::Raw { command } => lines.push(command.clone()),
+            Operation::FillRelative { from, to, block } => {
+                lines.push(format!(
+                    "fill {} {} {} {} {} {} {block}",
+                    relative_coordinate(from[0]),
+                    relative_coordinate(from[1]),
+                    relative_coordinate(from[2]),
+                    relative_coordinate(to[0]),
+                    relative_coordinate(to[1]),
+                    relative_coordinate(to[2]),
+                ));
+            }
+            Operation::Translate { offset } => {
+                lines.push(format!(
+                    "tp @s {} {} {}",
+                    relative_coordinate(offset[0]),
+                    relative_coordinate(offset[1]),
+                    relative_coordinate(offset[2]),
+                ));
+            }
             Operation::Call {
                 function: callee,
                 arguments,
@@ -951,6 +972,7 @@ fn append_operations(
                 selector,
                 position,
                 at_anchor,
+                at_selector,
                 function: callee,
             } => append_execute_block(
                 lines,
@@ -959,6 +981,7 @@ fn append_operations(
                 selector.as_deref(),
                 *position,
                 *at_anchor,
+                at_selector.as_deref(),
                 callee,
             ),
             Operation::Let { slot, value } | Operation::Assign { slot, value } => {
@@ -1041,6 +1064,7 @@ fn append_call_operation(
     ));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_execute_block(
     lines: &mut Vec<String>,
     program: &Program,
@@ -1048,6 +1072,7 @@ fn append_execute_block(
     selector: Option<&str>,
     position: Option<[i32; 3]>,
     at_anchor: Option<u32>,
+    at_selector: Option<&str>,
     callee: &str,
 ) {
     let Some(target) = program
@@ -1058,7 +1083,7 @@ fn append_execute_block(
         return;
     };
     let target_id = function_id(&program.namespace, target);
-    if selector.is_none() && position.is_none() && at_anchor.is_none() {
+    if selector.is_none() && position.is_none() && at_anchor.is_none() && at_selector.is_none() {
         lines.push(format!("function {target_id}"));
         return;
     }
@@ -1073,7 +1098,18 @@ fn append_execute_block(
         let tag = anchor_tag(&program.namespace, &function.name, slot);
         let _ = write!(prefix, " at {}", anchor_selector(&tag));
     }
+    if let Some(at_selector) = at_selector {
+        let _ = write!(prefix, " at {at_selector}");
+    }
     lines.push(format!("{prefix} run function {target_id}"));
+}
+
+fn relative_coordinate(value: i32) -> String {
+    if value == 0 {
+        "~".to_owned()
+    } else {
+        format!("~{value}")
+    }
 }
 
 enum Operand {
@@ -1159,6 +1195,9 @@ fn emit_int_expression(
             *kind,
             next_temp,
         ),
+        AnalyzedIntExpr::EntityNbtInt { path } => {
+            emit_entity_nbt_int(lines, path, function, objective, next_temp)
+        }
         AnalyzedIntExpr::AllayDuplicationCooldown { selector } => {
             emit_allay_duplication_cooldown(lines, selector, function, objective, next_temp)
         }
@@ -2265,6 +2304,21 @@ fn emit_player_snapshot(
         "execute store result score {destination} {objective} run data get entity @s {path}"
     ));
     Operand::Holder(destination)
+}
+
+fn emit_entity_nbt_int(
+    lines: &mut Vec<String>,
+    path: &str,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let result = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} 0"));
+    lines.push(format!(
+        "execute store result score {result} {objective} run data get entity @s {path}"
+    ));
+    Operand::Holder(result)
 }
 
 fn emit_allay_duplication_cooldown(

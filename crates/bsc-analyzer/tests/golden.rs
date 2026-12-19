@@ -4535,6 +4535,67 @@ fn totem_effect_duration_folds_totem_effects_and_zero_for_others() {
 }
 
 #[test]
+fn execute_as_at_entity_selector_keeps_batch_entity_context() {
+    let source = "namespace atcheck; use std.exe; fn main() { execute as select(@e, p => p.type == \"minecraft:villager\") at self { tellraw(self, \"ok\"); }; }";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        all.contains("execute as @e[type=minecraft:villager] at @s run function atcheck:__bs/internal/__bs_block_0"),
+        "{all}"
+    );
+}
+
+#[test]
+fn hurt_entity_hook_authors_fill_and_translate_without_raw_commands() {
+    let source = "namespace rawfree; use std.exe; fn main() {} hook player.hurt_entity(_, _) { execute as select(@e, p => p.type == \"minecraft:villager\") at self { if entity_nbt_int(\"HurtTime\") > 0 { fill_relative(0, 1, 0, 0, 17, 0, \"minecraft:air\"); translate(0, 15, 0); }; }; }";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(all.contains("execute as @e[type=minecraft:villager] at @s run function rawfree:__bs/internal/__bs_block_0"));
+    assert!(all.contains("run data get entity @s HurtTime"));
+    assert!(all.contains("fill ~ ~1 ~ ~ ~17 ~ minecraft:air"));
+    assert!(all.contains("tp @s ~ ~15 ~"));
+    assert!(
+        pack.files
+            .iter()
+            .any(|file| file.path == "data/rawfree/functions/__bs/init.mcfunction")
+    );
+    assert!(
+        pack.files
+            .iter()
+            .any(|file| file.path == "data/rawfree/advancements/__bs/hooks/0.json")
+    );
+}
+
+#[test]
+fn raw_free_entity_and_command_primitives_reject_invalid_inputs() {
+    for source in [
+        "namespace rawfree; use std.exe; fn main() { let x = entity_nbt_int(\"bad path\"); }",
+        "namespace rawfree; use std.exe; fn main() { const X = entity_nbt_int(\"HurtTime\"); }",
+        "namespace rawfree; use std.exe; fn main() { fill_relative(0, 1, 0, 0, 17, 0, \"minecraft:not_a_block\"); }",
+        "namespace rawfree; use std.exe; fn main() { let d = 1; fill_relative(0, d, 0, 0, 17, 0, \"minecraft:air\"); }",
+        "namespace rawfree; use std.exe; fn main() { translate(0, 15); }",
+        "namespace rawfree; use std.exe; fn main() { let d = 1; translate(0, d, 0); }",
+    ] {
+        let output = compile(source);
+        assert!(output.pack.is_none(), "{source}");
+    }
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

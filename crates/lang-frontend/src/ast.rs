@@ -167,8 +167,8 @@ pub struct ExecuteStmt {
     pub selector: Option<SelectorValue>,
     /// Optional compile-time coordinates for `execute positioned`.
     pub position: Option<[IntExpr; 3]>,
-    /// Optional runtime anchor variable for `execute at`.
-    pub at: Option<Name>,
+    /// Optional anchor variable or entity selector for `execute at`.
+    pub at: Option<SelectorValue>,
     /// Block body.
     pub body: Block,
     /// Span of the whole statement.
@@ -712,6 +712,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Runtime integer NBT query for the current execution entity.
+    EntityNbtInt {
+        /// NBT path in the current entity.
+        path: String,
+        /// Source span.
+        span: Span,
+    },
     /// Base drinkable duration of a brewable vanilla potion effect.
     BrewablePotionDuration {
         /// Potion or effect resource location.
@@ -887,6 +894,7 @@ impl IntExpr {
             | Self::MapScaleSpan { span, .. }
             | Self::BlazePowderNeeded { span, .. }
             | Self::NetherScaledCoordinate { span, .. }
+            | Self::EntityNbtInt { span, .. }
             | Self::BrewablePotionDuration { span, .. }
             | Self::MaxStackSize { span, .. }
             | Self::MendingXpCost { span, .. }
