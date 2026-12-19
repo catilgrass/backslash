@@ -200,7 +200,8 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         | IntExpr::FluidTickDelay { .. }
         | IntExpr::FoodNutrition { .. }
         | IntExpr::MaxEnchantmentLevel { .. }
-        | IntExpr::BrewablePotionDuration { .. } => {}
+        | IntExpr::BrewablePotionDuration { .. }
+        | IntExpr::MaxStackSize { .. } => {}
         IntExpr::SleepersNeeded {
             player_count,
             percentage,

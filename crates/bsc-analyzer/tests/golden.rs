@@ -3996,6 +3996,65 @@ fn is_treasure_enchantment_folds_official_treasure_flags() {
 }
 
 #[test]
+fn max_stack_size_folds_official_stack_limits() {
+    let cases = [
+        ("stone", 64),
+        ("apple", 64),
+        ("book", 64),
+        ("ender_pearl", 16),
+        ("snowball", 16),
+        ("egg", 16),
+        ("white_banner", 16),
+        ("oak_sign", 16),
+        ("honey_bottle", 16),
+        ("diamond_pickaxe", 1),
+        ("iron_helmet", 1),
+        ("bow", 1),
+        ("shears", 1),
+        ("elytra", 1),
+        ("potion", 1),
+        ("enchanted_book", 1),
+        ("cake", 1),
+        ("mushroom_stew", 1),
+        ("white_bed", 1),
+        ("oak_boat", 1),
+        ("minecart", 1),
+        ("saddle", 1),
+        ("brush", 1),
+    ];
+    for (item, expected) in cases {
+        let source = format!(
+            "namespace stackcheck; use std.exe; fn main() {{ tellraw(@a, \"s=\" + max_stack_size(minecraft:{item})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{item}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/stackcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"s={expected}\"}}")),
+            "{item}: {}",
+            main.contents
+        );
+    }
+    for invalid in ["minecraft:not_an_item", "minecraft:zombie"] {
+        let source = format!(
+            "namespace stackcheck; use std.exe; fn main() {{ let s = max_stack_size({invalid}); }}"
+        );
+        let output = compile(&source);
+        assert!(output.pack.is_none(), "{invalid} should be rejected");
+    }
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

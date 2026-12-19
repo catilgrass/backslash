@@ -870,7 +870,8 @@ impl<'a> Resolver<'a> {
             | IntExpr::FluidTickDelay { .. }
             | IntExpr::FoodNutrition { .. }
             | IntExpr::MaxEnchantmentLevel { .. }
-            | IntExpr::BrewablePotionDuration { .. } => {}
+            | IntExpr::BrewablePotionDuration { .. }
+            | IntExpr::MaxStackSize { .. } => {}
             IntExpr::SleepersNeeded {
                 player_count,
                 percentage,

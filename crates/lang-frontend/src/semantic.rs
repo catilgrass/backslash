@@ -1897,6 +1897,7 @@ impl Analyzer {
             | IntExpr::FoodNutrition { .. }
             | IntExpr::MaxEnchantmentLevel { .. }
             | IntExpr::BrewablePotionDuration { .. }
+            | IntExpr::MaxStackSize { .. }
             | IntExpr::EnchantingPower { .. }
             | IntExpr::BeaconLevel { .. }
             | IntExpr::StorageSignal { .. } => false,
@@ -2755,7 +2756,8 @@ impl Analyzer {
             | IntExpr::FluidTickDelay { .. }
             | IntExpr::FoodNutrition { .. }
             | IntExpr::MaxEnchantmentLevel { .. }
-            | IntExpr::BrewablePotionDuration { .. } => {
+            | IntExpr::BrewablePotionDuration { .. }
+            | IntExpr::MaxStackSize { .. } => {
                 self.evaluate(expression).map(AnalyzedIntExpr::Literal)
             }
             IntExpr::EnchantingPower { x, y, z, .. } => {
@@ -3294,7 +3296,8 @@ impl Analyzer {
             | IntExpr::FluidTickDelay { .. }
             | IntExpr::FoodNutrition { .. }
             | IntExpr::MaxEnchantmentLevel { .. }
-            | IntExpr::BrewablePotionDuration { .. } => false,
+            | IntExpr::BrewablePotionDuration { .. }
+            | IntExpr::MaxStackSize { .. } => false,
             IntExpr::VillagerLevel { xp, .. } => self.int_expr_has_runtime_value(xp),
             IntExpr::EffectInterval { amplifier, .. }
             | IntExpr::InstantEffectDelta { amplifier, .. } => {
@@ -3678,6 +3681,18 @@ impl Analyzer {
                     return None;
                 };
                 Some(value)
+            }
+            IntExpr::MaxStackSize { item, span } => {
+                let Some(size) = max_stack_size(item) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        format!("unknown vanilla Minecraft 1.20.1 item `{item}`"),
+                    );
+                    return None;
+                };
+                Some(size)
             }
             IntExpr::EnchantingPower { span, .. } => {
                 self.error(

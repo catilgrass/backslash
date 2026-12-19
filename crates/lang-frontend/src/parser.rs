@@ -1731,6 +1731,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "brewable_potion_duration" {
                     return self.parse_brewable_potion_duration(&callee);
                 }
+                if callee.joined() == "max_stack_size" {
+                    return self.parse_max_stack_size(&callee);
+                }
                 if callee.joined() == "sleepers_needed" {
                     return self.parse_sleepers_needed(&callee);
                 }
@@ -2363,6 +2366,41 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(IntExpr::BrewablePotionDuration {
             effect,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_max_stack_size(&mut self, callee: &Path) -> Option<IntExpr> {
+        let item = match &self.current().kind {
+            TokenKind::Text(text) => {
+                let item = text.clone();
+                self.bump();
+                item
+            }
+            TokenKind::Identifier(namespace) => {
+                let namespace = namespace.clone();
+                self.bump();
+                if !self.expect_kind(&TokenKind::Colon, "`:` after the item namespace") {
+                    return None;
+                }
+                let path = self.expect_name("an item path after `:`")?;
+                format!("{namespace}:{}", path.text)
+            }
+            _ => {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "expected an item id such as `minecraft:stone` as a string, or a namespaced id",
+                );
+                return None;
+            }
+        };
+        if !self.expect_kind(&TokenKind::RParen, "`)` after max_stack_size item id") {
+            return None;
+        }
+        Some(IntExpr::MaxStackSize {
+            item,
             span: callee.span.join(self.previous_span()),
         })
     }

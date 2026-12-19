@@ -691,6 +691,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Maximum vanilla stack size of an item.
+    MaxStackSize {
+        /// Item resource location.
+        item: String,
+        /// Source span.
+        span: Span,
+    },
     /// Sleeping players needed to skip the night at a percentage threshold.
     SleepersNeeded {
         /// Eligible player count expression.
@@ -825,6 +832,7 @@ impl IntExpr {
             | Self::BlazePowderNeeded { span, .. }
             | Self::NetherScaledCoordinate { span, .. }
             | Self::BrewablePotionDuration { span, .. }
+            | Self::MaxStackSize { span, .. }
             | Self::SleepersNeeded { span, .. }
             | Self::AnvilMaterialRepair { span, .. }
             | Self::XpDroppedOnDeath { span, .. }
