@@ -225,3 +225,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 - The user reviews the diff, runs the final gate, and commits. Do not commit or push on your own.
 
 | `docs/107-storage-container-comparator-signal.md` | storage_signal(x,y,z): official item max-stack arrays, weighted slot scanning, double-chest 54; verified with eight real-server acceptance cases |
+
+| `docs/108-target-hit-power-payload-hook.md` | player.target_hit second payload power 1..15 via 15 signal_strength advancements; compile tested, real arrow probe pending |

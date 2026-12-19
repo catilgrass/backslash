@@ -1519,7 +1519,6 @@ fn current_backend_rejects_second_payloads_for_new_observers_and_remaining_event
         "hook player.traded_with_villager(player, trade) {}",
         "hook player.enchanted_item(player, item) {}",
         "hook player.brewed_potion(player, potion) {}",
-        "hook player.target_hit(player, target) {}",
         "hook player.constructed_beacon(player, beacon) {}",
         "hook player.levitation(player, effect) {}",
         "hook player.channeled_lightning(player, victims) {}",
@@ -1619,8 +1618,22 @@ fn all_supported_observer_providers_compile_in_one_pack() {
         .iter()
         .filter(|file| file.path.starts_with(advancement_prefix))
         .count();
-    assert_eq!(advancement_count, providers.len());
+    assert_eq!(advancement_count, providers.len() + 14);
     for (index, (event, trigger)) in providers.iter().enumerate() {
+        if *event == "player.target_hit" {
+            for power in 1..=15 {
+                let path = format!("{advancement_prefix}{index}_{power}.json");
+                let file = pack
+                    .files
+                    .iter()
+                    .find(|file| file.path == path)
+                    .unwrap_or_else(|| unreachable!("missing target_hit advancement {power}"));
+                assert!(file.contents.contains(
+                    &format!("\"trigger\":\"minecraft:target_hit\",\"conditions\":{{\"signal_strength\":{power}}}")
+                ));
+            }
+            continue;
+        }
         let path = format!("{advancement_prefix}{index}.json");
         let file = pack
             .files
@@ -2162,6 +2175,43 @@ fn storage_signal_lowers_to_weighted_slot_scanning() {
             .contents
             .contains("{\"score\":{\"name\":\"#main.__local.0\"")
     );
+}
+
+#[test]
+fn target_hit_power_exposes_signal_strength_through_fifteen_advancements() {
+    let source = "namespace targethit; use std.exe; hook player.target_hit(player, power) { tellraw(player, \"hit=\" + power); } fn main() {}";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    for power in 1..=15 {
+        let advancement_path = format!("data/targethit/advancements/__bs/hooks/0_{power}.json");
+        let advancement = pack
+            .files
+            .iter()
+            .find(|file| file.path == advancement_path)
+            .unwrap_or_else(|| unreachable!("missing {advancement_path}"));
+        assert!(advancement.contents.contains(&format!(
+            "\"trigger\":\"minecraft:target_hit\",\"conditions\":{{\"signal_strength\":{power}}}"
+        )));
+        let dispatch = pack
+            .files
+            .iter()
+            .find(|file| {
+                file.path == format!("data/targethit/functions/__bs/hooks/0_{power}.mcfunction")
+            })
+            .unwrap_or_else(|| unreachable!("missing dispatch {power}"));
+        assert!(dispatch.contents.contains(&format!(
+            "scoreboard players set #__bs_hook_0.__local.0 bs.targethit.vars {power}"
+        )));
+        assert!(
+            dispatch
+                .contents
+                .contains("function targethit:__bs/internal/__bs_hook_0")
+        );
+    }
+    assert!(pack.files.iter().any(|file| file
+        .contents
+        .contains("tellraw @s [{\"text\":\"hit=\"},{\"score\":{\"name\":\"#__bs_hook_0.__local.0\",\"objective\":\"bs.targethit.vars\"}}]")));
 }
 
 #[test]

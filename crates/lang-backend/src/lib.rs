@@ -51,7 +51,7 @@ pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
     capabilities.insert_with_payloads("player.traded_with_villager", &[0]);
     capabilities.insert_with_payloads("player.enchanted_item", &[0]);
     capabilities.insert_with_payloads("player.brewed_potion", &[0]);
-    capabilities.insert_with_payloads("player.target_hit", &[0]);
+    capabilities.insert_with_payloads("player.target_hit", &[0, 1]);
     capabilities.insert_with_payloads("player.constructed_beacon", &[0]);
     capabilities.insert_with_payloads("player.levitation", &[0]);
     capabilities.insert_with_payloads("player.channeled_lightning", &[0]);
@@ -516,6 +516,10 @@ impl NamespaceEmitter<'_> {
     }
 
     fn emit_event_hook(&mut self, index: usize, hook: &ir::Hook) {
+        if hook.event == "player.target_hit" {
+            self.emit_target_hit_hook(index, hook);
+            return;
+        }
         let Some((trigger, requires_location)) = (match hook.event.as_str() {
             "player.hurt" => Some(("minecraft:entity_hurt_player", false)),
             "player.hurt_entity" => Some(("minecraft:player_hurt_entity", false)),
@@ -575,6 +579,37 @@ impl NamespaceEmitter<'_> {
             &format!("data/{namespace}/advancements/__bs/hooks/{index}.json"),
             advancement,
         ));
+    }
+
+    fn emit_target_hit_hook(&mut self, index: usize, hook: &ir::Hook) {
+        let namespace = self.namespace;
+        let vars_objective = format!("bs.{namespace}.vars");
+        for power in 1..=15_i32 {
+            let dispatch = format!("{namespace}:__bs/hooks/{index}_{power}");
+            let mut lines = vec![format!("advancement revoke @s only {dispatch}")];
+            if let Some(slot) = hook.payload_slot {
+                lines.push(format!(
+                    "scoreboard players set {} {vars_objective} {power}",
+                    local_holder(&hook.function.name, slot)
+                ));
+            }
+            lines.push(format!(
+                "function {}",
+                function_id(namespace, &hook.function)
+            ));
+            self.files.push(file(
+                &format!("data/{namespace}/functions/__bs/hooks/{index}_{power}.mcfunction"),
+                lines_to_text(&lines),
+            ));
+            let advancement = format!(
+                "{{\"criteria\":{{\"event\":{{\"trigger\":\"minecraft:target_hit\",\"conditions\":{{\"signal_strength\":{power}}}}}}},\"rewards\":{{\"function\":{}}}}}\n",
+                json_string(&dispatch)
+            );
+            self.files.push(file(
+                &format!("data/{namespace}/advancements/__bs/hooks/{index}_{power}.json"),
+                advancement,
+            ));
+        }
     }
 }
 

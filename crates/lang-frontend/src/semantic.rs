@@ -49,6 +49,8 @@ pub struct AnalyzedHook {
     pub period: u32,
     /// Statistic threshold watcher specification for `hook stat`.
     pub stat: Option<AnalyzedStatHook>,
+    /// Local slot carrying the target-hit signal strength when bound.
+    pub payload_slot: Option<u32>,
     /// Persistent hook state declarations.
     pub states: Vec<AnalyzedState>,
     /// Hook body statements.
@@ -1049,6 +1051,17 @@ impl Analyzer {
         {
             self.hook_entity_bindings.insert(name.text.clone());
         }
+        let payload_slot = if event == "player.target_hit"
+            && let Some(binding) = hook.bindings.get(1)
+            && let Some(name) = &binding.name
+        {
+            let slot = self.next_local;
+            self.variables.insert(name.text.clone(), slot);
+            self.next_local += 1;
+            Some(slot)
+        } else {
+            None
+        };
         let mut states = Vec::new();
         let mut first_body = 0_usize;
         while let Some(Stmt::State(declaration)) = hook.body.statements.get(first_body) {
@@ -1075,6 +1088,7 @@ impl Analyzer {
             event,
             period,
             stat,
+            payload_slot,
             states,
             body,
             local_count,
