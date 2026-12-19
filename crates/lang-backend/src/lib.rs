@@ -787,6 +787,11 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
             max_damage,
             remaining_a,
             remaining_b,
+        }
+        | AnalyzedIntExpr::AnvilMaterialRepair {
+            max_damage,
+            damage: remaining_a,
+            materials: remaining_b,
         } => {
             uses_player_health(max_damage)
                 || uses_player_health(remaining_a)
@@ -1189,6 +1194,18 @@ fn emit_int_expression(
             objective,
             next_temp,
         ),
+        AnalyzedIntExpr::AnvilMaterialRepair {
+            max_damage,
+            damage,
+            materials,
+        } => emit_anvil_material_repair(
+            lines,
+            program,
+            [max_damage, damage, materials],
+            function,
+            objective,
+            next_temp,
+        ),
         AnalyzedIntExpr::WeightedPlateSignal { count, heavy } => emit_weighted_plate_signal(
             lines, program, count, *heavy, function, objective, next_temp,
         ),
@@ -1485,6 +1502,51 @@ fn emit_weighted_plate_signal(
     lines.push(format!("scoreboard players set {constant} {objective} 15"));
     lines.push(format!(
         "execute if score {result} {objective} > {constant} {objective} run scoreboard players operation {result} {objective} = {constant} {objective}"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_anvil_material_repair(
+    lines: &mut Vec<String>,
+    program: &Program,
+    operands: [&AnalyzedIntExpr; 3],
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let max_damage =
+        emit_int_expression(lines, program, operands[0], function, objective, next_temp);
+    let max_damage = materialize(lines, max_damage, function, objective, next_temp);
+    let damage = emit_int_expression(lines, program, operands[1], function, objective, next_temp);
+    let damage = materialize(lines, damage, function, objective, next_temp);
+    let materials =
+        emit_int_expression(lines, program, operands[2], function, objective, next_temp);
+    let materials = materialize(lines, materials, function, objective, next_temp);
+    let step = allocate_temp(next_temp, function);
+    let repaired = allocate_temp(next_temp, function);
+    let result = allocate_temp(next_temp, function);
+    let constant = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players operation {step} {objective} = {max_damage} {objective}"
+    ));
+    lines.push(format!("scoreboard players set {constant} {objective} 4"));
+    lines.push(format!(
+        "scoreboard players operation {step} {objective} /= {constant} {objective}"
+    ));
+    lines.push(format!(
+        "scoreboard players operation {repaired} {objective} = {materials} {objective}"
+    ));
+    lines.push(format!(
+        "scoreboard players operation {repaired} {objective} *= {step} {objective}"
+    ));
+    lines.push(format!(
+        "execute if score {repaired} {objective} > {damage} {objective} run scoreboard players operation {repaired} {objective} = {damage} {objective}"
+    ));
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} = {damage} {objective}"
+    ));
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} -= {repaired} {objective}"
     ));
     Operand::Holder(result)
 }

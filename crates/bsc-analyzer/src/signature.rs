@@ -237,6 +237,12 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
             remaining_a,
             remaining_b,
             ..
+        }
+        | IntExpr::AnvilMaterialRepair {
+            max_damage,
+            damage: remaining_a,
+            materials: remaining_b,
+            ..
         } => {
             collect_expression(max_damage, program, candidates);
             collect_expression(remaining_a, program, candidates);

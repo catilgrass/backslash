@@ -3301,6 +3301,71 @@ fn food_nutrition_folds_official_food_values_and_non_foods() {
 }
 
 #[test]
+fn anvil_material_repair_folds_step_clamp_and_material_count() {
+    for (max, damage, materials, expected) in [
+        (250, 100, 0, 100),
+        (250, 100, 1, 38),
+        (250, 100, 2, 0),
+        (1561, 1000, 1, 610),
+        (1561, 1000, 2, 220),
+        (1561, 1000, 3, 0),
+        (59, 30, 1, 16),
+        (59, 30, 2, 2),
+        (59, 30, 3, 0),
+        (2031, 1500, 2, 486),
+        (32, 30, 3, 6),
+        (32, 30, 4, 0),
+    ] {
+        let source = format!(
+            "namespace anvilmatcheck; use std.exe; fn main() {{ tellraw(@a, \"r=\" + anvil_material_repair({max}, {damage}, {materials})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{max}/{damage}/{materials}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/anvilmatcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"r={expected}\"}}")),
+            "{max}/{damage}/{materials}: {}",
+            main.contents
+        );
+    }
+    let invalid = compile(
+        "namespace anvilmatcheck; use std.exe; fn main() { let r = anvil_material_repair(10, 11, 0); }",
+    );
+    assert!(invalid.pack.is_none());
+    let runtime = compile(
+        "namespace anvilmatcheck; use std.exe; fn main() { let max = 250; let damage = 100; let materials = 1; let r = anvil_material_repair(max, damage, materials); tellraw(@a, \"r=\" + r); }",
+    );
+    assert!(runtime.diagnostics.is_empty(), "{:?}", runtime.diagnostics);
+    let pack = runtime.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/anvilmatcheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing runtime main"));
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.anvilmatcheck.vars = #main.__local.0 bs.anvilmatcheck.vars"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.3 bs.anvilmatcheck.vars 4")
+    );
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.anvilmatcheck.vars /= #main.__tmp.3 bs.anvilmatcheck.vars"));
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.1 bs.anvilmatcheck.vars = #main.__local.2 bs.anvilmatcheck.vars"));
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.1 bs.anvilmatcheck.vars *= #main.__tmp.0 bs.anvilmatcheck.vars"));
+    assert!(main.contents.contains("execute if score #main.__tmp.1 bs.anvilmatcheck.vars > #main.__local.1 bs.anvilmatcheck.vars run scoreboard players operation #main.__tmp.1 bs.anvilmatcheck.vars = #main.__local.1 bs.anvilmatcheck.vars"));
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.2 bs.anvilmatcheck.vars = #main.__local.1 bs.anvilmatcheck.vars"));
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.2 bs.anvilmatcheck.vars -= #main.__tmp.1 bs.anvilmatcheck.vars"));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

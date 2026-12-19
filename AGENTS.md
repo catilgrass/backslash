@@ -265,3 +265,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/126-llama-storage-slots-expression.md` | llama_storage_slots(strength): 3*strength with 1..5 validation, compile-time error or runtime broadcast+-1 |
 
 | `docs/127-food-nutrition-lookup.md` | food_nutrition(item): official FoodProperties nutrition table (40 foods), compile-time lookup |
+
+| `docs/128-anvil-material-repair-expression.md` | anvil_material_repair(max,damage,materials): step=max/4, repaired=min(damage,materials*step), const validation and runtime scoreboard |

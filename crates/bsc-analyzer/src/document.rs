@@ -910,6 +910,12 @@ impl<'a> Resolver<'a> {
                 remaining_a,
                 remaining_b,
                 ..
+            }
+            | IntExpr::AnvilMaterialRepair {
+                max_damage,
+                damage: remaining_a,
+                materials: remaining_b,
+                ..
             } => {
                 self.walk_int_expr(max_damage);
                 self.walk_int_expr(remaining_a);

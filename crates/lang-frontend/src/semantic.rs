@@ -377,6 +377,15 @@ pub enum AnalyzedIntExpr {
         /// Second remaining durability expression.
         remaining_b: Box<Self>,
     },
+    /// Runtime anvil material repair damage result.
+    AnvilMaterialRepair {
+        /// Maximum durability expression.
+        max_damage: Box<Self>,
+        /// Current damage expression.
+        damage: Box<Self>,
+        /// Repair material count expression.
+        materials: Box<Self>,
+    },
     /// Wrapping unary minus.
     Neg(Box<Self>),
     /// Wrapping arithmetic or guarded floor division/remainder.
@@ -1822,6 +1831,12 @@ impl Analyzer {
                 remaining_a,
                 remaining_b,
                 ..
+            }
+            | IntExpr::AnvilMaterialRepair {
+                max_damage,
+                damage: remaining_a,
+                materials: remaining_b,
+                ..
             } => {
                 self.selector_bound_uses_runtime_local(max_damage)
                     || self.selector_bound_uses_runtime_local(remaining_a)
@@ -2279,6 +2294,49 @@ impl Analyzer {
         }
     }
 
+    fn analyze_anvil_material_repair(
+        &mut self,
+        max_damage: &IntExpr,
+        damage: &IntExpr,
+        materials: &IntExpr,
+        span: Span,
+    ) -> Option<AnalyzedIntExpr> {
+        let max_damage = self.analyze_runtime_expr(max_damage)?;
+        let damage = self.analyze_runtime_expr(damage)?;
+        let materials = self.analyze_runtime_expr(materials)?;
+        if let (
+            AnalyzedIntExpr::Literal(max),
+            AnalyzedIntExpr::Literal(damage),
+            AnalyzedIntExpr::Literal(materials),
+        ) = (&max_damage, &damage, &materials)
+        {
+            if *max <= 0 || *damage < 0 || *damage > *max || *materials < 0 {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    span,
+                    "anvil_material_repair requires max_damage > 0, 0 <= damage <= max_damage, materials >= 0",
+                );
+                return None;
+            }
+            let Some(value) = anvil_material_repair_value(*max, *damage, *materials) else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    span,
+                    "anvil_material_repair result overflows a 32-bit integer",
+                );
+                return None;
+            };
+            return Some(AnalyzedIntExpr::Literal(value));
+        }
+        Some(AnalyzedIntExpr::AnvilMaterialRepair {
+            max_damage: Box::new(max_damage),
+            damage: Box::new(damage),
+            materials: Box::new(materials),
+        })
+    }
+
     fn analyze_grindstone_durability(
         &mut self,
         max_damage: &IntExpr,
@@ -2524,6 +2582,12 @@ impl Analyzer {
                 remaining_b,
                 span,
             } => self.analyze_grindstone_durability(max_damage, remaining_a, remaining_b, *span),
+            IntExpr::AnvilMaterialRepair {
+                max_damage,
+                damage,
+                materials,
+                span,
+            } => self.analyze_anvil_material_repair(max_damage, damage, materials, *span),
             IntExpr::WeightedPlateSignal { count, heavy, span } => {
                 self.analyze_weighted_plate_signal(count, *heavy, *span)
             }
@@ -3022,6 +3086,12 @@ impl Analyzer {
                 remaining_a,
                 remaining_b,
                 ..
+            }
+            | IntExpr::AnvilMaterialRepair {
+                max_damage,
+                damage: remaining_a,
+                materials: remaining_b,
+                ..
             } => {
                 self.int_expr_has_runtime_value(max_damage)
                     || self.int_expr_has_runtime_value(remaining_a)
@@ -3458,6 +3528,26 @@ impl Analyzer {
                 }
                 grindstone_durability_value(max, a, b)
             }
+            IntExpr::AnvilMaterialRepair {
+                max_damage,
+                damage,
+                materials,
+                span,
+            } => {
+                let max = self.evaluate(max_damage)?;
+                let damage = self.evaluate(damage)?;
+                let materials = self.evaluate(materials)?;
+                if max <= 0 || damage < 0 || damage > max || materials < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "anvil_material_repair requires max_damage > 0, 0 <= damage <= max_damage, materials >= 0",
+                    );
+                    return None;
+                }
+                anvil_material_repair_value(max, damage, materials)
+            }
             IntExpr::WeightedPlateSignal { count, heavy, span } => {
                 let count = self.evaluate(count)?;
                 if count < 0 {
@@ -3734,6 +3824,11 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
             max_damage,
             remaining_a,
             remaining_b,
+        }
+        | AnalyzedIntExpr::AnvilMaterialRepair {
+            max_damage,
+            damage: remaining_a,
+            materials: remaining_b,
         } => {
             collect_expression_call(caller, max_damage, calls);
             collect_expression_call(caller, remaining_a, calls);
@@ -4167,6 +4262,14 @@ fn grindstone_durability_value(max_damage: i32, remaining_a: i32, remaining_b: i
     let bonus = max_damage * 5 / 100;
     let result = (i64::from(remaining_a) + i64::from(remaining_b) + bonus).min(max_damage);
     i32::try_from(result).ok()
+}
+
+fn anvil_material_repair_value(max_damage: i32, damage: i32, materials: i32) -> Option<i32> {
+    let max_damage = i64::from(max_damage);
+    let damage = i64::from(damage);
+    let step = max_damage / 4;
+    let repaired = (i64::from(materials) * step).min(damage);
+    i32::try_from(damage - repaired).ok()
 }
 
 fn weighted_plate_signal_value(count: i32, heavy: bool) -> i32 {

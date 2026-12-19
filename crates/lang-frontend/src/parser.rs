@@ -1634,6 +1634,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "food_nutrition" {
                     return self.parse_food_nutrition(&callee);
                 }
+                if callee.joined() == "anvil_material_repair" {
+                    return self.parse_anvil_material_repair(&callee);
+                }
                 if callee.joined() == "anvil_prior_work_penalty" {
                     return self.parse_anvil_prior_work_penalty(&callee);
                 }
@@ -2145,6 +2148,33 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(IntExpr::FoodNutrition {
             item,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_anvil_material_repair(&mut self, callee: &Path) -> Option<IntExpr> {
+        let max_damage = self.parse_int_expr()?;
+        if !self.expect_kind(
+            &TokenKind::Comma,
+            "`,` after anvil_material_repair max_damage",
+        ) {
+            return None;
+        }
+        let damage = self.parse_int_expr()?;
+        if !self.expect_kind(&TokenKind::Comma, "`,` after anvil_material_repair damage") {
+            return None;
+        }
+        let materials = self.parse_int_expr()?;
+        if !self.expect_kind(
+            &TokenKind::RParen,
+            "`)` after anvil_material_repair arguments",
+        ) {
+            return None;
+        }
+        Some(IntExpr::AnvilMaterialRepair {
+            max_damage: Box::new(max_damage),
+            damage: Box::new(damage),
+            materials: Box::new(materials),
             span: callee.span.join(self.previous_span()),
         })
     }
