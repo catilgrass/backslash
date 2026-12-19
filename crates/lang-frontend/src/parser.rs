@@ -1640,6 +1640,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "map_scale_span" {
                     return self.parse_map_scale_span(&callee);
                 }
+                if callee.joined() == "blaze_powder_needed" {
+                    return self.parse_blaze_powder_needed(&callee);
+                }
                 if callee.joined() == "anvil_material_repair" {
                     return self.parse_anvil_material_repair(&callee);
                 }
@@ -2203,6 +2206,20 @@ impl<'tokens> Parser<'tokens> {
         }
         Some(IntExpr::MapScaleSpan {
             scale: Box::new(scale),
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_blaze_powder_needed(&mut self, callee: &Path) -> Option<IntExpr> {
+        let brew_rounds = self.parse_int_expr()?;
+        if !self.expect_kind(
+            &TokenKind::RParen,
+            "`)` after blaze_powder_needed brew_rounds",
+        ) {
+            return None;
+        }
+        Some(IntExpr::BlazePowderNeeded {
+            brew_rounds: Box::new(brew_rounds),
             span: callee.span.join(self.previous_span()),
         })
     }

@@ -232,7 +232,10 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         | IntExpr::LlamaStorageSlots {
             strength: level, ..
         }
-        | IntExpr::MapScaleSpan { scale: level, .. } => {
+        | IntExpr::MapScaleSpan { scale: level, .. }
+        | IntExpr::BlazePowderNeeded {
+            brew_rounds: level, ..
+        } => {
             collect_expression(level, program, candidates);
         }
         IntExpr::GrindstoneDurability {

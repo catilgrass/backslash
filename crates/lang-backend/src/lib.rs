@@ -784,7 +784,8 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
             food_level: inner, ..
         }
         | AnalyzedIntExpr::LlamaStorageSlots(inner)
-        | AnalyzedIntExpr::MapScaleSpan(inner) => uses_player_health(inner),
+        | AnalyzedIntExpr::MapScaleSpan(inner)
+        | AnalyzedIntExpr::BlazePowderNeeded(inner) => uses_player_health(inner),
         AnalyzedIntExpr::GrindstoneDurability {
             max_damage,
             remaining_a,
@@ -1236,6 +1237,9 @@ fn emit_int_expression(
         AnalyzedIntExpr::MapScaleSpan(scale) => {
             emit_map_scale_span(lines, program, scale, function, objective, next_temp)
         }
+        AnalyzedIntExpr::BlazePowderNeeded(brew_rounds) => {
+            emit_blaze_powder_needed(lines, program, brew_rounds, function, objective, next_temp)
+        }
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1390,6 +1394,39 @@ fn emit_beacon_level(
     }
     lines.push(format!(
         "execute unless block {x} {y} {z} minecraft:beacon run scoreboard players set {result} {objective} 0"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_blaze_powder_needed(
+    lines: &mut Vec<String>,
+    program: &Program,
+    brew_rounds: &AnalyzedIntExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let brew_rounds =
+        emit_int_expression(lines, program, brew_rounds, function, objective, next_temp);
+    let brew_rounds = materialize(lines, brew_rounds, function, objective, next_temp);
+    let result = allocate_temp(next_temp, function);
+    let constant = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} = {brew_rounds} {objective}"
+    ));
+    lines.push(format!("scoreboard players set {constant} {objective} 19"));
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} += {constant} {objective}"
+    ));
+    lines.push(format!("scoreboard players set {constant} {objective} 20"));
+    lines.push(format!(
+        "scoreboard players operation {result} {objective} /= {constant} {objective}"
+    ));
+    lines.push(format!(
+        "execute if score {brew_rounds} {objective} matches ..-1 run scoreboard players set {result} {objective} -1"
+    ));
+    lines.push(format!(
+        "execute if score {brew_rounds} {objective} matches ..-1 run tellraw @a {{\"text\":\"blaze_powder_needed requires nonnegative brew_rounds\"}}"
     ));
     Operand::Holder(result)
 }

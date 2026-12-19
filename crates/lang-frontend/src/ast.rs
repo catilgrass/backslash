@@ -652,6 +652,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Blaze powder needed for a number of brewing rounds.
+    BlazePowderNeeded {
+        /// Brewing round count expression.
+        brew_rounds: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
     /// Anvil material repair result from max damage, current damage, and material count.
     AnvilMaterialRepair {
         /// Maximum durability expression.
@@ -772,6 +779,7 @@ impl IntExpr {
             | Self::FoodNutrition { span, .. }
             | Self::MaxEnchantmentLevel { span, .. }
             | Self::MapScaleSpan { span, .. }
+            | Self::BlazePowderNeeded { span, .. }
             | Self::AnvilMaterialRepair { span, .. }
             | Self::XpDroppedOnDeath { span, .. }
             | Self::AnvilPriorWorkPenalty { span, .. }

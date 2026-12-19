@@ -3545,6 +3545,69 @@ fn map_scale_span_folds_power_of_two_spans_and_rejects_out_of_range() {
 }
 
 #[test]
+fn blaze_powder_needed_folds_twenty_round_groups_and_rejects_negative() {
+    for (rounds, expected) in [
+        (0, 0),
+        (1, 1),
+        (19, 1),
+        (20, 1),
+        (21, 2),
+        (39, 2),
+        (40, 2),
+        (41, 3),
+        (64, 4),
+        (100, 5),
+        (101, 6),
+    ] {
+        let source = format!(
+            "namespace brewcheck; use std.exe; fn main() {{ tellraw(@a, \"b=\" + blaze_powder_needed({rounds})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{rounds}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/brewcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"b={expected}\"}}")),
+            "{rounds}: {}",
+            main.contents
+        );
+    }
+    let negative =
+        compile("namespace brewcheck; use std.exe; fn main() { let b = blaze_powder_needed(-1); }");
+    assert!(negative.pack.is_none());
+    let runtime = compile(
+        "namespace brewcheck; use std.exe; fn main() { let rounds = 21; let b = blaze_powder_needed(rounds); tellraw(@a, \"b=\" + b); }",
+    );
+    assert!(runtime.diagnostics.is_empty(), "{:?}", runtime.diagnostics);
+    let pack = runtime.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/brewcheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing runtime main"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.1 bs.brewcheck.vars 19")
+    );
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.brewcheck.vars += #main.__tmp.1 bs.brewcheck.vars"));
+    assert!(
+        main.contents
+            .contains("scoreboard players set #main.__tmp.1 bs.brewcheck.vars 20")
+    );
+    assert!(main.contents.contains("scoreboard players operation #main.__tmp.0 bs.brewcheck.vars /= #main.__tmp.1 bs.brewcheck.vars"));
+    assert!(main.contents.contains("execute if score #main.__local.0 bs.brewcheck.vars matches ..-1 run scoreboard players set #main.__tmp.0 bs.brewcheck.vars -1"));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

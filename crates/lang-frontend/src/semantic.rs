@@ -372,6 +372,8 @@ pub enum AnalyzedIntExpr {
     LlamaStorageSlots(Box<Self>),
     /// Runtime map side length from a scale level.
     MapScaleSpan(Box<Self>),
+    /// Runtime blaze powder count for brewing rounds.
+    BlazePowderNeeded(Box<Self>),
     /// Runtime grindstone merged durability calculation.
     GrindstoneDurability {
         /// Maximum durability expression.
@@ -1831,9 +1833,10 @@ impl Analyzer {
                 strength: level, ..
             }
             | IntExpr::MapScaleSpan { scale: level, .. }
-            | IntExpr::XpDroppedOnDeath { level, .. } => {
-                self.selector_bound_uses_runtime_local(level)
-            }
+            | IntExpr::XpDroppedOnDeath { level, .. }
+            | IntExpr::BlazePowderNeeded {
+                brew_rounds: level, ..
+            } => self.selector_bound_uses_runtime_local(level),
             IntExpr::GrindstoneDurability {
                 max_damage,
                 remaining_a,
@@ -2172,6 +2175,29 @@ impl Analyzer {
                 amplifier: Box::new(other),
             }),
         }
+    }
+
+    fn analyze_blaze_powder_needed(
+        &mut self,
+        brew_rounds: &IntExpr,
+        span: Span,
+    ) -> Option<AnalyzedIntExpr> {
+        let brew_rounds = self.analyze_runtime_expr(brew_rounds)?;
+        if let AnalyzedIntExpr::Literal(value) = &brew_rounds {
+            if *value < 0 {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    span,
+                    "blaze_powder_needed requires nonnegative brew_rounds",
+                );
+                return None;
+            }
+            return Some(AnalyzedIntExpr::Literal(
+                blaze_powder_needed_value(*value).unwrap_or(0),
+            ));
+        }
+        Some(AnalyzedIntExpr::BlazePowderNeeded(Box::new(brew_rounds)))
     }
 
     fn analyze_map_scale_span(&mut self, scale: &IntExpr, span: Span) -> Option<AnalyzedIntExpr> {
@@ -2655,6 +2681,9 @@ impl Analyzer {
                 self.analyze_llama_storage_slots(strength, *span)
             }
             IntExpr::MapScaleSpan { scale, span } => self.analyze_map_scale_span(scale, *span),
+            IntExpr::BlazePowderNeeded { brew_rounds, span } => {
+                self.analyze_blaze_powder_needed(brew_rounds, *span)
+            }
             IntExpr::Binary {
                 op,
                 left,
@@ -3135,7 +3164,10 @@ impl Analyzer {
                 strength: level, ..
             }
             | IntExpr::MapScaleSpan { scale: level, .. }
-            | IntExpr::XpDroppedOnDeath { level, .. } => self.int_expr_has_runtime_value(level),
+            | IntExpr::XpDroppedOnDeath { level, .. }
+            | IntExpr::BlazePowderNeeded {
+                brew_rounds: level, ..
+            } => self.int_expr_has_runtime_value(level),
             IntExpr::GrindstoneDurability {
                 max_damage,
                 remaining_a,
@@ -3711,6 +3743,19 @@ impl Analyzer {
                 }
                 Some(128 << scale)
             }
+            IntExpr::BlazePowderNeeded { brew_rounds, span } => {
+                let brew_rounds = self.evaluate(brew_rounds)?;
+                if brew_rounds < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "blaze_powder_needed requires nonnegative brew_rounds",
+                    );
+                    return None;
+                }
+                blaze_powder_needed_value(brew_rounds)
+            }
             IntExpr::Call { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -3912,7 +3957,8 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
             food_level: inner, ..
         }
         | AnalyzedIntExpr::LlamaStorageSlots(inner)
-        | AnalyzedIntExpr::MapScaleSpan(inner) => {
+        | AnalyzedIntExpr::MapScaleSpan(inner)
+        | AnalyzedIntExpr::BlazePowderNeeded(inner) => {
             collect_expression_call(caller, inner, calls);
         }
         AnalyzedIntExpr::GrindstoneDurability {
@@ -4333,6 +4379,13 @@ fn total_xp_for_level_value(level: i32) -> Option<i32> {
 
 fn xp_dropped_on_death_value(level: i32) -> i32 {
     i32::try_from((i64::from(level) * 7).min(100)).unwrap_or(100)
+}
+
+fn blaze_powder_needed_value(brew_rounds: i32) -> Option<i32> {
+    if brew_rounds < 0 {
+        return None;
+    }
+    i32::try_from((i64::from(brew_rounds) + 19) / 20).ok()
 }
 
 fn instant_effect_signed_base(effect: &str, undead: bool) -> i32 {
