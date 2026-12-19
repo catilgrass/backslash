@@ -307,6 +307,15 @@ pub enum AnalyzedIntExpr {
         /// Z coordinate.
         z: i32,
     },
+    /// Current comparator signal of a standard storage container at fixed coordinates.
+    StorageSignal {
+        /// X coordinate.
+        x: i32,
+        /// Y coordinate.
+        y: i32,
+        /// Z coordinate.
+        z: i32,
+    },
     /// Wrapping unary minus.
     Neg(Box<Self>),
     /// Wrapping arithmetic or guarded floor division/remainder.
@@ -1721,7 +1730,8 @@ impl Analyzer {
             | IntExpr::Gossip(_)
             | IntExpr::VibrationFrequency { .. }
             | IntExpr::EnchantingPower { .. }
-            | IntExpr::BeaconLevel { .. } => false,
+            | IntExpr::BeaconLevel { .. }
+            | IntExpr::StorageSignal { .. } => false,
         }
     }
 
@@ -2028,16 +2038,16 @@ impl Analyzer {
                 self.evaluate(expression).map(AnalyzedIntExpr::Literal)
             }
             IntExpr::EnchantingPower { x, y, z, .. } => {
-                let x = self.evaluate(x)?;
-                let y = self.evaluate(y)?;
-                let z = self.evaluate(z)?;
+                let (x, y, z) = self.analyze_coordinates(x, y, z)?;
                 Some(AnalyzedIntExpr::EnchantingPower { x, y, z })
             }
             IntExpr::BeaconLevel { x, y, z, .. } => {
-                let x = self.evaluate(x)?;
-                let y = self.evaluate(y)?;
-                let z = self.evaluate(z)?;
+                let (x, y, z) = self.analyze_coordinates(x, y, z)?;
                 Some(AnalyzedIntExpr::BeaconLevel { x, y, z })
+            }
+            IntExpr::StorageSignal { x, y, z, .. } => {
+                let (x, y, z) = self.analyze_coordinates(x, y, z)?;
+                Some(AnalyzedIntExpr::StorageSignal { x, y, z })
             }
             IntExpr::Binary {
                 op,
@@ -2074,6 +2084,15 @@ impl Analyzer {
                 })
             }
         }
+    }
+
+    fn analyze_coordinates(
+        &mut self,
+        x: &IntExpr,
+        y: &IntExpr,
+        z: &IntExpr,
+    ) -> Option<(i32, i32, i32)> {
+        Some((self.evaluate(x)?, self.evaluate(y)?, self.evaluate(z)?))
     }
 
     fn analyze_int_call(
@@ -2503,7 +2522,8 @@ impl Analyzer {
             IntExpr::Call { .. }
             | IntExpr::Gossip(_)
             | IntExpr::EnchantingPower { .. }
-            | IntExpr::BeaconLevel { .. } => true,
+            | IntExpr::BeaconLevel { .. }
+            | IntExpr::StorageSignal { .. } => true,
         }
     }
 
@@ -2700,6 +2720,15 @@ impl Analyzer {
                 );
                 None
             }
+            IntExpr::StorageSignal { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    "`storage_signal(...)` is a runtime world query and cannot be used in compile-time expressions",
+                );
+                None
+            }
             IntExpr::Call { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -2881,7 +2910,8 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::PlayerY
         | AnalyzedIntExpr::Gossip { .. }
         | AnalyzedIntExpr::EnchantingPower { .. }
-        | AnalyzedIntExpr::BeaconLevel { .. } => {}
+        | AnalyzedIntExpr::BeaconLevel { .. }
+        | AnalyzedIntExpr::StorageSignal { .. } => {}
         AnalyzedIntExpr::Neg(inner) => collect_expression_call(caller, inner, calls),
         AnalyzedIntExpr::Binary { left, right, .. } => {
             collect_expression_call(caller, left, calls);

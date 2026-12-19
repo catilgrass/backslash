@@ -561,6 +561,17 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// A runtime comparator signal query for a standard storage container.
+    StorageSignal {
+        /// X coordinate expression.
+        x: Box<Self>,
+        /// Y coordinate expression.
+        y: Box<Self>,
+        /// Z coordinate expression.
+        z: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl IntExpr {
@@ -575,7 +586,8 @@ impl IntExpr {
             | Self::Call { span, .. }
             | Self::VibrationFrequency { span, .. }
             | Self::EnchantingPower { span, .. }
-            | Self::BeaconLevel { span, .. } => *span,
+            | Self::BeaconLevel { span, .. }
+            | Self::StorageSignal { span, .. } => *span,
             Self::Constant(path) => path.span,
             Self::Gossip(expression) => expression.span,
         }

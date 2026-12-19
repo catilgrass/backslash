@@ -2119,6 +2119,52 @@ fn piston_pushable_folds_verified_1201_block_state_rules() {
 }
 
 #[test]
+#[allow(clippy::literal_string_with_formatting_args)]
+fn storage_signal_lowers_to_weighted_slot_scanning() {
+    let source = "namespace storagecheck; use std.exe; fn main() { let p = storage_signal(10, 100, 10); tellraw(@a, \"signal=\" + p); }";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let handler = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/storagecheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing storage handler"));
+    assert!(
+        handler
+            .contents
+            .contains("data get block 10 100 10 Items[{Slot:0b}].Count")
+    );
+    assert!(
+        handler
+            .contents
+            .contains("Items[{Slot:0b,id:\"minecraft:stone_sword\"}]")
+    );
+    assert!(
+        handler
+            .contents
+            .contains("Items[{Slot:0b,id:\"minecraft:snowball\"}]")
+    );
+    assert!(
+        handler
+            .contents
+            .contains("if block 10 100 10 minecraft:hopper run scoreboard players set")
+    );
+    assert!(handler.contents.contains("minecraft:chest[type=left]"));
+    assert!(handler.contents.contains("execute unless block 10 100 10 minecraft:chest[type=single] if block 11 100 10 minecraft:chest"));
+    assert!(
+        handler
+            .contents
+            .contains("matches 1.. run scoreboard players add")
+    );
+    assert!(
+        handler
+            .contents
+            .contains("{\"score\":{\"name\":\"#main.__local.0\"")
+    );
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

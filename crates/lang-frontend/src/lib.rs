@@ -10,6 +10,7 @@
 
 pub mod ast;
 pub mod diagnostic;
+pub mod items;
 pub mod lexer;
 pub mod parser;
 mod piston;

@@ -693,7 +693,8 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::Local(_)
         | AnalyzedIntExpr::Gossip { .. }
         | AnalyzedIntExpr::EnchantingPower { .. }
-        | AnalyzedIntExpr::BeaconLevel { .. } => false,
+        | AnalyzedIntExpr::BeaconLevel { .. }
+        | AnalyzedIntExpr::StorageSignal { .. } => false,
         AnalyzedIntExpr::Neg(inner) => uses_player_health(inner),
         AnalyzedIntExpr::Binary { left, right, .. } => {
             uses_player_health(left) || uses_player_health(right)
@@ -1044,6 +1045,9 @@ fn emit_int_expression(
         AnalyzedIntExpr::BeaconLevel { x, y, z } => {
             emit_beacon_level(lines, *x, *y, *z, function, objective, next_temp)
         }
+        AnalyzedIntExpr::StorageSignal { x, y, z } => {
+            emit_storage_signal(lines, *x, *y, *z, function, objective, next_temp)
+        }
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1200,6 +1204,182 @@ fn emit_beacon_level(
         "execute unless block {x} {y} {z} minecraft:beacon run scoreboard players set {result} {objective} 0"
     ));
     Operand::Holder(result)
+}
+
+struct StorageHolders<'a> {
+    objective: &'a str,
+    sum: &'a str,
+    count: &'a str,
+    times_three: &'a str,
+    times_sixty_three: &'a str,
+    factor_three: &'a str,
+    factor_sixty_three: &'a str,
+}
+
+fn append_storage_slots(
+    lines: &mut Vec<String>,
+    x: i32,
+    y: i32,
+    z: i32,
+    prefix: &str,
+    holders: &StorageHolders<'_>,
+) {
+    let StorageHolders {
+        objective,
+        sum,
+        count,
+        times_three,
+        times_sixty_three,
+        factor_three,
+        factor_sixty_three,
+    } = *holders;
+    for slot in 0..27 {
+        lines.push(format!("scoreboard players set {count} {objective} 0"));
+        let read = format!(
+            "execute store result score {count} {objective} run data get block {x} {y} {z} Items[{{Slot:{slot}b}}].Count"
+        );
+        lines.push(format!("{prefix}{read}"));
+        lines.push(format!(
+            "scoreboard players operation {sum} {objective} += {count} {objective}"
+        ));
+        lines.push(format!(
+            "scoreboard players operation {times_three} {objective} = {count} {objective}"
+        ));
+        lines.push(format!(
+            "scoreboard players operation {times_three} {objective} *= {factor_three} {objective}"
+        ));
+        lines.push(format!(
+            "scoreboard players operation {times_sixty_three} {objective} = {count} {objective}"
+        ));
+        lines.push(format!(
+            "scoreboard players operation {times_sixty_three} {objective} *= {factor_sixty_three} {objective}"
+        ));
+        for item in lang_frontend::items::STACK_SIXTEEN_ITEMS {
+            lines.push(format!(
+                "{prefix}execute if data block {x} {y} {z} Items[{{Slot:{slot}b,id:\"minecraft:{item}\"}}] run scoreboard players operation {sum} {objective} += {times_three} {objective}"
+            ));
+        }
+        for item in lang_frontend::items::STACK_ONE_ITEMS {
+            lines.push(format!(
+                "{prefix}execute if data block {x} {y} {z} Items[{{Slot:{slot}b,id:\"minecraft:{item}\"}}] run scoreboard players operation {sum} {objective} += {times_sixty_three} {objective}"
+            ));
+        }
+    }
+}
+
+// The explicit container list and per-slot formula stay together for auditability.
+#[allow(clippy::too_many_lines)]
+fn emit_storage_signal(
+    lines: &mut Vec<String>,
+    x: i32,
+    y: i32,
+    z: i32,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let names: Vec<String> = (0..10)
+        .map(|_| allocate_temp(next_temp, function))
+        .collect();
+    let (
+        sum,
+        count,
+        times_three,
+        times_sixty_three,
+        factor_three,
+        factor_sixty_three,
+        const14,
+        slots,
+        denominator,
+        result,
+    ) = (
+        &names[0], &names[1], &names[2], &names[3], &names[4], &names[5], &names[6], &names[7],
+        &names[8], &names[9],
+    );
+    for (holder, value) in [
+        (sum, 0),
+        (count, 0),
+        (factor_three, 3),
+        (factor_sixty_three, 63),
+        (const14, 14),
+        (slots, 0),
+        (result, 0),
+    ] {
+        lines.push(format!(
+            "scoreboard players set {holder} {objective} {value}"
+        ));
+    }
+    for (block, value) in [
+        ("barrel", 27),
+        ("hopper", 5),
+        ("dispenser", 9),
+        ("dropper", 9),
+        ("shulker_box", 27),
+        ("white_shulker_box", 27),
+        ("orange_shulker_box", 27),
+        ("magenta_shulker_box", 27),
+        ("light_blue_shulker_box", 27),
+        ("yellow_shulker_box", 27),
+        ("lime_shulker_box", 27),
+        ("pink_shulker_box", 27),
+        ("gray_shulker_box", 27),
+        ("light_gray_shulker_box", 27),
+        ("cyan_shulker_box", 27),
+        ("purple_shulker_box", 27),
+        ("blue_shulker_box", 27),
+        ("brown_shulker_box", 27),
+        ("green_shulker_box", 27),
+        ("red_shulker_box", 27),
+        ("black_shulker_box", 27),
+    ] {
+        lines.push(format!("execute if block {x} {y} {z} minecraft:{block} run scoreboard players set {slots} {objective} {value}"));
+    }
+    for variant in ["chest", "trapped_chest"] {
+        lines.push(format!("execute if block {x} {y} {z} minecraft:{variant} run scoreboard players set {slots} {objective} 27"));
+        for side in ["left", "right"] {
+            lines.push(format!("execute if block {x} {y} {z} minecraft:{variant}[type={side}] run scoreboard players set {slots} {objective} 54"));
+        }
+    }
+    let context = StorageHolders {
+        objective,
+        sum,
+        count,
+        times_three,
+        times_sixty_three,
+        factor_three,
+        factor_sixty_three,
+    };
+    append_storage_slots(lines, x, y, z, "", &context);
+    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        let nx = x.saturating_add(dx);
+        let nz = z.saturating_add(dz);
+        for variant in ["chest", "trapped_chest"] {
+            let prefix = format!(
+                "execute unless block {x} {y} {z} minecraft:{variant}[type=single] if block {nx} {y} {nz} minecraft:{variant} unless block {nx} {y} {nz} minecraft:{variant}[type=single] run "
+            );
+            append_storage_slots(lines, nx, y, nz, &prefix, &context);
+        }
+    }
+    lines.push(format!(
+        "scoreboard players set {denominator} {objective} 64"
+    ));
+    lines.push(format!(
+        "scoreboard players operation {denominator} {objective} *= {slots} {objective}"
+    ));
+    for command in [
+        format!("scoreboard players operation {times_three} {objective} = {sum} {objective}"),
+        format!("scoreboard players operation {times_three} {objective} *= {const14} {objective}"),
+        format!(
+            "scoreboard players operation {times_three} {objective} /= {denominator} {objective}"
+        ),
+    ] {
+        lines.push(format!(
+            "execute if score {slots} {objective} matches 1.. run {command}"
+        ));
+    }
+    lines.push(format!("execute if score {slots} {objective} matches 1.. if score {sum} {objective} matches 1.. run scoreboard players operation {result} {objective} = {times_three} {objective}"));
+    lines.push(format!("execute if score {slots} {objective} matches 1.. if score {sum} {objective} matches 1.. run scoreboard players add {result} {objective} 1"));
+    Operand::Holder(result.clone())
 }
 
 struct GossipEmitContext<'a> {
