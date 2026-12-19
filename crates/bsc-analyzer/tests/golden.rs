@@ -2047,6 +2047,37 @@ fn enchanting_power_scans_exact_bookshelf_ring_and_clamps_to_15() {
 }
 
 #[test]
+fn beacon_level_checks_four_contiguous_mineral_layers_and_caps_at_four() {
+    let source = "namespace beaconcheck; use std.exe; fn main() { let p = beacon_level(10, 100, 10); tellraw(@a, \"level=\" + p); }";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/beaconcheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing beacon handler"));
+    assert!(main.contents.contains(
+        "execute unless block 10 100 10 minecraft:beacon run scoreboard players set #main.__tmp.0 bs.beaconcheck.vars 0"
+    ));
+    assert!(main.contents.contains(
+        "execute unless block 9 99 9 minecraft:iron_block unless block 9 99 9 minecraft:gold_block unless block 9 99 9 minecraft:diamond_block unless block 9 99 9 minecraft:emerald_block unless block 9 99 9 minecraft:netherite_block run scoreboard players set #main.__tmp.1 bs.beaconcheck.vars 0"
+    ));
+    assert!(main.contents.contains(
+        "execute unless block 6 96 6 minecraft:iron_block unless block 6 96 6 minecraft:gold_block"
+    ));
+    assert!(main.contents.contains(
+        "execute if score #main.__tmp.1 bs.beaconcheck.vars matches 1 if score #main.__tmp.0 bs.beaconcheck.vars matches 3 run scoreboard players set #main.__tmp.0 bs.beaconcheck.vars 4"
+    ));
+    assert!(!main.contents.contains("minecraft:copper_block"));
+    assert!(!main.contents.contains("minecraft:chiseled_bookshelf"));
+    assert!(!main.contents.contains("block 5 95 5"));
+    assert!(main.contents.contains(
+        "{\"score\":{\"name\":\"#main.__local.0\",\"objective\":\"bs.beaconcheck.vars\"}}"
+    ));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

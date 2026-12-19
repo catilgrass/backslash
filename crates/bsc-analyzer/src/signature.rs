@@ -198,7 +198,7 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
             collect_expression(left, program, candidates);
             collect_expression(right, program, candidates);
         }
-        IntExpr::EnchantingPower { x, y, z, .. } => {
+        IntExpr::EnchantingPower { x, y, z, .. } | IntExpr::BeaconLevel { x, y, z, .. } => {
             collect_expression(x, program, candidates);
             collect_expression(y, program, candidates);
             collect_expression(z, program, candidates);

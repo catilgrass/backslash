@@ -541,6 +541,17 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// A runtime beacon pyramid level query at fixed coordinates.
+    BeaconLevel {
+        /// X coordinate expression.
+        x: Box<Self>,
+        /// Y coordinate expression.
+        y: Box<Self>,
+        /// Z coordinate expression.
+        z: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
 }
 
 impl IntExpr {
@@ -554,7 +565,8 @@ impl IntExpr {
             | Self::Group { span, .. }
             | Self::Call { span, .. }
             | Self::VibrationFrequency { span, .. }
-            | Self::EnchantingPower { span, .. } => *span,
+            | Self::EnchantingPower { span, .. }
+            | Self::BeaconLevel { span, .. } => *span,
             Self::Constant(path) => path.span,
             Self::Gossip(expression) => expression.span,
         }

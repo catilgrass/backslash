@@ -692,7 +692,8 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         AnalyzedIntExpr::Literal(_)
         | AnalyzedIntExpr::Local(_)
         | AnalyzedIntExpr::Gossip { .. }
-        | AnalyzedIntExpr::EnchantingPower { .. } => false,
+        | AnalyzedIntExpr::EnchantingPower { .. }
+        | AnalyzedIntExpr::BeaconLevel { .. } => false,
         AnalyzedIntExpr::Neg(inner) => uses_player_health(inner),
         AnalyzedIntExpr::Binary { left, right, .. } => {
             uses_player_health(left) || uses_player_health(right)
@@ -1040,6 +1041,9 @@ fn emit_int_expression(
         AnalyzedIntExpr::EnchantingPower { x, y, z } => {
             emit_enchanting_power(lines, *x, *y, *z, function, objective, next_temp)
         }
+        AnalyzedIntExpr::BeaconLevel { x, y, z } => {
+            emit_beacon_level(lines, *x, *y, *z, function, objective, next_temp)
+        }
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1159,6 +1163,41 @@ fn emit_enchanting_power(
     ));
     lines.push(format!(
         "execute if score {result} {objective} matches 16.. run scoreboard players set {result} {objective} 15"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_beacon_level(
+    lines: &mut Vec<String>,
+    x: i32,
+    y: i32,
+    z: i32,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let result = allocate_temp(next_temp, function);
+    let flag = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} 0"));
+    for depth in 1..=4_i32 {
+        lines.push(format!("scoreboard players set {flag} {objective} 1"));
+        let layer_y = y.saturating_sub(depth);
+        for dx in -depth..=depth {
+            for dz in -depth..=depth {
+                let bx = x.saturating_add(dx);
+                let bz = z.saturating_add(dz);
+                lines.push(format!(
+                    "execute unless block {bx} {layer_y} {bz} minecraft:iron_block unless block {bx} {layer_y} {bz} minecraft:gold_block unless block {bx} {layer_y} {bz} minecraft:diamond_block unless block {bx} {layer_y} {bz} minecraft:emerald_block unless block {bx} {layer_y} {bz} minecraft:netherite_block run scoreboard players set {flag} {objective} 0"
+                ));
+            }
+        }
+        lines.push(format!(
+            "execute if score {flag} {objective} matches 1 if score {result} {objective} matches {} run scoreboard players set {result} {objective} {depth}",
+            depth - 1
+        ));
+    }
+    lines.push(format!(
+        "execute unless block {x} {y} {z} minecraft:beacon run scoreboard players set {result} {objective} 0"
     ));
     Operand::Holder(result)
 }

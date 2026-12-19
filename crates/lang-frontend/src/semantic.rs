@@ -298,6 +298,15 @@ pub enum AnalyzedIntExpr {
         /// Z coordinate.
         z: i32,
     },
+    /// Current beacon pyramid level at fixed coordinates.
+    BeaconLevel {
+        /// X coordinate.
+        x: i32,
+        /// Y coordinate.
+        y: i32,
+        /// Z coordinate.
+        z: i32,
+    },
     /// Wrapping unary minus.
     Neg(Box<Self>),
     /// Wrapping arithmetic or guarded floor division/remainder.
@@ -1711,7 +1720,8 @@ impl Analyzer {
             | IntExpr::Call { .. }
             | IntExpr::Gossip(_)
             | IntExpr::VibrationFrequency { .. }
-            | IntExpr::EnchantingPower { .. } => false,
+            | IntExpr::EnchantingPower { .. }
+            | IntExpr::BeaconLevel { .. } => false,
         }
     }
 
@@ -2010,6 +2020,12 @@ impl Analyzer {
                 let y = self.evaluate(y)?;
                 let z = self.evaluate(z)?;
                 Some(AnalyzedIntExpr::EnchantingPower { x, y, z })
+            }
+            IntExpr::BeaconLevel { x, y, z, .. } => {
+                let x = self.evaluate(x)?;
+                let y = self.evaluate(y)?;
+                let z = self.evaluate(z)?;
+                Some(AnalyzedIntExpr::BeaconLevel { x, y, z })
             }
             IntExpr::Binary {
                 op,
@@ -2472,7 +2488,10 @@ impl Analyzer {
             IntExpr::Binary { left, right, .. } => {
                 self.int_expr_has_runtime_value(left) || self.int_expr_has_runtime_value(right)
             }
-            IntExpr::Call { .. } | IntExpr::Gossip(_) | IntExpr::EnchantingPower { .. } => true,
+            IntExpr::Call { .. }
+            | IntExpr::Gossip(_)
+            | IntExpr::EnchantingPower { .. }
+            | IntExpr::BeaconLevel { .. } => true,
         }
     }
 
@@ -2660,6 +2679,15 @@ impl Analyzer {
                 );
                 None
             }
+            IntExpr::BeaconLevel { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    "`beacon_level(...)` is a runtime world query and cannot be used in compile-time expressions",
+                );
+                None
+            }
             IntExpr::Call { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -2840,7 +2868,8 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::PlayerHealth
         | AnalyzedIntExpr::PlayerY
         | AnalyzedIntExpr::Gossip { .. }
-        | AnalyzedIntExpr::EnchantingPower { .. } => {}
+        | AnalyzedIntExpr::EnchantingPower { .. }
+        | AnalyzedIntExpr::BeaconLevel { .. } => {}
         AnalyzedIntExpr::Neg(inner) => collect_expression_call(caller, inner, calls),
         AnalyzedIntExpr::Binary { left, right, .. } => {
             collect_expression_call(caller, left, calls);

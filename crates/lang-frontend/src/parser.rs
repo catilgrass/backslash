@@ -1494,6 +1494,9 @@ impl<'tokens> Parser<'tokens> {
                 if callee.joined() == "enchanting_power" {
                     return self.parse_enchanting_power(&callee);
                 }
+                if callee.joined() == "beacon_level" {
+                    return self.parse_beacon_level(&callee);
+                }
                 let mut args = Vec::new();
                 if !self.check_kind(&TokenKind::RParen) {
                     loop {
@@ -1638,6 +1641,28 @@ impl<'tokens> Parser<'tokens> {
         }
         let span = callee.span.join(self.previous_span());
         Some(IntExpr::EnchantingPower {
+            x: Box::new(x),
+            y: Box::new(y),
+            z: Box::new(z),
+            span,
+        })
+    }
+
+    fn parse_beacon_level(&mut self, callee: &Path) -> Option<IntExpr> {
+        let x = self.parse_int_expr()?;
+        if !self.expect_kind(&TokenKind::Comma, "`,` after the beacon x coordinate") {
+            return None;
+        }
+        let y = self.parse_int_expr()?;
+        if !self.expect_kind(&TokenKind::Comma, "`,` after the beacon y coordinate") {
+            return None;
+        }
+        let z = self.parse_int_expr()?;
+        if !self.expect_kind(&TokenKind::RParen, "`)` after the beacon coordinates") {
+            return None;
+        }
+        let span = callee.span.join(self.previous_span());
+        Some(IntExpr::BeaconLevel {
             x: Box::new(x),
             y: Box::new(y),
             z: Box::new(z),
