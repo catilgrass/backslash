@@ -2478,6 +2478,80 @@ fn effect_interval_folds_all_amplifier_rows_and_runtime_local() {
 }
 
 #[test]
+fn max_durability_folds_official_item_values() {
+    let cases = [
+        ("wooden_pickaxe", 59),
+        ("stone_pickaxe", 131),
+        ("iron_pickaxe", 250),
+        ("golden_pickaxe", 32),
+        ("diamond_pickaxe", 1561),
+        ("netherite_pickaxe", 2031),
+        ("leather_helmet", 55),
+        ("leather_chestplate", 80),
+        ("leather_leggings", 75),
+        ("leather_boots", 65),
+        ("iron_helmet", 165),
+        ("iron_chestplate", 240),
+        ("iron_leggings", 225),
+        ("iron_boots", 195),
+        ("diamond_helmet", 363),
+        ("diamond_chestplate", 528),
+        ("diamond_leggings", 495),
+        ("diamond_boots", 429),
+        ("netherite_helmet", 407),
+        ("netherite_chestplate", 592),
+        ("netherite_leggings", 555),
+        ("netherite_boots", 481),
+        ("turtle_helmet", 275),
+        ("bow", 384),
+        ("shears", 238),
+        ("fishing_rod", 64),
+        ("flint_and_steel", 64),
+        ("shield", 336),
+        ("elytra", 432),
+        ("trident", 250),
+        ("brush", 64),
+        ("carrot_on_a_stick", 25),
+        ("warped_fungus_on_a_stick", 100),
+        ("stone", 0),
+        ("dirt", 0),
+        ("apple", 0),
+    ];
+    for (item, expected) in cases {
+        let source = format!(
+            "namespace durabilitycheck; use std.exe; fn main() {{ tellraw(@a, \"d=\" + max_durability(minecraft:{item})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{item}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/durabilitycheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"d={expected}\"}}")),
+            "{item}: {}",
+            main.contents
+        );
+    }
+    let unknown = compile(
+        "namespace durabilitycheck; use std.exe; fn main() { let d = max_durability(\"minecraft:not_an_item\"); }",
+    );
+    assert!(unknown.pack.is_none());
+    assert!(unknown.diagnostics.iter().any(|diagnostic| {
+        diagnostic
+            .message
+            .contains("unknown vanilla Minecraft 1.20.1 item")
+    }));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

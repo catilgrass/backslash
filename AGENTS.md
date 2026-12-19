@@ -237,3 +237,5 @@ The compiler workspace, vendored launchers, Python task shims, the independent `
 | `docs/112-villager-level-xp-threshold-expression.md` | villager_level(xp): integer thresholds 10/70/150/250 to 1..5, const folding and runtime comparisons; real villager probe pending |
 
 | `docs/113-status-effect-interval-expression.md` | effect_interval(effect,amplifier): regen/poison/wither ticks via guarded shift, runtime piecewise comparisons; 21 rows golden |
+
+| `docs/114-item-max-durability-lookup.md` | max_durability(item): official 1255-item getMaxDamage table, compile-time Int lookup, zero for non-damageable items |

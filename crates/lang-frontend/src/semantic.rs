@@ -1759,6 +1759,7 @@ impl Analyzer {
             | IntExpr::Gossip(_)
             | IntExpr::VibrationFrequency { .. }
             | IntExpr::Enchantability { .. }
+            | IntExpr::MaxDurability { .. }
             | IntExpr::EnchantingPower { .. }
             | IntExpr::BeaconLevel { .. }
             | IntExpr::StorageSignal { .. } => false,
@@ -2119,7 +2120,9 @@ impl Analyzer {
                     kind: expression.kind,
                 })
             }
-            IntExpr::VibrationFrequency { .. } | IntExpr::Enchantability { .. } => {
+            IntExpr::VibrationFrequency { .. }
+            | IntExpr::Enchantability { .. }
+            | IntExpr::MaxDurability { .. } => {
                 self.evaluate(expression).map(AnalyzedIntExpr::Literal)
             }
             IntExpr::EnchantingPower { x, y, z, .. } => {
@@ -2595,7 +2598,8 @@ impl Analyzer {
         match expression {
             IntExpr::Literal { .. }
             | IntExpr::VibrationFrequency { .. }
-            | IntExpr::Enchantability { .. } => false,
+            | IntExpr::Enchantability { .. }
+            | IntExpr::MaxDurability { .. } => false,
             IntExpr::VillagerLevel { xp, .. } => self.int_expr_has_runtime_value(xp),
             IntExpr::EffectInterval { amplifier, .. } => self.int_expr_has_runtime_value(amplifier),
             IntExpr::Constant(path) => {
@@ -2813,6 +2817,18 @@ impl Analyzer {
             }
             IntExpr::Enchantability { item, span } => {
                 let Some(value) = enchantability(item) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        format!("unknown vanilla Minecraft 1.20.1 item `{item}`"),
+                    );
+                    return None;
+                };
+                Some(value)
+            }
+            IntExpr::MaxDurability { item, span } => {
+                let Some(value) = max_durability(item) else {
                     self.error(
                         codes::INVALID_ARGUMENT,
                         "const",
@@ -3324,6 +3340,13 @@ fn vibration_frequency(event: &str) -> Option<i32> {
 fn enchantability(item: &str) -> Option<i32> {
     let short = item.strip_prefix("minecraft:").unwrap_or(item);
     crate::items::ENCHANTABILITY_ITEMS
+        .iter()
+        .find_map(|(name, value)| (*name == short).then_some(*value))
+}
+
+fn max_durability(item: &str) -> Option<i32> {
+    let short = item.strip_prefix("minecraft:").unwrap_or(item);
+    crate::items::MAX_DURABILITY_ITEMS
         .iter()
         .find_map(|(name, value)| (*name == short).then_some(*value))
 }

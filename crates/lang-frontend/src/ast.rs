@@ -554,6 +554,13 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// A compile-time vanilla item maximum durability lookup.
+    MaxDurability {
+        /// Resource location or short vanilla item id.
+        item: String,
+        /// Source span.
+        span: Span,
+    },
     /// A runtime enchanting-table bookshelf power query at fixed coordinates.
     EnchantingPower {
         /// X coordinate expression.
@@ -617,6 +624,7 @@ impl IntExpr {
             | Self::Call { span, .. }
             | Self::VibrationFrequency { span, .. }
             | Self::Enchantability { span, .. }
+            | Self::MaxDurability { span, .. }
             | Self::EnchantingPower { span, .. }
             | Self::BeaconLevel { span, .. }
             | Self::StorageSignal { span, .. }
