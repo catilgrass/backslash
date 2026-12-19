@@ -209,7 +209,8 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
             collect_expression(z, program, candidates);
         }
         IntExpr::VillagerLevel { xp, .. } => collect_expression(xp, program, candidates),
-        IntExpr::EffectInterval { amplifier, .. } => {
+        IntExpr::EffectInterval { amplifier, .. }
+        | IntExpr::InstantEffectDelta { amplifier, .. } => {
             collect_expression(amplifier, program, candidates);
         }
         IntExpr::TotalXpForLevel { level, .. } => {

@@ -770,7 +770,10 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::EffectInterval {
             amplifier: inner, ..
         }
-        | AnalyzedIntExpr::TotalXpForLevel(inner) => uses_player_health(inner),
+        | AnalyzedIntExpr::TotalXpForLevel(inner)
+        | AnalyzedIntExpr::InstantEffectDelta {
+            amplifier: inner, ..
+        } => uses_player_health(inner),
         AnalyzedIntExpr::Binary { left, right, .. } => {
             uses_player_health(left) || uses_player_health(right)
         }
@@ -1079,6 +1082,8 @@ fn append_tellraw_parts(
     lines.push(format!("tellraw {selector} [{}]", components.join(",")));
 }
 
+// The explicit per-expression arms are kept together for readability.
+#[allow(clippy::too_many_lines)]
 fn emit_int_expression(
     lines: &mut Vec<String>,
     program: &Program,
@@ -1132,6 +1137,18 @@ fn emit_int_expression(
         AnalyzedIntExpr::TotalXpForLevel(level) => {
             emit_total_xp_for_level(lines, program, level, function, objective, next_temp)
         }
+        AnalyzedIntExpr::InstantEffectDelta {
+            signed_base,
+            amplifier,
+        } => emit_instant_effect_delta(
+            lines,
+            *signed_base,
+            amplifier,
+            program,
+            function,
+            objective,
+            next_temp,
+        ),
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression(lines, program, inner, function, objective, next_temp);
             let source = materialize(lines, inner, function, objective, next_temp);
@@ -1287,6 +1304,35 @@ fn emit_beacon_level(
     lines.push(format!(
         "execute unless block {x} {y} {z} minecraft:beacon run scoreboard players set {result} {objective} 0"
     ));
+    Operand::Holder(result)
+}
+
+fn emit_instant_effect_delta(
+    lines: &mut Vec<String>,
+    signed_base: i32,
+    amplifier: &AnalyzedIntExpr,
+    program: &Program,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let amplifier = emit_int_expression(lines, program, amplifier, function, objective, next_temp);
+    let amplifier = materialize(lines, amplifier, function, objective, next_temp);
+    let result = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} 0"));
+    let mut factor = 1_i32;
+    for level in 0..=30 {
+        let Some(value) = signed_base.checked_mul(factor) else {
+            break;
+        };
+        lines.push(format!(
+            "execute if score {amplifier} {objective} matches {level} run scoreboard players set {result} {objective} {value}"
+        ));
+        let Some(next) = factor.checked_mul(2) else {
+            break;
+        };
+        factor = next;
+    }
     Operand::Holder(result)
 }
 

@@ -329,6 +329,13 @@ pub enum AnalyzedIntExpr {
     },
     /// Runtime cumulative experience required to reach an experience level.
     TotalXpForLevel(Box<Self>),
+    /// Runtime instant health/damage delta at an amplifier.
+    InstantEffectDelta {
+        /// Signed base delta at amplifier 0.
+        signed_base: i32,
+        /// Amplifier expression (0 = level I).
+        amplifier: Box<Self>,
+    },
     /// Wrapping unary minus.
     Neg(Box<Self>),
     /// Wrapping arithmetic or guarded floor division/remainder.
@@ -1753,7 +1760,8 @@ impl Analyzer {
                     || self.selector_bound_uses_runtime_local(right)
             }
             IntExpr::VillagerLevel { xp, .. } => self.selector_bound_uses_runtime_local(xp),
-            IntExpr::EffectInterval { amplifier, .. } => {
+            IntExpr::EffectInterval { amplifier, .. }
+            | IntExpr::InstantEffectDelta { amplifier, .. } => {
                 self.selector_bound_uses_runtime_local(amplifier)
             }
             IntExpr::TotalXpForLevel { level, .. } => self.selector_bound_uses_runtime_local(level),
@@ -2035,6 +2043,47 @@ impl Analyzer {
         })
     }
 
+    fn analyze_instant_effect_delta(
+        &mut self,
+        effect: &str,
+        amplifier: &IntExpr,
+        undead: bool,
+        span: Span,
+    ) -> Option<AnalyzedIntExpr> {
+        let signed_base = instant_effect_signed_base(effect, undead);
+        let amplifier = self.analyze_runtime_expr(amplifier)?;
+        if signed_base == 0 {
+            return Some(AnalyzedIntExpr::Literal(0));
+        }
+        match amplifier {
+            AnalyzedIntExpr::Literal(value) => {
+                if value < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        span,
+                        "instant_effect_delta amplifier must be nonnegative",
+                    );
+                    return None;
+                }
+                let Some(delta) = instant_effect_delta_value(signed_base, value) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        span,
+                        "instant_effect_delta result overflows a 32-bit integer",
+                    );
+                    return None;
+                };
+                Some(AnalyzedIntExpr::Literal(delta))
+            }
+            other => Some(AnalyzedIntExpr::InstantEffectDelta {
+                signed_base,
+                amplifier: Box::new(other),
+            }),
+        }
+    }
+
     fn analyze_total_xp_for_level(
         &mut self,
         level: &IntExpr,
@@ -2183,6 +2232,12 @@ impl Analyzer {
             IntExpr::TotalXpForLevel { level, span } => {
                 self.analyze_total_xp_for_level(level, *span)
             }
+            IntExpr::InstantEffectDelta {
+                effect,
+                amplifier,
+                undead,
+                span,
+            } => self.analyze_instant_effect_delta(effect, amplifier, *undead, *span),
             IntExpr::Binary {
                 op,
                 left,
@@ -2642,7 +2697,10 @@ impl Analyzer {
             | IntExpr::MaxDurability { .. }
             | IntExpr::FuelBurnTime { .. } => false,
             IntExpr::VillagerLevel { xp, .. } => self.int_expr_has_runtime_value(xp),
-            IntExpr::EffectInterval { amplifier, .. } => self.int_expr_has_runtime_value(amplifier),
+            IntExpr::EffectInterval { amplifier, .. }
+            | IntExpr::InstantEffectDelta { amplifier, .. } => {
+                self.int_expr_has_runtime_value(amplifier)
+            }
             IntExpr::TotalXpForLevel { level, .. } => self.int_expr_has_runtime_value(level),
             IntExpr::Constant(path) => {
                 if path.segments.len() == 1 {
@@ -2969,6 +3027,29 @@ impl Analyzer {
                 let total = total_xp_for_level_value(level)?;
                 Some(total)
             }
+            IntExpr::InstantEffectDelta {
+                effect,
+                amplifier,
+                undead,
+                span,
+            } => {
+                let amplifier = self.evaluate(amplifier)?;
+                if amplifier < 0 {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        "instant_effect_delta amplifier must be nonnegative",
+                    );
+                    return None;
+                }
+                let signed_base = instant_effect_signed_base(effect, *undead);
+                if signed_base == 0 {
+                    Some(0)
+                } else {
+                    instant_effect_delta_value(signed_base, amplifier)
+                }
+            }
             IntExpr::Call { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -3157,7 +3238,10 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::EffectInterval {
             amplifier: inner, ..
         }
-        | AnalyzedIntExpr::TotalXpForLevel(inner) => {
+        | AnalyzedIntExpr::TotalXpForLevel(inner)
+        | AnalyzedIntExpr::InstantEffectDelta {
+            amplifier: inner, ..
+        } => {
             collect_expression_call(caller, inner, calls);
         }
         AnalyzedIntExpr::Binary { left, right, .. } => {
@@ -3505,6 +3589,31 @@ fn total_xp_for_level_value(level: i32) -> Option<i32> {
         (9 * level * level - 325 * level + 4440) / 2
     };
     i32::try_from(total).ok()
+}
+
+fn instant_effect_signed_base(effect: &str, undead: bool) -> i32 {
+    match effect.strip_prefix("minecraft:").unwrap_or(effect) {
+        "instant_health" => {
+            if undead {
+                -4
+            } else {
+                4
+            }
+        }
+        "instant_damage" => {
+            if undead {
+                6
+            } else {
+                -6
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn instant_effect_delta_value(signed_base: i32, amplifier: i32) -> Option<i32> {
+    let factor = 2_i32.checked_pow(u32::try_from(amplifier).ok()?)?;
+    signed_base.checked_mul(factor)
 }
 
 fn floor_division(left: i32, right: i32) -> i32 {

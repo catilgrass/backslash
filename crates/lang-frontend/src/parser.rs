@@ -1553,6 +1553,8 @@ impl<'tokens> Parser<'tokens> {
         Some(left)
     }
 
+    // The explicit per-expression arms are kept together for readability.
+    #[allow(clippy::too_many_lines)]
     fn parse_factor(&mut self) -> Option<IntExpr> {
         let token = self.current().clone();
         match token.kind {
@@ -1603,6 +1605,9 @@ impl<'tokens> Parser<'tokens> {
                 }
                 if callee.joined() == "fuel_burn_time" {
                     return self.parse_fuel_burn_time(&callee);
+                }
+                if callee.joined() == "instant_effect_delta" {
+                    return self.parse_instant_effect_delta(&callee);
                 }
                 if callee.joined() == "enchanting_power" {
                     return self.parse_enchanting_power(&callee);
@@ -1841,6 +1846,71 @@ impl<'tokens> Parser<'tokens> {
             item,
             span: callee.span.join(self.previous_span()),
         })
+    }
+
+    fn parse_instant_effect_delta(&mut self, callee: &Path) -> Option<IntExpr> {
+        let effect = self.parse_effect_id("instant effect id")?;
+        if !self.expect_kind(&TokenKind::Comma, "`,` after the effect id") {
+            return None;
+        }
+        let amplifier = self.parse_int_expr()?;
+        if !self.expect_kind(
+            &TokenKind::Comma,
+            "`,` after instant_effect_delta amplifier",
+        ) {
+            return None;
+        }
+        let undead = if self.check_keyword(Keyword::True) {
+            self.bump();
+            true
+        } else if self.check_keyword(Keyword::False) {
+            self.bump();
+            false
+        } else {
+            let span = self.current().span;
+            self.error(codes::SYNTAX, span, "expected `true` or `false`");
+            return None;
+        };
+        if !self.expect_kind(
+            &TokenKind::RParen,
+            "`)` after instant_effect_delta arguments",
+        ) {
+            return None;
+        }
+        Some(IntExpr::InstantEffectDelta {
+            effect,
+            amplifier: Box::new(amplifier),
+            undead,
+            span: callee.span.join(self.previous_span()),
+        })
+    }
+
+    fn parse_effect_id(&mut self, role: &str) -> Option<String> {
+        match &self.current().kind {
+            TokenKind::Text(text) => {
+                let effect = text.clone();
+                self.bump();
+                Some(effect)
+            }
+            TokenKind::Identifier(namespace) => {
+                let namespace = namespace.clone();
+                self.bump();
+                if !self.expect_kind(&TokenKind::Colon, "`:` after the effect namespace") {
+                    return None;
+                }
+                let path = self.expect_name(role)?;
+                Some(format!("{namespace}:{}", path.text))
+            }
+            _ => {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "expected a status effect id or string literal",
+                );
+                None
+            }
+        }
     }
 
     fn parse_enchanting_power(&mut self, callee: &Path) -> Option<IntExpr> {

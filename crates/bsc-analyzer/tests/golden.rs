@@ -2667,6 +2667,60 @@ fn fuel_burn_time_folds_official_fuel_table() {
 }
 
 #[test]
+fn instant_effect_delta_folds_healing_damage_and_undead_inversion() {
+    let cases = [
+        ("instant_health", 0, false, 4),
+        ("instant_health", 1, false, 8),
+        ("instant_health", 2, false, 16),
+        ("instant_health", 0, true, -4),
+        ("instant_health", 1, true, -8),
+        ("instant_damage", 0, false, -6),
+        ("instant_damage", 1, false, -12),
+        ("instant_damage", 2, false, -24),
+        ("instant_damage", 0, true, 6),
+        ("instant_damage", 1, true, 12),
+        ("instant_damage", 2, true, 24),
+        ("regeneration", 0, false, 0),
+        ("poison", 1, true, 0),
+    ];
+    for (effect, amplifier, undead, expected) in cases {
+        let source = format!(
+            "namespace instantcheck; use std.exe; fn main() {{ tellraw(@a, \"d=\" + instant_effect_delta(minecraft:{effect}, {amplifier}, {undead})); }}"
+        );
+        let output = compile(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{effect}/{amplifier}/{undead}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.unwrap_or_else(|| unreachable!());
+        let main = pack
+            .files
+            .iter()
+            .find(|file| file.path == "data/instantcheck/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("missing main"));
+        assert!(
+            main.contents
+                .contains(&format!("{{\"text\":\"d={expected}\"}}")),
+            "{effect}/{amplifier}/{undead}: {}",
+            main.contents
+        );
+    }
+    let runtime = compile(
+        "namespace instantcheck; use std.exe; fn main() { let amp = 1; let d = instant_effect_delta(minecraft:instant_health, amp, false); tellraw(@a, \"d=\" + d); }",
+    );
+    assert!(runtime.diagnostics.is_empty(), "{:?}", runtime.diagnostics);
+    let pack = runtime.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/instantcheck/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing runtime main"));
+    assert!(main.contents.contains("execute if score #main.__local.0 bs.instantcheck.vars matches 1 run scoreboard players set #main.__tmp.0 bs.instantcheck.vars 8"));
+    assert!(main.contents.contains("execute if score #main.__local.0 bs.instantcheck.vars matches 2 run scoreboard players set #main.__tmp.0 bs.instantcheck.vars 16"));
+}
+
+#[test]
 fn string_concat_folds_for_tellraw_and_let_text_bindings() {
     let source = "namespace strcheck; use std.exe; const value = -14; fn main() { tellraw(@a, \"value: \" + value); let msg = \"value: \" + value + \"!\"; tellraw(@a, msg); }";
     let output = compile(source);

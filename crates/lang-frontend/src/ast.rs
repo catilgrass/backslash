@@ -568,6 +568,17 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Instant health/damage delta for a target type and amplifier.
+    InstantEffectDelta {
+        /// Effect resource location.
+        effect: String,
+        /// Amplifier expression (0 = level I).
+        amplifier: Box<Self>,
+        /// Whether the target is undead.
+        undead: bool,
+        /// Source span.
+        span: Span,
+    },
     /// A runtime enchanting-table bookshelf power query at fixed coordinates.
     EnchantingPower {
         /// X coordinate expression.
@@ -640,6 +651,7 @@ impl IntExpr {
             | Self::Enchantability { span, .. }
             | Self::MaxDurability { span, .. }
             | Self::FuelBurnTime { span, .. }
+            | Self::InstantEffectDelta { span, .. }
             | Self::EnchantingPower { span, .. }
             | Self::BeaconLevel { span, .. }
             | Self::StorageSignal { span, .. }
