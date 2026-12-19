@@ -7,6 +7,8 @@ module.exports = grammar({
     source_file: $ => repeat($._token),
 
     _token: $ => choice(
+      $.block,
+      $.paren,
       $.keyword,
       $.selector,
       $.string,
@@ -15,6 +17,10 @@ module.exports = grammar({
       $.operator,
       $.punctuation,
     ),
+
+    block: $ => seq('{', repeat($._token), '}'),
+
+    paren: $ => seq('(', repeat($._token), ')'),
 
     line_comment: _ => token(seq('//', /.*/)),
 
@@ -71,6 +77,6 @@ module.exports = grammar({
       ':',
     ),
 
-    punctuation: _ => choice('(', ')', '{', '}', ',', ';', '.'),
+    punctuation: _ => choice(',', ';', '.'),
   },
 });

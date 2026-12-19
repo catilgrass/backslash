@@ -1,2 +1,2 @@
-("{" @open "}" @close)
-("(" @open ")" @close)
+(block "{" @open "}" @close)
+(paren "(" @open ")" @close)
