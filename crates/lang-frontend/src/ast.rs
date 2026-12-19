@@ -173,6 +173,8 @@ pub struct ExecuteStmt {
     pub dimension: Option<String>,
     /// Optional nearest-block search target for `execute at nearest_block(...)`.
     pub at_nearest: Option<NearestBlockTarget>,
+    /// Optional all-block search target for `execute at each_block(...)`.
+    pub at_each_block: Option<NearestBlockTarget>,
     /// Block body.
     pub body: Block,
     /// Span of the whole statement.
@@ -588,6 +590,20 @@ pub enum IntExpr {
         /// Source span.
         span: Span,
     },
+    /// Whether the block at the current position matches a block predicate.
+    BlockMatches {
+        /// Block id with optional state properties.
+        block: String,
+        /// Source span.
+        span: Span,
+    },
+    /// Floor of one current execution-position coordinate.
+    PositionInt {
+        /// Coordinate axis: `x`, `y`, or `z`.
+        axis: String,
+        /// Source span.
+        span: Span,
+    },
     /// Number of entities matched by a selector at the current context.
     EntityCount {
         /// Selector whose matching entities are counted.
@@ -622,6 +638,8 @@ impl IntExpr {
             | Self::BlockNbtInt { span, .. }
             | Self::EntityScore { span, .. }
             | Self::EntityCount { span, .. }
+            | Self::BlockMatches { span, .. }
+            | Self::PositionInt { span, .. }
             | Self::LocationScore { span, .. }
             | Self::GameTime { span }
             | Self::Call { span, .. } => *span,

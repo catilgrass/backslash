@@ -870,6 +870,8 @@ impl<'a> Resolver<'a> {
             | IntExpr::EntityNbtInt { .. }
             | IntExpr::BlockNbtInt { .. }
             | IntExpr::EntityScore { .. }
+            | IntExpr::BlockMatches { .. }
+            | IntExpr::PositionInt { .. }
             | IntExpr::LocationScore { .. }
             | IntExpr::GameTime { .. } => {}
             IntExpr::EntityCount { selector, .. } => self.walk_selector(selector),

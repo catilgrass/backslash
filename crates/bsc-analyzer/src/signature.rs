@@ -196,6 +196,8 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         | IntExpr::BlockNbtInt { .. }
         | IntExpr::EntityScore { .. }
         | IntExpr::EntityCount { .. }
+        | IntExpr::BlockMatches { .. }
+        | IntExpr::PositionInt { .. }
         | IntExpr::LocationScore { .. }
         | IntExpr::GameTime { .. } => {}
         IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {

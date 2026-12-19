@@ -289,6 +289,8 @@ pub enum AnalyzedStmt {
         at_selector: Option<String>,
         /// Optional nearest-block search target for `execute at nearest_block(...)`.
         at_nearest: Option<AnalyzedNearestBlock>,
+        /// Optional all-block search target for `execute at each_block(...)`.
+        at_each_block: Option<AnalyzedNearestBlock>,
         /// Generated block function name.
         function: String,
         /// Source span.
@@ -400,6 +402,16 @@ pub enum AnalyzedIntExpr {
     EntityCount {
         /// Compiled selector.
         selector: String,
+    },
+    /// Whether the block at the current position matches a block predicate.
+    BlockMatches {
+        /// Block id with optional state properties.
+        block: String,
+    },
+    /// Floor of one current execution-position coordinate.
+    PositionInt {
+        /// Coordinate axis index: 0 for x, 1 for y, 2 for z.
+        axis: u8,
     },
     /// Persistent integer value keyed by the current execution position.
     LocationScore {
@@ -1532,6 +1544,7 @@ impl Analyzer {
                 || position.is_some()
                 || dimension.is_some()
                 || statement.at.is_some()
+                || statement.at_each_block.is_some()
             {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -1560,6 +1573,50 @@ impl Analyzer {
                     "const",
                     target.radius.span(),
                     "nearest_block radius must be an integer from 1 through 16",
+                );
+                return None;
+            }
+            Some(AnalyzedNearestBlock {
+                block: target.block.clone(),
+                radius,
+            })
+        } else {
+            None
+        };
+        let at_each_block = if let Some(target) = &statement.at_each_block {
+            if selector.is_some()
+                || position.is_some()
+                || dimension.is_some()
+                || statement.at.is_some()
+                || at_nearest.is_some()
+            {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    target.span,
+                    "`at each_block` cannot be combined with `in`, `as`, `positioned`, or another `at` clause",
+                );
+                return None;
+            }
+            if crate::piston::is_pushable(&target.block).is_none() {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    target.span,
+                    format!(
+                        "unknown Minecraft Java 1.20.1 block state `{}`",
+                        target.block
+                    ),
+                );
+                return None;
+            }
+            let radius = self.evaluate(&target.radius)?;
+            if !(1..=16).contains(&radius) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    target.radius.span(),
+                    "each_block radius must be an integer from 1 through 16",
                 );
                 return None;
             }
@@ -1620,6 +1677,7 @@ impl Analyzer {
             at_anchor,
             at_selector,
             at_nearest,
+            at_each_block,
             function,
             span: statement.span,
         })
@@ -1998,6 +2056,8 @@ impl Analyzer {
             | IntExpr::BlockNbtInt { .. }
             | IntExpr::EntityScore { .. }
             | IntExpr::EntityCount { .. }
+            | IntExpr::BlockMatches { .. }
+            | IntExpr::PositionInt { .. }
             | IntExpr::LocationScore { .. }
             | IntExpr::GameTime { .. } => false,
         }
@@ -2330,6 +2390,37 @@ impl Analyzer {
             IntExpr::EntityCount { selector, .. } => {
                 let selector = self.resolve_selector(selector)?;
                 Some(AnalyzedIntExpr::EntityCount { selector })
+            }
+            IntExpr::BlockMatches { block, span } => {
+                if !is_valid_block_predicate(block) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        "block_matches expects a valid block id with optional `property=value` states",
+                    );
+                    return None;
+                }
+                Some(AnalyzedIntExpr::BlockMatches {
+                    block: block.clone(),
+                })
+            }
+            IntExpr::PositionInt { axis, span } => {
+                let index = match axis.as_str() {
+                    "x" => 0,
+                    "y" => 1,
+                    "z" => 2,
+                    _ => {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            *span,
+                            "position_int expects `\"x\"`, `\"y\"`, or `\"z\"`",
+                        );
+                        return None;
+                    }
+                };
+                Some(AnalyzedIntExpr::PositionInt { axis: index })
             }
             IntExpr::LocationScore { key, span } => {
                 if !is_valid_state_key(key) {
@@ -3121,6 +3212,8 @@ impl Analyzer {
             | IntExpr::BlockNbtInt { .. }
             | IntExpr::EntityScore { .. }
             | IntExpr::EntityCount { .. }
+            | IntExpr::BlockMatches { .. }
+            | IntExpr::PositionInt { .. }
             | IntExpr::LocationScore { .. }
             | IntExpr::GameTime { .. } => true,
         }
@@ -3445,6 +3538,24 @@ impl Analyzer {
                 );
                 None
             }
+            IntExpr::BlockMatches { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    "`block_matches(...)` is a runtime block query and cannot be used in compile-time expressions",
+                );
+                None
+            }
+            IntExpr::PositionInt { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    "`position_int(...)` is a runtime position query and cannot be used in compile-time expressions",
+                );
+                None
+            }
             IntExpr::GameTime { span } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -3657,6 +3768,8 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::BlockNbtInt { .. }
         | AnalyzedIntExpr::EntityScore { .. }
         | AnalyzedIntExpr::EntityCount { .. }
+        | AnalyzedIntExpr::BlockMatches { .. }
+        | AnalyzedIntExpr::PositionInt { .. }
         | AnalyzedIntExpr::LocationScore { .. }
         | AnalyzedIntExpr::GameTime => {}
         AnalyzedIntExpr::Neg(inner) => collect_expression_call(caller, inner, calls),
@@ -3732,6 +3845,46 @@ fn is_valid_resource_location(value: &str) -> bool {
                 || byte.is_ascii_digit()
                 || matches!(byte, b'_' | b'-' | b'.' | b'/')
         })
+}
+
+fn is_valid_block_predicate(value: &str) -> bool {
+    let trimmed = value.trim();
+    let (block, properties) = match trimmed.split_once('[') {
+        Some((block, rest)) => {
+            let Some(properties) = rest.strip_suffix(']') else {
+                return false;
+            };
+            (block.trim(), Some(properties))
+        }
+        None => (trimmed, None),
+    };
+    if crate::piston::is_pushable(block).is_none() {
+        return false;
+    }
+    let Some(properties) = properties else {
+        return true;
+    };
+    if properties.is_empty() {
+        return false;
+    }
+    let mut names = BTreeSet::new();
+    for property in properties.split(',') {
+        let Some((name, value)) = property.split_once('=') else {
+            return false;
+        };
+        let name = name.trim();
+        let value = value.trim();
+        let valid_part = |part: &str| {
+            !part.is_empty()
+                && part.chars().all(|character| {
+                    character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+                })
+        };
+        if !valid_part(name) || !valid_part(value) || !names.insert(name) {
+            return false;
+        }
+    }
+    true
 }
 
 fn validate_raw_command(command: &str) -> Result<String, String> {

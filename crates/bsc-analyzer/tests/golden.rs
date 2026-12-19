@@ -2393,3 +2393,85 @@ fn wandering_trader_alert_uses_dimension_count_and_entity_dedup() {
         );
     }
 }
+
+#[test]
+fn block_scan_block_state_and_position_primitives_lower_to_general_commands() {
+    let source = r#"namespace scan; use std.exe; fn probe() { execute at each_block("minecraft:chiseled_bookshelf", 6) { let matched = block_matches("minecraft:chiseled_bookshelf[slot_0_occupied=true,slot_1_occupied=false]"); let x = position_int("x"); if matched == 1 { tellraw(@a, "x=" + x); }; }; } fn main() {}"#;
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "if block ~ ~ ~ minecraft:chiseled_bookshelf positioned ~0.5 ~0.5 ~0.5 run function",
+        "if block ~ ~ ~ minecraft:chiseled_bookshelf[slot_0_occupied=true,slot_1_occupied=false]",
+        "summon minecraft:marker ~ ~ ~ {Tags:[\"bspos_",
+        "data get entity @e[type=minecraft:marker,tag=bspos_",
+        "Pos[0]",
+        "tellraw @a",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+}
+
+#[test]
+fn block_scan_block_state_and_position_primitives_reject_invalid_inputs() {
+    for source in [
+        "namespace x; use std.exe; fn main() { execute at each_block(\"minecraft:stone\", 0) { }; }",
+        "namespace x; use std.exe; fn main() { execute in \"minecraft:overworld\" at each_block(\"minecraft:stone\", 1) { }; }",
+        "namespace x; use std.exe; fn main() { execute as @a at each_block(\"minecraft:stone\", 1) { }; }",
+        "namespace x; use std.exe; fn main() { execute at each_block(\"minecraft:not_a_block\", 1) { }; }",
+        "namespace x; use std.exe; const B = block_matches(\"minecraft:stone\"); fn main() {}",
+        "namespace x; use std.exe; fn main() { let b = block_matches(\"not a block\"); }",
+        "namespace x; use std.exe; fn main() { let p = position_int(\"w\"); }",
+    ] {
+        let output = compile(source);
+        assert!(output.pack.is_none(), "{source}");
+    }
+}
+
+#[test]
+fn chiseled_bookshelf_lock_uses_block_scan_and_transition_state() {
+    let source = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/chiseled_bookshelf_lock.bsl"),
+    )
+    .unwrap_or_else(|error| unreachable!("missing bookshelf lock example: {error}"));
+    let output = compile(&source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "execute in minecraft:overworld run function",
+        "bookshelflock:__bs/internal/scan_initialize",
+        "bookshelflock:__bs/internal/scan_update",
+        "if block ~ ~ ~ minecraft:chiseled_bookshelf positioned ~0.5 ~0.5 ~0.5 run function",
+        "minecraft:chiseled_bookshelf[slot_0_occupied=true,slot_1_occupied=false,slot_2_occupied=true,slot_3_occupied=false,slot_4_occupied=true,slot_5_occupied=false]",
+        "if entity @a[distance=..6,gamemode=!spectator]",
+        "scoreboard objectives add bs.bookshelflock.l.shelf_state dummy",
+        "scoreboard objectives add bs.bookshelflock.l.shelf_last_seen dummy",
+        "summon minecraft:marker ~ ~ ~ {Tags:[\"bspos_",
+        "data get entity @e[type=minecraft:marker,tag=bspos_",
+        "Pos[0]",
+        "\"Bookshelf lock opened at \"",
+        "tellraw @a[distance=..6,gamemode=!spectator]",
+        "playsound minecraft:block.note_block.bell master @a[distance=..6,gamemode=!spectator] ~ ~ ~ 2 1",
+    ] {
+        assert!(
+            all.contains(expected),
+            "missing generated command fragment: {expected}"
+        );
+    }
+}

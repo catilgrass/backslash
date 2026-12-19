@@ -386,6 +386,15 @@ pub enum Operation {
         /// Generated body function.
         function: String,
     },
+    /// Execute a generated function at every matching block in a radius.
+    ExecuteAtEachBlock {
+        /// Block id to find.
+        block: String,
+        /// Search radius in blocks.
+        radius: i32,
+        /// Generated body function.
+        function: String,
+    },
     /// Call another function in the same namespace.
     Call {
         /// Callee name in the same namespace.
@@ -693,12 +702,21 @@ impl BlockBuilder {
                     at_selector,
                     function,
                     at_nearest,
+                    at_each_block,
                     ..
                 } => {
                     if let Some(target) = at_nearest {
                         self.blocks[current]
                             .operations
                             .push(Operation::ExecuteAtNearestBlock {
+                                block: target.block.clone(),
+                                radius: target.radius,
+                                function: function.clone(),
+                            });
+                    } else if let Some(target) = at_each_block {
+                        self.blocks[current]
+                            .operations
+                            .push(Operation::ExecuteAtEachBlock {
                                 block: target.block.clone(),
                                 radius: target.radius,
                                 function: function.clone(),

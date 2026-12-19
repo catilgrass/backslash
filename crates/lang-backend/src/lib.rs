@@ -733,6 +733,8 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::BlockNbtInt { .. }
         | AnalyzedIntExpr::EntityScore { .. }
         | AnalyzedIntExpr::EntityCount { .. }
+        | AnalyzedIntExpr::BlockMatches { .. }
+        | AnalyzedIntExpr::PositionInt { .. }
         | AnalyzedIntExpr::LocationScore { .. }
         | AnalyzedIntExpr::GameTime => true,
         AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) => false,
@@ -976,6 +978,11 @@ fn append_operations(
                 radius,
                 function: callee,
             } => append_execute_at_nearest_block(lines, program, block, *radius, callee),
+            Operation::ExecuteAtEachBlock {
+                block,
+                radius,
+                function: callee,
+            } => append_execute_at_each_block(lines, program, block, *radius, callee),
             Operation::Let { slot, value } | Operation::Assign { slot, value } => {
                 let operand = emit_int_expression(
                     lines,
@@ -1256,6 +1263,31 @@ fn append_execute_at_nearest_block(
     lines.push(format!("kill @e[type=minecraft:marker,tag={tag}]"));
 }
 
+fn append_execute_at_each_block(
+    lines: &mut Vec<String>,
+    program: &Program,
+    block: &str,
+    radius: i32,
+    callee: &str,
+) {
+    let Some(target) = program
+        .functions
+        .iter()
+        .find(|candidate| candidate.name == callee)
+    else {
+        return;
+    };
+    let target_id = function_id(&program.namespace, target);
+    for (x, y, z) in nearest_block_offsets(radius) {
+        lines.push(format!(
+            "execute align xyz positioned {} {} {} if block ~ ~ ~ {block} positioned ~0.5 ~0.5 ~0.5 run function {target_id}",
+            relative_coordinate(x),
+            relative_coordinate(y),
+            relative_coordinate(z),
+        ));
+    }
+}
+
 enum Operand {
     Literal(i32),
     Holder(String),
@@ -1387,6 +1419,17 @@ fn emit_int_expression(
         AnalyzedIntExpr::EntityCount { selector } => {
             emit_entity_count(lines, selector, function, objective, next_temp)
         }
+        AnalyzedIntExpr::BlockMatches { block } => {
+            emit_block_matches(lines, block, function, objective, next_temp)
+        }
+        AnalyzedIntExpr::PositionInt { axis } => emit_position_int(
+            lines,
+            &program.namespace,
+            *axis,
+            function,
+            objective,
+            next_temp,
+        ),
         AnalyzedIntExpr::LocationScore { key } => emit_location_score(
             lines,
             &program.namespace,
@@ -1531,6 +1574,47 @@ fn emit_entity_count(
     lines.push(format!(
         "execute store result score {result} {objective} if entity {selector}"
     ));
+    Operand::Holder(result)
+}
+
+fn emit_block_matches(
+    lines: &mut Vec<String>,
+    block: &str,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let result = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} 0"));
+    lines.push(format!(
+        "execute store result score {result} {objective} if block ~ ~ ~ {block}"
+    ));
+    Operand::Holder(result)
+}
+
+fn emit_position_int(
+    lines: &mut Vec<String>,
+    namespace: &str,
+    axis: u8,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let result = allocate_temp(next_temp, function);
+    let tag = format!(
+        "bspos_{}_{}_{}",
+        sanitize_tag_part(namespace),
+        sanitize_tag_part(function),
+        sanitize_tag_part(&result)
+    );
+    lines.push(format!(
+        "summon minecraft:marker ~ ~ ~ {{Tags:[\"{tag}\"]}}"
+    ));
+    lines.push(format!("scoreboard players set {result} {objective} 0"));
+    lines.push(format!(
+        "execute store result score {result} {objective} run data get entity @e[type=minecraft:marker,tag={tag},limit=1,sort=nearest,distance=..0.01] Pos[{axis}]"
+    ));
+    lines.push(format!("kill @e[type=minecraft:marker,tag={tag}]"));
     Operand::Holder(result)
 }
 

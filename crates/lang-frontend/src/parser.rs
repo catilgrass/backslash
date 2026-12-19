@@ -831,6 +831,7 @@ impl<'tokens> Parser<'tokens> {
         let mut at = None;
         let mut dimension = None;
         let mut at_nearest = None;
+        let mut at_each_block = None;
         while !self.check_kind(&TokenKind::LBrace) {
             if self.at_eof() {
                 let span = self.current().span;
@@ -900,17 +901,64 @@ impl<'tokens> Parser<'tokens> {
                     coordinates.remove(0),
                 ]);
             } else if self.check_keyword(Keyword::At) {
-                if self.is_nearest_block_call_start() {
-                    if !self.parse_at_nearest_clause(
-                        &mut at_nearest,
-                        position.is_some(),
-                        at.is_some(),
-                        selector.is_some(),
-                    ) {
+                let search = if self.is_nearest_block_call_start() {
+                    Some("nearest_block")
+                } else if self.is_each_block_call_start() {
+                    Some("each_block")
+                } else {
+                    None
+                };
+                if let Some(name) = search {
+                    if at.is_some() || at_nearest.is_some() || at_each_block.is_some() {
+                        let span = self.current().span;
+                        self.error(
+                            codes::SYNTAX,
+                            span,
+                            "duplicate `at` clause in execute block",
+                        );
                         self.skip_statement();
                         return None;
                     }
-                } else if at_nearest.is_some() {
+                    if position.is_some() {
+                        let span = self.current().span;
+                        self.error(
+                            codes::SYNTAX,
+                            span,
+                            "`at` and `positioned` cannot be combined in one execute block",
+                        );
+                        self.skip_statement();
+                        return None;
+                    }
+                    if selector.is_some() {
+                        let span = self.current().span;
+                        self.error(
+                            codes::SYNTAX,
+                            span,
+                            format!("`as` and `at {name}` cannot be combined in one execute block"),
+                        );
+                        self.skip_statement();
+                        return None;
+                    }
+                    if dimension.is_some() {
+                        let span = self.current().span;
+                        self.error(
+                            codes::SYNTAX,
+                            span,
+                            format!("`in` and `at {name}` cannot be combined in one execute block"),
+                        );
+                        self.skip_statement();
+                        return None;
+                    }
+                    let Some(target) = self.parse_at_block_search_clause(name) else {
+                        self.skip_statement();
+                        return None;
+                    };
+                    if name == "nearest_block" {
+                        at_nearest = Some(target);
+                    } else {
+                        at_each_block = Some(target);
+                    }
+                } else if at_nearest.is_some() || at_each_block.is_some() {
                     let span = self.current().span;
                     self.error(
                         codes::SYNTAX,
@@ -960,19 +1008,28 @@ impl<'tokens> Parser<'tokens> {
             at,
             dimension,
             at_nearest,
+            at_each_block,
             body,
             span: start.join(end),
         })
     }
 
     fn is_nearest_block_call_start(&self) -> bool {
+        self.is_at_block_search_call_start("nearest_block")
+    }
+
+    fn is_each_block_call_start(&self) -> bool {
+        self.is_at_block_search_call_start("each_block")
+    }
+
+    fn is_at_block_search_call_start(&self, name: &str) -> bool {
         matches!(&self.current().kind, TokenKind::Keyword(Keyword::At))
             && matches!(
                 self.tokens.get(self.position + 1),
                 Some(Token {
-                    kind: TokenKind::Identifier(name),
+                    kind: TokenKind::Identifier(identifier),
                     ..
-                }) if name == "nearest_block"
+                }) if identifier == name
             )
             && matches!(
                 self.tokens.get(self.position + 2),
@@ -983,65 +1040,30 @@ impl<'tokens> Parser<'tokens> {
             )
     }
 
-    fn parse_at_nearest_clause(
-        &mut self,
-        at_nearest: &mut Option<NearestBlockTarget>,
-        has_position: bool,
-        has_at: bool,
-        has_selector: bool,
-    ) -> bool {
+    fn parse_at_block_search_clause(&mut self, name: &str) -> Option<NearestBlockTarget> {
         let start = self.current().span;
         self.bump();
-        if at_nearest.is_some() || has_at {
-            let span = self.current().span;
-            self.error(
-                codes::SYNTAX,
-                span,
-                "duplicate `at` clause in execute block",
-            );
-            return false;
-        }
-        if has_position {
-            let span = self.current().span;
-            self.error(
-                codes::SYNTAX,
-                span,
-                "`at` and `positioned` cannot be combined in one execute block",
-            );
-            return false;
-        }
-        if has_selector {
-            let span = self.current().span;
-            self.error(
-                codes::SYNTAX,
-                span,
-                "`as` and `at nearest_block` cannot be combined in one execute block",
-            );
-            return false;
-        }
         self.bump();
-        if !self.expect_kind(&TokenKind::LParen, "`(` after `nearest_block`") {
-            return false;
+        if !self.expect_kind(&TokenKind::LParen, &format!("`(` after `{name}`")) {
+            return None;
         }
-        let Some((block, _block_span)) = self.parse_text_literal() else {
-            return false;
-        };
-        if !self.expect_kind(&TokenKind::Comma, "`,` after the nearest block id") {
-            return false;
+        let (block, _block_span) = self.parse_text_literal()?;
+        if !self.expect_kind(&TokenKind::Comma, &format!("`,` after the {name} block id")) {
+            return None;
         }
-        let Some(radius) = self.parse_int_expr() else {
-            return false;
-        };
-        if !self.expect_kind(&TokenKind::RParen, "`)` after the nearest block radius") {
-            return false;
+        let radius = self.parse_int_expr()?;
+        if !self.expect_kind(
+            &TokenKind::RParen,
+            &format!("`)` after the {name} block radius"),
+        ) {
+            return None;
         }
         let span = start.join(self.previous_span());
-        *at_nearest = Some(NearestBlockTarget {
+        Some(NearestBlockTarget {
             block,
             radius,
             span,
-        });
-        true
+        })
     }
 
     fn parse_at_clause(&mut self, at: &mut Option<SelectorValue>, has_position: bool) -> bool {
@@ -1651,6 +1673,7 @@ impl<'tokens> Parser<'tokens> {
         Some(left)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn parse_factor(&mut self) -> Option<IntExpr> {
         let token = self.current().clone();
         match token.kind {
@@ -1703,6 +1726,27 @@ impl<'tokens> Parser<'tokens> {
                     }
                     return Some(IntExpr::EntityCount {
                         selector: Box::new(selector),
+                        span: callee.span.join(self.previous_span()),
+                    });
+                }
+                if callee.joined() == "block_matches" {
+                    let (block, _block_span) = self.parse_text_literal()?;
+                    if !self.expect_kind(&TokenKind::RParen, "`)` after block_matches block state")
+                    {
+                        return None;
+                    }
+                    return Some(IntExpr::BlockMatches {
+                        block,
+                        span: callee.span.join(self.previous_span()),
+                    });
+                }
+                if callee.joined() == "position_int" {
+                    let (axis, _axis_span) = self.parse_text_literal()?;
+                    if !self.expect_kind(&TokenKind::RParen, "`)` after position_int axis") {
+                        return None;
+                    }
+                    return Some(IntExpr::PositionInt {
+                        axis,
                         span: callee.span.join(self.previous_span()),
                     });
                 }
