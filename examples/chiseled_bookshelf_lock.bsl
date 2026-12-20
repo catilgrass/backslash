@@ -1,3 +1,10 @@
+// ---
+// name: Chiseled Bookshelf Lock
+// description: Match a chiseled bookshelf only when its six slot occupancy states are true, false, true, false, true, false.
+// category: ticks
+// labels: ["selectors", "execute", "predicates", "scores"]
+// ---
+
 namespace bookshelflock;
 
 use std.exe;

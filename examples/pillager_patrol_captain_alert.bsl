@@ -1,3 +1,10 @@
+// ---
+// name: Pillager Patrol Captain Alert
+// description: Identify pillager patrol captains by the PatrolLeader NBT flag and alert nearby players once.
+// category: ticks
+// labels: ["selectors", "nbt", "execute", "scores"]
+// ---
+
 namespace pillagerpatrolalert;
 
 use std.exe;

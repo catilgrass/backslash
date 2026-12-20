@@ -1,3 +1,10 @@
+// ---
+// name: Despawn Rescue Alert
+// description: Warn nearby players once when an item entity enters the 5400..5999 age window before despawning at 6000.
+// category: ticks
+// labels: ["selectors", "nbt", "execute", "scores"]
+// ---
+
 namespace despawnrescue;
 
 use std.exe;

@@ -1,3 +1,10 @@
+// ---
+// name: Charged Creeper Alert
+// description: Detect lightning-charged creepers by type and NBT, then alert nearby players.
+// category: ticks
+// labels: ["selectors", "nbt", "execute", "predicates"]
+// ---
+
 namespace chargedcreeperalert;
 
 use std.exe;

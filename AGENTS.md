@@ -6,6 +6,7 @@ Act as a developer of the backslash compiler (`bsc`). `bsc` compiles the backsla
 
 - Before working in this repository, load the repository-internal `bsc` skill at `.agents/skills/bsc/SKILL.md`. It holds the repository map, compiler flow, build and test tasks, verification, code and documentation conventions, and release workflow. This is not the public user-level `bsc` skill installed by `bsc skill install`.
 - Load the `changelog-entry` skill at `.agents/skills/changelog-entry/SKILL.md` when a change affects shipped behavior or when preparing release notes.
+- Load the `docs-sidebar` skill at `.agents/skills/docs-sidebar/SKILL.md` when adding, renaming, moving, or removing files under `res/web/docs/` or when changing a documentation page title.
 
 # Public bsc skill
 

@@ -1,3 +1,10 @@
+// ---
+// name: Enchanting Setup Check
+// description: Inspect the bookshelf ring around an enchanting table and report the table's enchanting setup.
+// category: blocks
+// labels: ["selectors", "execute", "scores", "tellraw"]
+// ---
+
 namespace enchantcheck;
 
 use std.exe;

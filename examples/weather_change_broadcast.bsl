@@ -1,3 +1,10 @@
+// ---
+// name: Weather Change Broadcast
+// description: Map the world's current weather to clear, rain, or thunder with data-pack predicates and broadcast changes.
+// category: ticks
+// labels: ["predicates", "tellraw", "weather"]
+// ---
+
 namespace weatherbroadcast;
 
 use std.exe;

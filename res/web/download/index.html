@@ -1,0 +1,709 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Download - Backslash</title>
+  <meta name="description" content="Download Backslash releases.">
+  <link rel="icon" type="image/svg+xml" href="../../logo.svg">
+  <style>
+    :root {
+      color-scheme: dark;
+      --blue: #020aff;
+      --blue-soft: #7aa2ff;
+      --blue-cyan: #74c7ff;
+      --yellow: #ffd54a;
+      --yellow-pale: #ffe08a;
+      --ink: #e3eaff;
+      --body: #a9b8ea;
+      --muted: #8494c9;
+      --faint: #4d5c95;
+      --bg: #04060f;
+      --line: rgba(2, 10, 255, 0.55);
+      --mono: "Cascadia Code", "JetBrains Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+      --sans: system-ui, -apple-system, "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      overflow-x: hidden;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    ::selection {
+      background: var(--blue);
+      color: #ffffff;
+    }
+
+    a {
+      color: inherit;
+    }
+
+    .backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      overflow: hidden;
+      background: var(--bg);
+    }
+
+    .backdrop-glow {
+      position: absolute;
+      inset: -20%;
+      background:
+        radial-gradient(720px 480px at 50% 6%, rgba(2, 10, 255, 0.34), transparent 70%),
+        radial-gradient(580px 440px at 88% 92%, rgba(2, 10, 255, 0.16), transparent 70%),
+        radial-gradient(380px 300px at 8% 88%, rgba(255, 213, 74, 0.05), transparent 70%);
+      animation: glow-breathe 9s ease-in-out infinite alternate;
+    }
+
+    @keyframes glow-breathe {
+      from { opacity: 0.72; }
+      to { opacity: 1; }
+    }
+
+    .backdrop-grid {
+      position: absolute;
+      inset: -64px;
+      background-image:
+        linear-gradient(rgba(2, 10, 255, 0.14) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(2, 10, 255, 0.14) 1px, transparent 1px);
+      background-size: 64px 64px;
+      -webkit-mask-image: radial-gradient(ellipse 80% 70% at 50% 30%, #000 20%, transparent 78%);
+      mask-image: radial-gradient(ellipse 80% 70% at 50% 30%, #000 20%, transparent 78%);
+      animation: grid-drift 18s linear infinite;
+    }
+
+    @keyframes grid-drift {
+      to { transform: translate(64px, 64px); }
+    }
+
+    .backdrop-scan {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: -180px;
+      height: 180px;
+      opacity: 0.55;
+      border-bottom: 1px solid rgba(255, 213, 74, 0.18);
+      background: linear-gradient(180deg, transparent, rgba(2, 10, 255, 0.14) 70%, rgba(255, 213, 74, 0.1));
+      animation: scan-sweep 12s linear infinite;
+      pointer-events: none;
+    }
+
+    @keyframes scan-sweep {
+      from { transform: translateY(0); }
+      to { transform: translateY(calc(100vh + 360px)); }
+    }
+
+    /* ---------- top bar ---------- */
+
+    .topbar {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 20px 24px 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--ink);
+      text-decoration: none;
+    }
+
+    .brand-mark {
+      display: block;
+      width: 26px;
+      height: 26px;
+      box-shadow: 0 0 18px rgba(2, 10, 255, 0.55);
+    }
+
+    .brand-name {
+      font: 700 14px/1 var(--mono);
+      letter-spacing: 0.04em;
+    }
+
+    .topnav {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+    }
+
+    .toplink {
+      color: var(--muted);
+      text-decoration: none;
+      font: 600 12px/1 var(--mono);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      transition: color 0.15s ease;
+    }
+
+    .toplink:hover {
+      color: var(--yellow);
+    }
+
+    .lang {
+      display: inline-flex;
+      border: 1px solid var(--line);
+      background: rgba(7, 11, 28, 0.72);
+    }
+
+    .lang-btn {
+      appearance: none;
+      border: 0;
+      margin: 0;
+      padding: 7px 10px;
+      background: transparent;
+      color: var(--muted);
+      font: 700 12px/1 var(--mono);
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .lang-btn + .lang-btn {
+      border-left: 1px solid var(--line);
+    }
+
+    .lang-btn:hover:not(.is-active) {
+      color: var(--ink);
+    }
+
+    .lang-btn.is-active {
+      background: var(--blue);
+      color: var(--yellow);
+    }
+
+    /* ---------- download ---------- */
+
+    .download-page {
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 28px 24px 72px;
+    }
+
+    .release-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 26px;
+    }
+
+    .release-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 18px;
+      border: 2px solid var(--line);
+      border-radius: 0;
+      background: transparent;
+      color: var(--muted);
+      font: 700 13px/1 var(--mono);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .release-tab:hover {
+      color: var(--ink);
+      border-color: var(--blue-soft);
+    }
+
+    .release-tab-latest {
+      border-color: var(--yellow);
+      color: var(--yellow);
+    }
+
+    .release-tab-latest.is-active {
+      background: var(--yellow);
+      color: #05070f;
+      box-shadow: 5px 5px 0 rgba(2, 10, 255, 0.45);
+    }
+
+    .release-tab-history {
+      border-width: 1px;
+      border-color: rgba(122, 162, 255, 0.35);
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .release-tab-history.is-active {
+      border-color: var(--blue-soft);
+      color: var(--ink);
+      background: rgba(2, 10, 255, 0.16);
+    }
+
+    .release-panel[hidden] {
+      display: none;
+    }
+
+    .release-card {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      padding: 24px;
+      border: 2px solid var(--blue);
+      background: linear-gradient(180deg, #080c20, #05070f);
+      box-shadow: 8px 8px 0 rgba(2, 10, 255, 0.3);
+    }
+
+    .release-version {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .release-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--ink);
+      font: 800 clamp(24px, 4vw, 34px) / 1 var(--mono);
+      letter-spacing: -0.02em;
+    }
+
+    .release-badge {
+      padding: 4px 6px;
+      border: 1px solid var(--yellow);
+      color: var(--yellow);
+      font: 700 10px/1 var(--mono);
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+    }
+
+    .release-meta {
+      color: var(--muted);
+      font: 600 12px/1.4 var(--mono);
+      letter-spacing: 0.03em;
+    }
+
+    .release-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      border: 1px solid var(--blue);
+      border-radius: 0;
+      text-decoration: none;
+      font: 700 12px/1 var(--mono);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+    }
+
+    .btn-primary {
+      border-color: var(--yellow);
+      background: var(--yellow);
+      color: #05070f;
+    }
+
+    .btn-primary:hover {
+      border-color: var(--blue-soft);
+      background: var(--blue-soft);
+    }
+
+    .btn-ghost {
+      border-color: var(--line);
+      background: rgba(7, 11, 28, 0.6);
+      color: var(--ink);
+    }
+
+    .btn-ghost:hover {
+      border-color: var(--yellow);
+      color: var(--yellow);
+    }
+
+    .release-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .release-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 16px 18px;
+      border: 1px solid var(--line);
+      background: linear-gradient(180deg, #080c20, #05070f);
+      transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .release-row:hover {
+      transform: translate(-2px, -2px);
+      border-color: var(--blue-soft);
+      box-shadow: 5px 5px 0 rgba(2, 10, 255, 0.3);
+    }
+
+    .release-row.is-latest {
+      border-color: rgba(255, 213, 74, 0.55);
+    }
+
+    .release-row .release-tag {
+      font-size: 18px;
+    }
+
+    .release-row .release-version {
+      gap: 6px;
+    }
+
+    .release-row .btn {
+      padding: 8px 12px;
+      font-size: 11px;
+    }
+
+    .release-message {
+      padding: 22px;
+      border: 1px solid var(--line);
+      background: rgba(7, 11, 28, 0.65);
+      color: var(--body);
+      font-size: 14px;
+      line-height: 1.6;
+    }
+
+    .release-message code {
+      padding: 0.15em 0.4em;
+      background: rgba(2, 10, 255, 0.18);
+      color: var(--yellow-pale);
+      font-family: var(--mono);
+      font-size: 0.9em;
+    }
+
+    .footer {
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+      padding: 0 24px 40px;
+      color: var(--faint);
+      font: 600 11px/1 var(--mono);
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+    }
+
+    .footer a {
+      color: var(--muted);
+      text-decoration: none;
+      transition: color 0.15s ease;
+    }
+
+    .footer a:hover {
+      color: var(--yellow);
+    }
+
+    @media screen and (max-width: 640px) {
+      .topbar {
+        padding-top: 16px;
+      }
+
+      .topnav {
+        gap: 12px;
+      }
+
+      .release-card {
+        padding: 18px;
+      }
+
+      .release-actions {
+        width: 100%;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="backdrop" aria-hidden="true">
+    <div class="backdrop-glow"></div>
+    <div class="backdrop-grid"></div>
+    <div class="backdrop-scan"></div>
+  </div>
+
+  <header class="topbar">
+    <a class="brand" href="../index.html" aria-label="Backslash">
+      <img class="brand-mark" src="../../logo.svg" alt="">
+      <span class="brand-name">backslash</span>
+    </a>
+    <nav class="topnav">
+      <a class="toplink" href="../index.html" data-en="Home" data-zh="主页">Home</a>
+      <a class="toplink" href="../docs/" data-en="Docs" data-zh="文档">Docs</a>
+      <a class="toplink" href="../examples/" data-en="Examples" data-zh="示例">Examples</a>
+      <a class="toplink" href="https://github.com/catilgrass/backslash" target="_blank" rel="noreferrer">GitHub</a>
+      <div class="lang" role="group" aria-label="Language">
+        <button type="button" class="lang-btn" data-set-lang="zh" aria-pressed="false">中</button>
+        <button type="button" class="lang-btn" data-set-lang="en" aria-pressed="true">EN</button>
+      </div>
+    </nav>
+  </header>
+
+  <main class="download-page">
+    <section aria-label="Releases">
+      <div class="release-tabs" role="tablist" aria-label="Release view">
+        <button type="button" class="release-tab release-tab-latest is-active" id="tab-latest" role="tab" aria-selected="true" aria-controls="panel-latest" data-tab="latest">
+          <span data-en="Latest" data-zh="最新版本">Latest</span>
+        </button>
+        <button type="button" class="release-tab release-tab-history" id="tab-history" role="tab" aria-selected="false" aria-controls="panel-history" data-tab="history">
+          <span data-en="History" data-zh="历史版本">History</span>
+        </button>
+      </div>
+
+      <div class="release-panel" id="panel-latest" role="tabpanel" aria-labelledby="tab-latest"></div>
+      <div class="release-panel" id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden></div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <a href="../index.html">Backslash</a>
+    <span>/</span>
+    <a href="https://github.com/catilgrass/backslash" target="_blank" rel="noreferrer">GitHub</a>
+  </footer>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const tabButtons = [...document.querySelectorAll(".release-tab")];
+      const latestPanel = document.getElementById("panel-latest");
+      const historyPanel = document.getElementById("panel-history");
+      const langButtons = [...document.querySelectorAll(".lang-btn")];
+
+      const strings = {
+        loading: { en: "Loading releases...", zh: "正在加载版本..." },
+        empty: { en: "No release tags found yet.", zh: "暂未找到发布标签。" },
+        missing: {
+          en: "Release data is not generated yet. Run ./run.sh setup-web-page from the repository root.",
+          zh: "发布数据尚未生成。请在仓库根目录运行 ./run.sh setup-web-page。",
+        },
+        latest: { en: "Latest", zh: "最新" },
+        download: { en: "Download", zh: "下载" },
+        source: { en: "Source", zh: "源代码" },
+        loadError: { en: "Failed to load releases", zh: "加载版本失败" },
+      };
+
+      let lang = "en";
+      let releasesData = null;
+      let loadError = null;
+
+      function escapeHtml(text) {
+        return String(text)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function updateLanguage() {
+        root.lang = lang === "zh" ? "zh-CN" : "en";
+        for (const button of langButtons) {
+          const active = button.dataset.setLang === lang;
+          button.classList.toggle("is-active", active);
+          button.setAttribute("aria-pressed", String(active));
+        }
+        for (const el of document.querySelectorAll("[data-en][data-zh]")) {
+          el.textContent = el.dataset[lang];
+        }
+        document.title = lang === "zh" ? "下载 - Backslash" : "Download - Backslash";
+        render();
+      }
+
+      function setLanguage(next) {
+        lang = next;
+        try {
+          localStorage.setItem("backslash-lang", next);
+        } catch (e) {
+          /* ignore */
+        }
+        updateLanguage();
+      }
+
+      for (const button of langButtons) {
+        button.addEventListener("click", function () {
+          setLanguage(button.dataset.setLang);
+        });
+      }
+
+      function messageBox(html) {
+        return '<p class="release-message">' + html + "</p>";
+      }
+
+      function actionButton(href, className, text) {
+        return (
+          '<a class="btn ' +
+          className +
+          '" href="' +
+          escapeHtml(href) +
+          '" target="_blank" rel="noreferrer">' +
+          escapeHtml(text) +
+          "</a>"
+        );
+      }
+
+      function releaseMeta(release) {
+        return (
+          '<span class="release-meta">' +
+          escapeHtml(release.date) +
+          " &middot; " +
+          escapeHtml(release.hash) +
+          "</span>"
+        );
+      }
+
+      function renderLatest(latest) {
+        if (!latest) {
+          latestPanel.innerHTML = messageBox(escapeHtml(strings.empty[lang]));
+          return;
+        }
+        latestPanel.innerHTML =
+          '<article class="release-card">' +
+          '<div class="release-version">' +
+          '<div class="release-tag">' +
+          escapeHtml(latest.tag) +
+          '<span class="release-badge">' +
+          escapeHtml(strings.latest[lang]) +
+          "</span>" +
+          "</div>" +
+          releaseMeta(latest) +
+          "</div>" +
+          '<div class="release-actions">' +
+          actionButton(latest.releaseUrl, "btn-primary", strings.download[lang]) +
+          actionButton(latest.sourceUrl, "btn-ghost", strings.source[lang]) +
+          "</div>" +
+          "</article>";
+      }
+
+      function renderHistory(releases, latestTag) {
+        if (!releases.length) {
+          historyPanel.innerHTML = messageBox(escapeHtml(strings.empty[lang]));
+          return;
+        }
+        historyPanel.innerHTML =
+          '<div class="release-list">' +
+          releases
+            .map(function (release) {
+              const isLatest = release.tag === latestTag;
+              return (
+                '<article class="release-row' +
+                (isLatest ? " is-latest" : "") +
+                '">' +
+                '<div class="release-version">' +
+                '<div class="release-tag">' +
+                escapeHtml(release.tag) +
+                (isLatest
+                  ? '<span class="release-badge">' +
+                    escapeHtml(strings.latest[lang]) +
+                    "</span>"
+                  : "") +
+                "</div>" +
+                releaseMeta(release) +
+                "</div>" +
+                '<div class="release-actions">' +
+                actionButton(release.releaseUrl, "btn-primary", strings.download[lang]) +
+                actionButton(release.sourceUrl, "btn-ghost", strings.source[lang]) +
+                "</div>" +
+                "</article>"
+              );
+            })
+            .join("") +
+          "</div>";
+      }
+
+      function render() {
+        if (loadError) {
+          latestPanel.innerHTML = messageBox(escapeHtml(strings.missing[lang]));
+          historyPanel.innerHTML = latestPanel.innerHTML;
+          return;
+        }
+        if (!releasesData) {
+          latestPanel.innerHTML = messageBox(escapeHtml(strings.loading[lang]));
+          historyPanel.innerHTML = latestPanel.innerHTML;
+          return;
+        }
+        const latest = releasesData.latest;
+        renderLatest(latest);
+        renderHistory(releasesData.releases || [], latest ? latest.tag : "");
+      }
+
+      function selectTab(name) {
+        for (const button of tabButtons) {
+          const active = button.dataset.tab === name;
+          button.classList.toggle("is-active", active);
+          button.setAttribute("aria-selected", String(active));
+        }
+        latestPanel.hidden = name !== "latest";
+        historyPanel.hidden = name !== "history";
+      }
+
+      for (const button of tabButtons) {
+        button.addEventListener("click", function () {
+          selectTab(button.dataset.tab);
+        });
+      }
+
+      const params = new URLSearchParams(window.location.search);
+      const requestedLang = params.get("lang");
+      const requestedTab = params.get("tab");
+
+      let initialLang = "en";
+      if (requestedLang === "en" || requestedLang === "zh") {
+        initialLang = requestedLang;
+      } else {
+        try {
+          const stored = localStorage.getItem("backslash-lang");
+          if (stored === "en" || stored === "zh") {
+            initialLang = stored;
+          } else if ((navigator.language || "").toLowerCase().startsWith("zh")) {
+            initialLang = "zh";
+          }
+        } catch (e) {
+          /* keep en */
+        }
+      }
+      lang = initialLang;
+      if (requestedTab === "history") selectTab("history");
+      updateLanguage();
+
+      fetch("generated/releases.json", { cache: "no-store" })
+        .then(function (response) {
+          if (!response.ok) throw new Error("HTTP " + response.status);
+          return response.json();
+        })
+        .then(function (data) {
+          releasesData = data;
+          render();
+        })
+        .catch(function (error) {
+          loadError = error;
+          render();
+        });
+    })();
+  </script>
+</body>
+</html>

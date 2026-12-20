@@ -1,3 +1,10 @@
+// ---
+// name: Anvil Repair Penalty Check
+// description: Read the selected hotbar item on an anvil and report its repair penalty before and after the next use.
+// category: blocks
+// labels: ["selectors", "nbt", "tellraw"]
+// ---
+
 namespace anvilpenaltycheck;
 
 use std.exe;

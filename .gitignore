@@ -8,3 +8,5 @@ dist/
 out/
 __pycache__/
 /dev/changelog/.tmp/
+/res/web/examples/generated/
+/res/web/download/generated/

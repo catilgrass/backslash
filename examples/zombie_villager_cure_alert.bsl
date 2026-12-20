@@ -1,3 +1,10 @@
+// ---
+// name: Zombie Villager Cure Alert
+// description: Alert nearby players when a zombie villager enters the final ten seconds of its cure conversion.
+// category: ticks
+// labels: ["selectors", "nbt", "execute", "scores"]
+// ---
+
 namespace zombiecurealert;
 
 use std.exe;

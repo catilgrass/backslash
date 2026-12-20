@@ -1,3 +1,10 @@
+// ---
+// name: Storage Container Comparator Status
+// description: Read a storage container's comparator signal state on block use without placing a comparator.
+// category: blocks
+// labels: ["storage", "nbt", "interaction", "predicates"]
+// ---
+
 namespace containerstatus;
 
 use std.exe;

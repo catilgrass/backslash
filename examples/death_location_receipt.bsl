@@ -1,3 +1,10 @@
+// ---
+// name: Death Location Receipt
+// description: Message a player their latest death location once after respawning, using LastDeathLocation NBT.
+// category: ticks
+// labels: ["selectors", "nbt", "execute", "scores"]
+// ---
+
 namespace deathreceipt;
 
 use std.exe;

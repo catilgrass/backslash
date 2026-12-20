@@ -71,9 +71,20 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Generate web data
+        shell: bash
+        run: ./run.sh setup-web-page
 
       - name: Assemble the site
         shell: bash
@@ -84,7 +95,7 @@ jobs:
             exit 1
           fi
           mkdir -p _site/res/web
-          cp res/web/index.html _site/res/web/index.html
+          cp -R res/web/. _site/res/web/
           cp res/logo.svg _site/res/
           cp res/logo-*.png _site/res/
           cp README.md LICENSE _site/
