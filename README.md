@@ -1,16 +1,21 @@
 <p align="center">
-  <img src="res/legacy/logo.png" alt="bsc logo" width="80%">
+  <img src="res/logo-512.png" alt="bsc logo" width="28%">
 </p>
 
-<h3 align="center">From backslash to vanilla Minecraft data packs.</h3>
+<h1 align="center">\ Backslash \</h3>
+
+<p align="center">
+    \\\ A <b>DSL</b> for describing Minecraft <code>mcfunction</code> data packs. \\\
+</p>
 
 <p align="center">
   <img alt="Rust 1.100.1" src="https://img.shields.io/badge/Rust-1.100.1-2F6F3E?style=for-the-badge&amp;logo=rust&amp;logoColor=white">
-  <img alt="Minecraft Java 1.20.1" src="https://img.shields.io/badge/Minecraft-Java_1.20.1-3C8527?style=for-the-badge">
   <img alt="Tooling: CLI and LSP" src="https://img.shields.io/badge/Tooling-CLI_%2B_LSP-0F766E?style=for-the-badge">
-  <img alt="Editors: VS Code and Zed" src="https://img.shields.io/badge/Editors-VS_Code_%2B_Zed-C44536?style=for-the-badge">
+  <img alt="Editors: VS Code and Zed" src="https://img.shields.io/badge/Editors-VS_Code_%2B_Zed-2563EB?style=for-the-badge">
   <img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-4C8C4A?style=for-the-badge">
 </p>
+
+<!-- Merge note: keep the Header changes above; sync the content below with the latest state of master or next (remember to delete this comment)  -->
 
 ---
 
@@ -22,7 +27,7 @@
   <img src="res/code-shelf/code-shelf.png" alt="Syntax-highlighted backslash code from phantom_insomnia_warning.bsl in a dark macOS-style window" width="100%">
 </p>
 
-<p align="center"><sub>The <a href="examples/phantom_insomnia_warning.bsl">phantom_insomnia_warning.bsl</a> reference program, rendered with Backslash syntax highlighting.</sub></p>
+<!-- Merge note: the caption below the image was removed; keep this change in later merges (remember to delete this comment) -->
 
 ## Highlights
 

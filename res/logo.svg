@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#0014ff"/>
+      <stop offset="0.5" stop-color="#00005c"/>
+      <stop offset="1" stop-color="#000000"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="#0000ff"/>
+  <rect x="14" y="14" width="484" height="484" fill="url(#bg)"/>
+  <polygon fill="#ffffff" points="48,46 92,46 287,466 243,466"/>
+  <rect x="304" y="432" width="160" height="34" fill="#ffffff"/>
+  <rect x="1" y="1" width="510" height="510" fill="none" stroke="#000000" stroke-width="2"/>
+</svg>
