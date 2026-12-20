@@ -1,0 +1,1015 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Backslash - A DSL for Minecraft data packs</title>
+  <script>document.documentElement.classList.add("js");</script>
+  <style>
+    :root {
+      color-scheme: dark;
+      --blue: #020aff;
+      --blue-</title></script>soft: #7aa2ff;
+      --blue-cyan: #74c7ff;
+      --yellow: #ffd54a;
+      --yellow-pale: #ffe08a;
+      --ink: #e3eaff;
+      --body: #a9b8ea;
+      --muted: #8494c9;
+      --faint: #4d5c95;
+      --bg: #04060f;
+      --surface: #070b1c;
+      --line: rgba(2, 10, 255, 0.55);
+      --mono: "Cascadia Code", "JetBrains Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+      --sans: system-ui, -apple-system, "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      overflow-x: hidden;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    ::selection {
+      background: var(--blue);
+      color: #ffffff;
+    }
+
+    /* ---------- backdrop ---------- */
+
+    .backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      overflow: hidden;
+      background: var(--bg);
+    }
+
+    .backdrop-glow {
+      position: absolute;
+      inset: -20%;
+      background:
+        radial-gradient(720px 480px at 50% 6%, rgba(2, 10, 255, 0.34), transparent 70%),
+        radial-gradient(580px 440px at 88% 92%, rgba(2, 10, 255, 0.16), transparent 70%),
+        radial-gradient(380px 300px at 8% 88%, rgba(255, 213, 74, 0.05), transparent 70%);
+      animation: glow-breathe 9s ease-in-out infinite alternate;
+    }
+
+    @keyframes glow-breathe {
+      from { opacity: 0.72; }
+      to { opacity: 1; }
+    }
+
+    .backdrop-grid {
+      position: absolute;
+      inset: -64px;
+      background-image:
+        linear-gradient(rgba(2, 10, 255, 0.14) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(2, 10, 255, 0.14) 1px, transparent 1px);
+      background-size: 64px 64px;
+      -webkit-mask-image: radial-gradient(ellipse 80% 70% at 50% 30%, #000 20%, transparent 78%);
+      mask-image: radial-gradient(ellipse 80% 70% at 50% 30%, #000 20%, transparent 78%);
+      animation: grid-drift 18s linear infinite;
+    }
+
+    @keyframes grid-drift {
+      to { transform: translate(64px, 64px); }
+    }
+
+    .backdrop-scan {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: -180px;
+      height: 180px;
+      opacity: 0.55;
+      border-bottom: 1px solid rgba(255, 213, 74, 0.18);
+      background: linear-gradient(180deg, transparent, rgba(2, 10, 255, 0.14) 70%, rgba(255, 213, 74, 0.1));
+      animation: scan-sweep 12s linear infinite;
+      pointer-events: none;
+    }
+
+    @keyframes scan-sweep {
+      from { transform: translateY(0); }
+      to { transform: translateY(calc(100vh + 360px)); }
+    }
+
+    /* ---------- top bar ---------- */
+
+    .topbar {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 20px 24px 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--ink);
+      text-decoration: none;
+    }
+
+    .brand-mark {
+      display: block;
+      width: 26px;
+      height: 26px;
+      box-shadow: 0 0 18px rgba(2, 10, 255, 0.55);
+    }
+
+    .brand-name {
+      font: 700 14px/1 var(--mono);
+      letter-spacing: 0.04em;
+    }
+
+    .topnav {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+    }
+
+    .toplink {
+      color: var(--muted);
+      text-decoration: none;
+      font: 600 12px/1 var(--mono);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      transition: color 0.15s ease;
+    }
+
+    .toplink:hover {
+      color: var(--yellow);
+    }
+
+    .lang {
+      display: inline-flex;
+      border: 1px solid var(--line);
+      background: rgba(7, 11, 28, 0.72);
+    }
+
+    .lang-btn {
+      appearance: none;
+      border: 0;
+      margin: 0;
+      padding: 7px 10px;
+      background: transparent;
+      color: var(--muted);
+      font: 700 12px/1 var(--mono);
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .lang-btn + .lang-btn {
+      border-left: 1px solid var(--line);
+    }
+
+    .lang-btn:hover:not(.is-active) {
+      color: var(--ink);
+    }
+
+    .lang-btn.is-active {
+      background: var(--blue);
+      color: var(--yellow);
+    }
+
+    /* ---------- hero ---------- */
+
+    .hero {
+      position: relative;
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 44px 24px 40px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+    }
+
+    .hero-mark {
+      position: relative;
+      width: 108px;
+      height: 108px;
+      margin-bottom: 22px;
+    }
+
+    .hero-mark::before {
+      content: "";
+      position: absolute;
+      inset: -14px;
+      border: 1px solid rgba(2, 10, 255, 0.6);
+      animation: ring-pulse 3.6s ease-out infinite;
+      pointer-events: none;
+    }
+
+    @keyframes ring-pulse {
+      0% { transform: scale(0.88); opacity: 0.75; }
+      70%, 100% { transform: scale(1.18); opacity: 0; }
+    }
+
+    .hero-mark img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      filter: drop-shadow(0 0 26px rgba(2, 10, 255, 0.45));
+      animation: mark-float 6s ease-in-out infinite alternate;
+    }
+
+    @keyframes mark-float {
+      from { transform: translateY(0); }
+      to { transform: translateY(-6px); }
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px;
+      border: 1px solid var(--line);
+      background: rgba(7, 11, 28, 0.72);
+      color: var(--blue-soft);
+      font: 600 11px/1 var(--mono);
+      letter-spacing: 0.14em;
+    }
+
+    .eyebrow-dot {
+      width: 6px;
+      height: 6px;
+      background: var(--yellow);
+      animation: blink 1.6s steps(2, start) infinite;
+    }
+
+    @keyframes blink {
+      50% { opacity: 0; }
+    }
+
+    h1 {
+      margin: 16px 0 12px;
+      color: var(--ink);
+      font: 800 clamp(32px, 7.8vw, 82px) / 0.98 var(--mono);
+      letter-spacing: -0.03em;
+      white-space: nowrap;
+      text-shadow: 0 0 34px rgba(2, 10, 255, 0.55);
+    }
+
+    h1 .slash {
+      display: inline-block;
+      color: var(--yellow);
+      animation: slash-pulse 3.2s ease-in-out infinite;
+    }
+
+    h1 .slash:last-child {
+      animation-delay: 1.6s;
+    }
+
+    @keyframes slash-pulse {
+      0%, 100% { color: var(--yellow); }
+      50% { color: var(--blue-soft); }
+    }
+
+    .tagline {
+      margin: 0 0 18px;
+      max-width: 640px;
+      color: var(--body);
+      font-size: clamp(15px, 2vw, 19px);
+      line-height: 1.55;
+    }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+      margin-bottom: 22px;
+    }
+
+    .chips span {
+      padding: 5px 9px;
+      border: 1px solid rgba(2, 10, 255, 0.45);
+      background: rgba(7, 11, 28, 0.55);
+      color: var(--muted);
+      font: 600 11px/1 var(--mono);
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+    }
+
+    .cmdline {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 15px;
+      border: 1px solid var(--line);
+      background: linear-gradient(180deg, #080c20, #05070f);
+      box-shadow: 6px 6px 0 rgba(2, 10, 255, 0.35);
+      color: var(--ink);
+      font: 600 14px/1 var(--mono);
+    }
+
+    .cmd-prompt {
+      color: var(--yellow);
+    }
+
+    .cmd-caret {
+      width: 8px;
+      height: 15px;
+      background: var(--yellow);
+      animation: blink 1.05s steps(2, start) infinite;
+    }
+
+    /* ---------- compiler demo ---------- */
+
+    .demo {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 8px 24px 24px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 104px minmax(0, 1fr);
+      align-items: stretch;
+    }
+
+    .panel {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      overflow: hidden;
+      border: 3px solid var(--blue);
+      background: linear-gradient(180deg, #080c1e 0%, #05070f 100%);
+      box-shadow: 10px 10px 0 rgba(2, 10, 255, 0.3);
+      transition: border-color 0.18s ease, box-shadow 0.18s ease;
+    }
+
+    .demo.is-done .panel {
+      border-color: var(--yellow);
+      box-shadow: 10px 10px 0 rgba(255, 213, 74, 0.26);
+    }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 38px;
+      padding: 0 14px;
+      border-bottom: 2px solid var(--line);
+      background: #0b1030;
+      color: #c6d4ff;
+      font: 600 12px/1 var(--mono);
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .code {
+      padding: 16px 16px 18px;
+      font: 500 13px/23px var(--mono);
+      overflow: hidden;
+    }
+
+    .code-line {
+      display: block;
+      white-space: pre;
+    }
+
+    .js .code-line {
+      opacity: 0;
+      clip-path: inset(0 100% 0 0);
+    }
+
+    .js .code-line.show {
+      opacity: 1;
+      clip-path: inset(0 0 0 0);
+      transition: clip-path 0.22s linear, opacity 0.09s linear;
+    }
+
+    .ln {
+      display: inline-block;
+      width: 26px;
+      padding-right: 12px;
+      color: var(--faint);
+      font-size: 11px;
+      text-align: right;
+      user-select: none;
+    }
+
+    .tk-k { color: var(--yellow); font-weight: 700; }
+    .tk-f { color: var(--blue-soft); }
+    .tk-s { color: var(--yellow-pale); }
+    .tk-n { color: #8fb4ff; }
+    .tk-sel { color: var(--blue-cyan); }
+    .tk-c { color: var(--blue-soft); }
+    .tk-p { color: #7f8fc4; }
+    .tk-id { color: var(--ink); }
+
+    .code-caret {
+      display: inline-block;
+      width: 7px;
+      height: 13px;
+      margin-left: 5px;
+      vertical-align: -2px;
+      background: var(--yellow);
+      animation: blink 1.05s steps(2, start) infinite;
+    }
+
+    .flow {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 0 8px;
+    }
+
+    .flow-label {
+      padding: 6px 8px;
+      border: 1px solid var(--line);
+      background: #070b1c;
+      color: var(--muted);
+      font: 700 10px/1 var(--mono);
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      white-space: nowrap;
+      transition: color 0.2s ease, border-color 0.2s ease;
+    }
+
+    .flow-track {
+      position: relative;
+      width: 100%;
+      height: 2px;
+      overflow: hidden;
+      background: rgba(2, 10, 255, 0.35);
+    }
+
+    .flow-track::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(90deg, var(--blue) 0 8px, transparent 8px);
+      background-size: 16px 2px;
+      animation: track-run 0.9s linear infinite;
+    }
+
+    .flow-track::after {
+      content: "";
+      position: absolute;
+      top: -2px;
+      left: -10px;
+      width: 10px;
+      height: 6px;
+      background: var(--yellow);
+      opacity: 0;
+    }
+
+    .flow.is-active .flow-label {
+      color: var(--yellow);
+      border-color: var(--yellow);
+    }
+
+    .flow.is-active .flow-track::after {
+      opacity: 1;
+      animation: packet-run 0.85s linear infinite;
+    }
+
+    @keyframes track-run {
+      to { background-position: 16px 0; }
+    }
+
+    @keyframes packet-run {
+      from { left: -10px; }
+      to { left: 100%; }
+    }
+
+    .files {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 12px 14px 6px;
+    }
+
+    .file {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 0;
+      color: #c6d4ff;
+      font: 500 12px/1.4 var(--mono);
+      white-space: nowrap;
+    }
+
+    .file > span:last-child {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .js .file {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+
+    .js .file.show {
+      opacity: 1;
+      transform: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+
+    .tick {
+      flex: 0 0 10px;
+      color: var(--yellow);
+      font-weight: 700;
+    }
+
+    .generated {
+      margin: 10px 14px 0;
+      padding-top: 12px;
+      border-top: 1px solid rgba(2, 10, 255, 0.45);
+    }
+
+    .gen-label {
+      margin-bottom: 8px;
+      color: var(--muted);
+      font: 600 10px/1 var(--mono);
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+    }
+
+    .gen-line {
+      padding: 6px 8px;
+      border-left: 2px solid var(--yellow);
+      background: rgba(2, 10, 255, 0.12);
+      color: var(--ink);
+      font: 500 12.5px/1.5 var(--mono);
+      white-space: pre;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .js .gen-line {
+      opacity: 0;
+      transform: translateX(-4px);
+    }
+
+    .js .gen-line.show {
+      opacity: 1;
+      transform: none;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+
+    .panel-status {
+      margin-top: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      border-top: 1px solid rgba(2, 10, 255, 0.45);
+      color: var(--muted);
+      font: 600 11px/1 var(--mono);
+      letter-spacing: 0.03em;
+      transition: color 0.2s ease;
+    }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      background: var(--blue);
+      transition: background 0.2s ease;
+    }
+
+    .demo.is-compiling .status-dot {
+      background: var(--yellow);
+      animation: blink 0.7s steps(2, start) infinite;
+    }
+
+    .demo.is-done .status-dot {
+      background: var(--yellow);
+    }
+
+    .demo.is-done .panel-status {
+      color: var(--yellow);
+    }
+
+    /* ---------- highlights ---------- */
+
+    .features {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 20px 24px 64px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 20px;
+    }
+
+    .feature {
+      padding: 20px 20px 22px;
+      border: 2px solid rgba(2, 10, 255, 0.65);
+      background: linear-gradient(180deg, #080c1e 0%, #05070f 100%);
+      transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+    }
+
+    .feature:hover {
+      transform: translate(-3px, -3px);
+      border-color: var(--yellow);
+      box-shadow: 6px 6px 0 rgba(2, 10, 255, 0.5);
+    }
+
+    .feature-icon {
+      display: grid;
+      place-items: center;
+      width: 38px;
+      height: 38px;
+      margin-bottom: 14px;
+      border: 2px solid var(--blue);
+      background: #0b1030;
+    }
+
+    .feature-icon svg {
+      display: block;
+      width: 20px;
+      height: 20px;
+      fill: none;
+      stroke-width: 2;
+      stroke-linecap: square;
+      stroke-linejoin: miter;
+    }
+
+    .feature h2 {
+      margin: 0 0 8px;
+      color: var(--ink);
+      font: 700 15px/1.2 var(--mono);
+      letter-spacing: 0.01em;
+    }
+
+    .feature p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 13.5px;
+      line-height: 1.5;
+    }
+
+    /* ---------- footer ---------- */
+
+    .footer {
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+      padding: 0 24px 40px;
+      color: var(--faint);
+      font: 600 11px/1 var(--mono);
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+    }
+
+    .footer a {
+      color: var(--muted);
+      text-decoration: none;
+      transition: color 0.15s ease;
+    }
+
+    .footer a:hover {
+      color: var(--yellow);
+    }
+
+    /* ---------- responsive ---------- */
+
+    @media (max-width: 860px) {
+      .hero {
+        padding-top: 34px;
+      }
+
+      .demo {
+        grid-template-columns: 1fr;
+        row-gap: 0;
+      }
+
+      .flow {
+        flex-direction: row;
+        gap: 12px;
+        padding: 12px 4px;
+      }
+
+      .flow-track {
+        flex: 1;
+        width: auto;
+      }
+
+      .features {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .backdrop-glow,
+      .backdrop-grid,
+      .backdrop-scan,
+      .hero-mark::before,
+      .hero-mark img,
+      .eyebrow-dot,
+      h1 .slash,
+      .cmd-caret,
+      .code-caret,
+      .flow-track::before,
+      .flow-track::after {
+        animation: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="backdrop" aria-hidden="true">
+    <div class="backdrop-glow"></div>
+    <div class="backdrop-grid"></div>
+    <div class="backdrop-scan"></div>
+  </div>
+
+  <header class="topbar">
+    <a class="brand" href="#top" aria-label="Backslash">
+      <img class="brand-mark" src="../logo.svg" alt="">
+      <span class="brand-name">backslash</span>
+    </a>
+    <nav class="topnav">
+      <a class="toplink" href="https://github.com/catilgrass/backslash" target="_blank" rel="noreferrer">GitHub</a>
+      <a class="toplink" href="../../README.md">README</a>
+      <div class="lang" role="group" aria-label="Language">
+        <button type="button" class="lang-btn" data-set-lang="zh" aria-pressed="false">中</button>
+        <button type="button" class="lang-btn" data-set-lang="en" aria-pressed="true">EN</button>
+      </div>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="hero-mark">
+        <img src="../logo.svg" alt="Backslash logo">
+      </div>
+
+      <div class="eyebrow">
+        <span class="eyebrow-dot"></span>
+        MINECRAFT JAVA 1.20.1
+      </div>
+
+      <h1><span class="slash">\</span> Backslash <span class="slash">\</span></h1>
+
+      <p class="tagline" data-en="A DSL for describing Minecraft data packs." data-zh="用于描述 Minecraft 数据包的 DSL。">A DSL for describing Minecraft data packs.</p>
+
+      <div class="chips">
+        <span data-en="Staged" data-zh="分阶段">Staged</span>
+        <span data-en="Typed" data-zh="强类型">Typed</span>
+        <span data-en="Deterministic" data-zh="确定性">Deterministic</span>
+        <span data-en="Vanilla" data-zh="纯原版">Vanilla</span>
+      </div>
+
+      <div class="cmdline" aria-hidden="true">
+        <span class="cmd-prompt">$</span>
+        <span>bsc build hello.bsl</span>
+        <span class="cmd-caret"></span>
+      </div>
+    </section>
+
+    <section class="demo" id="demo" aria-label="bsc build animation">
+      <article class="panel">
+        <header class="panel-head">hello.bsl</header>
+        <div class="code" aria-hidden="true">
+          <div class="code-line"><span class="ln">1</span><span class="tk-k">namespace</span> <span class="tk-id">say-some</span><span class="tk-p">;</span></div>
+          <div class="code-line"><span class="ln">2</span><span class="tk-k">use</span> <span class="tk-c">std.time</span><span class="tk-p">;</span></div>
+          <div class="code-line"><span class="ln">3</span><span class="tk-k">use</span> <span class="tk-c">std.exe</span><span class="tk-p">;</span></div>
+          <div class="code-line blank"><span class="ln">4</span></div>
+          <div class="code-line"><span class="ln">5</span><span class="tk-k">fn</span> <span class="tk-f">main</span><span class="tk-p">()</span> <span class="tk-p">{</span></div>
+          <div class="code-line"><span class="ln">6</span>    <span class="tk-f">tellraw</span><span class="tk-p">(</span><span class="tk-sel">@a</span><span class="tk-p">,</span> <span class="tk-s">"hi"</span><span class="tk-p">);</span></div>
+          <div class="code-line"><span class="ln">7</span>    <span class="tk-k">await</span> <span class="tk-f">wait</span><span class="tk-p">(</span><span class="tk-n">2</span> <span class="tk-p">*</span> <span class="tk-id">SECOND</span><span class="tk-p">);</span></div>
+          <div class="code-line"><span class="ln">8</span>    <span class="tk-f">tellraw</span><span class="tk-p">(</span><span class="tk-sel">@a</span><span class="tk-p">,</span> <span class="tk-s">"bye"</span><span class="tk-p">);</span></div>
+          <div class="code-line"><span class="ln">9</span><span class="tk-p">}</span><span class="code-caret"></span></div>
+        </div>
+      </article>
+
+      <div class="flow" aria-hidden="true">
+        <span class="flow-label">bsc build</span>
+        <span class="flow-track"></span>
+      </div>
+
+      <article class="panel">
+        <header class="panel-head">dist/say-some/</header>
+        <div class="files" aria-hidden="true">
+          <div class="file"><span class="tick">✓</span><span>pack.mcmeta</span></div>
+          <div class="file"><span class="tick">✓</span><span>data/minecraft/tags/functions/load.json</span></div>
+          <div class="file"><span class="tick">✓</span><span>data/say-some/functions/main.mcfunction</span></div>
+        </div>
+        <div class="generated" aria-hidden="true">
+          <div class="gen-label">main.mcfunction</div>
+          <div class="gen-line"><span class="tk-f">tellraw</span> <span class="tk-sel">@a</span> <span class="tk-s">{"text":"hi"}</span></div>
+        </div>
+        <footer class="panel-status">
+          <span class="status-dot"></span>
+          <span class="status-text" id="status" data-en="ready" data-zh="就绪">ready</span>
+        </footer>
+      </article>
+    </section>
+
+    <section class="features" aria-label="Highlights">
+      <article class="feature">
+        <div class="feature-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24">
+            <path d="M3 5h18" stroke="#ffd54a"/>
+            <path d="M6 12h15" stroke="#7aa2ff"/>
+            <path d="M9 19h12" stroke="#ffd54a"/>
+          </svg>
+        </div>
+        <h2 data-en="Staged by design" data-zh="分阶段编译">Staged by design</h2>
+        <p data-en="Compile-time values never reach runtime." data-zh="编译期值不会进入运行时。">Compile-time values never reach runtime.</p>
+      </article>
+
+      <article class="feature">
+        <div class="feature-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24">
+            <path d="M4 6l6 6-6 6" stroke="#ffd54a"/>
+            <path d="M12 18h8" stroke="#7aa2ff"/>
+          </svg>
+        </div>
+        <h2 data-en="Minecraft-native" data-zh="Minecraft 原生原语">Minecraft-native</h2>
+        <p data-en="Selectors, NBT, execute, hooks." data-zh="选择器、NBT、execute、钩子。">Selectors, NBT, execute, hooks.</p>
+      </article>
+
+      <article class="feature">
+        <div class="feature-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24">
+            <rect x="3" y="3" width="18" height="18" stroke="#7aa2ff"/>
+            <path d="M7 12l4 4 6-8" stroke="#ffd54a"/>
+          </svg>
+        </div>
+        <h2 data-en="Deterministic output" data-zh="确定性输出">Deterministic output</h2>
+        <p data-en="Vanilla 1.20.1, byte for byte." data-zh="纯原版 1.20.1，逐字节一致。">Vanilla 1.20.1, byte for byte.</p>
+      </article>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <a href="../../LICENSE">MIT License</a>
+    <span>/</span>
+    <span>Backslash</span>
+ </span> </footer>
+
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const langButtons = [...document.querySelectorAll(".lang-btn")];
+      const demo = document.getElementById("demo");
+      const flow = document.querySelector(".flow");
+      const statusEl = document.getElementById("status");
+      const codeLines = [...document.querySelectorAll(".code-line")];
+      const files = [...document.querySelectorAll(".file")];
+      const genLines = [...document.querySelectorAll(".gen-line")];
+
+      const statusMsgs = {
+        ready: { en: "ready", zh: "就绪" },
+        compiling: { en: "compiling...", zh: "编译中..." },
+        done: { en: "0 errors · 1.20.1", zh: "0 错误 · 1.20.1" },
+      };
+
+      let lang = "en";
+      let statusKey = "ready";
+
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+      function applyStatus() {
+        const message = statusMsgs[statusKey][lang];
+        statusEl.textContent = message;
+        statusEl.dataset.en = statusMsgs[statusKey].en;
+        statusEl.dataset.zh = statusMsgs[statusKey].zh;
+      }
+
+      function setStatus(key) {
+        statusKey = key;
+        applyStatus();
+      }
+
+      function applyLang(next, animate) {
+        lang = next;
+        root.lang = next === "zh" ? "zh-CN" : "en";
+        root.dataset.lang = next;
+
+        for (const button of langButtons) {
+          const active = button.dataset.setLang === next;
+          button.classList.toggle("is-active", active);
+          button.setAttribute("aria-pressed", String(active));
+        }
+
+        for (const el of document.querySelectorAll("[data-en][data-zh]")) {
+          el.textContent = el.dataset[next];
+          if (animate && el.animate) {
+            el.animate(
+              [
+                { opacity: 0.25, transform: "translateY(3px)" },
+                { opacity: 1, transform: "none" },
+              ],
+              { duration: 220, easing: "ease-out" },
+            );
+          }
+        }
+
+        document.title =
+          next === "zh"
+            ? "Backslash - 用于描述 Minecraft 数据包的 DSL"
+            : "Backslash - A DSL for Minecraft data packs";
+
+        applyStatus();
+      }
+
+      for (const button of langButtons) {
+        button.addEventListener("click", () => {
+          applyLang(button.dataset.setLang, true);
+          try {
+            localStorage.setItem("backslash-lang", button.dataset.setLang);
+          } catch {}
+        });
+      }
+
+      let initialLang = "en";
+      const requested = new URLSearchParams(window.location.search).get("lang");
+      if (requested === "en" || requested === "zh") {
+        initialLang = requested;
+      } else {
+        try {
+          const stored = localStorage.getItem("backslash-lang");
+          if (stored === "en" || stored === "zh") {
+            initialLang = stored;
+          } else if ((navigator.language || "").toLowerCase().startsWith("zh")) {
+            initialLang = "zh";
+          }
+        } catch {}
+      }
+      applyLang(initialLang, false);
+
+      function showAll() {
+        codeLines.forEach((line) => line.classList.add("show"));
+        files.forEach((file) => file.classList.add("show"));
+        genLines.forEach((line) => line.classList.add("show"));
+        demo.classList.add("is-done");
+        setStatus("done");
+      }
+
+      async function playDemo() {
+        if (reduceMotion) {
+          showAll();
+          return;
+        }
+
+        while (true) {
+          demo.classList.remove("is-done", "is-compiling");
+          flow.classList.remove("is-active");
+          codeLines.forEach((line) => line.classList.remove("show"));
+          files.forEach((file) => file.classList.remove("show"));
+          genLines.forEach((line) => line.classList.remove("show"));
+          setStatus("ready");
+
+          await wait(360);
+
+          for (const line of codeLines) {
+            line.classList.add("show");
+            await wait(line.classList.contains("blank") ? 70 : 125);
+          }
+
+          await wait(160);
+          demo.classList.add("is-compiling");
+          flow.classList.add("is-active");
+          setStatus("compiling");
+
+          await wait(900);
+          for (const file of files) {
+            file.classList.add("show");
+            await wait(210);
+          }
+
+          flow.classList.remove("is-active");
+          demo.classList.remove("is-compiling");
+          demo.classList.add("is-done");
+
+          for (const line of genLines) {
+            line.classList.add("show");
+            await wait(230);
+          }
+
+          setStatus("done");
+          await wait(3400);
+        }
+      }
+
+      playDemo();
+    })();
+  </script>
+</body>
+</html>
