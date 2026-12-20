@@ -4,13 +4,13 @@ description = "Backslash language support for the bsc compiler."
 version = "0.2.0"
 schema_version = 1
 authors = ["Backslash contributors"]
-repository = "https://git.catilgrass.cn/backslash/bsc"
+repository = "https://github.com/catilgrass/backslash"
 
 [language_servers.bsc-lsp]
 name = "bsc-lsp"
 languages = ["Backslash"]
 
 [grammars.backslash]
-repository = "git@catilgrass.cn:backslash/bsc"
+repository = "https://github.com/catilgrass/backslash"
 rev = "9a393b401508d3e4d65d161fe4b95f3969ac06c0"
 path = "tree-sitter"
