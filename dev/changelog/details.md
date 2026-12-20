@@ -14,6 +14,10 @@ User-visible changes to the bsc compiler and its editor clients.
 
 `const NAME = <compile-time text>;` now binds compile-time strings and JSON text at file or local scope. JSON object and array literals use the explicit `json { ... }` and `json [ ... ]` syntax; their bodies are strict JSON, preserve source formatting, and remain separate from bare NBT literals. Text constants can be supplied as the JSON argument to `predicate_matches`, as complete message or command arguments, and after a string or JSON literal in concatenations. They emit no runtime string storage and reject runtime values. Initializers follow the existing text expression grammar, so concatenations must start with a string or JSON literal.
 
+### 3. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
+
+The Backslash grammars now parse JSON objects, NBT compounds, lists, and single-quoted NBT strings. Keys in JSON and NBT objects use the property scope, while string, numeric, and identifier values keep their value scopes. The `json` literal prefix is highlighted as a keyword in both editors.
+
 # 0.1.0 (2026-12-20)
 
 0.1.0 is the first release of bsc. It includes the backslash compiler, the `bsc` command-line interface, the `bsc-lsp` language server, and the VS Code and Zed extensions.

@@ -6,8 +6,14 @@ module.exports = grammar({
   rules: {
     source_file: $ => repeat($._token),
 
-    _token: $ => choice(
+    _token: $ => choice($.colon, $._block_token),
+
+    // Braces also introduce JSON objects and NBT compounds. A `key: value`
+    // entry is parsed as a pair so highlighting can tell keys from values
+    // without treating function parameter annotations as keys.
+    _block_token: $ => choice(
       $.block,
+      $.bracket,
       $.paren,
       $.declaration_keyword,
       $.control_keyword,
@@ -18,15 +24,40 @@ module.exports = grammar({
       $.self,
       $.selector,
       $.string,
+      $.nbt_string,
       $.number,
       $.identifier,
       $.operator,
       $.punctuation,
     ),
 
-    block: $ => seq('{', repeat($._token), '}'),
+    block: $ => seq('{', repeat(choice($.pair, $._block_token)), '}'),
+
+    bracket: $ => seq('[', repeat($._token), ']'),
 
     paren: $ => seq('(', repeat($._token), ')'),
+
+    pair: $ => seq(
+      field('key', $._pair_key),
+      $.colon,
+      field('value', $._pair_value),
+    ),
+
+    _pair_key: $ => choice($.string, $.nbt_string, $.identifier),
+
+    _pair_value: $ => choice(
+      $.block,
+      $.bracket,
+      $.paren,
+      $.string,
+      $.nbt_string,
+      $.number,
+      $.boolean,
+      $.self,
+      $.selector,
+      $.identifier,
+      $.operator,
+    ),
 
     line_comment: _ => token(seq('//', /.*/)),
 
@@ -62,7 +93,7 @@ module.exports = grammar({
 
     identifier: _ => /[A-Za-z_][A-Za-z0-9_-]*/,
 
-    number: _ => /[0-9]+/,
+    number: _ => /[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?[bBsSlLfFdD]?/,
 
     string: $ => seq(
       '"',
@@ -71,6 +102,14 @@ module.exports = grammar({
     ),
 
     string_content: _ => token.immediate(/[^"\\\n\r]+/),
+
+    nbt_string: $ => seq(
+      "'",
+      repeat(choice($.nbt_string_content, $.escape_sequence)),
+      "'",
+    ),
+
+    nbt_string_content: _ => token.immediate(/[^'\\\n\r]+/),
 
     escape_sequence: _ => token.immediate(/\\(["\\]|.)/),
 
@@ -93,8 +132,9 @@ module.exports = grammar({
       '=',
       '<',
       '>',
-      ':',
     ),
+
+    colon: _ => ':',
 
     punctuation: _ => choice(',', ';', '.'),
   },

@@ -8,6 +8,7 @@ User-visible changes to the bsc compiler and its editor clients.
 
 1. **\[BREAKING!\]** [`crates`] [`bsc`] Install the bsc skill at user level by default. [See details](dev/changelog/details.md#1-breaking-crates-bsc-install-the-bsc-skill-at-user-level-by-default)
 2. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants. [See details](dev/changelog/details.md#2-crates-lang-frontend-allow-strings-and-json-as-compile-time-constants)
+3. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting. [See details](dev/changelog/details.md#3-vscode-zed-distinguish-json-and-nbt-keys-from-values-in-editor-highlighting)
 
 # 0.1.0 (2026-12-20)
 

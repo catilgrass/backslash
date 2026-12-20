@@ -1,80 +1,120 @@
 {
-  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
-  "name": "Backslash",
-  "scopeName": "source.backslash",
-  "patterns": [
-    { "include": "#comments" },
-    { "include": "#strings" },
-    { "include": "#numbers" },
-    { "include": "#keywords" },
-    { "include": "#selectors" }
-  ],
-  "repository": {
-    "comments": {
-      "patterns": [
-        {
-          "name": "comment.line.double-slash.backslash",
-          "match": "//.*$"
-        }
-      ]
-    },
-    "strings": {
-      "patterns": [
-        {
-          "name": "string.quoted.double.backslash",
-          "begin": "\"",
-          "end": "\"",
-          "patterns": [
-            {
-              "name": "constant.character.escape.backslash",
-              "match": "\\\\[\"\\\\]"
-            }
-          ]
+    "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+    "name": "Backslash",
+    "scopeName": "source.backslash",
+    "patterns": [
+        { "include": "#comments" },
+        { "include": "#json-prefix" },
+        { "include": "#strings" },
+        { "include": "#numbers" },
+        { "include": "#keywords" },
+        { "include": "#selectors" },
+        { "include": "#block" }
+    ],
+    "repository": {
+        "comments": {
+            "patterns": [
+                {
+                    "name": "comment.line.double-slash.backslash",
+                    "match": "//.*$"
+                }
+            ]
         },
-        {
-          "name": "string.quoted.single.backslash",
-          "begin": "'",
-          "end": "'",
-          "patterns": [
-            {
-              "name": "constant.character.escape.backslash",
-              "match": "\\\\['\"\\\\]"
-            }
-          ]
-        }
-      ]
-    },
-    "numbers": {
-      "patterns": [
-        {
-          "name": "constant.numeric.decimal.backslash",
-          "match": "\\b[0-9]+\\.[0-9]+(?:[eE][+-]?[0-9]+)?[bBsSlLfFdD]?\\b"
+        "json-prefix": {
+            "patterns": [
+                {
+                    "name": "keyword.other.json.backslash",
+                    "match": "\\bjson\\b(?=\\s*(?:\\{|\\[))"
+                }
+            ]
         },
-        {
-          "name": "constant.numeric.suffixed.backslash",
-          "match": "\\b[0-9]+[bBsSlLfFdD]\\b"
+        "strings": {
+            "patterns": [
+                {
+                    "name": "string.quoted.double.backslash",
+                    "begin": "\"",
+                    "end": "\"",
+                    "patterns": [
+                        {
+                            "name": "constant.character.escape.backslash",
+                            "match": "\\\\[\"\\\\]"
+                        }
+                    ]
+                },
+                {
+                    "name": "string.quoted.single.backslash",
+                    "begin": "'",
+                    "end": "'",
+                    "patterns": [
+                        {
+                            "name": "constant.character.escape.backslash",
+                            "match": "\\\\['\"\\\\]"
+                        }
+                    ]
+                }
+            ]
         },
-        {
-          "name": "constant.numeric.integer.backslash",
-          "match": "\\b[0-9]+\\b"
+        "numbers": {
+            "patterns": [
+                {
+                    "name": "constant.numeric.decimal.backslash",
+                    "match": "\\b[0-9]+\\.[0-9]+(?:[eE][+-]?[0-9]+)?[bBsSlLfFdD]?\\b"
+                },
+                {
+                    "name": "constant.numeric.suffixed.backslash",
+                    "match": "\\b[0-9]+[bBsSlLfFdD]\\b"
+                },
+                {
+                    "name": "constant.numeric.integer.backslash",
+                    "match": "\\b[0-9]+\\b"
+                }
+            ]
+        },
+        "keywords": {
+            "patterns": [
+                {
+                    "name": "keyword.control.backslash",
+                    "match": "\\b(namespace|use|fn|await|const|let|if|else|while|return|execute|as|at|positioned|self|true|false)\\b"
+                }
+            ]
+        },
+        "selectors": {
+            "patterns": [
+                {
+                    "name": "variable.other.selector.backslash",
+                    "match": "@[aeprs]\\b"
+                }
+            ]
+        },
+        "property-keys": {
+            "patterns": [
+                {
+                    "name": "support.type.property-name.json.backslash",
+                    "match": "\"(?:[^\"\\\\]|\\\\.)*\"(?=[ \\t]*:)"
+                },
+                {
+                    "name": "support.type.property-name.nbt.backslash",
+                    "match": "'(?:[^'\\\\]|\\\\.)*'(?=[ \\t]*:)"
+                },
+                {
+                    "name": "support.type.property-name.nbt.backslash",
+                    "match": "\\b[A-Za-z_][A-Za-z0-9_-]*(?=[ \\t]*:)"
+                }
+            ]
+        },
+        "block": {
+            "begin": "\\{",
+            "end": "\\}",
+            "patterns": [
+                { "include": "#comments" },
+                { "include": "#property-keys" },
+                { "include": "#json-prefix" },
+                { "include": "#strings" },
+                { "include": "#numbers" },
+                { "include": "#keywords" },
+                { "include": "#selectors" },
+                { "include": "#block" }
+            ]
         }
-      ]
-    },
-    "keywords": {
-      "patterns": [
-        {
-          "name": "keyword.control.backslash",
-          "match": "\\b(namespace|use|fn|await|const|let|if|else|while|return|execute|as|at|positioned|self|true|false)\\b"
-        }
-      ]
-    },
-    "selectors": {
-      "patterns": [
-        {
-          "name": "variable.other.selector.backslash",
-          "match": "@[aeprs]\\b"
-        }
-      ]
     }
-  }
 }
