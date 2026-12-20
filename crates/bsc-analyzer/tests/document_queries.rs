@@ -678,3 +678,33 @@ fn formatting_preserves_conditional_directives_and_all_branches() {
         "namespace demo;\nfn main() {\n    #if BACKEND_1_20_1\n    tellraw(@a, \"one\");\n    #else\n    tellraw(@a, \"other\");\n    #endif\n}\n"
     );
 }
+
+#[test]
+fn raw_interpolation_occurrences_resolve_in_document_queries() {
+    let source = "\
+namespace rawdoc;
+const LIMIT = 2;
+fn main() {
+    raw {
+        /say {{LIMIT}};
+    };
+}
+";
+    let analysis = analyze_document(source);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let definition = analysis
+        .definitions
+        .iter()
+        .find(|definition| definition.name == "LIMIT")
+        .unwrap_or_else(|| unreachable!("missing LIMIT definition"));
+    let offset = nth_offset(source, "LIMIT", 1);
+    let target = analysis
+        .target_at(offset)
+        .unwrap_or_else(|| unreachable!("missing raw interpolation target"));
+    assert_eq!(target.name, "LIMIT");
+    assert_eq!(target.range, definition.range);
+}

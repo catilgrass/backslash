@@ -4,8 +4,8 @@ use crate::{CompileOutput, compile, document_source};
 use lang_frontend::{
     Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, ConstExpr, Diagnostic,
     ExecuteStmt, FnDecl, HookDecl, IntExpr, NbtExpr, ParamType, Path, PredicateExpr, Program,
-    SelectExpr, SelectorValue, Span, StateDecl, Stmt, TextExpr, TokenKind, ValueType, WhileStmt,
-    codes, lex, parse,
+    RawBlockItem, RawCommandPart, SelectExpr, SelectorValue, Span, StateDecl, Stmt, TextExpr,
+    TokenKind, ValueType, WhileStmt, codes, lex, parse,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -470,7 +470,12 @@ fn collect_block(block: &Block, symbols: &mut Vec<DocumentSymbol>) {
             }
             Stmt::While(statement) => collect_block(&statement.body, symbols),
             Stmt::Execute(statement) => collect_block(&statement.body, symbols),
-            Stmt::Await(_) | Stmt::Call(_) | Stmt::Assign(_) | Stmt::Return(_) => {}
+            Stmt::Await(_)
+            | Stmt::Call(_)
+            | Stmt::Assign(_)
+            | Stmt::Return(_)
+            | Stmt::Raw(_)
+            | Stmt::Proc(_) => {}
         }
     }
 }
@@ -656,6 +661,7 @@ impl<'a> Resolver<'a> {
         self.scopes.pop();
     }
 
+    #[allow(clippy::too_many_lines)]
     fn walk_statements(&mut self, statements: &[Stmt], scope_span: Span) {
         for statement in statements {
             match statement {
@@ -747,6 +753,18 @@ impl<'a> Resolver<'a> {
                     }
                 }
                 Stmt::Execute(statement) => self.walk_execute(statement),
+                Stmt::Raw(block) => {
+                    for item in &block.items {
+                        if let RawBlockItem::Command(command) = item {
+                            for part in &command.parts {
+                                if let RawCommandPart::Interpolation { argument, .. } = part {
+                                    self.walk_call_arg(argument, false);
+                                }
+                            }
+                        }
+                    }
+                }
+                Stmt::Proc(_) => {}
             }
         }
     }

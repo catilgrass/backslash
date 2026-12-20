@@ -7,7 +7,8 @@
 
 use crate::ast::{
     Block, CallArgValue, CallStmt, Condition, ConstExpr, ExecuteStmt, FnDecl, HookDecl, IntExpr,
-    Name, NbtExpr, Path, PredicateExpr, Program, SelectExpr, SelectorValue, Stmt, TextExpr,
+    Name, NbtExpr, Path, PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr,
+    SelectorValue, Stmt, TextExpr,
 };
 use crate::commands;
 use crate::conditional;
@@ -721,6 +722,18 @@ impl RewriteContext<'_> {
                 self.rewrite_int_expr(&mut state.value, false);
             }
             Stmt::Execute(execute) => self.rewrite_execute(execute),
+            Stmt::Raw(block) => {
+                for item in &mut block.items {
+                    if let RawBlockItem::Command(command) = item {
+                        for part in &mut command.parts {
+                            if let RawCommandPart::Interpolation { argument, .. } = part {
+                                self.rewrite_call_arg(&mut argument.value);
+                            }
+                        }
+                    }
+                }
+            }
+            Stmt::Proc(_) => {}
         }
     }
 

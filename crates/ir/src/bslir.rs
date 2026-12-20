@@ -330,6 +330,7 @@ fn format_operation(operation: &Operation) -> String {
             format_text_parts(parts)
         ),
         Operation::Raw { command } => format!("raw command={}", quote(command)),
+        Operation::Proc { text } => format!("proc text={}", quote(text)),
         Operation::FillRelative { from, to, block } => format!(
             "fill_relative from={} to={} block={}",
             format_position(from),
@@ -1636,6 +1637,9 @@ fn operation_from(name: &str, mut fields: Fields) -> Result<Operation, String> {
         },
         "raw" => Operation::Raw {
             command: fields.take_string("command")?,
+        },
+        "proc" => Operation::Proc {
+            text: fields.take_string("text")?,
         },
         "fill_relative" => Operation::FillRelative {
             from: position_value(fields.take("from")?, "field `from`")?,

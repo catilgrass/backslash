@@ -95,6 +95,10 @@ pub enum TokenKind {
     Text(String),
     /// A validated JSON object or array literal, storing its raw JSON text.
     Json(String),
+    /// A complete `raw { ... }` block.
+    RawBlock(Vec<RawBlockItemToken>),
+    /// A complete `proc { ... }` block.
+    ProcBlock(String),
     /// A single-quoted NBT string literal.
     NbtText(String),
     /// A numeric literal with an NBT suffix or a floating-point form.
@@ -157,6 +161,50 @@ pub enum TokenKind {
     Eof,
 }
 
+/// One item in a `raw` block before parser lowering.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RawBlockItemToken {
+    /// A single backend command item.
+    Command(RawCommandToken),
+    /// A literal backend text item.
+    Proc {
+        /// Decoded backend text.
+        text: String,
+        /// Source span from `proc` through its closing brace.
+        span: Span,
+    },
+}
+
+/// A raw command split into literal and interpolation parts.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RawCommandToken {
+    /// Ordered command text parts.
+    pub parts: Vec<RawCommandPartToken>,
+    /// Source span from the first non-whitespace character through `;`.
+    pub span: Span,
+}
+
+/// One piece of a raw command.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RawCommandPartToken {
+    /// Decoded literal command text.
+    Text {
+        /// Decoded source text.
+        value: String,
+        /// Source span of the literal chunk.
+        span: Span,
+    },
+    /// A compile-time interpolation expression.
+    Interpolation {
+        /// Source text between `{{` and `}}`.
+        source: String,
+        /// Source span from `{{` through `}}`.
+        span: Span,
+        /// Source span of the expression between the braces.
+        expression_span: Span,
+    },
+}
+
 /// One token and its byte span in the source snapshot.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Token {
@@ -180,6 +228,30 @@ pub struct LexOutput {
 pub fn lex(source: &str) -> LexOutput {
     let mut lexer = Lexer::new(source);
     lexer.run();
+    LexOutput {
+        tokens: lexer.tokens,
+        diagnostics: lexer.diagnostics,
+    }
+}
+
+/// Lexes a standalone expression fragment whose byte spans start at `base`.
+pub(crate) fn lex_expression_fragment(source: &str, base: usize) -> LexOutput {
+    let mut lexer = Lexer::new(source);
+    // Seed the previous-token context with an assignment so a leading `json`
+    // soft literal is recognized exactly as it would be after `=` or a comma
+    // in a full expression. Remove the synthetic token before returning.
+    lexer.tokens.push(Token {
+        kind: TokenKind::Equal,
+        span: Span::point(base),
+    });
+    lexer.run();
+    lexer.tokens.remove(0);
+    for token in &mut lexer.tokens {
+        token.span = Span::new(token.span.start + base, token.span.end + base);
+    }
+    for diagnostic in &mut lexer.diagnostics {
+        diagnostic.span = Span::new(diagnostic.span.start + base, diagnostic.span.end + base);
+    }
     LexOutput {
         tokens: lexer.tokens,
         diagnostics: lexer.diagnostics,
@@ -311,6 +383,19 @@ impl<'source> Lexer<'source> {
             && let Some(body_start) = self.json_body_start()
         {
             self.lex_json_literal(start, body_start);
+            return;
+        }
+        let is_raw = &self.source[start..self.position] == "raw";
+        let is_proc = &self.source[start..self.position] == "proc";
+        if (is_raw || is_proc)
+            && let Some(brace) = block_brace_after(self.source, self.position)
+        {
+            self.position = brace;
+            if is_raw {
+                self.lex_raw_block(start);
+            } else {
+                self.lex_proc_statement(start);
+            }
             return;
         }
         let text = &self.source[start..self.position];
@@ -675,6 +760,429 @@ impl<'source> Lexer<'source> {
             Span::new(start, self.position),
             "invalid selector literal; v0.1 supports @a, @e, @p, @r, and @s",
         );
+    }
+
+    fn lex_raw_block(&mut self, start: usize) {
+        self.position += 1;
+        let mut items = Vec::new();
+        loop {
+            self.skip_raw_space();
+            if self.position >= self.source.len() {
+                self.push_error(
+                    codes::SYNTAX,
+                    Span::new(start, self.position),
+                    "unterminated raw block; expected `}`",
+                );
+                break;
+            }
+            let Some(character) = self.source[self.position..].chars().next() else {
+                break;
+            };
+            if character == '}' {
+                self.position += 1;
+                self.push(TokenKind::RawBlock(items), Span::new(start, self.position));
+                return;
+            }
+            if character == ';' {
+                self.push_error(
+                    codes::SYNTAX,
+                    Span::new(self.position, self.position + 1),
+                    "raw block contains an empty command",
+                );
+                self.position += 1;
+                continue;
+            }
+            if let Some(brace) = self.raw_proc_brace_start() {
+                let item_start = self.position;
+                self.position = brace + 1;
+                let text = self.lex_proc_text(item_start);
+                items.push(RawBlockItemToken::Proc {
+                    text,
+                    span: Span::new(item_start, self.position),
+                });
+                self.skip_raw_space();
+                if self.source[self.position..].starts_with(';') {
+                    self.position += 1;
+                }
+                continue;
+            }
+            if let Some(item) = self.lex_raw_command() {
+                items.push(item);
+            }
+        }
+        self.push(TokenKind::RawBlock(items), Span::new(start, self.position));
+    }
+
+    fn lex_proc_statement(&mut self, start: usize) {
+        self.position += 1;
+        let text = self.lex_proc_text(start);
+        self.push(TokenKind::ProcBlock(text), Span::new(start, self.position));
+    }
+
+    fn lex_proc_text(&mut self, start: usize) -> String {
+        let mut text = String::new();
+        loop {
+            let Some(character) = self.source[self.position..].chars().next() else {
+                self.push_error(
+                    codes::SYNTAX,
+                    Span::new(start, self.position),
+                    "unterminated proc block; expected `}`",
+                );
+                return text;
+            };
+            if character == '\\' {
+                let next = self.source[self.position + 1..].chars().next();
+                match next {
+                    Some('\\') => {
+                        text.push('\\');
+                        self.position += 2;
+                    }
+                    Some('}') => {
+                        text.push('}');
+                        self.position += 2;
+                    }
+                    Some(_) | None => {
+                        text.push('\\');
+                        self.position += 1;
+                    }
+                }
+                continue;
+            }
+            if character == '}' {
+                self.position += 1;
+                return text;
+            }
+            text.push(character);
+            self.position += character.len_utf8();
+        }
+    }
+
+    fn raw_proc_brace_start(&self) -> Option<usize> {
+        let rest = self.source.get(self.position..)?;
+        if !rest.starts_with("proc") {
+            return None;
+        }
+        let mut index = self.position + "proc".len();
+        let next = self.source[index..].chars().next()?;
+        if !next.is_whitespace() && next != '{' {
+            return None;
+        }
+        while let Some(character) = self.source[index..].chars().next() {
+            if character.is_whitespace() {
+                index += character.len_utf8();
+            } else {
+                break;
+            }
+        }
+        self.source[index..].starts_with('{').then_some(index)
+    }
+
+    fn skip_raw_space(&mut self) {
+        while let Some(character) = self.source[self.position..].chars().next() {
+            if character.is_whitespace() {
+                self.position += character.len_utf8();
+            } else {
+                break;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn lex_raw_command(&mut self) -> Option<RawBlockItemToken> {
+        let command_start = self.position;
+        let mut parts = Vec::new();
+        let mut literal = String::new();
+        let mut literal_start: Option<usize> = None;
+        let mut quote: Option<char> = None;
+        let mut closing: Vec<char> = Vec::new();
+        let mut terminated = false;
+        while let Some(character) = self.source[self.position..].chars().next() {
+            let position = self.position;
+            if self.source[position..].starts_with("{{") {
+                flush_raw_text(&mut parts, &mut literal, &mut literal_start, position);
+                let interpolation_start = position;
+                self.position += 2;
+                let expression_start = self.position;
+                let (expression_end, interpolation_end) =
+                    self.lex_raw_interpolation(interpolation_start, expression_start);
+                parts.push(RawCommandPartToken::Interpolation {
+                    source: self.source[expression_start..expression_end].to_owned(),
+                    span: Span::new(interpolation_start, interpolation_end),
+                    expression_span: Span::new(expression_start, expression_end),
+                });
+                self.position = interpolation_end;
+                continue;
+            }
+            if character == '\r' || character == '\n' {
+                if literal_start.is_none() {
+                    literal_start = Some(position);
+                }
+                literal.push(' ');
+                if character == '\r' && self.source[position + 1..].starts_with('\n') {
+                    self.position += 2;
+                } else {
+                    self.position += 1;
+                }
+                continue;
+            }
+            if character == '\\' {
+                if literal_start.is_none() {
+                    literal_start = Some(position);
+                }
+                let next = self.source[position + 1..].chars().next();
+                if next == Some('\\') {
+                    literal.push('\\');
+                    self.position += 2;
+                } else if self.source[position..].starts_with("\\{{") {
+                    literal.push_str("{{");
+                    self.position += 3;
+                } else if quote.is_some() {
+                    literal.push('\\');
+                    if let Some(escaped) = next {
+                        if escaped == '\r' || escaped == '\n' {
+                            literal.push(' ');
+                            if escaped == '\r' && self.source[position + 2..].starts_with('\n') {
+                                self.position += 3;
+                            } else {
+                                self.position += 2;
+                            }
+                        } else {
+                            literal.push(escaped);
+                            self.position += 1 + escaped.len_utf8();
+                        }
+                    } else {
+                        self.position += 1;
+                    }
+                } else {
+                    literal.push('\\');
+                    self.position += 1;
+                }
+                continue;
+            }
+            if let Some(open) = quote {
+                if literal_start.is_none() {
+                    literal_start = Some(position);
+                }
+                literal.push(character);
+                self.position += character.len_utf8();
+                if character == open {
+                    quote = None;
+                }
+                continue;
+            }
+            match character {
+                '"' | '\'' => {
+                    if literal_start.is_none() {
+                        literal_start = Some(position);
+                    }
+                    literal.push(character);
+                    self.position += 1;
+                    quote = Some(character);
+                }
+                '(' => {
+                    if literal_start.is_none() {
+                        literal_start = Some(position);
+                    }
+                    literal.push('(');
+                    self.position += 1;
+                    closing.push(')');
+                }
+                '[' => {
+                    if literal_start.is_none() {
+                        literal_start = Some(position);
+                    }
+                    literal.push('[');
+                    self.position += 1;
+                    closing.push(']');
+                }
+                '{' => {
+                    if literal_start.is_none() {
+                        literal_start = Some(position);
+                    }
+                    literal.push('{');
+                    self.position += 1;
+                    closing.push('}');
+                }
+                ')' | ']' => {
+                    if literal_start.is_none() {
+                        literal_start = Some(position);
+                    }
+                    literal.push(character);
+                    self.position += 1;
+                    if closing.last() == Some(&character) {
+                        closing.pop();
+                    }
+                }
+                '}' => {
+                    if closing.last() == Some(&'}') {
+                        if literal_start.is_none() {
+                            literal_start = Some(position);
+                        }
+                        literal.push('}');
+                        self.position += 1;
+                        closing.pop();
+                    } else {
+                        flush_raw_text(&mut parts, &mut literal, &mut literal_start, position);
+                        self.push_error(
+                            codes::SYNTAX,
+                            Span::new(position, position + 1),
+                            "raw command must end with `;` before the closing `}` of the raw block",
+                        );
+                        return None;
+                    }
+                }
+                ';' if closing.is_empty() => {
+                    flush_raw_text(&mut parts, &mut literal, &mut literal_start, position);
+                    self.position += 1;
+                    terminated = true;
+                    break;
+                }
+                other => {
+                    if literal_start.is_none() {
+                        literal_start = Some(position);
+                    }
+                    literal.push(other);
+                    self.position += other.len_utf8();
+                }
+            }
+        }
+        if !terminated {
+            return None;
+        }
+        trim_raw_command_parts(&mut parts);
+        Some(RawBlockItemToken::Command(RawCommandToken {
+            parts,
+            span: Span::new(command_start, self.position),
+        }))
+    }
+
+    fn lex_raw_interpolation(
+        &mut self,
+        open_start: usize,
+        expression_start: usize,
+    ) -> (usize, usize) {
+        let mut index = expression_start;
+        let mut quote: Option<char> = None;
+        let mut closing: Vec<char> = Vec::new();
+        while index < self.source.len() {
+            let rest = &self.source[index..];
+            let Some(character) = rest.chars().next() else {
+                break;
+            };
+            if let Some(open) = quote {
+                if character == '\\' {
+                    index += 1;
+                    if let Some(escaped) = self.source[index..].chars().next() {
+                        index += escaped.len_utf8();
+                    }
+                    continue;
+                }
+                if character == open {
+                    quote = None;
+                }
+                index += character.len_utf8();
+                continue;
+            }
+            if rest.starts_with("//") {
+                index += 2;
+                while let Some(comment) = self.source[index..].chars().next() {
+                    if comment == '\n' {
+                        break;
+                    }
+                    index += comment.len_utf8();
+                }
+                continue;
+            }
+            match character {
+                '"' | '\'' => {
+                    quote = Some(character);
+                    index += character.len_utf8();
+                }
+                '(' => {
+                    closing.push(')');
+                    index += 1;
+                }
+                '[' => {
+                    closing.push(']');
+                    index += 1;
+                }
+                '{' => {
+                    closing.push('}');
+                    index += 1;
+                }
+                ')' | ']' | '}' => {
+                    if character == '}' && closing.is_empty() && rest.starts_with("}}") {
+                        let expression_end = index;
+                        self.position = index + 2;
+                        return (expression_end, index + 2);
+                    }
+                    if closing.last() == Some(&character) {
+                        closing.pop();
+                    }
+                    index += character.len_utf8();
+                }
+                _ => index += character.len_utf8(),
+            }
+        }
+        self.position = self.source.len();
+        self.push_error(
+            codes::SYNTAX,
+            Span::new(open_start, self.position),
+            "unterminated raw interpolation; expected `}}`",
+        );
+        (self.position, self.position)
+    }
+}
+
+fn block_brace_after(source: &str, mut index: usize) -> Option<usize> {
+    while index < source.len() {
+        let rest = &source[index..];
+        let character = rest.chars().next()?;
+        if character.is_whitespace() {
+            index += character.len_utf8();
+            continue;
+        }
+        if rest.starts_with("//") {
+            index += 2;
+            while let Some(comment) = source[index..].chars().next() {
+                index += comment.len_utf8();
+                if comment == '\n' {
+                    break;
+                }
+            }
+            continue;
+        }
+        return (character == '{').then_some(index);
+    }
+    None
+}
+
+fn flush_raw_text(
+    parts: &mut Vec<RawCommandPartToken>,
+    literal: &mut String,
+    literal_start: &mut Option<usize>,
+    end: usize,
+) {
+    if let Some(start) = literal_start.take() {
+        if literal.is_empty() {
+            literal.clear();
+        } else {
+            parts.push(RawCommandPartToken::Text {
+                value: std::mem::take(literal),
+                span: Span::new(start, end),
+            });
+        }
+    }
+}
+
+fn trim_raw_command_parts(parts: &mut Vec<RawCommandPartToken>) {
+    while let Some(RawCommandPartToken::Text { value, .. }) = parts.last_mut() {
+        value.truncate(value.trim_end().len());
+        if value.is_empty() {
+            parts.pop();
+        } else {
+            break;
+        }
     }
 }
 

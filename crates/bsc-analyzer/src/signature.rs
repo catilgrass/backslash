@@ -3,8 +3,8 @@
 use crate::document_source;
 use lang_frontend::{
     Block, CallArgValue, CallStmt, Condition, ConstExpr, FnDecl, HookDecl, IntExpr, ParamType,
-    Path, PredicateExpr, Program, SelectExpr, SelectorValue, Span, Stmt, TextExpr, ValueType, lex,
-    parse,
+    Path, PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr, SelectorValue, Span,
+    Stmt, TextExpr, ValueType, lex, parse,
 };
 
 /// One active call signature with parameter labels and the active parameter.
@@ -161,6 +161,32 @@ fn collect_statement(statement: &Stmt, program: &Program, candidates: &mut Vec<C
             }
             collect_block(&statement.body, program, candidates);
         }
+        Stmt::Raw(block) => {
+            for item in &block.items {
+                if let RawBlockItem::Command(command) = item {
+                    for part in &command.parts {
+                        if let RawCommandPart::Interpolation { argument, .. } = part {
+                            match &argument.value {
+                                CallArgValue::Int(expression) => {
+                                    collect_expression(expression, program, candidates);
+                                }
+                                CallArgValue::Select(select) => {
+                                    collect_select(select, program, candidates);
+                                }
+                                CallArgValue::TextExpr(expression) => {
+                                    collect_text_expression(expression, program, candidates);
+                                }
+                                CallArgValue::Selector(_)
+                                | CallArgValue::Text(_)
+                                | CallArgValue::Nbt(_)
+                                | CallArgValue::SelfValue => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Stmt::Proc(_) => {}
     }
 }
 

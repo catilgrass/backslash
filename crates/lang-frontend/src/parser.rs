@@ -4,12 +4,15 @@ use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
     ConstExpr, ExecuteStmt, ExportDecl, FnDecl, HookBinding, HookBlockFilter, HookDecl,
     HookDimensionFilter, HookTextFilter, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name,
-    NbtEntry, NbtExpr, NearestBlockTarget, Param, ParamType, Path, PredicateExpr, Program,
-    ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, TargetBlockTarget,
-    TextExpr, UseDecl, ValueType, WhileStmt,
+    NbtEntry, NbtExpr, NearestBlockTarget, Param, ParamType, Path, PredicateExpr, ProcStmt,
+    Program, RawBlock, RawBlockItem, RawCommand, RawCommandPart, ReturnStmt, SelectExpr,
+    SelectorValue, StatHookSpec, StateDecl, Stmt, TargetBlockTarget, TextExpr, UseDecl, ValueType,
+    WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
-use crate::lexer::{Keyword, Token, TokenKind};
+use crate::lexer::{
+    Keyword, RawBlockItemToken, RawCommandPartToken, Token, TokenKind, lex_expression_fragment,
+};
 use crate::span::Span;
 
 /// Result of parsing one token stream.
@@ -1290,6 +1293,14 @@ impl<'tokens> Parser<'tokens> {
                 if let Some(declaration) = self.parse_state_declaration() {
                     statements.push(Stmt::State(declaration));
                 }
+            } else if matches!(self.current().kind, TokenKind::RawBlock(_)) {
+                if let Some(statement) = self.parse_raw_block() {
+                    statements.push(Stmt::Raw(statement));
+                }
+            } else if matches!(self.current().kind, TokenKind::ProcBlock(_)) {
+                if let Some(statement) = self.parse_proc_statement() {
+                    statements.push(Stmt::Proc(statement));
+                }
             } else if self.is_assignment_start() {
                 if let Some(statement) = self.parse_assignment() {
                     statements.push(Stmt::Assign(statement));
@@ -1319,6 +1330,98 @@ impl<'tokens> Parser<'tokens> {
             statements,
             span: start.join(end),
         }
+    }
+
+    fn parse_raw_block(&mut self) -> Option<RawBlock> {
+        let Token { kind, span } = self.current().clone();
+        let TokenKind::RawBlock(items) = kind else {
+            return None;
+        };
+        self.bump();
+        let mut parsed_items = Vec::new();
+        let mut failed = false;
+        for item in items {
+            match item {
+                RawBlockItemToken::Command(command) => {
+                    let mut parts = Vec::new();
+                    let mut command_ok = true;
+                    for part in command.parts {
+                        match part {
+                            RawCommandPartToken::Text { value, span } => {
+                                parts.push(RawCommandPart::Text { value, span });
+                            }
+                            RawCommandPartToken::Interpolation {
+                                source,
+                                span,
+                                expression_span,
+                            } => {
+                                if let Some(argument) =
+                                    self.parse_raw_interpolation(&source, expression_span)
+                                {
+                                    parts.push(RawCommandPart::Interpolation {
+                                        argument: Box::new(argument),
+                                        span,
+                                    });
+                                } else {
+                                    command_ok = false;
+                                }
+                            }
+                        }
+                    }
+                    if command_ok {
+                        parsed_items.push(RawBlockItem::Command(RawCommand {
+                            parts,
+                            span: command.span,
+                        }));
+                    } else {
+                        failed = true;
+                    }
+                }
+                RawBlockItemToken::Proc { text, span } => {
+                    parsed_items.push(RawBlockItem::Proc(ProcStmt { text, span }));
+                }
+            }
+        }
+        self.expect_semicolon("after the raw block");
+        if failed {
+            return None;
+        }
+        Some(RawBlock {
+            items: parsed_items,
+            span,
+        })
+    }
+
+    fn parse_proc_statement(&mut self) -> Option<ProcStmt> {
+        let Token { kind, span } = self.current().clone();
+        let TokenKind::ProcBlock(text) = kind else {
+            return None;
+        };
+        self.bump();
+        self.expect_semicolon("after the proc block");
+        Some(ProcStmt { text, span })
+    }
+
+    fn parse_raw_interpolation(&mut self, source: &str, expression_span: Span) -> Option<CallArg> {
+        let lexed = lex_expression_fragment(source, expression_span.start);
+        let mut parser = Parser::new(&lexed.tokens, false);
+        let argument = parser.parse_call_argument();
+        let at_eof = parser.at_eof();
+        if argument.is_some() && !at_eof {
+            let span = parser.current().span;
+            parser.error(
+                codes::SYNTAX,
+                span,
+                "unexpected token in raw interpolation expression",
+            );
+        }
+        let nested_ok = lexed.diagnostics.is_empty()
+            && parser.diagnostics.is_empty()
+            && argument.is_some()
+            && at_eof;
+        self.diagnostics.extend(lexed.diagnostics);
+        self.diagnostics.extend(parser.diagnostics);
+        if nested_ok { argument } else { None }
     }
 
     fn check_unsupported_statement(&self) -> bool {

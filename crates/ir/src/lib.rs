@@ -390,6 +390,11 @@ pub enum Operation {
         /// Single command line without leading slash or newlines.
         command: String,
     },
+    /// Literal backend text injected at this position without target checks.
+    Proc {
+        /// Exact decoded backend text, including any line breaks.
+        text: String,
+    },
     /// Fill or clear a relative block region around the current entity.
     FillRelative {
         /// First corner offsets.
@@ -707,6 +712,11 @@ impl BlockBuilder {
                     self.blocks[current].operations.push(Operation::Raw {
                         command: command.clone(),
                     });
+                }
+                AnalyzedStmt::Proc { text, .. } => {
+                    self.blocks[current]
+                        .operations
+                        .push(Operation::Proc { text: text.clone() });
                 }
                 AnalyzedStmt::FillRelative {
                     from, to, block, ..

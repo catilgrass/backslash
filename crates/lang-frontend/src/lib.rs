@@ -24,9 +24,10 @@ pub mod span;
 pub use ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
     ConstExpr, ExecuteStmt, ExportDecl, FnDecl, HookBinding, HookDecl, IfStmt, IntExpr, IntOp,
-    LetStmt, LetTextStmt, Name, NbtEntry, NbtExpr, Param, ParamType, Path, PredicateExpr, Program,
-    ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, TargetBlockTarget,
-    TextExpr, UseDecl, ValueType, WhileStmt,
+    LetStmt, LetTextStmt, Name, NbtEntry, NbtExpr, Param, ParamType, Path, PredicateExpr, ProcStmt,
+    Program, RawBlock, RawBlockItem, RawCommand, RawCommandPart, ReturnStmt, SelectExpr,
+    SelectorValue, StatHookSpec, StateDecl, Stmt, TargetBlockTarget, TextExpr, UseDecl, ValueType,
+    WhileStmt,
 };
 pub use diagnostic::{Diagnostic, Severity, codes};
 pub use lexer::{Keyword, LexOutput, Token, TokenKind, lex};

@@ -789,7 +789,7 @@ fn function_has_raw(function: &Function) -> bool {
         block
             .operations
             .iter()
-            .any(|operation| matches!(operation, Operation::Raw { .. }))
+            .any(|operation| matches!(operation, Operation::Raw { .. } | Operation::Proc { .. }))
     })
 }
 

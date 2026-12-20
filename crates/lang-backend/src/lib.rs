@@ -193,7 +193,7 @@ fn function_has_raw(function: &Function) -> bool {
         block
             .operations
             .iter()
-            .any(|operation| matches!(operation, Operation::Raw { .. }))
+            .any(|operation| matches!(operation, Operation::Raw { .. } | Operation::Proc { .. }))
     })
 }
 
@@ -978,6 +978,11 @@ fn append_operations(
                 );
             }
             Operation::Raw { command } => lines.push(command.clone()),
+            Operation::Proc { text } => {
+                if !text.is_empty() {
+                    lines.extend(text.split('\n').map(str::to_owned));
+                }
+            }
             Operation::FillRelative { from, to, block } => {
                 lines.push(format!(
                     "fill {} {} {} {} {} {} {block}",

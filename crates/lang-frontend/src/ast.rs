@@ -463,6 +463,10 @@ pub enum Stmt {
     State(StateDecl),
     /// An `execute ... { ... }` block.
     Execute(Box<ExecuteStmt>),
+    /// A `raw { ... };` block of backend commands and proc injections.
+    Raw(RawBlock),
+    /// A standalone `proc { ... };` backend text injection.
+    Proc(ProcStmt),
 }
 
 impl Stmt {
@@ -481,8 +485,65 @@ impl Stmt {
             Self::Return(statement) => statement.span,
             Self::State(declaration) => declaration.span,
             Self::Execute(statement) => statement.span,
+            Self::Raw(statement) => statement.span,
+            Self::Proc(statement) => statement.span,
         }
     }
+}
+
+/// A `raw { ... };` block of backend commands and proc injections.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RawBlock {
+    /// Items in source order.
+    pub items: Vec<RawBlockItem>,
+    /// Span of the raw block inside its braces.
+    pub span: Span,
+}
+
+/// One item inside a raw block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RawBlockItem {
+    /// A backend command terminated by `;`.
+    Command(RawCommand),
+    /// A proc block that injects literal backend text.
+    Proc(ProcStmt),
+}
+
+/// A backend command with optional compile-time interpolations.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RawCommand {
+    /// Command text in source order.
+    pub parts: Vec<RawCommandPart>,
+    /// Span of the command.
+    pub span: Span,
+}
+
+/// One piece of a raw command.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RawCommandPart {
+    /// Decoded literal command text.
+    Text {
+        /// Decoded source text.
+        value: String,
+        /// Span of the source literal.
+        span: Span,
+    },
+    /// A compile-time value interpolated into the command.
+    Interpolation {
+        /// Compile-time value expression.
+        argument: Box<CallArg>,
+        /// Span of the interpolation including braces.
+        span: Span,
+    },
+}
+
+/// A literal backend text injection.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProcStmt {
+    /// Decoded backend text.
+    pub text: String,
+    /// Span of the proc block.
+    pub span: Span,
 }
 
 /// An execute-context block that is lowered to its own function.

@@ -4,15 +4,17 @@ use crate::TEMPLATE_FUNCTION_PREFIX;
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
     ConstExpr, ExecuteStmt, FnDecl, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name,
-    NbtExpr, ParamType, Path, PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue,
-    StateDecl, Stmt, TextExpr, ValueType, WhileStmt,
+    NbtExpr, ParamType, Path, PredicateExpr, ProcStmt, Program, RawBlock, RawBlockItem, RawCommand,
+    RawCommandPart, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, TextExpr, ValueType,
+    WhileStmt,
 };
 use crate::commands;
 use crate::diagnostic::{Diagnostic, codes};
 use crate::nbt::{NbtKind, NbtValue};
 use crate::span::Span;
-use mc_profile::{BackendProfile, BlockVocabulary, ProfileId};
+use mc_profile::{BackendProfile, BlockVocabulary, ProfileId, TextEncoding};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 /// A fully checked v0.1 program.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -181,6 +183,13 @@ pub enum AnalyzedStmt {
     Raw {
         /// Trimmed command text.
         command: String,
+        /// Source span.
+        span: Span,
+    },
+    /// Literal backend text injected at the current function position.
+    Proc {
+        /// Decoded backend text.
+        text: String,
         /// Source span.
         span: Span,
     },
@@ -370,6 +379,7 @@ impl AnalyzedStmt {
             Self::Tellraw { span, .. }
             | Self::TellrawParts { span, .. }
             | Self::Raw { span, .. }
+            | Self::Proc { span, .. }
             | Self::VanillaCommand { span, .. }
             | Self::FillRelative { span, .. }
             | Self::Translate { span, .. }
@@ -853,6 +863,18 @@ impl<'a> TemplateBodyScan<'a> {
                 }
                 self.scan_block(&statement.body);
             }
+            Stmt::Raw(block) => {
+                for item in &block.items {
+                    if let RawBlockItem::Command(command) = item {
+                        for part in &command.parts {
+                            if let RawCommandPart::Interpolation { argument, .. } = part {
+                                self.scan_call_arg(argument);
+                            }
+                        }
+                    }
+                }
+            }
+            Stmt::Proc(_) => {}
         }
     }
 
@@ -1757,6 +1779,30 @@ impl Analyzer {
                 Stmt::Execute(statement) => {
                     if let Some(statement) = self.check_execute(statement, declared) {
                         checked.push(statement);
+                    }
+                }
+                Stmt::Raw(block) => {
+                    if self.returns_int {
+                        self.error(
+                            codes::PURITY_VIOLATION,
+                            "type",
+                            block.span,
+                            "pure Int functions cannot contain raw blocks",
+                        );
+                    } else {
+                        checked.extend(self.check_raw_block(block));
+                    }
+                }
+                Stmt::Proc(statement) => {
+                    if self.returns_int {
+                        self.error(
+                            codes::PURITY_VIOLATION,
+                            "type",
+                            statement.span,
+                            "pure Int functions cannot contain proc blocks",
+                        );
+                    } else {
+                        checked.push(Self::check_proc(statement));
                     }
                 }
                 Stmt::State(declaration) => {
@@ -5213,6 +5259,148 @@ impl Analyzer {
         })
     }
 
+    fn check_raw_block(&mut self, block: &RawBlock) -> Vec<AnalyzedStmt> {
+        let mut checked = Vec::new();
+        for item in &block.items {
+            match item {
+                RawBlockItem::Command(command) => {
+                    if let Some(statement) = self.check_raw_command(command) {
+                        checked.push(statement);
+                    }
+                }
+                RawBlockItem::Proc(statement) => checked.push(Self::check_proc(statement)),
+            }
+        }
+        checked
+    }
+
+    fn check_raw_command(&mut self, command: &RawCommand) -> Option<AnalyzedStmt> {
+        let mut text = String::new();
+        for part in &command.parts {
+            match part {
+                RawCommandPart::Text { value, .. } => text.push_str(value),
+                RawCommandPart::Interpolation { argument, .. } => {
+                    let value = self.resolve_raw_interpolation(argument)?;
+                    text.push_str(&value);
+                }
+            }
+        }
+        let trimmed = text.trim();
+        let raw = trimmed.strip_prefix('/').map_or(trimmed, str::trim_start);
+        match validate_raw_command(raw, self.profile.functions.macros) {
+            Ok(validated) => Some(AnalyzedStmt::Raw {
+                command: validated,
+                span: command.span,
+            }),
+            Err(message) => {
+                self.error(codes::INVALID_RAW, "type", command.span, message);
+                None
+            }
+        }
+    }
+
+    fn check_proc(statement: &ProcStmt) -> AnalyzedStmt {
+        AnalyzedStmt::Proc {
+            text: statement.text.clone(),
+            span: statement.span,
+        }
+    }
+
+    fn resolve_raw_interpolation(&mut self, argument: &CallArg) -> Option<String> {
+        match &argument.value {
+            CallArgValue::Selector(selector) => Some(selector.clone()),
+            CallArgValue::Select(select) => {
+                self.resolve_selector(&SelectorValue::Select(select.clone()))
+            }
+            CallArgValue::Text(text) => Some(self.render_raw_text(text)),
+            CallArgValue::TextExpr(expression) => {
+                let text = self.evaluate_text_expr(expression)?;
+                Some(self.render_raw_text(&text))
+            }
+            CallArgValue::Int(IntExpr::Constant(path)) if path.segments.len() == 1 => {
+                let name = path.segments[0].text.as_str();
+                let span = argument.span;
+                if self.variables.contains_key(name)
+                    || self.anchors.contains_key(name)
+                    || self.hook_entity_bindings.contains(name)
+                {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        span,
+                        format!(
+                            "raw interpolation requires a compile-time value; runtime value `{name}` cannot be used"
+                        ),
+                    );
+                    return None;
+                }
+                if let Some(text) = self.local_texts.get(name).cloned() {
+                    return Some(self.render_raw_text(&text));
+                }
+                if self.top_texts.contains_key(name) {
+                    let text = self.resolve_top_text(name, span)?;
+                    return Some(self.render_raw_text(&text));
+                }
+                if let Some(selector) = self.local_selectors.get(name).cloned() {
+                    return Some(selector);
+                }
+                if let Some(selector) = self.top_selector_values.get(name).cloned() {
+                    return Some(selector);
+                }
+                if self.top_selectors.contains_key(name) {
+                    return None;
+                }
+                if let Some(value) = self.local_constants.get(name).copied() {
+                    return Some(value.to_string());
+                }
+                if self.top_constants.contains_key(name) {
+                    return self
+                        .resolve_top_constant(name, span)
+                        .map(|value| value.to_string());
+                }
+                if self.local_nbt.contains_key(name) || self.top_nbt.contains_key(name) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        span,
+                        format!("NBT constant `{name}` cannot be interpolated into raw commands"),
+                    );
+                    return None;
+                }
+                self.evaluate(&IntExpr::Constant(path.clone()))
+                    .map(|value| value.to_string())
+            }
+            CallArgValue::Int(expression) => {
+                self.evaluate(expression).map(|value| value.to_string())
+            }
+            CallArgValue::SelfValue => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    "raw interpolation requires a compile-time value; runtime value `self` cannot be used",
+                );
+                None
+            }
+            CallArgValue::Nbt(_) => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    "NBT values cannot be interpolated into raw commands",
+                );
+                None
+            }
+        }
+    }
+
+    fn render_raw_text(&self, text: &str) -> String {
+        match self.profile.text.encoding {
+            TextEncoding::Json => format!("{{\"text\":{}}}", raw_json_string(text)),
+            TextEncoding::Snbt => format!("{{text:{}}}", raw_snbt_string(text)),
+        }
+    }
+
     fn check_raw(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
         if statement.args.len() != 1 {
             self.error(
@@ -5678,6 +5866,7 @@ fn collect_statement_calls(caller: &str, statements: &[AnalyzedStmt], calls: &mu
             }
             AnalyzedStmt::Tellraw { .. }
             | AnalyzedStmt::Raw { .. }
+            | AnalyzedStmt::Proc { .. }
             | AnalyzedStmt::VanillaCommand { .. }
             | AnalyzedStmt::FillRelative { .. }
             | AnalyzedStmt::Translate { .. }
@@ -5968,6 +6157,53 @@ fn validate_function_line_syntax(command: &str, label: &str, macros: bool) -> Re
         ));
     }
     Ok(())
+}
+
+// Keep raw interpolation text components byte-identical to the backend's
+// constant text-component encoders so the command validated here is exactly
+// the command emitted in the generated function.
+fn raw_json_string(text: &str) -> String {
+    let mut output = String::with_capacity(text.len() + 2);
+    output.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => output.push_str("\\\""),
+            '\\' => output.push_str("\\\\"),
+            '\u{08}' => output.push_str("\\b"),
+            '\u{0c}' => output.push_str("\\f"),
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            other if other.is_control() => {
+                let _ = write!(&mut output, "\\u{:04x}", u32::from(other));
+            }
+            other => output.push(other),
+        }
+    }
+    output.push('"');
+    output
+}
+
+fn raw_snbt_string(text: &str) -> String {
+    let mut output = String::with_capacity(text.len() + 2);
+    output.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => output.push_str("\\\""),
+            '\\' => output.push_str("\\\\"),
+            '\u{08}' => output.push_str("\\b"),
+            '\u{0c}' => output.push_str("\\f"),
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            other if other.is_control() => {
+                let _ = write!(&mut output, "\\u{:04x}", u32::from(other));
+            }
+            other => output.push(other),
+        }
+    }
+    output.push('"');
+    output
 }
 
 fn validate_raw_command(command: &str, macros: bool) -> Result<String, String> {
