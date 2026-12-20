@@ -12,5 +12,5 @@ languages = ["Backslash"]
 
 [grammars.backslash]
 repository = "https://github.com/catilgrass/backslash"
-rev = "5279659d63223e11ec30a974a675a55eaa848957"
+rev = "d2a0c7551b325b5412a552ddde62f30794ebc4d5"
 path = "tree-sitter"
