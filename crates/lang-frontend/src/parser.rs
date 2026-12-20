@@ -4,8 +4,9 @@ use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
     ConstExpr, ExecuteStmt, FnDecl, HookBinding, HookBlockFilter, HookDecl, HookDimensionFilter,
     HookTextFilter, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name, NbtEntry, NbtExpr,
-    NearestBlockTarget, Param, Path, PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue,
-    StatHookSpec, StateDecl, Stmt, TargetBlockTarget, TextExpr, UseDecl, ValueType, WhileStmt,
+    NearestBlockTarget, Param, ParamType, Path, PredicateExpr, Program, ReturnStmt, SelectExpr,
+    SelectorValue, StatHookSpec, StateDecl, Stmt, TargetBlockTarget, TextExpr, UseDecl, ValueType,
+    WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -708,7 +709,7 @@ impl<'tokens> Parser<'tokens> {
                     self.skip_to_closing_paren();
                     break;
                 }
-                let Some((ty, ty_span)) = self.parse_type("a parameter type") else {
+                let Some((ty, ty_span)) = self.parse_parameter_type("a parameter type") else {
                     self.skip_to_closing_paren();
                     break;
                 };
@@ -730,7 +731,7 @@ impl<'tokens> Parser<'tokens> {
         }
         self.expect_kind(&TokenKind::RParen, "`)` after the parameter list");
         let return_type = if self.eat_kind(&TokenKind::Arrow) {
-            let Some((ty, _)) = self.parse_type("a return type after `->`") else {
+            let Some((ty, _)) = self.parse_return_type("a return type after `->`") else {
                 self.synchronize_to_block_or_item();
                 return None;
             };
@@ -1122,7 +1123,45 @@ impl<'tokens> Parser<'tokens> {
         })
     }
 
-    fn parse_type(&mut self, role: &str) -> Option<(ValueType, Span)> {
+    fn parse_parameter_type(&mut self, role: &str) -> Option<(ParamType, Span)> {
+        if self.check_keyword(Keyword::Const) {
+            let start = self.current().span;
+            self.bump();
+            let name = self.expect_name("`Int` after `const`")?;
+            if name.text != "Int" {
+                self.error(
+                    codes::SYNTAX,
+                    name.span,
+                    format!(
+                        "unknown compile-time parameter type `{}`; expected `const Int`",
+                        name.text
+                    ),
+                );
+                return None;
+            }
+            return Some((ParamType::ConstInt, start.join(name.span)));
+        }
+        let name = self.expect_name(role)?;
+        let ty = match name.text.as_str() {
+            "Int" => ParamType::Int,
+            "Selector" => ParamType::Selector,
+            "Text" => ParamType::Text,
+            _ => {
+                self.error(
+                    codes::SYNTAX,
+                    name.span,
+                    format!(
+                        "unknown parameter type `{}`; expected `Int`, `Selector`, `Text`, or `const Int`",
+                        name.text
+                    ),
+                );
+                return None;
+            }
+        };
+        Some((ty, name.span))
+    }
+
+    fn parse_return_type(&mut self, role: &str) -> Option<(ValueType, Span)> {
         let name = self.expect_name(role)?;
         let ty = match name.text.as_str() {
             "Int" => ValueType::Int,
@@ -1131,7 +1170,10 @@ impl<'tokens> Parser<'tokens> {
                 self.error(
                     codes::SYNTAX,
                     name.span,
-                    format!("unknown type `{}`; expected `Int` or `Void`", name.text),
+                    format!(
+                        "unknown return type `{}`; expected `Int` or `Void`",
+                        name.text
+                    ),
                 );
                 return None;
             }
@@ -2124,77 +2166,11 @@ impl<'tokens> Parser<'tokens> {
                 self.error(codes::SYNTAX, span, "unclosed function call; expected `)`");
                 return None;
             }
-            let arg_span = self.current().span;
-            let value = if self.is_select_call_start() {
-                let Some(select) = self.parse_select_call() else {
-                    self.skip_to_statement_end();
-                    return None;
-                };
-                CallArgValue::Select(select)
-            } else if self.is_nbt_literal_start() {
-                let Some(nbt) = self.parse_nbt_value() else {
-                    self.skip_to_statement_end();
-                    return None;
-                };
-                CallArgValue::Nbt(nbt)
-            } else {
-                match &self.current().kind {
-                    TokenKind::Selector(selector) => {
-                        let value = CallArgValue::Selector(selector.clone());
-                        self.bump();
-                        value
-                    }
-                    TokenKind::Text(text) | TokenKind::Json(text) => {
-                        let text = text.clone();
-                        self.bump();
-                        let literal = TextExpr::Literal {
-                            value: text.clone(),
-                            span: arg_span,
-                        };
-                        if self.check_kind(&TokenKind::Plus) {
-                            let Some(expression) = self.finish_text_expr(literal) else {
-                                self.skip_to_statement_end();
-                                return None;
-                            };
-                            CallArgValue::TextExpr(expression)
-                        } else {
-                            CallArgValue::Text(text)
-                        }
-                    }
-                    TokenKind::Keyword(Keyword::SelfValue) => {
-                        self.bump();
-                        CallArgValue::SelfValue
-                    }
-                    _ => {
-                        if self.is_entity_nbt_text_call_start() {
-                            let Some(atom) = self.parse_text_atom() else {
-                                self.skip_to_statement_end();
-                                return None;
-                            };
-                            let expression = if self.check_kind(&TokenKind::Plus) {
-                                let Some(expression) = self.finish_text_expr(atom) else {
-                                    self.skip_to_statement_end();
-                                    return None;
-                                };
-                                expression
-                            } else {
-                                atom
-                            };
-                            CallArgValue::TextExpr(expression)
-                        } else {
-                            let Some(expression) = self.parse_int_expr() else {
-                                self.skip_to_statement_end();
-                                return None;
-                            };
-                            CallArgValue::Int(expression)
-                        }
-                    }
-                }
+            let Some(argument) = self.parse_call_argument() else {
+                self.skip_to_statement_end();
+                return None;
             };
-            args.push(CallArg {
-                value,
-                span: arg_span,
-            });
+            args.push(argument);
             if self.eat_kind(&TokenKind::Comma) {
                 if self.check_kind(&TokenKind::RParen) {
                     let span = self.current().span;
@@ -2221,6 +2197,59 @@ impl<'tokens> Parser<'tokens> {
             callee,
             args,
             span: start.join(before_semicolon),
+        })
+    }
+
+    fn parse_call_argument(&mut self) -> Option<CallArg> {
+        let arg_span = self.current().span;
+        let value = if self.is_select_call_start() {
+            let select = self.parse_select_call()?;
+            CallArgValue::Select(select)
+        } else if self.is_nbt_literal_start() {
+            let nbt = self.parse_nbt_value()?;
+            CallArgValue::Nbt(nbt)
+        } else {
+            match &self.current().kind {
+                TokenKind::Selector(selector) => {
+                    let value = CallArgValue::Selector(selector.clone());
+                    self.bump();
+                    value
+                }
+                TokenKind::Text(text) | TokenKind::Json(text) => {
+                    let text = text.clone();
+                    self.bump();
+                    let literal = TextExpr::Literal {
+                        value: text.clone(),
+                        span: arg_span,
+                    };
+                    if self.check_kind(&TokenKind::Plus) {
+                        CallArgValue::TextExpr(self.finish_text_expr(literal)?)
+                    } else {
+                        CallArgValue::Text(text)
+                    }
+                }
+                TokenKind::Keyword(Keyword::SelfValue) => {
+                    self.bump();
+                    CallArgValue::SelfValue
+                }
+                _ => {
+                    if self.is_entity_nbt_text_call_start() {
+                        let atom = self.parse_text_atom()?;
+                        let expression = if self.check_kind(&TokenKind::Plus) {
+                            self.finish_text_expr(atom)?
+                        } else {
+                            atom
+                        };
+                        CallArgValue::TextExpr(expression)
+                    } else {
+                        CallArgValue::Int(self.parse_int_expr()?)
+                    }
+                }
+            }
+        };
+        Some(CallArg {
+            value,
+            span: arg_span,
         })
     }
 
@@ -2443,9 +2472,14 @@ impl<'tokens> Parser<'tokens> {
                 let mut args = Vec::new();
                 if !self.check_kind(&TokenKind::RParen) {
                     loop {
-                        let argument = self.parse_int_expr()?;
+                        let argument = self.parse_call_argument()?;
                         args.push(argument);
                         if self.eat_kind(&TokenKind::Comma) {
+                            if self.check_kind(&TokenKind::RParen) {
+                                let span = self.current().span;
+                                self.error(codes::SYNTAX, span, "expected an argument after `,`");
+                                return None;
+                            }
                             continue;
                         }
                         break;

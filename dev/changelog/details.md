@@ -42,11 +42,17 @@ Source files can select lines with `#if`, `#elif`, `#else`, and `#endif` using e
 
 The compiler reports unknown condition names and malformed directives, and the selected branch is resolved before textual `.bslir` emission and is not re-evaluated from IR. Programs without conditional directives keep their existing output.
 
-### 6. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
+### 6. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions
+
+Functions can now declare compile-time parameters with the `Selector`, `Text`, and `const Int` types, optionally mixed with runtime `Int` parameters. A function with at least one compile-time parameter is a template: calls specialize its compile-time arguments and inline the body at the call site instead of creating a separate Minecraft function. Templates return `Int` or `Void` and can be called from ordinary functions, hooks, and execute blocks.
+
+Compile-time arguments accept selector values, compile-time text values, and compile-time integer expressions; runtime locals and query results are rejected. Templates cannot be `pub`, recursive, or contain `await`, and template calls returning `Int` are runtime values rather than compile-time constants.
+
+### 7. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
 
 The Backslash grammars now parse JSON objects, NBT compounds, lists, and single-quoted NBT strings. Keys in JSON and NBT objects use the property scope, while string, numeric, and identifier values keep their value scopes. The `json` literal prefix is highlighted as a keyword in both editors.
 
-### 7. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
+### 8. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
 
 VS Code and Zed recognize `#if`, `#elif`, `#else`, and `#endif` directives and highlight them as control keywords. The rest of a condition line is highlighted by each editor's existing rules; Zed's tree-sitter grammar also recognizes `!` as an operator.
 

@@ -375,13 +375,45 @@ pub enum ValueType {
     Void,
 }
 
+/// Parameter types supported in function signatures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParamType {
+    /// Runtime 32-bit integer.
+    Int,
+    /// Compile-time selector value.
+    Selector,
+    /// Compile-time text value.
+    Text,
+    /// Compile-time integer value.
+    ConstInt,
+}
+
+impl ParamType {
+    /// Returns whether this parameter is resolved at compile time.
+    #[must_use]
+    pub const fn is_compile_time(self) -> bool {
+        matches!(self, Self::Selector | Self::Text | Self::ConstInt)
+    }
+
+    /// Returns the source spelling of this parameter type.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Int => "Int",
+            Self::Selector => "Selector",
+            Self::Text => "Text",
+            Self::ConstInt => "const Int",
+        }
+    }
+}
+
 /// One function parameter declaration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Param {
     /// Parameter name, usable as a local variable in the body.
     pub name: Name,
     /// Parameter type.
-    pub ty: ValueType,
+    pub ty: ParamType,
     /// Span of the whole parameter.
     pub span: Span,
 }
@@ -871,8 +903,8 @@ pub enum IntExpr {
     Call {
         /// Called function path.
         callee: Path,
-        /// Integer arguments in source order.
-        args: Vec<Self>,
+        /// Arguments in source order.
+        args: Vec<CallArg>,
         /// Span of the call expression.
         span: Span,
     },

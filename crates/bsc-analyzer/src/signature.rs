@@ -2,8 +2,9 @@
 
 use crate::document_source;
 use lang_frontend::{
-    Block, CallArgValue, CallStmt, Condition, ConstExpr, FnDecl, HookDecl, IntExpr, Path,
-    PredicateExpr, Program, SelectExpr, SelectorValue, Span, Stmt, TextExpr, ValueType, lex, parse,
+    Block, CallArgValue, CallStmt, Condition, ConstExpr, FnDecl, HookDecl, IntExpr, ParamType,
+    Path, PredicateExpr, Program, SelectExpr, SelectorValue, Span, Stmt, TextExpr, ValueType, lex,
+    parse,
 };
 
 /// One active call signature with parameter labels and the active parameter.
@@ -30,6 +31,15 @@ const fn type_name(ty: ValueType) -> &'static str {
     match ty {
         ValueType::Int => "Int",
         ValueType::Void => "Void",
+    }
+}
+
+const fn param_type_name(ty: ParamType) -> &'static str {
+    match ty {
+        ParamType::Int => "Int",
+        ParamType::Selector => "Selector",
+        ParamType::Text => "Text",
+        ParamType::ConstInt => "const Int",
     }
 }
 
@@ -226,11 +236,23 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
                     callee_end: callee.span.end,
                     label,
                     parameters,
-                    argument_spans: args.iter().map(IntExpr::span).collect(),
+                    argument_spans: args.iter().map(|argument| argument.span).collect(),
                 });
             }
             for argument in args {
-                collect_expression(argument, program, candidates);
+                match &argument.value {
+                    CallArgValue::Int(expression) => {
+                        collect_expression(expression, program, candidates);
+                    }
+                    CallArgValue::Select(select) => collect_select(select, program, candidates),
+                    CallArgValue::TextExpr(expression) => {
+                        collect_text_expression(expression, program, candidates);
+                    }
+                    CallArgValue::Selector(_)
+                    | CallArgValue::Text(_)
+                    | CallArgValue::Nbt(_)
+                    | CallArgValue::SelfValue => {}
+                }
             }
         }
     }
@@ -340,7 +362,7 @@ fn function_signature(function: &FnDecl) -> (String, Vec<String>) {
     let parameters = function
         .params
         .iter()
-        .map(|parameter| format!("{}: {}", parameter.name.text, type_name(parameter.ty)))
+        .map(|parameter| format!("{}: {}", parameter.name.text, param_type_name(parameter.ty)))
         .collect::<Vec<_>>();
     let label = format!(
         "fn {}({}) -> {}",

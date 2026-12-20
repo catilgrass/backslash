@@ -22,9 +22,9 @@ pub mod span;
 pub use ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
     ConstExpr, ExecuteStmt, FnDecl, HookBinding, HookDecl, IfStmt, IntExpr, IntOp, LetStmt,
-    LetTextStmt, Name, NbtEntry, NbtExpr, Param, Path, PredicateExpr, Program, ReturnStmt,
-    SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, TargetBlockTarget, TextExpr, UseDecl,
-    ValueType, WhileStmt,
+    LetTextStmt, Name, NbtEntry, NbtExpr, Param, ParamType, Path, PredicateExpr, Program,
+    ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, TargetBlockTarget,
+    TextExpr, UseDecl, ValueType, WhileStmt,
 };
 pub use diagnostic::{Diagnostic, Severity, codes};
 pub use lexer::{Keyword, LexOutput, Token, TokenKind, lex};
@@ -37,6 +37,9 @@ pub use semantic::{
     analyze_with_profile, hook_capabilities_for_profile,
 };
 pub use span::Span;
+
+/// Prefix used for compiler-generated template specialization function names.
+pub const TEMPLATE_FUNCTION_PREFIX: &str = "__bs_tpl_";
 
 /// Result of lexing, parsing, and checking one source snapshot.
 #[derive(Clone, Debug, Default)]

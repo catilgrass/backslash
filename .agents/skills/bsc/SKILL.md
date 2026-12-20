@@ -72,7 +72,7 @@ Before hand-off, run the final gate on the finished tree and report the exact co
 
 1. `mc-profile` supplies the static target record for the selected backend.
 2. `lang-frontend` applies target-conditional preprocessing for the exact selected backend version, then turns source files into an analyzed program and diagnostics using profile-owned command, hook, vocabulary, and validation facts.
-3. `ir` lowers analyzed functions into basic blocks and terms with explicit operations and effects.
+3. `ir` lowers analyzed functions into basic blocks and terms with explicit operations and effects. Source compilation then runs a mandatory template-specialization inline pass before validation; generated specializations never reach `.bslir` or pack output, even when `--optimize` is off.
 4. `lang-backend` emits commands, functions, predicates, tags, and runtime resources for the selected profile.
 5. `bsc-analyzer` runs the stages, packages artifacts, and serves document queries to the CLI and `bsc-lsp`.
 
@@ -110,6 +110,16 @@ The workspace version lives in `[workspace.package] version` of `Cargo.toml`. Th
 - `bsc-lsp` and the read-only document queries use the default 1.20.1 target. `format_indentation` deliberately formats the full original source and preserves all conditional branches.
 - Editor highlighting uses the `conditional_keyword` token in `tree-sitter`, the Zed query in `zed/languages/backslash/highlights.scm`, and the VS Code TextMate grammar. After changing the grammar, regenerate with `npx --yes tree-sitter-cli@0.25.10 generate` in `tree-sitter/`, remove the generated `parser.exp`, `parser.lib`, and `parser.obj` artifacts, and validate with `tree-sitter parse` and `tree-sitter query`. Commit the grammar changes, then point `[grammars.backslash].rev` in `zed/extension.toml` at a commit that contains them.
 - Frontend tests cover exact-version branches, boolean expressions, nesting, structural errors, unknown conditions, span preservation, directives inside statements and NBT entries, and byte-length preservation. Analyzer tests cover compiler options (including invalid profile/target pairs), target-bound `.bslir` acceptance and mismatch, legacy v1 input, document queries, and default-target editor behavior; CLI tests cover backend flag and config selection, emitted target headers, and mismatch diagnostics.
+
+## Templates
+
+- Functions whose signatures contain `Selector`, `Text`, or `const Int` parameters are templates. `ParamType` lives in `lang-frontend::ast`; ordinary functions have only `Int` parameters. Templates may mix compile-time parameters with runtime `Int` parameters, return `Int` or `Void`, and cannot be `pub`. `main` is never a template.
+- The frontend evaluates compile-time call arguments in the caller's scope, then creates a private specialization `AnalyzedFunction` with a generated name using `TEMPLATE_FUNCTION_PREFIX` (`__bs_tpl_`). The specialization has only the runtime `Int` parameters; compile-time parameters are bound as local integer, selector, or text values while its body is analyzed. Each source call site gets its own specialization, so generated functions have one call reference and are eligible for inlining.
+- Template body analysis happens at specialization time. Declaration-time checks cover syntax, `pub`, invalid `main`, `await` anywhere in a template body, and cycles in the template-to-template call graph; templates that fail these checks are marked invalid and calls to them are not expanded. Other body semantics are checked per specialization, so unused template bodies are not fully analyzed. Ordinary pure-function and procedure rules still apply.
+- `ir::inline_template_specializations` runs unconditionally from the source compile driver after IR lowering and before validation or optional optimization. It uses the normal IR inliner for generated functions and permits raw-containing targets; normal optimization still keeps its raw barriers. A source compile must not leave any `__bs_tpl_` function in IR or pack output.
+- Template calls use the same argument syntax as other calls. Compile-time arguments support selector literals, selector constants, `select`, compile-time text values, and compile-time integer expressions; runtime locals and query results are rejected. Template calls returning `Int` are runtime expressions and cannot fill compile-time positions.
+- Current scope: template parameter types are runtime `Int`, `Selector`, `Text`, and `const Int`; compile-time return values, `NbtPath` and `Position` parameter types, and cross-module template export/import are still pending. Tests live in `crates/lang-frontend/tests/templates.rs` and `crates/bsc-analyzer/tests/templates.rs`.
+- Document and signature-help queries display compile-time parameter types and still use the default target for source queries.
 
 ## CLI and help
 

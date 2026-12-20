@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 pub mod bslir;
 mod optimize;
 
-pub use optimize::{has_opaque_function_calls, optimize};
+pub use optimize::{has_opaque_function_calls, inline_template_specializations, optimize};
 
 /// Iterations allowed by a generated `while` loop before it exits silently.
 pub const DEFAULT_WHILE_LIMIT: u32 = 1_000;

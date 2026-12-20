@@ -1,10 +1,11 @@
 //! Name resolution, type checks, and compile-time evaluation for v0.1.
 
+use crate::TEMPLATE_FUNCTION_PREFIX;
 use crate::ast::{
-    AssignStmt, AwaitStmt, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
+    AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
     ConstExpr, ExecuteStmt, FnDecl, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name,
-    NbtExpr, Path, PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt,
-    TextExpr, ValueType, WhileStmt,
+    NbtExpr, ParamType, Path, PredicateExpr, Program, ReturnStmt, SelectExpr, SelectorValue,
+    StateDecl, Stmt, TextExpr, ValueType, WhileStmt,
 };
 use crate::commands;
 use crate::diagnostic::{Diagnostic, codes};
@@ -649,6 +650,11 @@ struct Analyzer {
     returns_int: bool,
     control_depth: usize,
     signatures: BTreeMap<String, FunctionSignature>,
+    declared_functions: BTreeMap<String, bool>,
+    templates: BTreeMap<String, FnDecl>,
+    invalid_templates: BTreeSet<String>,
+    template_stack: Vec<String>,
+    next_template_specialization: u32,
     anchors: BTreeMap<String, u32>,
     next_anchor: u32,
     block_counter: u32,
@@ -668,8 +674,221 @@ struct Analyzer {
 
 #[derive(Clone, Debug)]
 struct FunctionSignature {
-    parameter_count: usize,
+    parameter_types: Vec<ParamType>,
     returns_int: bool,
+    template: bool,
+}
+
+enum TemplateArgument {
+    RuntimeInt(AnalyzedIntExpr),
+    ConstInt(i32),
+    Selector(String),
+    Text(String),
+}
+
+struct TemplateCall {
+    function: String,
+    arguments: Vec<AnalyzedIntExpr>,
+}
+
+fn function_is_template(function: &FnDecl) -> bool {
+    function
+        .params
+        .iter()
+        .any(|parameter| parameter.ty.is_compile_time())
+}
+
+struct TemplateBodyScan<'a> {
+    template_names: &'a BTreeSet<String>,
+    caller: &'a str,
+    edges: Vec<CallEdge>,
+    await_span: Option<Span>,
+}
+
+impl<'a> TemplateBodyScan<'a> {
+    const fn new(template_names: &'a BTreeSet<String>, caller: &'a str) -> Self {
+        Self {
+            template_names,
+            caller,
+            edges: Vec::new(),
+            await_span: None,
+        }
+    }
+
+    fn scan_block(&mut self, block: &Block) {
+        for statement in &block.statements {
+            self.scan_statement(statement);
+        }
+    }
+
+    fn scan_statement(&mut self, statement: &Stmt) {
+        match statement {
+            Stmt::Await(statement) => {
+                if self.await_span.is_none() {
+                    self.await_span = Some(statement.span);
+                }
+                self.scan_int_expr(&statement.ticks);
+            }
+            Stmt::Call(statement) => {
+                self.record_call(&statement.callee, statement.span);
+                self.scan_call_args(&statement.args);
+            }
+            Stmt::Const(declaration) => self.scan_const_expr(&declaration.value),
+            Stmt::Let(statement) => self.scan_int_expr(&statement.value),
+            Stmt::LetText(statement) => self.scan_text_expr(&statement.value),
+            Stmt::Assign(statement) => self.scan_int_expr(&statement.value),
+            Stmt::If(statement) => {
+                self.scan_condition(&statement.condition);
+                self.scan_block(&statement.then_branch);
+                if let Some(else_branch) = &statement.else_branch {
+                    self.scan_block(else_branch);
+                }
+            }
+            Stmt::While(statement) => {
+                self.scan_condition(&statement.condition);
+                self.scan_block(&statement.body);
+            }
+            Stmt::Return(statement) => {
+                if let Some(value) = &statement.value {
+                    self.scan_int_expr(value);
+                }
+            }
+            Stmt::State(declaration) => self.scan_int_expr(&declaration.value),
+            Stmt::Execute(statement) => {
+                if let Some(position) = &statement.position {
+                    for coordinate in position {
+                        self.scan_int_expr(coordinate);
+                    }
+                }
+                if let Some(target) = &statement.at_nearest {
+                    self.scan_int_expr(&target.radius);
+                }
+                if let Some(target) = &statement.at_each_block {
+                    self.scan_int_expr(&target.radius);
+                }
+                self.scan_block(&statement.body);
+            }
+        }
+    }
+
+    fn scan_const_expr(&mut self, expression: &ConstExpr) {
+        match expression {
+            ConstExpr::Int(expression) => self.scan_int_expr(expression),
+            ConstExpr::Text(expression) => self.scan_text_expr(expression),
+            ConstExpr::Selector(_) | ConstExpr::Nbt(_) => {}
+        }
+    }
+
+    fn scan_condition(&mut self, condition: &Condition) {
+        if let Condition::Compare { left, right, .. } = condition {
+            self.scan_int_expr(left);
+            self.scan_int_expr(right);
+        }
+    }
+
+    fn scan_call_args(&mut self, args: &[CallArg]) {
+        for argument in args {
+            self.scan_call_arg(argument);
+        }
+    }
+
+    fn scan_call_arg(&mut self, argument: &CallArg) {
+        match &argument.value {
+            CallArgValue::Int(expression) => self.scan_int_expr(expression),
+            CallArgValue::TextExpr(expression) => self.scan_text_expr(expression),
+            CallArgValue::Selector(_)
+            | CallArgValue::Text(_)
+            | CallArgValue::SelfValue
+            | CallArgValue::Select(_)
+            | CallArgValue::Nbt(_) => {}
+        }
+    }
+
+    fn scan_text_expr(&mut self, expression: &TextExpr) {
+        match expression {
+            TextExpr::Interpolate { value, .. } => self.scan_int_expr(value),
+            TextExpr::Concat { left, right, .. } => {
+                self.scan_text_expr(left);
+                self.scan_text_expr(right);
+            }
+            TextExpr::Literal { .. } | TextExpr::EntityNbtText { .. } => {}
+        }
+    }
+
+    fn scan_int_expr(&mut self, expression: &IntExpr) {
+        match expression {
+            IntExpr::Call { callee, args, span } => {
+                self.record_call(callee, *span);
+                self.scan_call_args(args);
+            }
+            IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
+                self.scan_int_expr(operand);
+            }
+            IntExpr::Binary { left, right, .. } => {
+                self.scan_int_expr(left);
+                self.scan_int_expr(right);
+            }
+            IntExpr::PredicateMatches { condition, .. } => self.scan_text_expr(condition),
+            IntExpr::Literal { .. }
+            | IntExpr::Constant(_)
+            | IntExpr::EntityNbtInt { .. }
+            | IntExpr::BlockNbtInt { .. }
+            | IntExpr::EntityScore { .. }
+            | IntExpr::BlockMatches { .. }
+            | IntExpr::PositionInt { .. }
+            | IntExpr::EntityCount { .. }
+            | IntExpr::LocationScore { .. }
+            | IntExpr::GlobalScore { .. }
+            | IntExpr::BlockNbtMatches { .. }
+            | IntExpr::GameTime { .. }
+            | IntExpr::GameRule { .. } => {}
+        }
+    }
+
+    fn record_call(&mut self, callee: &Path, span: Span) {
+        if callee.segments.len() != 1 {
+            return;
+        }
+        let name = callee.segments[0].text.as_str();
+        if self.template_names.contains(name) {
+            self.edges.push(CallEdge {
+                caller: self.caller.to_owned(),
+                callee: name.to_owned(),
+                span,
+            });
+        }
+    }
+}
+
+fn functions_in_cycles(edges: &[CallEdge]) -> BTreeSet<String> {
+    let mut adjacency: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for edge in edges {
+        adjacency
+            .entry(edge.caller.as_str())
+            .or_default()
+            .push(edge.callee.as_str());
+    }
+    let mut cyclic = BTreeSet::new();
+    for start in adjacency.keys().copied() {
+        let mut seen = BTreeSet::new();
+        let Some(neighbors) = adjacency.get(start) else {
+            continue;
+        };
+        let mut stack = neighbors.clone();
+        while let Some(node) = stack.pop() {
+            if node == start {
+                cyclic.insert(start.to_owned());
+                break;
+            }
+            if !seen.insert(node) {
+                continue;
+            }
+            if let Some(next) = adjacency.get(node) {
+                stack.extend(next.iter().copied());
+            }
+        }
+    }
+    cyclic
 }
 
 #[derive(Default)]
@@ -809,6 +1028,11 @@ impl Analyzer {
             returns_int: false,
             control_depth: 0,
             signatures: BTreeMap::new(),
+            declared_functions: BTreeMap::new(),
+            templates: BTreeMap::new(),
+            invalid_templates: BTreeSet::new(),
+            template_stack: Vec::new(),
+            next_template_specialization: 0,
             anchors: BTreeMap::new(),
             next_anchor: 0,
             block_counter: 0,
@@ -838,6 +1062,7 @@ impl Analyzer {
             .push(Diagnostic::error(code, phase, span, message));
     }
 
+    #[allow(clippy::too_many_lines)]
     fn run(&mut self, program: &Program) -> AnalyzeOutput {
         let namespace = self.check_namespace(program.namespace.as_ref());
         if let Some(namespace) = &namespace {
@@ -845,6 +1070,7 @@ impl Analyzer {
         }
         self.collect_imports(program);
         let declared = self.collect_functions(&program.functions, program.namespace.as_ref());
+        self.declared_functions = declared.clone();
         self.signatures = program
             .functions
             .iter()
@@ -853,15 +1079,20 @@ impl Analyzer {
                 (
                     function.name.text.clone(),
                     FunctionSignature {
-                        parameter_count: function.params.len(),
+                        parameter_types: function.params.iter().map(|param| param.ty).collect(),
                         returns_int: function.return_type == ValueType::Int,
+                        template: function_is_template(function),
                     },
                 )
             })
             .collect();
         self.collect_constants(&program.constants, &declared);
+        self.collect_templates(&program.functions, &declared);
         let mut functions = Vec::new();
         for function in &program.functions {
+            if function_is_template(function) {
+                continue;
+            }
             self.local_constants.clear();
             self.local_texts.clear();
             self.local_selectors.clear();
@@ -935,6 +1166,66 @@ impl Analyzer {
         AnalyzeOutput {
             analyzed,
             diagnostics: std::mem::take(&mut self.diagnostics),
+        }
+    }
+
+    fn collect_templates(&mut self, functions: &[FnDecl], declared: &BTreeMap<String, bool>) {
+        self.templates.clear();
+        self.invalid_templates.clear();
+        for function in functions {
+            if !function_is_template(function) {
+                continue;
+            }
+            let invalid = function.public || function.name.text == "main";
+            if function.public {
+                self.error(
+                    codes::UNSUPPORTED,
+                    "name",
+                    function.span,
+                    format!("template function `{}` cannot be `pub`", function.name.text),
+                );
+            }
+            if function.name.text == "main" {
+                self.error(
+                    codes::INVALID_RETURN,
+                    "type",
+                    function.name.span,
+                    "`main` must be `fn main()` returning Void with no parameters",
+                );
+            }
+            if declared.contains_key(&function.name.text) {
+                if invalid {
+                    self.invalid_templates.insert(function.name.text.clone());
+                }
+                self.templates
+                    .entry(function.name.text.clone())
+                    .or_insert_with(|| function.clone());
+            }
+        }
+
+        let template_names: BTreeSet<String> = self.templates.keys().cloned().collect();
+        let mut edges = Vec::new();
+        for function in functions {
+            if !function_is_template(function) || !self.templates.contains_key(&function.name.text)
+            {
+                continue;
+            }
+            let mut scan = TemplateBodyScan::new(&template_names, &function.name.text);
+            scan.scan_block(&function.body);
+            if let Some(span) = scan.await_span {
+                self.error(
+                    codes::INVALID_AWAIT,
+                    "type",
+                    span,
+                    "template functions cannot contain `await`",
+                );
+                self.invalid_templates.insert(function.name.text.clone());
+            }
+            edges.extend(scan.edges);
+        }
+        if !edges.is_empty() {
+            self.check_recursion(&edges);
+            self.invalid_templates.extend(functions_in_cycles(&edges));
         }
     }
 
@@ -1244,7 +1535,7 @@ impl Analyzer {
 
     fn bind_parameters(&mut self, function: &FnDecl, declared: &BTreeMap<String, bool>) {
         for parameter in &function.params {
-            if parameter.ty != ValueType::Int {
+            if parameter.ty != ParamType::Int {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
@@ -2770,7 +3061,7 @@ impl Analyzer {
     fn check_anchor_spawn(
         &mut self,
         statement: &LetStmt,
-        args: &[IntExpr],
+        args: &[CallArg],
     ) -> Option<AnalyzedStmt> {
         if self.returns_int {
             self.error(
@@ -2790,9 +3081,22 @@ impl Analyzer {
             );
             return None;
         }
-        let x = self.evaluate(&args[0])?;
-        let y = self.evaluate(&args[1])?;
-        let z = self.evaluate(&args[2])?;
+        let mut coordinates = Vec::with_capacity(3);
+        for argument in args {
+            let CallArgValue::Int(expression) = &argument.value else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    "`anchor.spawn` coordinates must be compile-time integer expressions",
+                );
+                return None;
+            };
+            coordinates.push(self.evaluate(expression)?);
+        }
+        let x = coordinates[0];
+        let y = coordinates[1];
+        let z = coordinates[2];
         let slot = self.next_anchor;
         self.next_anchor += 1;
         self.anchors.insert(statement.name.text.clone(), slot);
@@ -3052,7 +3356,7 @@ impl Analyzer {
     fn analyze_int_call(
         &mut self,
         callee: &Path,
-        args: &[IntExpr],
+        args: &[CallArg],
         span: Span,
     ) -> Option<AnalyzedIntExpr> {
         if callee.segments.len() != 1 {
@@ -3084,14 +3388,22 @@ impl Analyzer {
             );
             return None;
         }
-        if args.len() != signature.parameter_count {
+        if signature.template {
+            let call = self.instantiate_template(name, &signature, args, span)?;
+            return Some(AnalyzedIntExpr::Call {
+                function: call.function,
+                arguments: call.arguments,
+                span,
+            });
+        }
+        if args.len() != signature.parameter_types.len() {
             self.error(
                 codes::INVALID_CALL,
                 "type",
                 span,
                 format!(
                     "function `{name}` expects {} argument(s), found {}",
-                    signature.parameter_count,
+                    signature.parameter_types.len(),
                     args.len()
                 ),
             );
@@ -3099,7 +3411,16 @@ impl Analyzer {
         }
         let mut arguments = Vec::with_capacity(args.len());
         for argument in args {
-            arguments.push(self.analyze_runtime_expr(argument)?);
+            let CallArgValue::Int(expression) = &argument.value else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    "user function arguments must be integer expressions",
+                );
+                return None;
+            };
+            arguments.push(self.analyze_runtime_expr(expression)?);
         }
         Some(AnalyzedIntExpr::Call {
             function: name.to_owned(),
@@ -3463,6 +3784,7 @@ impl Analyzer {
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn check_call(
         &mut self,
         statement: &CallStmt,
@@ -3528,7 +3850,20 @@ impl Analyzer {
                     );
                     return None;
                 }
-                if statement.args.len() != signature.parameter_count {
+                if signature.template {
+                    let call = self.instantiate_template(
+                        &target.text,
+                        &signature,
+                        &statement.args,
+                        statement.span,
+                    )?;
+                    return Some(AnalyzedStmt::Call {
+                        function: call.function,
+                        arguments: call.arguments,
+                        span: statement.span,
+                    });
+                }
+                if statement.args.len() != signature.parameter_types.len() {
                     self.error(
                         codes::INVALID_CALL,
                         "type",
@@ -3536,7 +3871,7 @@ impl Analyzer {
                         format!(
                             "function `{}` expects {} argument(s), found {}",
                             target.text,
-                            signature.parameter_count,
+                            signature.parameter_types.len(),
                             statement.args.len()
                         ),
                     );
@@ -3564,6 +3899,317 @@ impl Analyzer {
         }
         self.report_unresolved_call(&statement.callee);
         None
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn instantiate_template(
+        &mut self,
+        name: &str,
+        signature: &FunctionSignature,
+        args: &[CallArg],
+        span: Span,
+    ) -> Option<TemplateCall> {
+        let Some(template) = self.templates.get(name).cloned() else {
+            self.error(
+                codes::UNKNOWN_CALL,
+                "name",
+                span,
+                format!("template `{name}` is not available"),
+            );
+            return None;
+        };
+        if self.invalid_templates.contains(name) {
+            return None;
+        }
+        if args.len() != signature.parameter_types.len() {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                span,
+                format!(
+                    "template `{name}` expects {} argument(s), found {}",
+                    signature.parameter_types.len(),
+                    args.len()
+                ),
+            );
+            return None;
+        }
+        let diagnostics_before = self.diagnostics.len();
+        let mut values = Vec::with_capacity(args.len());
+        for (index, (parameter_type, argument)) in
+            signature.parameter_types.iter().zip(args).enumerate()
+        {
+            let parameter_name = template
+                .params
+                .get(index)
+                .map_or("?", |parameter| parameter.name.text.as_str());
+            let value = match parameter_type {
+                ParamType::Int => {
+                    let CallArgValue::Int(expression) = &argument.value else {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            argument.span,
+                            format!(
+                                "template `{name}` parameter `{parameter_name}` expects a runtime Int argument"
+                            ),
+                        );
+                        return None;
+                    };
+                    TemplateArgument::RuntimeInt(self.analyze_runtime_expr(expression)?)
+                }
+                ParamType::ConstInt => {
+                    let CallArgValue::Int(expression) = &argument.value else {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            argument.span,
+                            format!(
+                                "template `{name}` parameter `{parameter_name}` expects a compile-time Int argument"
+                            ),
+                        );
+                        return None;
+                    };
+                    TemplateArgument::ConstInt(self.evaluate(expression)?)
+                }
+                ParamType::Selector => TemplateArgument::Selector(self.resolve_template_selector(
+                    name,
+                    parameter_name,
+                    argument,
+                )?),
+                ParamType::Text => TemplateArgument::Text(self.resolve_template_text(
+                    name,
+                    parameter_name,
+                    argument,
+                )?),
+            };
+            values.push(value);
+        }
+        if self.template_stack.iter().any(|active| active == name) {
+            self.error(
+                codes::RECURSION,
+                "type",
+                span,
+                format!("recursive template call to `{name}`"),
+            );
+            return None;
+        }
+
+        let specialization = format!(
+            "{TEMPLATE_FUNCTION_PREFIX}{}",
+            self.next_template_specialization
+        );
+        self.next_template_specialization += 1;
+        let declared = self.declared_functions.clone();
+        let saved_variables = std::mem::take(&mut self.variables);
+        let saved_constants = std::mem::take(&mut self.local_constants);
+        let saved_texts = std::mem::take(&mut self.local_texts);
+        let saved_selectors = std::mem::take(&mut self.local_selectors);
+        let saved_nbt = std::mem::take(&mut self.local_nbt);
+        let saved_anchors = std::mem::take(&mut self.anchors);
+        let saved_next_local = self.next_local;
+        let saved_next_anchor = self.next_anchor;
+        let saved_current_function = std::mem::take(&mut self.current_function);
+        let saved_returns_int = self.returns_int;
+        let saved_control_depth = self.control_depth;
+        let saved_in_execute_block = self.in_execute_block;
+        let saved_hook_self_available = self.hook_self_available;
+        let saved_hook_entity_bindings = std::mem::take(&mut self.hook_entity_bindings);
+
+        self.next_local = 0;
+        self.next_anchor = 0;
+        self.current_function.clone_from(&specialization);
+        self.returns_int = signature.returns_int;
+        self.control_depth = 0;
+        self.in_execute_block = false;
+        self.hook_self_available = false;
+        self.template_stack.push(name.to_owned());
+
+        let mut runtime_arguments = Vec::new();
+        let mut binding_failed = false;
+        for (parameter, value) in template.params.iter().zip(values) {
+            let parameter_name = parameter.name.text.as_str();
+            if !self.validate_variable_name(&parameter.name) {
+                binding_failed = true;
+                continue;
+            }
+            if self.variables.contains_key(parameter_name)
+                || self.anchors.contains_key(parameter_name)
+                || self.local_constants.contains_key(parameter_name)
+                || self.local_texts.contains_key(parameter_name)
+                || self.local_selectors.contains_key(parameter_name)
+                || self.local_nbt.contains_key(parameter_name)
+                || self.top_constants.contains_key(parameter_name)
+                || self.top_texts.contains_key(parameter_name)
+                || self.top_selectors.contains_key(parameter_name)
+                || self.top_nbt.contains_key(parameter_name)
+                || self.declared_functions.contains_key(parameter_name)
+            {
+                self.error(
+                    codes::DUPLICATE_VARIABLE,
+                    "name",
+                    parameter.name.span,
+                    format!(
+                        "template parameter `{parameter_name}` conflicts with an existing declaration"
+                    ),
+                );
+                binding_failed = true;
+                continue;
+            }
+            match value {
+                TemplateArgument::RuntimeInt(argument) => {
+                    let slot = self.next_local;
+                    self.next_local += 1;
+                    self.variables.insert(parameter_name.to_owned(), slot);
+                    runtime_arguments.push(argument);
+                }
+                TemplateArgument::ConstInt(value) => {
+                    self.local_constants
+                        .insert(parameter_name.to_owned(), value);
+                }
+                TemplateArgument::Selector(value) => {
+                    self.local_selectors
+                        .insert(parameter_name.to_owned(), value);
+                }
+                TemplateArgument::Text(value) => {
+                    self.local_texts.insert(parameter_name.to_owned(), value);
+                }
+            }
+        }
+        let statements = self.check_statements(&template.body.statements, &declared);
+        if signature.returns_int
+            && !statements
+                .iter()
+                .any(|statement| matches!(statement, AnalyzedStmt::Return { .. }))
+        {
+            self.error(
+                codes::MISSING_RETURN,
+                "type",
+                template.name.span,
+                format!("pure Int function `{name}` needs a top-level return"),
+            );
+        }
+        let local_count = self.next_local;
+        let anchor_count = self.next_anchor;
+        let failed = binding_failed || self.diagnostics.len() != diagnostics_before;
+        let generated = if failed {
+            None
+        } else {
+            Some(AnalyzedFunction {
+                name: specialization.clone(),
+                public: false,
+                statements,
+                local_count,
+                parameter_count: u32::try_from(runtime_arguments.len()).unwrap_or(u32::MAX),
+                anchor_count,
+                returns_int: signature.returns_int,
+                span: template.span,
+            })
+        };
+
+        self.variables = saved_variables;
+        self.local_constants = saved_constants;
+        self.local_texts = saved_texts;
+        self.local_selectors = saved_selectors;
+        self.local_nbt = saved_nbt;
+        self.anchors = saved_anchors;
+        self.next_local = saved_next_local;
+        self.next_anchor = saved_next_anchor;
+        self.current_function = saved_current_function;
+        self.returns_int = saved_returns_int;
+        self.control_depth = saved_control_depth;
+        self.in_execute_block = saved_in_execute_block;
+        self.hook_self_available = saved_hook_self_available;
+        self.hook_entity_bindings = saved_hook_entity_bindings;
+        self.template_stack.pop();
+
+        let generated = generated?;
+        self.generated_functions.push(generated);
+        Some(TemplateCall {
+            function: specialization,
+            arguments: runtime_arguments,
+        })
+    }
+
+    fn resolve_template_selector(
+        &mut self,
+        template: &str,
+        parameter: &str,
+        argument: &CallArg,
+    ) -> Option<String> {
+        match &argument.value {
+            CallArgValue::Selector(selector) => Some(selector.clone()),
+            CallArgValue::Select(select) => {
+                self.resolve_selector(&SelectorValue::Select(select.clone()))
+            }
+            CallArgValue::SelfValue if self.in_execute_block || self.hook_self_available => {
+                Some("@s".to_owned())
+            }
+            CallArgValue::SelfValue => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    "`self` is only available inside execute blocks or event hooks with a primary entity",
+                );
+                None
+            }
+            CallArgValue::Int(IntExpr::Constant(path)) if path.segments.len() == 1 => {
+                self.resolve_selector(&SelectorValue::Binding(path.segments[0].clone()))
+            }
+            _ => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    format!(
+                        "template `{template}` parameter `{parameter}` expects a compile-time selector argument"
+                    ),
+                );
+                None
+            }
+        }
+    }
+
+    fn resolve_template_text(
+        &mut self,
+        template: &str,
+        parameter: &str,
+        argument: &CallArg,
+    ) -> Option<String> {
+        match &argument.value {
+            CallArgValue::Text(text) => Some(text.clone()),
+            CallArgValue::TextExpr(expression) => self.evaluate_text_expr(expression),
+            CallArgValue::Int(IntExpr::Constant(path)) if path.segments.len() == 1 => {
+                let name = path.segments[0].text.as_str();
+                if let Some(text) = self.local_texts.get(name) {
+                    return Some(text.clone());
+                }
+                if self.top_texts.contains_key(name) {
+                    return self.resolve_top_text(name, path.span);
+                }
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    format!(
+                        "template `{template}` parameter `{parameter}` expects a compile-time text argument"
+                    ),
+                );
+                None
+            }
+            _ => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    format!(
+                        "template `{template}` parameter `{parameter}` expects a compile-time text argument"
+                    ),
+                );
+                None
+            }
+        }
     }
 
     fn check_minecraft_command(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {

@@ -1,7 +1,10 @@
 //! Optional optimization passes over lowered IR.
 
 use crate::{Block, Function, Operation, Program, Terminator};
-use lang_frontend::{AnalyzedCondition, AnalyzedIntExpr, AnalyzedTextPart, CompareOp, IntOp};
+use lang_frontend::{
+    AnalyzedCondition, AnalyzedIntExpr, AnalyzedTextPart, CompareOp, IntOp,
+    TEMPLATE_FUNCTION_PREFIX,
+};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Runs the optional optimization pipeline over a validated program.
@@ -45,6 +48,39 @@ pub fn optimize(program: &Program) -> Program {
         }
     }
     optimized
+}
+
+/// Inlines every compiler-generated template specialization and removes it.
+///
+/// Template specializations are private, single-call-site functions produced by
+/// the frontend. They are part of the source-language implementation, not
+/// datapack output, so this pass runs for every source compilation regardless
+/// of `--optimize`. Raw command text does not prevent this mandatory inlining.
+///
+/// # Errors
+///
+/// Returns an error if a generated specialization is not structurally eligible
+/// for inlining and would otherwise remain in the emitted program.
+pub fn inline_template_specializations(program: &mut Program) -> Result<(), String> {
+    let mut refused = BTreeSet::new();
+    while let Some(candidate) = find_inline_candidate_with(program, &refused, true, |function| {
+        function.name.starts_with(TEMPLATE_FUNCTION_PREFIX)
+    }) {
+        if !inline_candidate(program, &candidate) {
+            refused.insert(candidate.target_name);
+        }
+    }
+    if let Some(function) = program
+        .functions
+        .iter()
+        .find(|function| function.name.starts_with(TEMPLATE_FUNCTION_PREFIX))
+    {
+        return Err(format!(
+            "template specialization `{}` could not be inlined",
+            function.name
+        ));
+    }
+    Ok(())
 }
 
 fn all_functions_mut(program: &mut Program) -> impl Iterator<Item = &mut Function> {
@@ -1006,13 +1042,26 @@ fn prune_unreachable_functions(program: &mut Program) -> bool {
 }
 
 fn find_inline_candidate(program: &Program, refused: &BTreeSet<String>) -> Option<InlineCandidate> {
+    find_inline_candidate_with(program, refused, false, |_| true)
+}
+
+fn find_inline_candidate_with<F>(
+    program: &Program,
+    refused: &BTreeSet<String>,
+    allow_raw: bool,
+    eligible: F,
+) -> Option<InlineCandidate>
+where
+    F: Fn(&Function) -> bool,
+{
     let references = collect_references(program);
     for (target_index, target) in program.functions.iter().enumerate() {
         if target.public
             || target.name == "main"
             || target.is_coroutine()
-            || function_has_raw(target)
+            || (!allow_raw && function_has_raw(target))
             || refused.contains(&target.name)
+            || !eligible(target)
         {
             continue;
         }

@@ -104,7 +104,7 @@ Rust-shaped forms:
 Important differences from Rust:
 
 - A file starts with `namespace <name>;`, then its `use` declarations, then items. Exactly one `fn main()` is required; it has no parameters and no return value.
-- Valid type names are `Int` and `Void`. There is no `bool`, `String`, float, tuple, array, slice, reference, lifetime, ownership or borrowing system, struct, enum, trait, generic, or `impl`. Locals have no type annotations.
+- Return types are `Int` and `Void`. Template parameter types can also be `Selector`, `Text`, and `const Int`; these are parameter types only, because locals still have no type annotations. There is no `bool`, `String`, float, tuple, array, slice, reference, lifetime, ownership or borrowing system, struct, enum, trait, generic type parameter, or `impl`. Templates use compile-time value parameters, not Rust-style type generics.
 - `if` and `while` conditions are one comparison without parentheses: `if count > 0`, not `if (count > 0)`. There are no `&&`, `||`, or `!` boolean expressions in `if` or `while`; nest `if` blocks instead. Selector predicates use `&&` and are a separate form.
 - `if` and `while` are statements, not expressions. There is no `match`, `for`, `loop`, `break`, or `continue`. A `while` stops after 1000 iterations per entry.
 - `return` is allowed only in pure `fn ... -> Int` functions and only at the top level of the function, not inside `if` or `while`. Recursion is rejected.
@@ -175,15 +175,15 @@ The predicate JSON is resolved at compile time, and its formatting is preserved 
 
 ### Compile-time versus runtime
 
-The compiler needs to know the shape of the data pack before it emits commands. These positions are compile-time: `namespace` and `use` names, `const` initial values, selector predicates, hook event names and filters, hook periods, stat thresholds, `wait` ticks, `mc_*` wrapper arguments, NBT literals and paths, `execute positioned` coordinates, and anchor spawn coordinates.
+The compiler needs to know the shape of the data pack before it emits commands. These positions are compile-time: `namespace` and `use` names, `const` initial values, selector predicates, hook event names and filters, hook periods, stat thresholds, `wait` ticks, `mc_*` wrapper arguments, NBT literals and paths, `execute positioned` coordinates, and anchor spawn coordinates. Template arguments for compile-time parameters must also be compile-time values, and inside a template those compile-time parameters can be used in these positions.
 
-Runtime values come from `let` locals, function parameters, hook payloads, and query expressions. They can be used in expressions, conditions, message text, score writes, and command effect arguments where noted. A runtime value cannot be placed in a compile-time position. `bsc check` reports these mismatches.
+Runtime values come from `let` locals, runtime `Int` parameters (including template parameters declared `Int`), hook payloads, query expressions, and template calls returning `Int`. They can be used in expressions, conditions, message text, score writes, and command effect arguments where noted. A runtime value cannot be placed in a compile-time position. `bsc check` reports these mismatches.
 
 ## Functions and control flow
 
 - `fn name(parameter: Int, ...) -> Int { ... }` defines a pure value function. It must return an `Int` using a top-level `return`. It cannot issue commands, use an `execute` block, or create or destroy anchors.
 - `fn name(parameter: Int, ...) { ... }` defines a procedure. It can call commands and other functions and returns no value. `return` is not allowed in a procedure.
-- Parameters are `Int` values and require type annotations. Return types are `-> Int` for pure functions; omit the return type for procedures.
+- Ordinary function parameters are `Int` values and require type annotations; template parameters are described below. Return types are `-> Int` for pure functions; omit the return type for procedures.
 - User functions can call other user functions in the same file before or after their declaration. Recursion is rejected.
 - `return` must be at the top level of a pure function, not inside `if` or `while`. Use a local accumulator and return after the branches.
 - `pub fn name()` on a no-argument procedure exports it as the Minecraft function `<namespace>:name`, callable with `/function`. `main` is always exported. `pub` is not Rust module visibility.
@@ -213,6 +213,33 @@ fn main() {
 ```
 
 `doubled` is pure; `announce` is a procedure. Call `/function helpers:main` to run this program. Without a hook, nothing runs until you call `main`.
+
+### Template functions
+
+- A function with at least one compile-time parameter is a template. The compile-time parameter types are `Selector`, `Text`, and `const Int`; runtime `Int` parameters can be mixed with them. Example: `fn announce(target: Selector, message: Text, times: const Int) { ... }`. A function with only `Int` parameters is ordinary.
+- A compile-time argument must be a compile-time value. A `Selector` argument accepts selector syntax valid in that call position (`@a`, `select(...)`, a selector constant, or a hook entity binding). A `Text` argument accepts a compile-time text value such as a string or JSON literal, a text constant, or a compile-time text expression. A `const Int` argument accepts a compile-time integer expression. Runtime locals and runtime query results cannot fill compile-time parameters.
+- Template calls are specialized for their compile-time arguments and expanded at the call site; they do not create a separate Minecraft function. Templates may return `Int` or `Void`. A returned `Int` is a runtime value, and the call cannot be used as a compile-time value in `const`, selector predicates, `wait`, or command-wrapper arguments. A template returning `Int` follows the pure `Int` function rules.
+- Templates cannot be `pub`, cannot call themselves recursively, and cannot contain `await`. They can be called from ordinary functions, hooks, and `execute` blocks. Compile-time parameters can be used in compile-time positions inside the template body.
+- Function names, whether ordinary or template, are unique; there is no overloading.
+
+```bsl
+namespace templates;
+
+use std.exe;
+
+fn announce(target: Selector, message: Text) {
+    tellraw(target, message);
+}
+
+fn scaled(value: Int, factor: const Int) -> Int {
+    return value * factor;
+}
+
+fn main() {
+    announce(@a, "hello");
+    let result = scaled(2, 5);
+}
+```
 
 ## Selectors
 
@@ -505,6 +532,8 @@ To run the pack, load it into a world (or use `--level`), run `/reload`, and sta
 ## Common errors
 
 - Missing `fn main()`: every file needs exactly one `fn main()` with no parameters and no return value.
+- A template declaration marked `pub`, a recursive template call, or `await` inside a template fails the check: templates cannot be `pub`, recurse, or suspend.
+- A template's compile-time parameter cannot receive a runtime local or query result. A template call returning `Int` is a runtime value and cannot be used in a compile-time position such as a `const` initializer, selector predicate, `wait`, or command-wrapper argument.
 - `.bslir` target mismatch: version 2 `.bslir` records the exact backend target selected for its compile. Check, build, or directly compile it with that target (`--backend <version>`, or `backslash.json` for `bsc build`), or recompile the source for the target you want; legacy v1 IR is accepted without target checks or a warning.
 - `tellraw`, `actionbar`, `play_sound`, `fill_relative`, `translate`, and the `set_*_score` functions are unavailable: add `use std.exe;`.
 - `wait` is unavailable: add `use std.time;`.

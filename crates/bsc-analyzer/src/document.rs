@@ -3,9 +3,9 @@
 use crate::{CompileOutput, compile, document_source};
 use lang_frontend::{
     Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, ConstExpr, Diagnostic,
-    ExecuteStmt, FnDecl, HookDecl, IntExpr, NbtExpr, Path, PredicateExpr, Program, SelectExpr,
-    SelectorValue, Span, StateDecl, Stmt, TextExpr, TokenKind, ValueType, WhileStmt, codes, lex,
-    parse,
+    ExecuteStmt, FnDecl, HookDecl, IntExpr, NbtExpr, ParamType, Path, PredicateExpr, Program,
+    SelectExpr, SelectorValue, Span, StateDecl, Stmt, TextExpr, TokenKind, ValueType, WhileStmt,
+    codes, lex, parse,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -357,11 +357,20 @@ const fn type_name(ty: ValueType) -> &'static str {
     }
 }
 
+const fn param_type_name(ty: ParamType) -> &'static str {
+    match ty {
+        ParamType::Int => "Int",
+        ParamType::Selector => "Selector",
+        ParamType::Text => "Text",
+        ParamType::ConstInt => "const Int",
+    }
+}
+
 fn function_symbol(declaration: &FnDecl) -> DocumentSymbol {
     let parameters = declaration
         .params
         .iter()
-        .map(|parameter| format!("{}: {}", parameter.name.text, type_name(parameter.ty)))
+        .map(|parameter| format!("{}: {}", parameter.name.text, param_type_name(parameter.ty)))
         .collect::<Vec<_>>()
         .join(", ");
     let mut children = declaration
@@ -369,7 +378,7 @@ fn function_symbol(declaration: &FnDecl) -> DocumentSymbol {
         .iter()
         .map(|parameter| DocumentSymbol {
             name: parameter.name.text.clone(),
-            detail: Some(type_name(parameter.ty).to_owned()),
+            detail: Some(param_type_name(parameter.ty).to_owned()),
             kind: DocumentSymbolKind::Parameter,
             range: parameter.span,
             selection_range: parameter.name.span,
@@ -581,7 +590,7 @@ impl<'a> Resolver<'a> {
         let parameters = function
             .params
             .iter()
-            .map(|parameter| format!("{}: {}", parameter.name.text, type_name(parameter.ty)))
+            .map(|parameter| format!("{}: {}", parameter.name.text, param_type_name(parameter.ty)))
             .collect::<Vec<_>>()
             .join(", ");
         format!(
@@ -605,7 +614,11 @@ impl<'a> Resolver<'a> {
                 range,
                 scope: function.body.span,
                 visible_from: function.body.span.start,
-                detail: format!("param {}: {}", parameter.name.text, type_name(parameter.ty)),
+                detail: format!(
+                    "param {}: {}",
+                    parameter.name.text,
+                    param_type_name(parameter.ty)
+                ),
             });
             if let Some(scope) = self.scopes.last_mut() {
                 scope.values.insert(parameter.name.text.clone(), range);
@@ -665,7 +678,7 @@ impl<'a> Resolver<'a> {
                 Stmt::Let(declaration) => {
                     if let Some(arguments) = Self::anchor_spawn_args(&declaration.value) {
                         for argument in arguments {
-                            self.walk_int_expr(argument);
+                            self.walk_call_arg(argument, false);
                         }
                         self.define_value(
                             &declaration.name.text,
@@ -897,7 +910,7 @@ impl<'a> Resolver<'a> {
             IntExpr::Call { callee, args, .. } => {
                 self.reference_callee(callee);
                 for argument in args {
-                    self.walk_int_expr(argument);
+                    self.walk_call_arg(argument, false);
                 }
             }
             IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
@@ -981,7 +994,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn anchor_spawn_args(expression: &IntExpr) -> Option<&[IntExpr]> {
+    fn anchor_spawn_args(expression: &IntExpr) -> Option<&[CallArg]> {
         let IntExpr::Call { callee, args, .. } = expression else {
             return None;
         };

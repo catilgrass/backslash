@@ -402,7 +402,19 @@ fn lower_source_files(
             continue;
         }
         namespaces.insert(analyzed.namespace.clone(), file.path.clone());
-        let program = ir::lower(&analyzed);
+        let mut program = ir::lower(&analyzed);
+        if let Err(error) = ir::inline_template_specializations(&mut program) {
+            diagnostics.push(SourceDiagnostic {
+                path: file.path.clone(),
+                diagnostic: Diagnostic::error(
+                    "BSL9001",
+                    "internal",
+                    Span::point(0),
+                    format!("internal template lowering failed: {error}"),
+                ),
+            });
+            continue;
+        }
         if let Err(error) = program.validate() {
             diagnostics.push(SourceDiagnostic {
                 path: file.path.clone(),

@@ -17,8 +17,9 @@ User-visible changes to the bsc compiler and its editor clients.
 3. [`crates`] [`bsc`] Select preview Minecraft 1.20.2 through 1.21.1 backends. [See details](dev/changelog/details.md#3-crates-bsc-select-preview-minecraft-1202-through-1211-backends)
 4. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants. [See details](dev/changelog/details.md#4-crates-lang-frontend-allow-strings-and-json-as-compile-time-constants)
 5. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version. [See details](dev/changelog/details.md#5-crates-lang-frontend-conditionally-compile-source-for-the-selected-backend-version)
-6. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting. [See details](dev/changelog/details.md#6-vscode-zed-distinguish-json-and-nbt-keys-from-values-in-editor-highlighting)
-7. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed. [See details](dev/changelog/details.md#7-vscode-zed-highlight-target-conditional-directives-in-vs-code-and-zed)
+6. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions. [See details](dev/changelog/details.md#6-crates-lang-frontend-ir-bsc-analyzer-add-compile-time-template-functions)
+7. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting. [See details](dev/changelog/details.md#7-vscode-zed-distinguish-json-and-nbt-keys-from-values-in-editor-highlighting)
+8. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed. [See details](dev/changelog/details.md#8-vscode-zed-highlight-target-conditional-directives-in-vs-code-and-zed)
 
 # 0.1.0 (2026-12-20)
 
