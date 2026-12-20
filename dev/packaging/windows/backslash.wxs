@@ -5,10 +5,10 @@
   Build with WiX Toolset 5:
     wix build dev/packaging/windows/backslash.wxs ^
       -arch x64 -pdbtype none ^
-      -d Version=0.1.0 ^
+      -d Version=0.2.0 ^
       -d BinaryDir=target/release ^
       -d RepoRoot=. ^
-      -o dist/backslash-0.1.0.msi
+      -o dist/backslash-0.2.0.msi
 
   The installed directory is appended to the machine PATH so both programs
   are discoverable after installation. Component and upgrade GUIDs are

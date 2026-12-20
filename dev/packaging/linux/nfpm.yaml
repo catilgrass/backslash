@@ -3,8 +3,8 @@
 # The CI job stages build/package/backslash-musl/usr with bsc, bsc-lsp,
 # README.md, and LICENSE, then runs:
 #
-#   VERSION=0.1.0 nfpm package --config dev/packaging/linux/nfpm.yaml \
-#     --packager deb --target dist/backslash-musl-0.1.0.deb
+#   VERSION=0.2.0 nfpm package --config dev/packaging/linux/nfpm.yaml \
+#     --packager deb --target dist/backslash-musl-0.2.0.deb
 #
 # nFPM expands VERSION from the environment. Contents paths are resolved
 # from the repository root, so run nFPM from there.

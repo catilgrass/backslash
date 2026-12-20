@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "bsc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "annotate-snippets",
  "bsc-analyzer",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "bsc-analyzer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ir",
  "lang-backend",
@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "bsc-lsp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bsc-analyzer",
  "serde_json",
@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "ir"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lang-frontend",
 ]
@@ -308,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "lang-backend"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ir",
  "lang-frontend",
@@ -316,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "lang-frontend"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
 ]

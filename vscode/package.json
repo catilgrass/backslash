@@ -3,7 +3,7 @@
   "publisher": "backslash-dev",
   "displayName": "Backslash",
   "description": "Thin VS Code workbench for the backslash compiler",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -136,7 +136,7 @@
     "test:unit": "pnpm run test:compile && mocha \"out/test/**/*.test.js\"",
     "test:host": "pnpm run test:compile && node out/test/host/runner.js",
     "test": "pnpm run test:unit",
-    "package": "pnpm run build && node scripts/mkdir-vsix.mjs && vsce package --out build/vsix/backslash-vscode-0.1.0.vsix --no-dependencies"
+    "package": "pnpm run build && node scripts/mkdir-vsix.mjs && vsce package --out build/vsix/backslash-vscode-0.2.0.vsix --no-dependencies"
   },
   "devDependencies": {
     "@types/mocha": "10.0.10",

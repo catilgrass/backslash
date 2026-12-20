@@ -1,7 +1,7 @@
 id = "backslash"
 name = "Backslash"
 description = "Backslash language support for the bsc compiler."
-version = "0.1.0"
+version = "0.2.0"
 schema_version = 1
 authors = ["Backslash contributors"]
 repository = "https://git.catilgrass.cn/backslash/bsc"
