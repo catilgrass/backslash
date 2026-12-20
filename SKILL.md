@@ -20,6 +20,7 @@ description: Use when working in the bsc repository or with bsc. Covers the repo
 | `vscode/` | VS Code extension: check and build commands, generated-pack opening, and the `bsc-lsp` client |
 | `zed/` | Zed extension: Backslash language registration and `bsc-lsp` launch |
 | `tree-sitter/` | Backslash grammar used by editor syntax highlighting |
+| `res/` | Branding images and the root README's code-shelf source, render script, and PNG |
 | `examples/` | Compiling reference programs |
 | `tests/mc1201/` | Minecraft 1.20.1 probe input and runner |
 | `dev/` | Repository task workspace and task shims behind `run.ps1` and `run.sh` |
@@ -79,9 +80,10 @@ Command results use stdout; diagnostics, errors, and runtime logs use stderr. Ma
 - Rust crates deny warnings, missing docs, `rust_2018_idioms`, and Clippy pedantic and nursery lints. Document public items and keep modules focused.
 - Read the current files and commands before changing them. The tree is authoritative for paths, names, and behavior.
 - Comments explain why the code is shaped this way and describe current behavior. Use the repository markers for escape hatches: `// SAFETY:`, `// UNWRAP:`, `// PANIC:`, and `// WORKAROUND:`.
-- README files use the sections `## Introduction` and `## Boundaries`. State what the component is, what it does, and what belongs elsewhere. The root README adds a centered logo, summary badges, and a pipeline strip; keep their facts current.
+- README files use the sections `## Introduction` and `## Boundaries`. Crate and area READMEs state what the component is, what it does, and what belongs elsewhere. The root README is a product overview with a centered hero, summary badges, feature highlights, and a dark rendered code preview; keep its claims and visuals current.
 - Usage documents state each command and option directly and describe the current behavior that a user needs. README files and skills describe current content and the actions an agent should take.
 - Documentation prose uses the paths and interfaces in this repository and states their current behavior.
+- The root README's dark code preview is generated from `res/code-shelf/index.html` by `node res/code-shelf/render.mjs` (headless Chrome, Chromium, or Edge; `CHROME_PATH` overrides detection). Refresh the PNG when the page or its source example changes.
 - Golden outputs are generated data. `run.ps1 golden-update` regenerates them; tests compare against the committed copies.
 - Repository content is written in English with plain ASCII punctuation; reply to the user in the language they use.
 - Compiler core crates stay independent of Node, editor APIs, and UI frameworks. Shared Rust dependency versions use `[workspace.dependencies]`; `dev/` and `vscode/` stay outside the root Cargo workspace.

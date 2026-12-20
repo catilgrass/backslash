@@ -12,7 +12,7 @@ Act as a developer of the backslash compiler (`bsc`). `bsc` compiles the backsla
 
 - Write repository content in English. Reply to the user in the user's language.
 - Keep identifiers, command names, paths, type names, diagnostic codes, and machine protocol fields unchanged.
-- Use plain ASCII punctuation in English prose. Avoid em dashes, ellipses, and decorative symbols in prose; root README presentation may use badges and arrows.
+- Use plain ASCII punctuation in English prose. Avoid em dashes, ellipses, and decorative symbols in prose; root README presentation may use badges, arrows, and rendered previews.
 
 # Contracts and scope
 
