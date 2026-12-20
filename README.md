@@ -39,4 +39,17 @@
 >
 > **Runtime:** Backslash is compiled ahead of time to a static data pack. The generated pack runs on Minecraft's command engine, not inside a separate interpreter or runtime service.
 
-<p align="center"><sub><a href="dev/changelog/changelog.md">Release notes</a></sub></p>
+## Related projects
+
+The community has other implementations in this space, and some of them may be more mature than `bsc`. If you need production-hardened tooling today, consider evaluating them alongside this project:
+
+- [MinecraftFunctionPlusPlus/MCFPP](https://github.com/MinecraftFunctionPlusPlus/MCFPP)
+- [WingedSeal/jmc](https://github.com/WingedSeal/jmc)
+
+## Changelog
+
+For recent changes, see the [changelog](dev/changelog/changelog.md). For more detailed information, see the [details](dev/changelog/details.md).
+
+## License
+
+This project is licensed under the [MIT License](./LICENSE).
