@@ -150,7 +150,7 @@ An exported name can also be referenced without `use` as `ns.file.name`. This wo
 
 Imported names conflict with local top-level declarations and with each other (BSL3026). Unknown modules are BSL3002, duplicate module identities are BSL3025, and invalid module file names are BSL3027. Two public functions with the same name in one compilation are BSL3009. As with any visible top-level name, local variables, parameters, local constants, hook bindings, and hook state cannot shadow imported names. Import cycles are allowed, but function and template recursion remain forbidden.
 
-Standard-library imports are file-local. An included module that uses `tellraw`, `raw`, or another `std.exe` name needs its own `use std.exe;`; it does not inherit the root's imports.
+Standard-library imports are file-local. An included module that uses `tellraw` or another `std.exe` name needs its own `use std.exe;`; it does not inherit the root's imports.
 
 `util.bsl`:
 
@@ -232,7 +232,7 @@ The predicate JSON is resolved at compile time, and its formatting is preserved 
 
 ### Compile-time versus runtime
 
-The compiler needs to know the shape of the data pack before it emits commands. These positions are compile-time: `namespace` and `use` names, `const` initial values, selector predicates, hook event names and filters, hook periods, stat thresholds, `wait` ticks, `mc_*` wrapper arguments, NBT literals and paths, `execute positioned` coordinates, and anchor spawn coordinates. Template arguments for compile-time parameters must also be compile-time values, and inside a template those compile-time parameters can be used in these positions.
+The compiler needs to know the shape of the data pack before it emits commands. These positions are compile-time: `namespace` and `use` names, `const` initial values, selector predicates, hook event names and filters, hook periods, stat thresholds, `wait` ticks, `mc_*` wrapper arguments, raw command interpolation, NBT literals and paths, `execute positioned` coordinates, and anchor spawn coordinates. Template arguments for compile-time parameters must also be compile-time values, and inside a template those compile-time parameters can be used in these positions.
 
 Runtime values come from `let` locals, runtime `Int` parameters (including template parameters declared `Int`), hook payloads, query expressions, and template calls returning `Int`. They can be used in expressions, conditions, message text, score writes, and command effect arguments where noted. A runtime value cannot be placed in a compile-time position. `bsc check` reports these mismatches.
 
@@ -275,8 +275,8 @@ fn main() {
 
 - A function with at least one compile-time parameter is a template. The compile-time parameter types are `Selector`, `Text`, and `const Int`; runtime `Int` parameters can be mixed with them. Example: `fn announce(target: Selector, message: Text, times: const Int) { ... }`. A function with only `Int` parameters is ordinary.
 - A compile-time argument must be a compile-time value. A `Selector` argument accepts selector syntax valid in that call position (`@a`, `select(...)`, a selector constant, or a hook entity binding). A `Text` argument accepts a compile-time text value such as a string or JSON literal, a text constant, or a compile-time text expression. A `const Int` argument accepts a compile-time integer expression. Runtime locals and runtime query results cannot fill compile-time parameters.
-- Template calls are specialized for their compile-time arguments and expanded at the call site; they do not create a separate Minecraft function. Templates may return `Int` or `Void`. A returned `Int` is a runtime value, and the call cannot be used as a compile-time value in `const`, selector predicates, `wait`, or command-wrapper arguments. A template returning `Int` follows the pure `Int` function rules.
-- Templates cannot be `pub`, cannot call themselves recursively, and cannot contain `await`. They can be called from ordinary functions, hooks, `execute` blocks, and other source files (including the root) when exported with `export`. Compile-time parameters can be used in compile-time positions inside the template body.
+- Template calls are specialized for their compile-time arguments and expanded into the caller; they do not create a Minecraft function named after the template. The compiler may still split generated control flow into internal helper functions, so expanded commands are not guaranteed to appear directly in the caller's `.mcfunction` file. Templates may return `Int` or `Void`. A returned `Int` is a runtime value, and the call cannot be used as a compile-time value in `const`, selector predicates, `wait`, or command-wrapper arguments. A template returning `Int` follows the pure `Int` function rules.
+- Templates cannot be `pub`, cannot call themselves recursively, and cannot contain `await`. They can be called from ordinary functions, hooks, `execute` blocks, and other source files (including the root) when exported with `export`. Compile-time parameters can be used in compile-time positions inside the template body, including raw-block interpolation.
 - Function names, whether ordinary or template, are unique; there is no overloading.
 
 ```bsl
@@ -568,6 +568,67 @@ teammsg teleport tell tellraw time title tm tp trigger w weather worldborder xp
 
 Commands that require operator permissions beyond data-pack execution are not available.
 
+## Raw blocks and proc
+
+`raw` and `proc` are statement keywords, need no import, and cannot be used as names. They are effectful statements and are rejected in pure `Int` functions.
+
+### Raw blocks
+
+`raw { ... };` contains command items and optional nested `proc` items and may span lines. Each command item ends with `;`. A command item may start with an optional `/`; the compiler removes one leading `/` because generated function files do not use it. A `;` ends a command only outside quoted strings, JSON/SNBT quoted text, bracketed selector/NBT/JSON structures, and `{{ ... }}` interpolations. Line breaks in command text become spaces.
+
+Raw commands are validated before emission. A command cannot be empty, cannot be a comment, cannot start with `/` after the optional slash is removed, cannot contain control characters, and cannot use `return` or `function` as command roots, including after `execute ... run`. On preview backends, raw command text must also satisfy the macro-line and line-continuation restrictions described for command wrappers. Otherwise the command text is sent to Minecraft as written; raw blocks do not parse full Minecraft command grammar.
+
+Raw command text supports compile-time interpolation:
+
+- `{{ expression }}` inserts a compile-time `Selector`, `Text`, or `Int` value. It can reference `const` names, compile-time text bindings, and template compile-time parameters. Runtime locals and parameters, runtime bindings, `self`, runtime query results, and NBT values are rejected.
+- A `Selector` inserts its selector text, a `Text` value inserts the selected target's text-component encoding (JSON on current selectable targets), and an `Int` inserts its decimal value.
+- Write a literal `{{` as `\{{` and a literal backslash as `\\` in raw command text. Other backslashes stay as written. Interpolated text is not interpolated again.
+
+This template emits raw commands with compile-time selector and text interpolation:
+
+```bsl
+namespace rawdemo;
+
+fn announce(target: Selector, message: Text) {
+    raw {
+        /tellraw {{target}} {{message}};
+        /say {{ 1 + 2 }};
+    };
+}
+
+fn main() {
+    announce(@a, "hello");
+}
+```
+
+Template calls are specialized and inlined at the call site. The `Text` interpolation above inserts the target's text component, for example `{"text":"hello"}` on 1.20.1.
+
+### Proc blocks
+
+`proc { ... };` inserts literal backend text into the generated function at that point. Proc content is not parsed as BSL, is not target-checked, and is not interpolated. It ends at the first unescaped `}`, not at a nested BSL structure. Inside proc text, `\}` writes a literal `}` and `\\` writes a literal backslash; other backslashes stay as written. The source line breaks, indentation, and spaces between `{` and the closing `}` are part of the injected text, so keep multi-line proc layout deliberate. For exactly one line without surrounding spaces, write it as `proc {say literal-line};`. Use proc when you intentionally need backend text that the compiler must not validate or rewrite; its correctness for the selected target is your responsibility.
+
+Proc statements are optimization barriers. Because proc content is not analyzed for function references, a function referenced only from proc text can be removed by optimization. Keep such a function through an ordinary BSL reference or `pub fn`.
+
+Inside a raw block, a `proc` item injects text at that position and needs no extra `;`:
+
+```bsl
+raw {
+    /say before;
+    proc {say literal-line}
+    /say after;
+};
+```
+
+A standalone proc statement ends with `};`:
+
+```bsl
+proc {
+    say literal-line
+};
+```
+
+The older `raw("...")` function and `std.exe.raw` form no longer exist. Use `raw { ... };` for validated command text, or `proc { ... };` for literal backend text.
+
 ## CLI and pack installation
 
 The common commands are `bsc check <file>` and `bsc build <file>`. The full option list is available through `bsc --help`, `bsc check --help`, and `bsc build --help`.
@@ -611,6 +672,9 @@ To run the pack, load it into a world (or use `--level`), run `/reload`, and sta
 - `self` is unknown in a tick hook: use `execute as <selector> at @s { ... };` and `self` inside.
 - A second hook binding named something other than `_` is rejected: unless the event is `player.target_hit`, ignore the second binding with `_`.
 - A selector literal with arguments fails: use `select`, not `@a[...]`. Selector predicates cannot use `||` or score `!=`.
+- `raw("...")` and `std.exe.raw` fail to parse (BSL2001): raw and proc are statement keywords, and the old path form fails at its `raw` segment. Write `raw { ... };` for validated commands or `proc { ... };` for literal backend text.
+- A runtime value in raw interpolation fails (BSL3102): `{{ ... }}` accepts only compile-time `Selector`, `Text`, and `Int` values. Use a typed primitive for runtime values.
+- `return` or `function` as a raw command root fails (BSL3104). Use a typed function call or `proc { ... };` when you deliberately need that backend line.
 - `let` with the same name as a visible variable fails: Backslash does not allow shadowing. Use assignment for runtime variables, or choose another name.
 - `return` inside `if` or `while` fails. Use one top-level return in a pure `Int` function.
 - A `while` loop may stop after 1000 iterations. Use a tick hook for long-running behavior instead of a long loop.

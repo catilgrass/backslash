@@ -360,7 +360,7 @@ fn completion_context_suppresses_strings_selectors_and_line_comments() {
         completion_context(source, source.find("comment").unwrap()),
         CompletionContext::Comment
     );
-    let unterminated = "namespace demo;\nfn main() { raw(\"abc";
+    let unterminated = "namespace demo;\nuse std.exe;\nfn main() { tellraw(@a, \"abc";
     assert_eq!(
         completion_context(unterminated, unterminated.len()),
         CompletionContext::String

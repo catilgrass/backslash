@@ -78,7 +78,7 @@ fn stdio_binary_serves_live_queries_and_exits_cleanly() {
     assert_eq!(capabilities["semanticTokensProvider"]["full"], true);
 
     session.send(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
-    let invalid = "namespace demo;\nuse std.exe;\nfn main() {\n    raw(\"/bad\");\n}\n";
+    let invalid = "namespace demo;\nfn main() {\n    raw { /return 1; };\n}\n";
     session.send(&json!({
         "jsonrpc": "2.0",
         "method": "textDocument/didOpen",

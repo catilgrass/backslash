@@ -335,13 +335,15 @@ fn collect_predicate(
     }
 }
 
+// WORKAROUND: Builtin standard-library signatures are hardcoded while std
+// functions are still compiler builtins. Once std is supplied as source
+// modules, derive signatures and parameters from their source declarations.
 fn signature_for_path(path: &Path, program: &Program) -> Option<(String, Vec<String>)> {
     let name = path.joined();
     let builtin = match name.as_str() {
         "tellraw" | "std.exe.tellraw" => {
             Some(("tellraw(selector, text)", vec!["selector", "text"]))
         }
-        "raw" | "std.exe.raw" => Some(("raw(command)", vec!["command"])),
         "fill_relative" | "std.exe.fill_relative" => Some((
             "fill_relative(x1, y1, z1, x2, y2, z2, block)",
             vec!["x1", "y1", "z1", "x2", "y2", "z2", "block"],

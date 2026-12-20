@@ -218,12 +218,13 @@ fn main() {
     raw {
         /return 1;
         /execute as @a run function rawguard:thing;
+        /execute as @a;
         /# not a command;
     };
 }
 ";
     let result = analyze_source(invalid);
-    assert_eq!(count_code(&result, codes::INVALID_RAW), 3);
+    assert_eq!(count_code(&result, codes::INVALID_RAW), 4);
 
     let valid = r#"
 namespace rawguard;
@@ -463,4 +464,32 @@ hook tick {
 ";
     let result = analyze_source(source);
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+}
+
+#[test]
+fn legacy_raw_calls_are_syntax_errors() {
+    for source in [
+        r#"
+namespace rawlegacy;
+fn main() {
+    raw("say hi");
+}
+"#,
+        r#"
+namespace rawlegacy;
+fn main() {
+    std.exe.raw("say hi");
+}
+"#,
+    ] {
+        let result = analyze_source(source);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == codes::SYNTAX),
+            "expected a syntax error for {source:?}: {:?}",
+            result.diagnostics
+        );
+    }
 }

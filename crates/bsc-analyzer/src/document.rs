@@ -953,6 +953,9 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    // WORKAROUND: Standard-library functions are still compiler builtins, so
+    // their names and hover text are hardcoded here. Once std is supplied as
+    // source modules, derive this documentation from those source declarations.
     fn builtin_detail(&self, path: &Path) -> Option<&'static str> {
         if path.segments.len() == 1
             && let Some(root) = lang_frontend::commands::wrapper_root(&path.segments[0].text)
@@ -967,7 +970,6 @@ impl<'a> Resolver<'a> {
             "tellraw" if self.imports.contains("std.exe") => {
                 Some("builtin tellraw(selector, text)")
             }
-            "raw" if self.imports.contains("std.exe") => Some("builtin raw(command)"),
             "fill_relative" if self.imports.contains("std.exe") => {
                 Some("builtin fill_relative(x1, y1, z1, x2, y2, z2, block)")
             }
@@ -989,7 +991,6 @@ impl<'a> Resolver<'a> {
             }
             "wait" if self.imports.contains("std.time") => Some("builtin wait(ticks)"),
             "std.exe.tellraw" => Some("builtin tellraw(selector, text)"),
-            "std.exe.raw" => Some("builtin raw(command)"),
             "std.exe.fill_relative" => Some("builtin fill_relative(x1, y1, z1, x2, y2, z2, block)"),
             "std.exe.translate" => Some("builtin translate(x, y, z)"),
             "std.exe.actionbar" => Some("builtin actionbar(selector, text)"),

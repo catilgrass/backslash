@@ -50,7 +50,7 @@ fn lowers_a_plain_program_to_one_return_block() {
 namespace plain;
 use std.exe;
 fn main() {
-    raw(\"say hi\");
+    raw { say hi; };
 }",
     );
     let program = lower(&analyzed);
@@ -361,7 +361,7 @@ use std.exe;
 fn main() {
     let place = std.anchor.spawn(1, 64, -2);
     execute at place {
-        raw(\"say here\");
+        raw { say here; };
     };
     std.anchor.destroy(place);
 }",

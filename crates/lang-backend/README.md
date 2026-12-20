@@ -6,4 +6,4 @@ With explicit emission options it also runs the aggressive target-level optimize
 
 ## Boundaries
 
-It does not parse source, inspect the filesystem, write or publish packs, or format terminal output. Source analysis belongs to `lang-frontend`, static target facts to `mc-profile`, compilation orchestration to `bsc-analyzer`, pack publication to `bsc`, and terminal output to the CLI. Default emission remains unoptimized. Functions containing raw commands keep their local writes and block boundaries under optimization.
+It does not parse source, inspect the filesystem, write or publish packs, or format terminal output. Source analysis belongs to `lang-frontend`, static target facts to `mc-profile`, compilation orchestration to `bsc-analyzer`, pack publication to `bsc`, and terminal output to the CLI. Default emission remains unoptimized. Functions containing raw or proc operations keep their local writes and block boundaries under optimization; proc text is emitted as literal function lines.

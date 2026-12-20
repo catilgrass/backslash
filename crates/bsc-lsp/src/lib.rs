@@ -603,6 +603,8 @@ const KEYWORD_COMPLETIONS: &[(&str, u32, &str)] = &[
     ("before", 14, "interception hook syntax"),
     ("state", 14, "hook-persistent state"),
     ("self", 14, "current entity selector"),
+    ("raw", 14, "raw command block"),
+    ("proc", 14, "literal backend text block"),
     ("true", 14, "boolean literal"),
     ("false", 14, "boolean literal"),
 ];
@@ -612,7 +614,6 @@ const STDLIB_COMPLETIONS: &[(&str, u32, &str)] = &[
     ("std.exe", 9, "standard command module"),
     ("std.anchor", 9, "runtime anchor module"),
     ("tellraw", 3, "tellraw(selector, text)"),
-    ("raw", 3, "raw(command)"),
     (
         "fill_relative",
         3,
@@ -865,6 +866,7 @@ fn valid_rename(name: &str) -> bool {
             | "false"
             | "tellraw"
             | "raw"
+            | "proc"
             | "fill_relative"
             | "translate"
             | "actionbar"
@@ -1458,7 +1460,7 @@ mod tests {
     fn diagnostics_follow_open_change_and_close() {
         let mut server = Server::new();
         let uri = "file:///live.bsl";
-        let invalid = "namespace live;\nfn main() {\n    raw(\"/bad\");\n}\n";
+        let invalid = "namespace live;\nfn main() {\n    raw { /return 1; };\n}\n";
         let out = server.handle(&open(uri, invalid, 1));
         assert_eq!(out[0]["method"], "textDocument/publishDiagnostics");
         assert_eq!(out[0]["params"]["uri"], uri);
@@ -1851,7 +1853,7 @@ mod tests {
     fn code_actions_add_missing_std_import_after_namespace() {
         let mut server = Server::new();
         let uri = "file:///quickfix.bsl";
-        let source = "namespace live;\nfn main() { raw(\"say hi\"); }\n";
+        let source = "namespace live;\nfn main() { tellraw(@a, \"hi\"); }\n";
         let _ = server.handle(&open(uri, source, 1));
         let out = server.handle(&json!({
             "jsonrpc": "2.0",

@@ -357,7 +357,7 @@ fn main() { mc_function(\"provider:__bs/internal/helper\"); }";
     let direct = "\
 namespace directraw;
 use std.exe;
-fn main() { raw(\"say direct\"); }";
+fn main() { raw { say direct; }; }";
     let files = [
         SourceFile {
             path: "provider.bsl".to_owned(),

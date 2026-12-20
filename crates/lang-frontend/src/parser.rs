@@ -1233,6 +1233,7 @@ impl<'tokens> Parser<'tokens> {
         Some((ty, name.span))
     }
 
+    #[allow(clippy::too_many_lines)]
     fn parse_block(&mut self) -> Block {
         let start = self.current().span;
         if !self.eat_kind(&TokenKind::LBrace) {
@@ -1301,6 +1302,22 @@ impl<'tokens> Parser<'tokens> {
                 if let Some(statement) = self.parse_proc_statement() {
                     statements.push(Stmt::Proc(statement));
                 }
+            } else if self.check_keyword(Keyword::Raw) {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "`raw` starts a raw block; write it as `raw { ... };`",
+                );
+                self.skip_statement();
+            } else if self.check_keyword(Keyword::Proc) {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "`proc` starts a proc block; write it as `proc { ... };`",
+                );
+                self.skip_statement();
             } else if self.is_assignment_start() {
                 if let Some(statement) = self.parse_assignment() {
                     statements.push(Stmt::Assign(statement));

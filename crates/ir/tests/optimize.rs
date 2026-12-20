@@ -189,7 +189,7 @@ pub fn exported() { tellraw(@a, \"exported\"); }
 fn opaque() {
     let first = pure_twice();
     let second = pure_twice();
-    raw(\"say opaque\");
+    raw { say opaque; };
 }
 fn pure_twice() -> Int { return 0; }
 fn main() {
@@ -216,7 +216,7 @@ namespace rawlocal;
 use std.exe;
 fn main() {
     let hidden = 424242;
-    raw(\"say done\");
+    raw { say done; };
 }",
     );
     assert!(has_literal_write(&program, 424_242));

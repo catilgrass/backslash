@@ -77,7 +77,7 @@ pub mod codes {
     pub const INVALID_ARGUMENT: &str = "BSL3102";
     /// `await` is used with a function other than `wait`.
     pub const INVALID_AWAIT: &str = "BSL3103";
-    /// A raw command literal is not allowed.
+    /// A raw command is not allowed.
     pub const INVALID_RAW: &str = "BSL3104";
     /// A compile-time integer expression divides or reduces by zero.
     pub const DIVISION_BY_ZERO: &str = "BSL3201";

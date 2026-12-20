@@ -151,3 +151,40 @@ fn main() {
         artifact.path.ends_with(".mcfunction") && artifact.contents.contains("say 2\nliteral\n")
     }));
 }
+
+#[test]
+fn raw_interpolation_errors_map_to_the_module_file() {
+    let root = source(
+        "main.bsl",
+        r"
+namespace rawmoderr;
+use rawmoderr.util;
+fn main() {
+    helper(1);
+}
+",
+    );
+    let util = source(
+        "util.bsl",
+        r"
+namespace rawmoderr;
+export helper;
+fn helper(value: Int) {
+    raw { /say {{value}}; };
+}
+",
+    );
+    let output = compile_source_modules(&root, std::slice::from_ref(&util));
+    assert!(output.pack.is_none());
+    assert_eq!(output.diagnostics.len(), 1, "{:?}", output.diagnostics);
+    assert_eq!(output.diagnostics[0].path, "util.bsl");
+    assert_eq!(output.diagnostics[0].diagnostic.code, "BSL3102");
+    assert!(
+        output.diagnostics[0]
+            .diagnostic
+            .message
+            .contains("runtime value `value`"),
+        "{:?}",
+        output.diagnostics[0].diagnostic
+    );
+}

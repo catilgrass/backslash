@@ -120,7 +120,7 @@ fn included_files_merge_namespaces_and_visibility_controls_function_paths() {
         source: "\
 namespace app;
 use std.exe;
-fn helper() { raw(\"say internal\"); }
+fn helper() { raw { say internal; }; }
 pub fn exported() { helper(); }
 fn main() { exported(); }
 "
@@ -131,7 +131,7 @@ fn main() { exported(); }
         source: "\
 namespace lib;
 use std.exe;
-pub fn greet() { raw(\"say lib\"); }
+pub fn greet() { raw { say lib; }; }
 fn main() { greet(); }
 "
         .to_owned(),
@@ -263,11 +263,11 @@ use std.exe;
 fn main() {
     let x = 1;
     if x < 2 {
-        raw(\"say small\");
+        raw { say small; };
     } else {
-        raw(\"say big\");
+        raw { say big; };
     }
-    raw(\"say done\");
+    raw { say done; };
 }
 ";
     let output = compile(source);
@@ -479,7 +479,7 @@ const HIGH = 20;
 fn main() {
     tellraw(select(@a, p => p.scores.bs.hero >= LOW && p.scores.bs.hero < HIGH), \"hi\");
     execute as select(@e, p => p.type == \"minecraft:zombie\" && p.tag == \"marked\") {
-        raw(\"say z\");
+        raw { say z; };
     };
 }
 ";
@@ -561,7 +561,7 @@ use std.exe;
 fn main() {
     tellraw(select(@e, p => p.type == \"minecraft:cow\" && p.tag != \"marked\"), \"negative\");
     execute as select(@e, p => p.type != \"minecraft:zombie\" && p.tag == \"kept\") {
-        raw(\"say kept\");
+        raw { say kept; };
     };
 }
 ";
@@ -592,7 +592,7 @@ namespace multtag;
 use std.exe;
 fn main() {
     execute as select(@e, p => p.tag == \"selprobe_a\" && p.tag == \"selprobe_b\" && p.tag != \"selprobe_blocked\" && p.tag != \"selprobe_other\") {
-        raw(\"say matched\");
+        raw { say matched; };
     };
 }
 ";
@@ -622,7 +622,7 @@ namespace multtypneg;
 use std.exe;
 fn main() {
     execute as select(@e, p => p.type != \"minecraft:zombie\" && p.type != \"minecraft:cow\" && p.type != \"minecraft:pig\") {
-        raw(\"say excluded\");
+        raw { say excluded; };
     };
 }
 ";
@@ -743,7 +743,7 @@ use std.exe;
 fn main() {
     let place = std.anchor.spawn(1, 64, -2);
     execute at place {
-        raw(\"say here\");
+        raw { say here; };
     };
     std.anchor.destroy(place);
 }
@@ -789,13 +789,13 @@ hook tick(period = 20) {
     count = count + 1;
     if count >= 3 {
         count = 0;
-        raw(\"say periodic\");
+        raw { say periodic; };
     }
 }
 hook tick {
     let local = 2;
     if local > 1 {
-        raw(\"say every tick\");
+        raw { say every tick; };
     }
 }
 ";
@@ -850,7 +850,7 @@ fn main() {
     await wait(1);
 }
 hook tick {
-    raw(\"say hook\");
+    raw { say hook; };
 }
 ";
     let output = compile(source);
@@ -888,7 +888,7 @@ hook player.hurt(_, _) {
     tellraw(self, \"hurt\");
 }
 hook block.place(_, _) {
-    raw(\"say placed\");
+    raw { say placed; };
 }
 ";
     let output = compile(source);
@@ -996,7 +996,7 @@ fn main() {}
 hook player.hurt(victim, _) {
     tellraw(victim, \"ouch\");
     execute as victim {
-        raw(\"say aliased\");
+        raw { say aliased; };
     };
 }
 ";
@@ -2425,7 +2425,7 @@ fn string_const_in_function_rejects_runtime_values_without_a_parse_loop() {
 
 #[test]
 fn block_parser_progresses_after_an_unparseable_statement() {
-    let source = "namespace ns; use std.exe; fn main() { \"orphan\"; raw(\"say ok\"); }";
+    let source = "namespace ns; use std.exe; fn main() { \"orphan\"; raw { say ok; }; }";
     let output = compile(source);
     assert!(output.pack.is_none());
     assert!(
@@ -2583,15 +2583,18 @@ fn reference_examples_are_raw_free_and_compile() {
             .unwrap_or_else(|error| unreachable!("cannot read {name}: {error}"));
         if !name.contains("raw-bypass") {
             let tokens = lang_frontend::lex(&source).tokens;
-            let has_raw_call = tokens.windows(2).any(|pair| {
+            let has_raw_or_proc = tokens.iter().any(|token| {
                 matches!(
-                    &pair[0].kind,
-                    lang_frontend::TokenKind::Identifier(identifier) if identifier == "raw"
-                ) && matches!(pair[1].kind, lang_frontend::TokenKind::LParen)
+                    &token.kind,
+                    lang_frontend::TokenKind::Keyword(
+                        lang_frontend::Keyword::Raw | lang_frontend::Keyword::Proc
+                    ) | lang_frontend::TokenKind::RawBlock(_)
+                        | lang_frontend::TokenKind::ProcBlock(_)
+                )
             });
             assert!(
-                !has_raw_call,
-                "reference example `{name}` must remain raw-free"
+                !has_raw_or_proc,
+                "reference example `{name}` must remain free of raw and proc blocks"
             );
         }
         let output = compile(&source);

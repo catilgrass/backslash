@@ -3930,7 +3930,6 @@ impl Analyzer {
             Some(Builtin::Wait) => {}
             Some(
                 Builtin::Tellraw
-                | Builtin::Raw
                 | Builtin::FillRelative
                 | Builtin::Translate
                 | Builtin::Actionbar
@@ -4565,7 +4564,6 @@ impl Analyzer {
                 None
             }
             Builtin::Tellraw => self.check_tellraw(statement),
-            Builtin::Raw => self.check_raw(statement),
             Builtin::FillRelative => self.check_fill_relative(statement),
             Builtin::Translate => self.check_translate(statement),
             Builtin::Actionbar => self.check_actionbar(statement),
@@ -5401,37 +5399,6 @@ impl Analyzer {
         }
     }
 
-    fn check_raw(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
-        if statement.args.len() != 1 {
-            self.error(
-                codes::INVALID_CALL,
-                "type",
-                statement.span,
-                "`raw` expects one string literal argument",
-            );
-            return None;
-        }
-        let CallArgValue::Text(text) = &statement.args[0].value else {
-            self.error(
-                codes::INVALID_ARGUMENT,
-                "type",
-                statement.args[0].span,
-                "the argument to `raw` must be a string literal",
-            );
-            return None;
-        };
-        match validate_raw_command(text, self.profile.functions.macros) {
-            Ok(command) => Some(AnalyzedStmt::Raw {
-                command,
-                span: statement.span,
-            }),
-            Err(message) => {
-                self.error(codes::INVALID_RAW, "type", statement.args[0].span, message);
-                None
-            }
-        }
-    }
-
     fn lookup_builtin(&self, path: &Path) -> Option<Builtin> {
         let segments: Vec<&str> = path
             .segments
@@ -5440,7 +5407,6 @@ impl Analyzer {
             .collect();
         match segments.as_slice() {
             ["tellraw"] if self.imports.contains("std.exe") => Some(Builtin::Tellraw),
-            ["raw"] if self.imports.contains("std.exe") => Some(Builtin::Raw),
             ["fill_relative"] if self.imports.contains("std.exe") => Some(Builtin::FillRelative),
             ["translate"] if self.imports.contains("std.exe") => Some(Builtin::Translate),
             ["actionbar"] if self.imports.contains("std.exe") => Some(Builtin::Actionbar),
@@ -5456,7 +5422,6 @@ impl Analyzer {
             }
             ["wait"] if self.imports.contains("std.time") => Some(Builtin::Wait),
             ["std", "exe", "tellraw"] => Some(Builtin::Tellraw),
-            ["std", "exe", "raw"] => Some(Builtin::Raw),
             ["std", "exe", "fill_relative"] => Some(Builtin::FillRelative),
             ["std", "exe", "translate"] => Some(Builtin::Translate),
             ["std", "exe", "actionbar"] => Some(Builtin::Actionbar),
@@ -5479,7 +5444,7 @@ impl Analyzer {
         if Self::builtin_is_known(path) {
             let module = match segments.as_slice() {
                 [
-                    "tellraw" | "raw" | "fill_relative" | "translate" | "actionbar" | "play_sound"
+                    "tellraw" | "fill_relative" | "translate" | "actionbar" | "play_sound"
                     | "set_location_score" | "set_entity_score" | "set_global_score",
                 ] => "std.exe",
                 ["wait"] => "std.time",
@@ -5515,7 +5480,6 @@ impl Analyzer {
         matches!(
             segments.as_slice(),
             ["tellraw"
-                | "raw"
                 | "fill_relative"
                 | "translate"
                 | "actionbar"
@@ -5528,7 +5492,6 @@ impl Analyzer {
                     "std",
                     "exe",
                     "tellraw"
-                        | "raw"
                         | "fill_relative"
                         | "translate"
                         | "actionbar"
@@ -5769,7 +5732,6 @@ impl Analyzer {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Builtin {
     Tellraw,
-    Raw,
     FillRelative,
     Translate,
     Actionbar,
@@ -6229,10 +6191,7 @@ fn validate_raw_command(command: &str, macros: bool) -> Result<String, String> {
         return Err("raw command must contain one command".to_owned());
     };
     if matches!(root, "return" | "function") {
-        return Err(
-            "`return` and `function` calls are not allowed in raw command literals in v0.1"
-                .to_owned(),
-        );
+        return Err("`return` and `function` are not allowed as raw command roots".to_owned());
     }
     if root == "execute" {
         validate_execute_chain(&words)?;
@@ -6348,10 +6307,7 @@ fn validate_execute_chain(words: &[String]) -> Result<(), String> {
             return Err("raw command has `execute ... run` without a command".to_owned());
         };
         if matches!(next, "return" | "function") {
-            return Err(
-                "`return` and `function` calls are not allowed in raw command literals in v0.1"
-                    .to_owned(),
-            );
+            return Err("`return` and `function` are not allowed as raw command roots".to_owned());
         }
         if next == "execute" {
             search_from = run_index + 2;

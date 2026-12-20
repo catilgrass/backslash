@@ -36,31 +36,39 @@ Modules can expose top-level functions, templates, and constants with `export na
 
 Textual `.bslir` version 2 now includes a `target="<version>"` header field naming the exact backend that resolved its target-conditional branches. Checking or building version 2 IR with a different backend is a compile error, including between 1.20.3 and 1.20.4, so IR can no longer be reused across targets by silently carrying another target's branches. Version 1 `.bslir` files without target metadata remain accepted as legacy input. Regenerate IR from source when switching targets, or select the backend recorded in the IR.
 
-### 4. [`crates`] [`bsc`] Select preview Minecraft 1.20.2 through 1.21.1 backends
+### 4. **\[BREAKING!\]** [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Replace raw calls with raw blocks and proc injection
+
+`raw` and `proc` are now reserved statement keywords and require no import. `raw { ... };` emits validated backend commands. Command items are separated by `;` outside quoted strings and bracketed structures, may start with an optional `/` that the compiler removes, may span lines, and support compile-time `{{ expression }}` interpolation of `Selector`, `Text`, and `Int` values. A text interpolation uses the selected target's text-component encoding; selectors and integers are rendered as command text. Raw command text keeps the existing empty-command, comment, control-character, `return`/`function` root, and preview macro-line restrictions, and literal `{{` or backslashes use `\{{` and `\\` escaping.
+
+`proc { ... };` injects literal backend text at the generated function position without parsing, interpolation, or target validation. Its content ends at the first unescaped `}`, with `\}` and `\\` for a literal brace or backslash. Raw blocks and standalone proc statements end with `};`; a raw block may contain nested proc items without an extra separator. Proc content is an optimization barrier, and functions referenced only from proc text can be pruned by optimization.
+
+Raw and proc statements are effectful and are rejected in pure `Int` functions. The old `raw("...")` and `std.exe.raw` forms are removed and now fail to parse. Version 2 textual IR records proc content as `proc text="..."` operations.
+
+### 5. [`crates`] [`bsc`] Select preview Minecraft 1.20.2 through 1.21.1 backends
 
 `bsc --backend 1.20.2`, `--backend 1.20.3`, `--backend 1.20.4`, `--backend 1.20.5`, `--backend 1.20.6`, `--backend 1.21`, and `--backend 1.21.1` now select preview backends. 1.20.2 emits pack format 18; 1.20.3 and 1.20.4 emit pack format 26; 1.20.5 and 1.20.6 emit pack format 41; 1.21 and 1.21.1 emit pack format 48 and use singular `function`, `tags/function`, `advancement`, and `predicate` resource directories. The default remains 1.20.1, and its generated output is unchanged. Preview backends use the current command, hook, and text surface; explicit NBT paths and values, predicate JSON, and command text are sent as written and are not translated between versions. The 1.20.5, 1.20.6, 1.21, and 1.21.1 previews do not convert item stacks or item arguments to data components. Selecting a preview logs a warning unless logging is disabled. Additional version profiles are registered in the compiler but are not selectable yet.
 
-### 5. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
+### 6. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
 
 `const NAME = <compile-time text>;` now binds compile-time strings and JSON text at file or local scope. JSON object and array literals use the explicit `json { ... }` and `json [ ... ]` syntax; their bodies are strict JSON, preserve source formatting, and remain separate from bare NBT literals. Text constants can be supplied as the JSON argument to `predicate_matches`, as complete message or command arguments, and after a string or JSON literal in concatenations. They emit no runtime string storage and reject runtime values. Initializers follow the existing text expression grammar, so concatenations must start with a string or JSON literal.
 
-### 6. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version
+### 7. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version
 
 Source files can select lines with `#if`, `#elif`, `#else`, and `#endif` using exact backend version symbols such as `BACKEND_1_20_1`. Conditions support `!`, `&&`, `||`, parentheses, and `true` or `false`. The selected `--backend` or `backslash.json` version chooses the active branch; inactive branches are skipped before lexing, while directive syntax and condition names are still validated.
 
 The compiler reports unknown condition names and malformed directives, and the selected branch is resolved before textual `.bslir` emission and is not re-evaluated from IR. Programs without conditional directives keep their existing output.
 
-### 7. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions
+### 8. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions
 
 Functions can now declare compile-time parameters with the `Selector`, `Text`, and `const Int` types, optionally mixed with runtime `Int` parameters. A function with at least one compile-time parameter is a template: calls specialize its compile-time arguments and inline the body at the call site instead of creating a separate Minecraft function. Templates return `Int` or `Void` and can be called from ordinary functions, hooks, and execute blocks.
 
 Compile-time arguments accept selector values, compile-time text values, and compile-time integer expressions; runtime locals and query results are rejected. Templates cannot be `pub`, recursive, or contain `await`, and template calls returning `Int` are runtime values rather than compile-time constants.
 
-### 8. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
+### 9. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
 
 The Backslash grammars now parse JSON objects, NBT compounds, lists, and single-quoted NBT strings. Keys in JSON and NBT objects use the property scope, while string, numeric, and identifier values keep their value scopes. The `json` literal prefix is highlighted as a keyword in both editors.
 
-### 9. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
+### 10. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
 
 VS Code and Zed recognize `#if`, `#elif`, `#else`, and `#endif` directives and highlight them as control keywords. The rest of a condition line is highlighted by each editor's existing rules; Zed's tree-sitter grammar also recognizes `!` as an operator.
 

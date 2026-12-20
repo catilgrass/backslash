@@ -73,7 +73,7 @@ export async function run(): Promise<void> {
   const resultPath = path.join(directory, "result.json");
   const file = path.join(directory, "live.bsl");
   const uri = vscode.Uri.file(file);
-  const invalid = 'namespace live;\nuse std.exe;\nfn main() {\n    raw("/bad");\n}\n';
+  const invalid = 'namespace live;\nfn main() {\n    raw { /return 1; };\n}\n';
   const valid =
     'namespace live;\nuse std.exe;\nconst LIMIT = 2;\nfn helper(a: Int) -> Int {\n    let b = a + LIMIT;\n    return b;\n}\nfn main() {\n    let x = helper(LIMIT);\n    let y = x + 1;\n    tellraw(@a, "ok");\n}\n';
   const result: HostResult = { ok: false };
@@ -242,7 +242,7 @@ export async function run(): Promise<void> {
 
     const quickFile = path.join(directory, "quick.bsl");
     const quickUri = vscode.Uri.file(quickFile);
-    fs.writeFileSync(quickFile, 'namespace quick;\nfn main() {\n    raw("/bad");\n}\n', "utf8");
+    fs.writeFileSync(quickFile, 'namespace quick;\nfn main() {\n    tellraw(@a, "bad");\n}\n', "utf8");
     const quickDocument = await vscode.workspace.openTextDocument(quickUri);
     await vscode.window.showTextDocument(quickDocument);
     const quickDiagnostic = await waitFor("missing import diagnostic", () => {

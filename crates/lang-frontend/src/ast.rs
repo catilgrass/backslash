@@ -496,7 +496,7 @@ impl Stmt {
 pub struct RawBlock {
     /// Items in source order.
     pub items: Vec<RawBlockItem>,
-    /// Span of the raw block inside its braces.
+    /// Span of the whole raw block.
     pub span: Span,
 }
 

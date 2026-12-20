@@ -207,7 +207,7 @@ fn diagnostics_use_byte_spans_and_precede_the_summary() {
 
 #[test]
 fn stdin_uses_the_logical_filename_and_byte_offsets() {
-    let source = "namespace ns;\nuse std.exe;\nfn main() {\n    raw(\"h\u{e9}llo\");\n    raw(\"/bad\");\n}\n";
+    let source = "namespace ns;\nuse std.exe;\nfn main() {\n    tellraw(@a, \"h\u{e9}llo\");\n    raw { /return 1; };\n}\n";
     let machine = run_bsc(
         None,
         &[
@@ -235,7 +235,7 @@ fn stdin_uses_the_logical_filename_and_byte_offsets() {
             .unwrap_or_else(|| panic!("missing end")),
     )
     .unwrap();
-    assert_eq!(&source.as_bytes()[start..end], b"\"/bad\"");
+    assert_eq!(&source.as_bytes()[start..end], b"/return 1;");
 
     let valid = "namespace ns; fn main() {}\n";
     let ok = run_bsc(
@@ -663,7 +663,7 @@ fn sibling_bsc_programs_receive_arguments_help_and_exit_codes() {
     let invalid_source = temp.path().join("invalid.bsl");
     fs::write(
         &invalid_source,
-        "namespace side; use std.exe; fn main() { raw(\"/bad\"); }\n",
+        "namespace side; use std.exe; fn main() { raw { /return 1; }; }\n",
     )
     .unwrap();
     let invalid_arg = argument(&invalid_source);
@@ -684,8 +684,8 @@ fn direct_file_compilation_uses_hidden_compile_visibility_and_includes() {
     let root = "\
 namespace smoke;
 use std.exe;
-fn helper() { raw(\"say internal\"); }
-pub fn exported() { raw(\"say public\"); }
+fn helper() { raw { say internal; }; }
+pub fn exported() { raw { say public; }; }
 fn main() { helper(); exported(); }
 ";
     fs::write(temp.path().join("func.bsl"), root).unwrap();
@@ -716,8 +716,8 @@ fn main() { helper(); exported(); }
 namespace smoke;
 use std.exe;
 use smoke.lib;
-fn helper() { raw(\"say internal\"); }
-pub fn exported() { raw(\"say public\"); }
+fn helper() { raw { say internal; }; }
+pub fn exported() { raw { say public; }; }
 fn main() { helper(); exported(); greet(); }
 ",
     )
@@ -728,7 +728,7 @@ fn main() { helper(); exported(); greet(); }
 namespace smoke;
 use std.exe;
 export greet;
-pub fn greet() { raw(\"say lib\"); }
+pub fn greet() { raw { say lib; }; }
 ",
     )
     .unwrap();
@@ -780,12 +780,12 @@ fn build_reads_backslash_json_and_installs_into_a_level() {
     fs::create_dir_all(temp.path().join("src")).unwrap();
     fs::write(
         temp.path().join("src/main.bsl"),
-        "namespace app;\nuse std.exe;\nuse app.shared;\npub fn hello() { raw(\"say hello\"); }\nfn main() { hello(); shared(); }\n",
+        "namespace app;\nuse std.exe;\nuse app.shared;\npub fn hello() { raw { say hello; }; }\nfn main() { hello(); shared(); }\n",
     )
     .unwrap();
     fs::write(
         temp.path().join("src/shared.bsl"),
-        "namespace app;\nuse std.exe;\nexport shared;\npub fn shared() { raw(\"say shared\"); }\n",
+        "namespace app;\nuse std.exe;\nexport shared;\npub fn shared() { raw { say shared; }; }\n",
     )
     .unwrap();
     fs::write(

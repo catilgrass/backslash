@@ -1134,7 +1134,7 @@ impl RewriteContext<'_> {
 
 fn is_imported_std_builtin(name: &str, std_imports: &BTreeSet<String>) -> bool {
     match name {
-        "tellraw" | "raw" | "fill_relative" | "translate" | "actionbar" | "play_sound"
+        "tellraw" | "fill_relative" | "translate" | "actionbar" | "play_sound"
         | "set_location_score" | "set_entity_score" | "set_global_score" => {
             std_imports.contains("std.exe")
         }

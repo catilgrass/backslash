@@ -317,7 +317,7 @@ fn main() {}
 #[test]
 fn parser_handles_bom_crlf_and_source_spans() {
     let source =
-        "\u{feff}namespace ns;\r\nuse std.exe;\r\nfn main() {\r\n    raw(\"say hi\");\r\n}\r\n";
+        "\u{feff}namespace ns;\r\nuse std.exe;\r\nfn main() {\r\n    raw { say hi; };\r\n}\r\n";
     let result = analyze_source(source);
     assert!(result.diagnostics.is_empty());
     let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
@@ -328,7 +328,7 @@ fn parser_handles_bom_crlf_and_source_spans() {
     assert_eq!(command, "say hi");
     assert!(source.is_char_boundary(span.start));
     assert!(source.is_char_boundary(span.end));
-    assert_eq!(&source[span.start..span.end], "raw(\"say hi\")");
+    assert_eq!(&source[span.start..span.end], "say hi;");
 }
 
 #[test]
@@ -444,7 +444,7 @@ fn add(a: Int, b: Int) -> Int {
     return sum;
 }
 fn report(value: Int) -> Void {
-    raw(\"say hi\");
+    raw { say hi; };
     let copy = value;
 }
 fn main() {
@@ -508,7 +508,7 @@ fn typed_function_type_errors_are_reported() {
     );
     assert_eq!(
         diagnostic_codes(
-            "namespace ns; use std.exe; fn bad() -> Int { raw(\"say hi\"); return 1; } fn main() {}"
+            "namespace ns; use std.exe; fn bad() -> Int { raw { say hi; }; return 1; } fn main() {}"
         ),
         vec![codes::PURITY_VIOLATION]
     );
@@ -570,99 +570,17 @@ fn while_body_scope_leaks_are_rejected() {
 }
 
 #[test]
-fn raw_commands_are_validated_and_trimmed() {
-    let invalid = "\
-namespace ns;
-use std.exe;
-fn main() {
-    raw(\"\");
-    raw(\"/say hi\");
-    raw(\"execute as @a run function other:thing\");
-}";
-    let invalid_codes = diagnostic_codes(invalid);
-    assert_eq!(
-        invalid_codes
-            .iter()
-            .filter(|code| **code == codes::INVALID_RAW)
-            .count(),
-        3
-    );
-
-    let valid = "\
-namespace ns;
-use std.exe;
-fn main() {
-    raw(\"  data get entity @s Health  \");
-}";
-    let result = analyze_source(valid);
-    assert!(result.diagnostics.is_empty());
-    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
-    let main = analyzed.main_function();
-    assert_eq!(
-        main.statements[0],
-        AnalyzedStmt::Raw {
-            command: "data get entity @s Health".to_owned(),
-            span: main.statements[0].span(),
-        }
-    );
-}
-
-#[test]
-fn raw_guard_respects_quotes_brackets_and_nested_execute_roots() {
-    let valid = r#"namespace ns;
-use std.exe;
-fn main() {
-    raw("say run function");
-    raw("execute as @a run say run function");
-    raw("say \"run return\"");
-    raw("say @a[tag=run,scores={x=1..2}]");
-    raw("execute as @a run scoreboard players get #main.state bs.ns.state");
-}"#;
-    let result = analyze_source(valid);
-    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-    assert_eq!(
-        result
-            .analyzed
-            .unwrap_or_else(|| unreachable!())
-            .main_function()
-            .statements
-            .len(),
-        5
-    );
-
-    let invalid = r#"namespace ns;
-use std.exe;
-fn main() {
-    raw("return 1");
-    raw("execute as @a run function ns:foo");
-    raw("execute as @a run execute as @b run return 1");
-    raw("say \"unterminated");
-    raw("say [bad");
-    raw("execute as @a");
-}"#;
-    let invalid_codes = diagnostic_codes(invalid);
-    assert_eq!(
-        invalid_codes
-            .iter()
-            .filter(|code| **code == codes::INVALID_RAW)
-            .count(),
-        6,
-        "{invalid_codes:?}"
-    );
-}
-
-#[test]
 fn macro_enabled_targets_reject_function_line_syntax() {
-    let raw_macro_line = r#"namespace ns;
+    let raw_macro_line = r"namespace ns;
 use std.exe;
 fn main() {
-    raw("$say hi");
-}"#;
-    let raw_continuation = r#"namespace ns;
+    raw { $say hi; };
+}";
+    let raw_continuation = r"namespace ns;
 use std.exe;
 fn main() {
-    raw("say tail\\");
-}"#;
+    raw { say tail\\; };
+}";
     let wrapper_continuation = r#"namespace ns;
 use std.exe;
 fn main() {
@@ -700,10 +618,6 @@ fn main() {
 #[test]
 fn bad_call_shapes_are_type_errors() {
     let cases = [
-        (
-            "namespace ns; use std.exe; fn main() { raw(@a); }",
-            codes::INVALID_ARGUMENT,
-        ),
         (
             "namespace ns; use std.exe; fn main() { tellraw(@a); }",
             codes::INVALID_CALL,
@@ -751,7 +665,7 @@ fn public_functions_and_user_calls_are_analyzed() {
     let source = "\
 namespace ns;
 use std.exe;
-fn helper() { raw(\"say internal\"); }
+fn helper() { raw { say internal; }; }
 pub fn exported() { helper(); }
 fn main() { exported(); }";
     let result = analyze_source(source);
@@ -1361,7 +1275,7 @@ fn main() {
 
 #[test]
 fn parser_recovers_at_statement_boundaries() {
-    let lexed = lex("namespace ns; use std.exe; fn main() { ; raw(\"say hi\"); } garbage");
+    let lexed = lex("namespace ns; use std.exe; fn main() { ; raw { say hi; }; } garbage");
     let parsed = parse(&lexed.tokens);
     assert!(!parsed.diagnostics.is_empty());
     assert_eq!(parsed.program.functions.len(), 1);
@@ -1379,7 +1293,7 @@ fn main() {
         tellraw(self, \"hi\");
         let inner = 2;
         if inner > 1 {
-            raw(\"say local\");
+            raw { say local; };
         }
     };
 }";
@@ -1425,7 +1339,7 @@ fn execute_block_errors_are_reported() {
     );
     assert_eq!(
         diagnostic_codes(
-            "namespace ns; use std.exe; fn bad() -> Int { execute { raw(\"say hi\"); }; return 1; } fn main() {}"
+            "namespace ns; use std.exe; fn bad() -> Int { execute { raw { say hi; }; }; return 1; } fn main() {}"
         ),
         vec![codes::PURITY_VIOLATION]
     );
@@ -1443,7 +1357,7 @@ use std.exe;
 fn main() {
     tellraw(select(@a, p => p.scores.bs.hero >= 10 && p.scores.bs.hero < 20), \"hi\");
     execute as select(@e, p => p.type == \"minecraft:zombie\" && p.tag == \"marked\") {
-        raw(\"say z\");
+        raw { say z; };
     };
 }";
     let result = analyze_source(source);
@@ -1470,7 +1384,7 @@ use std.exe;
 fn main() {
     tellraw(select(@e, p => p.type != \"minecraft:zombie\" && p.tag == \"marked\"), \"hi\");
     execute as select(@e, p => p.type == \"minecraft:cow\" && p.tag != \"marked\") {
-        raw(\"say c\");
+        raw { say c; };
     };
     tellraw(select(@e, p => p.type != \"minecraft:zombie\" && p.type == \"minecraft:cow\"), \"cow\");
 }";
@@ -1673,7 +1587,7 @@ use std.anchor;
 fn main() {
     let place = anchor.spawn(1, 64, -2);
     execute at place {
-        raw(\"say here\");
+        raw { say here; };
     };
     anchor.destroy(place);
 }";
@@ -1721,7 +1635,7 @@ fn runtime_anchor_errors_are_reported() {
     );
     assert_eq!(
         diagnostic_codes(
-            "namespace ns; use std.exe; fn main() { execute at missing { raw(\"say hi\"); }; }"
+            "namespace ns; use std.exe; fn main() { execute at missing { raw { say hi; }; }; }"
         ),
         vec![codes::UNKNOWN_VARIABLE]
     );
@@ -1742,13 +1656,13 @@ hook tick(period = 20) {
     count = count + 1;
     if count >= 3 {
         count = 0;
-        raw(\"say periodic\");
+        raw { say periodic; };
     }
 }
 hook tick {
     let local = 2;
     if local > 1 {
-        raw(\"say every tick\");
+        raw { say every tick; };
     }
 }";
     let result = analyze_source(source);
@@ -1798,7 +1712,7 @@ fn hook_errors_are_reported() {
     );
     assert_eq!(
         diagnostic_codes(
-            "namespace ns; use std.exe; fn main() {} hook tick { raw(\"a\"); state x = 1; }"
+            "namespace ns; use std.exe; fn main() {} hook tick { raw { a; }; state x = 1; }"
         ),
         vec![codes::INVALID_HOOK]
     );
@@ -1905,7 +1819,7 @@ fn main() {}
 hook player.hurt(victim, _) {
     tellraw(victim, \"ouch\");
     execute as victim {
-        raw(\"say assigned\");
+        raw { say assigned; };
     };
 }";
     let primary = analyze_source_with_hook_capabilities(primary_source, &primary_capability);
@@ -2369,16 +2283,16 @@ fn main() {}
 
 #[test]
 fn inactive_conditional_branches_are_not_parsed() {
-    let source = r#"namespace conditional;
+    let source = r"namespace conditional;
 use std.exe;
 #if BACKEND_1_20_1
 fn main() {
-    raw("say one");
+    raw { say one; };
 }
 #else
 fn broken( { @@@
 #endif
-"#;
+";
 
     let one = analyze_source_with_target(source, ProfileId::V1_20_1, "1.20.1");
     assert!(one.diagnostics.is_empty(), "{:?}", one.diagnostics);

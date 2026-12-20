@@ -128,18 +128,18 @@ fn main() {
 
 #[test]
 fn template_bodies_with_raw_commands_are_inlined() {
-    let source = r#"
+    let source = r"
 namespace tplraw;
 use std.exe;
 
 fn say_once(unused: const Int) {
-    raw("say done");
+    raw { say done; };
 }
 
 fn main() {
     say_once(1);
 }
-"#;
+";
     let ir = ir_text(source);
     assert!(!ir.contains("__bs_tpl_"), "{ir}");
     let contents = pack_contents(source);

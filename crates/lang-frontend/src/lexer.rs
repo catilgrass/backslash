@@ -36,6 +36,10 @@ pub enum Keyword {
     Return,
     /// `execute`
     Execute,
+    /// `raw`
+    Raw,
+    /// `proc`
+    Proc,
     /// `as`
     As,
     /// `at`
@@ -70,6 +74,8 @@ impl Keyword {
             "while" => Self::While,
             "return" => Self::Return,
             "execute" => Self::Execute,
+            "raw" => Self::Raw,
+            "proc" => Self::Proc,
             "as" => Self::As,
             "at" => Self::At,
             "in" => Self::In,
