@@ -1,6 +1,6 @@
 languages:
   Backslash:
     type: programming
-    color: "#e05a5a"
+    color: "#020aff"
     extensions:
       - .bsl
