@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Windows installer for the bsc compiler and bsc-lsp language server.
+
+  Build with WiX Toolset 5:
+    wix build dev/packaging/windows/backslash.wxs ^
+      -arch x64 -pdbtype none ^
+      -d Version=0.1.0 ^
+      -d BinaryDir=target/release ^
+      -d RepoRoot=. ^
+      -o dist/backslash-0.1.0.msi
+
+  The installed directory is appended to the machine PATH so both programs
+  are discoverable after installation. Component and upgrade GUIDs are
+  stable and must not change between releases.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Backslash"
+    Manufacturer="Backslash contributors"
+    Version="$(var.Version)"
+    UpgradeCode="{FA662D8F-A7D6-4062-87A4-EBF701D3F397}"
+    Scope="perMachine"
+    InstallerVersion="500"
+    Compressed="yes">
+    <MajorUpgrade
+      AllowSameVersionUpgrades="yes"
+      DowngradeErrorMessage="A newer version of Backslash is already installed. Uninstall it first, then run this installer." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLDIR" Name="Backslash">
+        <Component Id="BscExecutable" Guid="{B6AA73F2-2A60-4AEB-BCB7-3B713C533FB7}">
+          <File Id="BscExe" Source="$(var.BinaryDir)\bsc.exe" KeyPath="yes" />
+        </Component>
+
+        <Component Id="BscLspExecutable" Guid="{29D860C8-2B81-4C6A-8C70-B5F903619671}">
+          <File Id="BscLspExe" Source="$(var.BinaryDir)\bsc-lsp.exe" KeyPath="yes" />
+        </Component>
+
+        <Component Id="Documentation" Guid="{23691649-F87F-4E63-85CC-2E1A1F5A72A2}">
+          <File Id="ReadmeFile" Source="$(var.RepoRoot)\README.md" KeyPath="yes" />
+          <File Id="LicenseFile" Source="$(var.RepoRoot)\LICENSE" />
+        </Component>
+
+        <Component Id="EnvironmentPath" Guid="{0D629585-0872-4B81-B32A-2AD94066BCB3}">
+          <RegistryValue
+            Root="HKLM"
+            Key="SOFTWARE\Backslash"
+            Name="Installed"
+            Value="1"
+            Type="integer"
+            KeyPath="yes" />
+          <Environment
+            Id="PathEnvironment"
+            Name="PATH"
+            Value="[INSTALLDIR]"
+            Action="set"
+            Part="last"
+            Permanent="no"
+            System="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="ProductFeature" Title="Backslash" Level="1">
+      <ComponentRef Id="BscExecutable" />
+      <ComponentRef Id="BscLspExecutable" />
+      <ComponentRef Id="Documentation" />
+      <ComponentRef Id="EnvironmentPath" />
+    </Feature>
+  </Package>
+</Wix>

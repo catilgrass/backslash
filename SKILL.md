@@ -24,6 +24,8 @@ description: Use when working in the bsc repository or with bsc. Covers the repo
 | `examples/` | Compiling reference programs |
 | `tests/mc1201/` | Minecraft 1.20.1 probe input and runner |
 | `dev/` | Repository task workspace and task shims behind `run.ps1` and `run.sh` |
+| `dev/packaging/` | Windows MSI source and Linux package configuration |
+| `.github/` | GitHub Actions CI and release workflow |
 | `.agents/skills/changelog-entry/` | Changelog editor skill |
 | `.agents/skills/bsc/` | Installed copy of this skill |
 | `SKILL.md` | Source of this skill |
@@ -109,6 +111,8 @@ The VS Code extension has no runtime package dependencies and uses pnpm with its
 Load the `changelog-entry` skill when a change affects shipped behavior. Its hand-written source is `dev/changelog/details.md`; `dev/changelog/changelog.md` is generated from it. Run the editor through `run.ps1 changelog <command>` or `./run.sh changelog <command>`; drafts and backups live under the ignored `dev/changelog/.tmp/`.
 
 Archive the newest `(Unreleased)` section with the changelog editor when preparing a release. The archived section and the generated summary are committed before the release tag.
+
+The GitHub Actions workflow runs the check matrix on pushes and pull requests. A tag push also builds and publishes a GitHub release; the tag version, with an optional leading `v`, must match `Cargo.toml`, `vscode/package.json`, `zed/extension.toml`, and `zed/Cargo.toml`. The release body is the archived version section of `dev/changelog/changelog.md`, with its detail links made absolute on GitHub. The release publishes `backslash-<version>.vsix`, `backslash-zed-extension-<version>.zip`, `backslash-treesitter-<version>.zip`, `backslash-<version>.msi`, and the static musl packages `backslash-musl-<version>.deb`, `backslash-musl-<version>.rpm`, and `backslash-musl-<version>.pkg.tar.zst`. Branch pushes build and upload the same packages as workflow artifacts without creating a release. The Windows package uses WiX 5.0.2 from `dev/packaging/windows/backslash.wxs`; the Linux packages use nFPM 2.48.0 from `dev/packaging/linux/nfpm.yaml`.
 
 ## Maintaining this skill
 

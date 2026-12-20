@@ -2,8 +2,73 @@ name: CI
 
 "on":
   push:
+    branches: ["**"]
+    tags: ["*"]
+  pull_request:
+    branches: [master]
+
+# A tag publishes a release and only a tag does.
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
+  # Every release reads one version and every artifact is named for it. Fail
+  # before the platform builds if the manifests disagree or a tag names
+  # another version.
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - name: Use the tree's own line endings
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Read and verify the version
+        id: read
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          vscode_version="$(sed -n 's/^  "version": "\([^"]*\)",/\1/p' vscode/package.json | head -n 1)"
+          zed_manifest_version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' zed/extension.toml | head -n 1)"
+          zed_crate_version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' zed/Cargo.toml | head -n 1)"
+
+          if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Cargo.toml declares no three-part version"
+            exit 1
+          fi
+
+          for declaration in \
+            "vscode/package.json=$vscode_version" \
+            "zed/extension.toml=$zed_manifest_version" \
+            "zed/Cargo.toml=$zed_crate_version"; do
+            file="${declaration%%=*}"
+            declared="${declaration#*=}"
+            if [ "$declared" != "$version" ]; then
+              echo "::error::${file} declares version '${declared}', expected '${version}'"
+              exit 1
+            fi
+          done
+
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag_version="${GITHUB_REF_NAME#v}"
+            if [ "$tag_version" != "$version" ]; then
+              echo "::error::tag ${GITHUB_REF_NAME} does not match the declared version ${version}"
+              exit 1
+            fi
+          fi
+
+          echo "version=$version" >> "${GITHUB_OUTPUT}"
+          printf 'version=%s\n' "$version"
+
   check:
     name: Check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -15,8 +80,12 @@ jobs:
           - windows-latest
           - macos-latest
     steps:
+      - name: Use the tree's own line endings
+        shell: bash
+        run: git config --global core.autocrlf false
+
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -31,3 +100,313 @@ jobs:
 
       - name: Run tests
         run: cargo test --workspace
+
+  package-editors:
+    name: Package (editors)
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      CI: true
+    steps:
+      - name: Use the tree's own line endings
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.34.10
+          run_install: false
+
+      - name: Install the VS Code extension dependencies
+        run: pnpm --dir vscode install --frozen-lockfile
+
+      - name: Test the VS Code extension
+        run: pnpm --dir vscode test
+
+      - name: Build the VS Code extension
+        run: pnpm --dir vscode run package
+
+      - name: Collect the editor artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          vsix="$(find vscode/build/vsix -maxdepth 1 -type f -name '*.vsix' -print -quit)"
+          if [ -z "$vsix" ]; then
+            echo "::error::pnpm run package produced no VSIX"
+            exit 1
+          fi
+          cp "$vsix" "dist/backslash-${VERSION}.vsix"
+          git -C zed archive --format=zip --prefix="backslash-zed-extension-${VERSION}/" \
+            --add-file="../LICENSE" \
+            -o "$PWD/dist/backslash-zed-extension-${VERSION}.zip" HEAD .
+          git -C tree-sitter archive --format=zip --prefix="backslash-treesitter-${VERSION}/" \
+            --add-file="../LICENSE" \
+            -o "$PWD/dist/backslash-treesitter-${VERSION}.zip" HEAD .
+          unzip -tq "dist/backslash-zed-extension-${VERSION}.zip"
+          unzip -tq "dist/backslash-treesitter-${VERSION}.zip"
+          ls -lh dist
+
+      - name: Upload the editor package
+        uses: actions/upload-artifact@v7
+        with:
+          name: bsc-editor-package
+          path: dist/*
+          if-no-files-found: error
+
+  package-windows:
+    name: Package (windows)
+    needs: version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Use the tree's own line endings
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install the pinned WiX
+        shell: pwsh
+        run: |
+          $tool = Join-Path $env:GITHUB_WORKSPACE '.cache\toolchains\wix'
+          New-Item -ItemType Directory -Force -Path $tool | Out-Null
+          dotnet tool install --tool-path $tool wix --version 5.0.2
+
+      - name: Build the release programs
+        run: cargo build --release --locked -p bsc -p bsc-lsp
+
+      - name: Build the Windows installer
+        shell: pwsh
+        run: |
+          $root = $env:GITHUB_WORKSPACE
+          $dist = Join-Path $root 'dist'
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          $wix = Join-Path $root '.cache\toolchains\wix\wix.exe'
+          $source = Join-Path $root 'dev\packaging\windows\backslash.wxs'
+          $output = Join-Path $dist "backslash-$env:VERSION.msi"
+          $arguments = @(
+            'build',
+            $source,
+            '-arch', 'x64',
+            '-pdbtype', 'none',
+            '-d', "Version=$env:VERSION",
+            '-d', "BinaryDir=$root\target\release",
+            '-d', "RepoRoot=$root",
+            '-o', $output
+          )
+          & $wix @arguments
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+          if (-not (Test-Path -LiteralPath $output -PathType Leaf)) {
+            throw "WiX produced no MSI at $output"
+          }
+          Get-Item -LiteralPath $output | Select-Object Name, Length
+
+      - name: Upload the Windows package
+        uses: actions/upload-artifact@v7
+        with:
+          name: bsc-windows-package
+          path: dist/*
+          if-no-files-found: error
+
+  package-linux-musl:
+    name: Package (linux / musl)
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Use the tree's own line endings
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+
+      - name: Install the musl toolchain
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          {
+            echo 'CC_x86_64_unknown_linux_musl=musl-gcc'
+            echo 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc'
+          } >> "$GITHUB_ENV"
+
+      - name: Install the pinned nFPM
+        shell: bash
+        run: |
+          url='https://github.com/goreleaser/nfpm/releases/download/v2.48.0/nfpm_2.48.0_Linux_x86_64.tar.gz'
+          expected='6d7f9a28b2f397934403950fcbba83f598b08d02edbe79a0815b3b4897341750'
+          directory='.cache/toolchains/nfpm'
+          mkdir -p "$directory"
+          curl -sSL -o "$directory/nfpm.tar.gz" "$url"
+          echo "$expected  $directory/nfpm.tar.gz" | sha256sum -c -
+          tar -xzf "$directory/nfpm.tar.gz" -C "$directory"
+          chmod +x "$directory/nfpm"
+
+      - name: Build the release programs
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl -p bsc -p bsc-lsp
+
+      - name: Build the musl packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          root='build/package/backslash-musl'
+          rm -rf "$root"
+          mkdir -p "$root/usr/bin" "$root/usr/share/doc/backslash-musl" dist
+          cp 'target/x86_64-unknown-linux-musl/release/bsc' "$root/usr/bin/bsc"
+          cp 'target/x86_64-unknown-linux-musl/release/bsc-lsp' "$root/usr/bin/bsc-lsp"
+          cp README.md LICENSE "$root/usr/share/doc/backslash-musl/"
+          chmod 0755 "$root/usr/bin/bsc" "$root/usr/bin/bsc-lsp"
+          chmod 0644 "$root/usr/share/doc/backslash-musl/README.md" "$root/usr/share/doc/backslash-musl/LICENSE"
+          nfpm='.cache/toolchains/nfpm/nfpm'
+          "$nfpm" package --config 'dev/packaging/linux/nfpm.yaml' --packager deb \
+            --target "dist/backslash-musl-${VERSION}.deb"
+          "$nfpm" package --config 'dev/packaging/linux/nfpm.yaml' --packager rpm \
+            --target "dist/backslash-musl-${VERSION}.rpm"
+          "$nfpm" package --config 'dev/packaging/linux/nfpm.yaml' --packager archlinux \
+            --target "dist/backslash-musl-${VERSION}.pkg.tar.zst"
+          ls -lh dist
+
+      - name: Upload the musl package
+        uses: actions/upload-artifact@v7
+        with:
+          name: bsc-linux-musl-package
+          path: dist/*
+          if-no-files-found: error
+
+  # A tag is released only after the checks and every package succeeded. The
+  # release body is the version's section of the generated changelog, with the
+  # detail links made absolute for GitHub, plus the commit's date and hash.
+  release:
+    name: Release
+    needs:
+      [
+        version,
+        check,
+        package-editors,
+        package-windows,
+        package-linux-musl,
+      ]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Use the tree's own line endings
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Download the package artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: bsc-*-package
+          merge-multiple: true
+
+      - name: Verify the release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          declared=(
+            "backslash-${VERSION}.vsix"
+            "backslash-zed-extension-${VERSION}.zip"
+            "backslash-treesitter-${VERSION}.zip"
+            "backslash-${VERSION}.msi"
+            "backslash-musl-${VERSION}.deb"
+            "backslash-musl-${VERSION}.rpm"
+            "backslash-musl-${VERSION}.pkg.tar.zst"
+          )
+          for asset in "${declared[@]}"; do
+            if [ ! -s "dist/${asset}" ]; then
+              echo "::error::missing release asset dist/${asset}"
+              exit 1
+            fi
+          done
+          ls -lh dist
+
+      - name: Write the release body
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          commit="$(git rev-parse "${tag}^{commit}")"
+          short="$(git rev-parse --short=7 "${tag}^{commit}")"
+          date="$(git log -1 --format=%cd --date=format:%Y-%m-%d "${tag}")"
+
+          previous="$(git describe --tags --abbrev=0 "${tag}^" 2>/dev/null || true)"
+          range="${tag}"
+          if [ -n "$previous" ]; then
+            range="${previous}..${tag}"
+          fi
+          co="$(git log "$range" --format=%an | sort -u | paste -sd ', ' -)"
+
+          fragment="$(awk -v heading="# ${version} (" '
+            index($0, heading) == 1 { printing = 1 }
+            printing && /^# / && index($0, heading) != 1 { exit }
+            printing { print }
+          ' dev/changelog/changelog.md)"
+
+          if [ -z "$fragment" ]; then
+            echo "::error::dev/changelog/changelog.md has no section for ${version}"
+            exit 1
+          fi
+          if printf '%s\n' "$fragment" | head -n 1 | grep -q '(Unreleased)'; then
+            echo "::error::the ${version} changelog section is still Unreleased"
+            exit 1
+          fi
+
+          base="https://github.com/catilgrass/backslash/blob/${commit}/"
+          fragment="$(printf '%s\n' "$fragment" | sed "s|](dev/changelog/details.md#|](${base}dev/changelog/details.md#|g")"
+
+          {
+            echo "Release ${tag} - (${date}-${short})"
+            echo
+            printf '%s\n' "$fragment"
+            echo
+            echo "Co: ${co}"
+          } > release.md
+          cat release.md
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Release ${{ github.ref_name }}
+          body_path: release.md
+          files: dist/*
+          make_latest: true
+          draft: false
+          prerelease: false
