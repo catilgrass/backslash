@@ -253,6 +253,76 @@ fn main() {
 }
 
 #[test]
+fn text_constants_resolve_in_document_queries() {
+    let source = r#"namespace demo;
+use std.exe;
+const PREFIX = "value: ";
+const MESSAGE = "prefix: " + PREFIX;
+const PREDICATE = "{\"condition\":\"minecraft:weather_check\",\"raining\":true}";
+fn main() {
+    const LOCAL = "local";
+    tellraw(@a, MESSAGE);
+    actionbar(@a, PREFIX);
+    if predicate_matches(PREDICATE) > 0 {
+        tellraw(@a, "inside: " + LOCAL);
+    };
+}
+"#;
+    let analysis = analyze_document(source);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let find_definition = |name: &str| {
+        analysis
+            .definitions
+            .iter()
+            .find(|definition| definition.name == name)
+            .unwrap_or_else(|| unreachable!("missing definition {name}"))
+    };
+    let prefix = find_definition("PREFIX");
+    assert_eq!(prefix.kind, DocumentSymbolKind::Constant);
+    assert_eq!(prefix.detail, "const PREFIX = \"value: \"");
+    let message = find_definition("MESSAGE");
+    assert_eq!(message.kind, DocumentSymbolKind::Constant);
+    assert_eq!(message.detail, "const MESSAGE = \"prefix: \" + PREFIX");
+    let predicate = find_definition("PREDICATE");
+    assert_eq!(predicate.kind, DocumentSymbolKind::Constant);
+    assert!(predicate.detail.starts_with("const PREDICATE = \""));
+    let local = find_definition("LOCAL");
+    assert_eq!(local.kind, DocumentSymbolKind::Constant);
+
+    let prefix_in_message_offset = source.find("const MESSAGE = \"prefix: \" + ").unwrap()
+        + "const MESSAGE = \"prefix: \" + ".len();
+    let prefix_in_message = analysis
+        .target_at(prefix_in_message_offset)
+        .unwrap_or_else(|| unreachable!("missing PREFIX reference in MESSAGE"));
+    assert_eq!(prefix_in_message.range, prefix.range);
+    let message_offset = source.find("tellraw(@a, MESSAGE)").unwrap() + "tellraw(@a, ".len();
+    let message_target = analysis
+        .target_at(message_offset)
+        .unwrap_or_else(|| unreachable!("missing MESSAGE reference"));
+    assert_eq!(message_target.range, message.range);
+    let prefix_offset = source.find("actionbar(@a, PREFIX)").unwrap() + "actionbar(@a, ".len();
+    let prefix_target = analysis
+        .target_at(prefix_offset)
+        .unwrap_or_else(|| unreachable!("missing PREFIX reference in actionbar"));
+    assert_eq!(prefix_target.range, prefix.range);
+    let predicate_offset =
+        source.find("predicate_matches(PREDICATE)").unwrap() + "predicate_matches(".len();
+    let predicate_target = analysis
+        .target_at(predicate_offset)
+        .unwrap_or_else(|| unreachable!("missing PREDICATE reference"));
+    assert_eq!(predicate_target.range, predicate.range);
+    let local_offset = source.find("\"inside: \" + LOCAL").unwrap() + "\"inside: \" + ".len();
+    let local_target = analysis
+        .target_at(local_offset)
+        .unwrap_or_else(|| unreachable!("missing LOCAL reference"));
+    assert_eq!(local_target.range, local.range);
+}
+
+#[test]
 fn completion_context_suppresses_strings_selectors_and_line_comments() {
     let source = "namespace demo;\nuse std.exe;\nfn main() {\n    let x = 1;\n    tellraw(@a, \"hello\");\n    // comment text\n    let y = x;\n}\n";
     let code = source.find("let x").unwrap();

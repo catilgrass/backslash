@@ -1076,6 +1076,7 @@ impl<'a> Resolver<'a> {
     fn walk_const_expr(&mut self, value: &ConstExpr) {
         match value {
             ConstExpr::Int(expression) => self.walk_int_expr(expression),
+            ConstExpr::Text(expression) => self.walk_text_expr(expression),
             ConstExpr::Selector(selector) => self.walk_selector(selector),
             ConstExpr::Nbt(expression) => self.walk_nbt_expr(expression),
         }

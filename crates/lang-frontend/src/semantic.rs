@@ -602,6 +602,9 @@ struct Analyzer {
     top_constants: BTreeMap<String, IntExpr>,
     top_constant_values: BTreeMap<String, i32>,
     top_constant_state: BTreeMap<String, u8>,
+    top_texts: BTreeMap<String, TextExpr>,
+    top_text_values: BTreeMap<String, String>,
+    top_text_state: BTreeMap<String, u8>,
     top_selectors: BTreeMap<String, SelectorValue>,
     top_selector_values: BTreeMap<String, String>,
     top_nbt: BTreeMap<String, NbtExpr>,
@@ -758,6 +761,9 @@ impl Analyzer {
             top_constants: BTreeMap::new(),
             top_constant_values: BTreeMap::new(),
             top_constant_state: BTreeMap::new(),
+            top_texts: BTreeMap::new(),
+            top_text_values: BTreeMap::new(),
+            top_text_state: BTreeMap::new(),
             top_selectors: BTreeMap::new(),
             top_selector_values: BTreeMap::new(),
             top_nbt: BTreeMap::new(),
@@ -1039,6 +1045,9 @@ impl Analyzer {
         self.top_constants.clear();
         self.top_constant_values.clear();
         self.top_constant_state.clear();
+        self.top_texts.clear();
+        self.top_text_values.clear();
+        self.top_text_state.clear();
         self.top_selectors.clear();
         self.top_selector_values.clear();
         self.top_nbt.clear();
@@ -1050,6 +1059,7 @@ impl Analyzer {
                 continue;
             }
             if self.top_constants.contains_key(&name)
+                || self.top_texts.contains_key(&name)
                 || self.top_selectors.contains_key(&name)
                 || self.top_nbt.contains_key(&name)
                 || functions.contains_key(&name)
@@ -1065,6 +1075,9 @@ impl Analyzer {
             match &declaration.value {
                 ConstExpr::Int(expression) => {
                     self.top_constants.insert(name, expression.clone());
+                }
+                ConstExpr::Text(expression) => {
+                    self.top_texts.insert(name, expression.clone());
                 }
                 ConstExpr::Selector(selector) => {
                     self.top_selectors.insert(name, selector.clone());
@@ -1089,6 +1102,14 @@ impl Analyzer {
         for name in nbt_names {
             let span = Span::point(0);
             let _ = self.resolve_top_nbt(&name, span);
+        }
+        let text_entries: Vec<(String, Span)> = self
+            .top_texts
+            .iter()
+            .map(|(name, expression)| (name.clone(), expression.span()))
+            .collect();
+        for (name, span) in text_entries {
+            let _ = self.resolve_top_text(&name, span);
         }
     }
 
@@ -1131,6 +1152,7 @@ impl Analyzer {
             || self.variables.contains_key(&name)
             || self.anchors.contains_key(&name)
             || self.top_constants.contains_key(&name)
+            || self.top_texts.contains_key(&name)
             || self.top_selectors.contains_key(&name)
             || self.top_nbt.contains_key(&name)
             || functions.contains_key(&name)
@@ -1147,6 +1169,11 @@ impl Analyzer {
             ConstExpr::Int(expression) => {
                 if let Some(value) = self.evaluate(expression) {
                     self.local_constants.insert(name, value);
+                }
+            }
+            ConstExpr::Text(expression) => {
+                if let Some(value) = self.evaluate_text_expr(expression) {
+                    self.local_texts.insert(name, value);
                 }
             }
             ConstExpr::Selector(selector) => {
@@ -1200,6 +1227,7 @@ impl Analyzer {
                 || self.local_selectors.contains_key(name)
                 || self.local_nbt.contains_key(name)
                 || self.top_constants.contains_key(name)
+                || self.top_texts.contains_key(name)
                 || self.top_selectors.contains_key(name)
                 || self.top_nbt.contains_key(name)
                 || declared.contains_key(name)
@@ -1684,6 +1712,7 @@ impl Analyzer {
             || self.local_selectors.contains_key(name)
             || self.local_nbt.contains_key(name)
             || self.top_constants.contains_key(name)
+            || self.top_texts.contains_key(name)
             || self.top_selectors.contains_key(name)
             || self.top_nbt.contains_key(name)
             || declared.contains_key(name)
@@ -2077,6 +2106,18 @@ impl Analyzer {
         }
         if self.hook_entity_bindings.contains(&name.text) {
             return Some("@s".to_owned());
+        }
+        if self.local_texts.contains_key(&name.text) || self.top_texts.contains_key(&name.text) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                name.span,
+                format!(
+                    "compile-time text `{}` cannot be used as a selector",
+                    name.text
+                ),
+            );
+            return None;
         }
         if self.local_constants.contains_key(&name.text)
             || self.top_constants.contains_key(&name.text)
@@ -2583,6 +2624,7 @@ impl Analyzer {
             || self.local_selectors.contains_key(name)
             || self.local_nbt.contains_key(name)
             || self.top_constants.contains_key(name)
+            || self.top_texts.contains_key(name)
             || self.top_selectors.contains_key(name)
             || self.top_nbt.contains_key(name)
             || functions.contains_key(name)
@@ -2626,6 +2668,9 @@ impl Analyzer {
                     let name = path.segments[0].text.as_str();
                     if let Some(text) = self.local_texts.get(name) {
                         return Some(text.clone());
+                    }
+                    if self.top_texts.contains_key(name) {
+                        return self.resolve_top_text(name, *span);
                     }
                     if let Some(value) = self.local_nbt.get(name) {
                         return Some(value.to_snbt());
@@ -2676,6 +2721,7 @@ impl Analyzer {
             || self.local_selectors.contains_key(name)
             || self.local_nbt.contains_key(name)
             || self.top_constants.contains_key(name)
+            || self.top_texts.contains_key(name)
             || self.top_selectors.contains_key(name)
             || self.top_nbt.contains_key(name)
             || functions.contains_key(name)
@@ -2749,13 +2795,15 @@ impl Analyzer {
     }
 
     fn check_assign(&mut self, statement: &AssignStmt) -> Option<AnalyzedStmt> {
-        if self.local_texts.contains_key(&statement.name.text) {
+        if self.local_texts.contains_key(&statement.name.text)
+            || self.top_texts.contains_key(&statement.name.text)
+        {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
                 statement.name.span,
                 format!(
-                    "compile-time string `{}` cannot be assigned at runtime; Minecraft 1.20.1 has no mutable string variables",
+                    "compile-time text `{}` cannot be assigned at runtime; Minecraft 1.20.1 has no mutable string variables",
                     statement.name.text
                 ),
             );
@@ -3120,6 +3168,33 @@ impl Analyzer {
         value
     }
 
+    fn resolve_top_text(&mut self, name: &str, span: Span) -> Option<String> {
+        if let Some(value) = self.top_text_values.get(name) {
+            return Some(value.clone());
+        }
+        match self.top_text_state.get(name).copied().unwrap_or(0) {
+            1 => {
+                self.error(
+                    codes::CONSTANT_CYCLE,
+                    "const",
+                    span,
+                    format!("constant `{name}` depends on itself"),
+                );
+                return None;
+            }
+            2 => return None,
+            _ => {}
+        }
+        let expression = self.top_texts.get(name)?.clone();
+        self.top_text_state.insert(name.to_owned(), 1);
+        let value = self.evaluate_text_expr(&expression);
+        self.top_text_state.insert(name.to_owned(), 2);
+        if let Some(value) = &value {
+            self.top_text_values.insert(name.to_owned(), value.clone());
+        }
+        value
+    }
+
     #[allow(clippy::too_many_lines)]
     fn resolve_nbt_expr(&mut self, expression: &NbtExpr) -> Option<NbtValue> {
         match expression {
@@ -3273,6 +3348,15 @@ impl Analyzer {
                 "type",
                 path.span,
                 format!("selector constant `{name}` cannot be used as NBT"),
+            );
+            return None;
+        }
+        if self.local_texts.contains_key(name) || self.top_texts.contains_key(name) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                path.span,
+                format!("compile-time text `{name}` cannot be used as NBT"),
             );
             return None;
         }
@@ -3531,6 +3615,10 @@ impl Analyzer {
                     if let Some(text) = self.local_texts.get(name).cloned() {
                         return self.render_minecraft_text_argument(&text, argument.span);
                     }
+                    if self.top_texts.contains_key(name) {
+                        let text = self.resolve_top_text(name, argument.span)?;
+                        return self.render_minecraft_text_argument(&text, argument.span);
+                    }
                     if let Some(value) = self.local_nbt.get(name).cloned() {
                         return Some(value.to_snbt());
                     }
@@ -3715,6 +3803,13 @@ impl Analyzer {
                     self.local_texts[&path.segments[0].text].clone(),
                 )]
             }
+            CallArgValue::Int(IntExpr::Constant(path))
+                if path.segments.len() == 1
+                    && self.top_texts.contains_key(&path.segments[0].text) =>
+            {
+                let text = self.resolve_top_text(&path.segments[0].text, path.span)?;
+                vec![AnalyzedTextPart::Text(text)]
+            }
             CallArgValue::Selector(_)
             | CallArgValue::Select(_)
             | CallArgValue::Int(_)
@@ -3724,7 +3819,7 @@ impl Analyzer {
                     codes::INVALID_ARGUMENT,
                     "type",
                     statement.args[1].span,
-                    "the second argument to `tellraw` must be a string literal, a compile-time string local, or a text expression (runtime integers are allowed in tellraw output)",
+                    "the second argument to `tellraw` must be a string literal, a compile-time text value, or a text expression (runtime integers are allowed in tellraw output)",
                 );
                 return None;
             }
@@ -3806,18 +3901,25 @@ impl Analyzer {
                     self.local_texts[&path.segments[0].text].clone(),
                 )])
             }
+            CallArgValue::Int(IntExpr::Constant(path))
+                if path.segments.len() == 1
+                    && self.top_texts.contains_key(&path.segments[0].text) =>
+            {
+                let text = self.resolve_top_text(&path.segments[0].text, path.span)?;
+                Some(vec![AnalyzedTextPart::Text(text)])
+            }
             CallArgValue::Selector(_)
             | CallArgValue::Select(_)
             | CallArgValue::Int(_)
             | CallArgValue::Nbt(_)
             | CallArgValue::SelfValue => {
                 self.error(
-                    codes::INVALID_ARGUMENT,
-                    "type",
-                    argument.span,
-                    format!(
-                        "the second argument to `{channel}` must be a string literal, a compile-time string local, or a text expression"
-                    ),
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        argument.span,
+                        format!(
+                            "the second argument to `{channel}` must be a string literal, a compile-time text value, or a text expression"
+                        ),
                 );
                 None
             }
@@ -4180,6 +4282,13 @@ impl Analyzer {
                     && let Some(text) = self.local_texts.get(&path.segments[0].text)
                 {
                     return Some(vec![AnalyzedTextPart::Text(text.clone())]);
+                }
+                if let IntExpr::Constant(path) = value.as_ref()
+                    && path.segments.len() == 1
+                    && self.top_texts.contains_key(&path.segments[0].text)
+                {
+                    let text = self.resolve_top_text(&path.segments[0].text, path.span)?;
+                    return Some(vec![AnalyzedTextPart::Text(text)]);
                 }
                 if self.int_expr_has_runtime_value(value) {
                     let score = self.analyze_runtime_expr(value)?;
@@ -4591,6 +4700,15 @@ impl Analyzer {
             }
             if self.top_constants.contains_key(&name) {
                 return self.resolve_top_constant(&name, path.span);
+            }
+            if self.local_texts.contains_key(&name) || self.top_texts.contains_key(&name) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    path.span,
+                    format!("compile-time text `{name}` cannot be used as an integer"),
+                );
+                return None;
             }
             if self.local_nbt.contains_key(&name) || self.top_nbt.contains_key(&name) {
                 self.error(

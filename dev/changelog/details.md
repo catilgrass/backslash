@@ -10,6 +10,10 @@ User-visible changes to the bsc compiler and its editor clients.
 
 `bsc skill install` now installs the skill in `.agents/skills/bsc` under the user's home directory. Pass `--project` to install `.agents/skills/bsc` in the current directory instead. `bsc skill uninstall` follows the same default and accepts `--project`.
 
+### 2. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
+
+`const NAME = <compile-time text>;` now binds compile-time strings and JSON text at file or local scope. Text constants can be supplied as the JSON argument to `predicate_matches`, as complete message or command arguments, and after a string literal in concatenations. They emit no runtime string storage and reject runtime values. Initializers follow the existing text expression grammar, so concatenations must start with a string literal.
+
 # 0.1.0 (2026-12-20)
 
 0.1.0 is the first release of bsc. It includes the backslash compiler, the `bsc` command-line interface, the `bsc-lsp` language server, and the VS Code and Zed extensions.

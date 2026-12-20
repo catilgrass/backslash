@@ -26,7 +26,7 @@
 
 ## Highlights
 
-- **Staged by design.** Compile-time integers, selectors, and NBT constants are resolved before a pack is built. Static checks and typed pure functions catch mistakes in source; runtime locals, control flow, and `await` cover behavior that changes during play.
+- **Staged by design.** Compile-time integers, text constants, selectors, and NBT constants are resolved before a pack is built. Static checks and typed pure functions catch mistakes in source; runtime locals, control flow, and `await` cover behavior that changes during play.
 - **Minecraft-native primitives.** Selectors with predicates, NBT and SNBT, `execute` blocks, command wrappers, runtime anchors, block target searches, and hook declarations are first-class language constructs.
 - **Declarative hooks.** Declare tick, statistic, and gameplay event hooks with optional state and primary entity bindings. The compiler generates the tag, scoreboard, predicate, and advancement wiring those hooks need.
 - **Deterministic 1.20.1 output.** Builds emit ordinary data-pack functions, predicates, tags, and commands for unmodified Minecraft Java Edition 1.20.1. Golden-pack tests compare output byte for byte, and behavior is checked against an unmodified 1.20.1 server.

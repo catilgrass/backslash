@@ -1,6 +1,6 @@
 ---
 name: bsc
-description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition 1.20.1 data packs. Covers Rust-like syntax and its differences, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
+description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition 1.20.1 data packs. Covers Rust-like syntax and its differences, compile-time constants, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
 ---
 
 # bsc
@@ -16,8 +16,10 @@ namespace hello;
 
 use std.exe;
 
+const GREETING = "Hello from bsc";
+
 hook tick(period = 20) {
-    tellraw(@a, "Hello from bsc");
+    tellraw(@a, GREETING);
 }
 
 fn main() {}
@@ -56,7 +58,7 @@ Important differences from Rust:
 - `if` and `while` are statements, not expressions. There is no `match`, `for`, `loop`, `break`, or `continue`. A `while` stops after 1000 iterations per entry.
 - `return` is allowed only in pure `fn ... -> Int` functions and only at the top level of the function, not inside `if` or `while`. Recursion is rejected.
 - There is no `mut`, and a new declaration cannot shadow a visible name. Runtime locals are assigned with `name = expression;`.
-- Text is not a Rust `String`. A double-quoted literal is a compile-time text value, and `let msg = "...";` is a compile-time text binding. Runtime text exists only inside message expressions.
+- Text is not a Rust `String`. A double-quoted literal is a compile-time text value; `let msg = "...";` and `const NAME = "...";` can bind compile-time text. Runtime text exists only inside message expressions.
 - String literals allow only `\"` and `\\` escapes. Comments are `//` only. Integer literals are decimal and do not take underscores.
 - `Int` is signed 32-bit. Arithmetic wraps, and `/` and `%` use floor semantics: `-7 / 2` is `-4`, and `-7 % 3` is `2`.
 - There are no methods, closures, macros, or `format!`. `select(@a, p => ...)` is a selector predicate, not a general closure.
@@ -79,13 +81,31 @@ Important differences from Rust:
 
 - `Int` is the integer type used in arithmetic and comparisons. `Void` denotes no return value. Integer expressions use decimal literals, constants, runtime locals, function parameters, pure function calls, and runtime queries. They support unary `-` and binary `+`, `-`, `*`, `/`, `%`, parentheses, and Rust-like precedence. There are no bitwise or boolean operators in integer expressions.
 - A condition for `if` or `while` is either `true`, `false`, or exactly one comparison from `<`, `<=`, `>`, `>=`, `==`, or `!=` between two `Int` expressions. Do not wrap the condition in parentheses. To combine conditions, nest `if` blocks. `else if` is allowed.
-- `const NAME = value;` declares a compile-time value. The value may be an `Int` expression, a selector (`@a` or `select(...)`), or an NBT literal. String constants are not supported. `const` can appear at top level or inside a function or hook.
+- `const NAME = value;` declares a compile-time value. The value may be an `Int` expression, a selector (`@a` or `select(...)`), an NBT literal, or a compile-time text expression. `const` can appear at top level or inside a function or hook.
 - `let name = <int expression>;` declares a runtime `Int`. Assign to it with `name = <int expression>;`. There is no `mut`, no type annotation, and no shadowing. Names are block-scoped.
-- `let name = <compile-time text expression>;` declares a compile-time text binding. It can be a string literal or a compile-time concatenation, including other compile-time text names and compile-time integers. It may be used as a complete text argument to `tellraw`, `actionbar`, or an `mc_*` wrapper, or as part of another compile-time text expression. It cannot contain runtime values and cannot be reassigned.
-- For a message with runtime values, start the message expression with a double-quoted string literal, for example `tellraw(@a, "Count: " + count);`. After that first literal, compile-time text locals and runtime values can be joined with `+`; runtime values include `Int` expressions and `entity_nbt_text("path")`. For example, `tellraw(@a, "Players: " + label + count);` is valid when `label` is compile-time text. A runtime message cannot be stored in a text local: `let msg = "Count: " + count;` is a compile error.
+- `let name = <compile-time text expression>;` and `const NAME = <compile-time text expression>;` bind compile-time text. The initializer starts with a string literal; further `+` operands may be compile-time text names or compile-time integers. A text constant may be used as a complete text argument to `tellraw`, `actionbar`, or an `mc_*` wrapper, as the `predicate_matches` argument, or after a string literal in a text expression. Text bindings and text constants are compile-time values only: they cannot contain runtime values, cannot be stored as runtime strings, and cannot be reassigned.
+- For a message with runtime values, start the message expression with a double-quoted string literal, for example `tellraw(@a, "Count: " + count);`. After that first literal, compile-time text locals, text constants, and runtime values can be joined with `+`; runtime values include `Int` expressions and `entity_nbt_text("path")`. For example, `tellraw(@a, "Players: " + label + count);` is valid when `label` is compile-time text. A runtime message cannot be stored in a text binding or constant: `let msg = "Count: " + count;` is a compile error.
 - String literals use double quotes. The only escapes are `\"` and `\\`; other escapes such as `\n` are rejected.
 - `let place = anchor.spawn(x, y, z);` declares a runtime position handle. See the context section.
 - NBT values and constants use their own syntax; see the NBT section.
+
+Text constants can hold predicate JSON:
+
+```bsl
+namespace raincheck;
+
+use std.exe;
+
+const RAIN = "{\"condition\":\"minecraft:weather_check\",\"raining\":true}";
+
+fn main() {
+    if predicate_matches(RAIN) > 0 {
+        tellraw(@a, "It is raining");
+    };
+}
+```
+
+The JSON is resolved at compile time. No runtime string value or score slot is created for the constant.
 
 ### Compile-time versus runtime
 
@@ -244,13 +264,13 @@ Commands are statements. The `std.exe` command functions require `use std.exe;`.
 | `player.health` | `Int` | Current primary player's health snapshot. Only in event hooks or `execute` blocks. |
 | `player.y` | `Int` | Current primary player's Y-coordinate snapshot. Only in event hooks or `execute` blocks. |
 
-`player.health` and `player.y` require a primary player. They are integer snapshots, so do not rely on fractional precision; use NBT predicates when exact fractional health matters. `predicate_matches` takes a compile-time predicate JSON object or array. Its conditions are evaluated by Minecraft, so valid 1.20.1 predicate JSON is required. The query returns 0 or 1.
+`player.health` and `player.y` require a primary player. They are integer snapshots, so do not rely on fractional precision; use NBT predicates when exact fractional health matters. `predicate_matches` takes a compile-time predicate JSON object or array, including one held in a text constant. Its conditions are evaluated by Minecraft, so valid 1.20.1 predicate JSON is required. The query returns 0 or 1.
 
 ### Runtime commands
 
 | Statement | Effect |
 | --- | --- |
-| `tellraw(selector, text)` | Sends a chat message to the selector. `text` may be a string literal, a compile-time text local, or a runtime message expression. |
+| `tellraw(selector, text)` | Sends a chat message to the selector. `text` may be a string literal, a compile-time text binding, or a runtime message expression. |
 | `actionbar(selector, text)` | Shows action-bar text to the selector, with the same text rules. |
 | `play_sound(selector, sound_id, source, volume, pitch)` | Plays a sound for the selector. `sound_id` and `source` are string literals; `volume` and `pitch` are compile-time `Int`s. |
 | `fill_relative(x1, y1, z1, x2, y2, z2, block)` | Fills a cuboid relative to the current position. All coordinates are compile-time `Int`s; `block` is a block ID or block-state string. |
@@ -328,7 +348,7 @@ NBT literals use a JSON-like SNBT form. They can be stored in `const` and passed
 
 - Compounds use `{ key: value, ... }`, lists use `[...]`, and typed arrays use `[B; ...]`, `[I; ...]`, or `[L; ...]`.
 - NBT scalars may have suffixes: `b` for byte, `s` for short, `L` for long, `f` for float, `d` for double. Plain integers are allowed.
-- Strings inside NBT may be single- or double-quoted. This is data inside an NBT literal, not a general string variable or a string `const`.
+- Strings inside NBT may be single- or double-quoted. They are NBT data, not general string variables or compile-time text constants.
 - Comments inside literals are `//`. Trailing commas are allowed.
 - `const NAME = { ... };` creates an NBT constant. NBT constants can be used inline or by name.
 
@@ -414,7 +434,11 @@ To run the pack, load it into a world (or use `--level`), run `/reload`, and sta
 - `wait` is unavailable: add `use std.time;`.
 - `if (x > 0)` fails: write `if x > 0`. `if` and `while` conditions take no parentheses.
 - `if a && b` or `if a || b` fails: nest conditions with separate `if` blocks. `&&` is valid only inside a `select` predicate.
-- `let x = "text" + runtimeValue;` fails: compile-time text locals cannot contain runtime values. Write the message expression directly in `tellraw` or `actionbar`.
+- `let x = "text" + runtimeValue;` fails: compile-time text bindings cannot contain runtime values. Write the message expression directly in `tellraw` or `actionbar`.
+- `const x = "text" + runtimeValue;` fails the same way: text constants are compile-time only.
+- Using a text constant as an `Int`, selector, or NBT value fails; it is valid only in compile-time text positions.
+- Parameters documented as string literals, such as sound IDs, score keys, block IDs, and selector predicate strings, still require literal strings; text constants are not accepted there.
+- A text concatenation used for a message, command argument, or text initializer must begin with a string literal. `tellraw(@a, PREFIX + "x")` and `const MESSAGE = PREFIX + "x";` fail; put the literal first or pass the constant alone.
 - Runtime values in `const`, selector predicates, hook periods or filters, `wait` ticks, or `mc_*` arguments fail: those positions require compile-time values.
 - A runtime local declared outside an `execute` block is not visible inside it. You cannot pass outer runtime locals in; recompute them using queries, compile-time constants, or the runtime context.
 - `player.health` or `player.y` is unknown in `main` or a tick hook: these names require an event hook or an `execute` block with a player as `@s`.

@@ -2291,18 +2291,81 @@ fn string_concat_folds_for_tellraw_and_let_text_bindings() {
 }
 
 #[test]
-fn string_const_in_function_reports_a_diagnostic_without_a_parse_loop() {
-    let source = "namespace ok; use std.exe; fn main () { let a = 1; let b = 2 + a; const msg = \"message: \" + b; tellraw(@a, msg); }";
+fn compile_time_text_constants_fold_without_runtime_storage() {
+    let source = "\
+namespace textconst;
+use std.exe;
+const PREFIX = \"prefix: \";
+const VALUE = 7;
+const MESSAGE = \"value: \" + VALUE + \"!\";
+fn main() {
+    const LOCAL = \"local\";
+    tellraw(@a, MESSAGE);
+    tellraw(@a, PREFIX);
+    tellraw(@a, \"both: \" + PREFIX + LOCAL);
+}";
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let main = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/textconst/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing main"));
+    assert_eq!(
+        main.contents,
+        "tellraw @a {\"text\":\"value: 7!\"}\n\
+         tellraw @a {\"text\":\"prefix: \"}\n\
+         tellraw @a {\"text\":\"both: prefix: local\"}\n"
+    );
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|file| file.path == "data/textconst/functions/__bs/init.mcfunction")
+    );
+}
+
+#[test]
+fn compile_time_text_constants_emit_predicates() {
+    let source = r#"namespace textpredicate; use std.exe; const RAIN = "{\"condition\":\"minecraft:weather_check\",\"raining\":true}"; fn main() { if predicate_matches(RAIN) > 0 { tellraw(@a, "rain"); }; }"#;
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        all.contains("if predicate textpredicate:__bs/predicate_0"),
+        "missing predicate query"
+    );
+    let predicate = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/textpredicate/predicates/__bs/predicate_0.json")
+        .unwrap_or_else(|| unreachable!("missing text constant predicate"));
+    assert_eq!(
+        predicate.contents,
+        "{\"condition\":\"minecraft:weather_check\",\"raining\":true}\n"
+    );
+}
+
+#[test]
+fn string_const_in_function_rejects_runtime_values_without_a_parse_loop() {
+    let source = "namespace ok; use std.exe; fn main () { let a = 1; let b = 2 + a; const msg = \"message: \" + b; }";
     let output = compile(source);
     assert!(output.pack.is_none());
     assert!(
         output
             .diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.code == "BSL2002"
+            .any(|diagnostic| diagnostic.code == "BSL3102"
                 && diagnostic
                     .message
-                    .contains("string constants are not supported")),
+                    .contains("string concatenation requires compile-time values")),
         "{:?}",
         output.diagnostics
     );

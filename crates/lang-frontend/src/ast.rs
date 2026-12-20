@@ -72,6 +72,8 @@ pub struct ConstDecl {
 pub enum ConstExpr {
     /// An integer expression.
     Int(IntExpr),
+    /// A compile-time text expression.
+    Text(TextExpr),
     /// A selector literal or restricted `select` refinement.
     Selector(SelectorValue),
     /// An NBT literal.
@@ -84,6 +86,7 @@ impl ConstExpr {
     pub const fn span(&self) -> Span {
         match self {
             Self::Int(expression) => expression.span(),
+            Self::Text(expression) => expression.span(),
             Self::Selector(selector) => selector.span(),
             Self::Nbt(value) => value.span(),
         }
@@ -403,7 +406,7 @@ pub enum Stmt {
     Const(ConstDecl),
     /// A runtime integer local declaration.
     Let(LetStmt),
-    /// A compile-time string local declaration.
+    /// A compile-time text local declaration.
     LetText(LetTextStmt),
     /// An assignment to a declared runtime integer local.
     Assign(AssignStmt),
@@ -717,7 +720,7 @@ pub struct LetStmt {
     pub span: Span,
 }
 
-/// A compile-time string local declaration such as `let msg = "value: " + value;`.
+/// A compile-time text local declaration such as `let msg = "value: " + value;`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LetTextStmt {
     /// Variable name.
@@ -777,7 +780,7 @@ pub enum CallArgValue {
     Selector(String),
     /// A string literal.
     Text(String),
-    /// A compile-time string expression with literal/integer concatenation.
+    /// A compile-time text expression with literal/integer concatenation.
     TextExpr(TextExpr),
     /// A runtime integer expression.
     Int(IntExpr),
@@ -789,7 +792,7 @@ pub enum CallArgValue {
     Nbt(NbtExpr),
 }
 
-/// A compile-time string expression.
+/// A compile-time text expression.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TextExpr {
     /// A string literal.

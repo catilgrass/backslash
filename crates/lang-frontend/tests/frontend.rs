@@ -675,6 +675,74 @@ fn compile_time_constant_errors_are_reported() {
 }
 
 #[test]
+fn compile_time_text_constants_resolve_in_text_positions() {
+    let source = r#"
+namespace ns;
+use std.exe;
+const PREDICATE = "{\"condition\":\"minecraft:weather_check\",\"raining\":true}";
+const VALUE = 7;
+const MESSAGE = "value: " + VALUE + "!";
+const PREFIX = "hero: ";
+const TITLE = "report: " + LATE;
+const LATE = "late";
+fn main() {
+    const LOCAL = "local";
+    tellraw(@a, MESSAGE);
+    actionbar(@a, PREFIX);
+    tellraw(@a, "prefix: " + PREFIX + LOCAL);
+    let merged = "local: " + PREFIX;
+    tellraw(@a, merged);
+    if predicate_matches(PREDICATE) > 0 {
+        tellraw(@a, TITLE);
+    };
+    mc_say(PREFIX);
+}
+"#;
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+}
+
+#[test]
+fn compile_time_text_constant_errors_are_reported() {
+    assert!(
+        diagnostic_codes(
+            "namespace ns; const MESSAGE = \"x\"; fn main() { const MESSAGE = \"y\"; }"
+        )
+        .contains(&codes::DUPLICATE_CONSTANT)
+    );
+    assert!(
+        diagnostic_codes("namespace ns; const A = \"x\" + B; const B = \"y\" + A; fn main() {}")
+            .contains(&codes::CONSTANT_CYCLE)
+    );
+    assert!(
+        diagnostic_codes("namespace ns; const MESSAGE = \"x\"; fn main() { let value = MESSAGE; }")
+            .contains(&codes::INVALID_ARGUMENT)
+    );
+    assert!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; const MESSAGE = \"x\"; fn main() { tellraw(MESSAGE, \"ok\"); }"
+        )
+        .contains(&codes::INVALID_ARGUMENT)
+    );
+    assert!(
+        diagnostic_codes(
+            "namespace ns; const MESSAGE = \"x\"; fn helper(MESSAGE: Int) {} fn main() {}"
+        )
+        .contains(&codes::DUPLICATE_VARIABLE)
+    );
+    assert!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn main() { let value = 1; const MESSAGE = \"x\" + value; }"
+        )
+        .contains(&codes::INVALID_ARGUMENT)
+    );
+    assert!(
+        diagnostic_codes("namespace ns; const MESSAGE = \"x\"; fn main() { MESSAGE = 1; }")
+            .contains(&codes::INVALID_ARGUMENT)
+    );
+}
+
+#[test]
 fn selector_constants_fold_into_selector_and_argument_positions() {
     let source = "\
 namespace ns;
@@ -857,10 +925,6 @@ fn selector_constants_report_duplicate_type_and_scope_errors() {
             "namespace ns; const S = select(@a, p => p.scores.bs.x > MISSING); fn main() {}"
         ),
         vec![codes::UNKNOWN_NAME]
-    );
-    assert_eq!(
-        diagnostic_codes("namespace ns; const S = \"x\"; fn main() {}"),
-        vec![codes::UNSUPPORTED]
     );
 }
 

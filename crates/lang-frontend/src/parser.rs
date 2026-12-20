@@ -267,17 +267,13 @@ impl<'tokens> Parser<'tokens> {
             self.skip_to_statement_end();
             return None;
         }
-        if matches!(self.current().kind, TokenKind::Text(_)) {
-            let span = self.current().span;
-            self.error(
-                codes::UNSUPPORTED,
-                span,
-                "string constants are not supported; use `let msg = ...;` with a compile-time value for a compile-time string binding",
-            );
-            self.skip_to_statement_end();
-            return None;
-        }
-        let value = if self.is_nbt_literal_start() {
+        let value = if matches!(self.current().kind, TokenKind::Text(_)) {
+            let Some(value) = self.parse_text_expr() else {
+                self.skip_to_statement_end();
+                return None;
+            };
+            ConstExpr::Text(value)
+        } else if self.is_nbt_literal_start() {
             let Some(value) = self.parse_nbt_value() else {
                 self.skip_to_statement_end();
                 return None;

@@ -249,6 +249,7 @@ fn collect_selector(value: &SelectorValue, program: &Program, candidates: &mut V
 fn collect_const_expr(value: &ConstExpr, program: &Program, candidates: &mut Vec<Candidate>) {
     match value {
         ConstExpr::Int(expression) => collect_expression(expression, program, candidates),
+        ConstExpr::Text(expression) => collect_text_expression(expression, program, candidates),
         ConstExpr::Selector(selector) => collect_selector(selector, program, candidates),
         ConstExpr::Nbt(_) => {}
     }
