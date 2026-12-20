@@ -1,0 +1,113 @@
+name: Pages
+
+"on":
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Use the tree's own line endings
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: rustfmt, clippy
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.34.10
+          run_install: false
+
+      - name: Install the VS Code extension dependencies
+        run: pnpm --dir vscode install --frozen-lockfile
+
+      - name: Fetch Cargo dependencies
+        run: cargo fetch --locked
+
+      - name: Run the read-only gate
+        shell: bash
+        run: cargo dev ci-agent
+
+  deploy:
+    name: Deploy Page
+    needs: gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Use the tree's own line endings
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Assemble the site
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f res/web/index.html ]; then
+            echo "::error::res/web/index.html is missing on this branch"
+            exit 1
+          fi
+          mkdir -p _site/res/web
+          cp res/web/index.html _site/res/web/index.html
+          cp res/logo.svg _site/res/
+          cp res/logo-*.png _site/res/
+          cp README.md LICENSE _site/
+          cat > _site/index.html <<'EOF'
+          <!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta http-equiv="refresh" content="0; url=res/web/">
+            <link rel="canonical" href="res/web/">
+            <title>Backslash</title>
+          </head>
+          <body>
+            <p><a href="res/web/">Backslash</a></p>
+          </body>
+          </html>
+          EOF
+
+      - name: Upload the Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
