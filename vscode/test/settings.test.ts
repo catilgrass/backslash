@@ -28,8 +28,12 @@ describe("workspace and bsc path resolution", () => {
   });
 
   it("uses the folder for cwd, otherwise the file directory", () => {
-    assert.equal(workingDirectory("C:\\Work\\nested\\main.bsl", "C:\\Work\\nested"), "C:\\Work\\nested");
-    assert.equal(workingDirectory("C:\\Loose\\main.bsl", undefined), "C:\\Loose");
+    assert.equal(
+      workingDirectory("C:\\Work\\nested\\main.bsl", "C:\\Work\\nested", "win32"),
+      "C:\\Work\\nested",
+    );
+    assert.equal(workingDirectory("C:\\Loose\\main.bsl", undefined, "win32"), "C:\\Loose");
+    assert.equal(workingDirectory("/home/user/main.bsl", undefined, "linux"), "/home/user");
   });
 
   it("resolves empty, relative, and absolute output settings", () => {

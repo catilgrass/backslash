@@ -39,11 +39,15 @@ export function findWorkspaceFolder(
   return matched;
 }
 
-export function workingDirectory(documentPath: string, folderPath?: string): string {
+export function workingDirectory(
+  documentPath: string,
+  folderPath?: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
   if (folderPath !== undefined) {
     return folderPath;
   }
-  return path.dirname(documentPath);
+  return (platform === "win32" ? path.win32 : path.posix).dirname(documentPath);
 }
 
 export function resolveOutputDirectory(configured: string, cwd: string): string | undefined {
