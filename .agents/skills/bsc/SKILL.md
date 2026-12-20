@@ -79,9 +79,9 @@ Command results use stdout; diagnostics, errors, and runtime logs use stderr. Ma
 - Rust crates deny warnings, missing docs, `rust_2018_idioms`, and Clippy pedantic and nursery lints. Document public items and keep modules focused.
 - Read the current files and commands before changing them. The tree is authoritative for paths, names, and behavior.
 - Comments explain why the code is shaped this way and describe current behavior. Use the repository markers for escape hatches: `// SAFETY:`, `// UNWRAP:`, `// PANIC:`, and `// WORKAROUND:`.
-- README files use the sections `## Introduction` and `## Boundaries`. State what the component is, what it does, and what belongs elsewhere.
+- README files use the sections `## Introduction` and `## Boundaries`. State what the component is, what it does, and what belongs elsewhere. The root README adds a centered logo, summary badges, and a pipeline strip; keep their facts current.
 - Usage documents state each command and option directly and describe the current behavior that a user needs. README files and skills describe current content and the actions an agent should take.
-- Documentation is self-contained: it uses the paths and interfaces in this repository and states their current behavior.
+- Documentation prose uses the paths and interfaces in this repository and states their current behavior.
 - Golden outputs are generated data. `run.ps1 golden-update` regenerates them; tests compare against the committed copies.
 - Repository content is written in English with plain ASCII punctuation; reply to the user in the language they use.
 - Compiler core crates stay independent of Node, editor APIs, and UI frameworks. Shared Rust dependency versions use `[workspace.dependencies]`; `dev/` and `vscode/` stay outside the root Cargo workspace.
