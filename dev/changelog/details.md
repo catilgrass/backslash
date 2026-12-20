@@ -10,6 +10,10 @@ User-visible changes to the bsc compiler and its editor clients.
 
 `bsc build` now compiles with the `backend` value from `backslash.json` instead of validating it and then using the default 1.20.1 profile. A command-line `--backend` still overrides the configured value.
 
+### 2. [`zed`] Keep identifiers that contain keywords intact in Zed highlighting
+
+The tree-sitter grammar no longer gives keyword tokens higher lexical precedence than the full identifier match. Identifiers such as `block.interact` and `return_value` are highlighted as one identifier instead of having their keyword prefix colored as a keyword.
+
 ## Feature
 
 ### 1. **\[BREAKING!\]** [`crates`] [`bsc`] Install the bsc skill at user level by default
@@ -23,6 +27,10 @@ User-visible changes to the bsc compiler and its editor clients.
 ### 3. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
 
 `const NAME = <compile-time text>;` now binds compile-time strings and JSON text at file or local scope. JSON object and array literals use the explicit `json { ... }` and `json [ ... ]` syntax; their bodies are strict JSON, preserve source formatting, and remain separate from bare NBT literals. Text constants can be supplied as the JSON argument to `predicate_matches`, as complete message or command arguments, and after a string or JSON literal in concatenations. They emit no runtime string storage and reject runtime values. Initializers follow the existing text expression grammar, so concatenations must start with a string or JSON literal.
+
+### 4. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
+
+The Backslash grammars now parse JSON objects, NBT compounds, lists, and single-quoted NBT strings. Keys in JSON and NBT objects use the property scope, while string, numeric, and identifier values keep their value scopes. The `json` literal prefix is highlighted as a keyword in both editors.
 
 # 0.1.0 (2026-12-20)
 

@@ -7,12 +7,14 @@ User-visible changes to the bsc compiler and its editor clients.
 ## Bugfix
 
 1. [`crates`] [`bsc`] Use the backend configured in backslash.json. [See details](dev/changelog/details.md#1-crates-bsc-use-the-backend-configured-in-backslashjson)
+2. [`zed`] Keep identifiers that contain keywords intact in Zed highlighting. [See details](dev/changelog/details.md#2-zed-keep-identifiers-that-contain-keywords-intact-in-zed-highlighting)
 
 ## Feature
 
 1. **\[BREAKING!\]** [`crates`] [`bsc`] Install the bsc skill at user level by default. [See details](dev/changelog/details.md#1-breaking-crates-bsc-install-the-bsc-skill-at-user-level-by-default)
 2. [`crates`] [`bsc`] Select preview Minecraft 1.20.3 and 1.20.4 backends. [See details](dev/changelog/details.md#2-crates-bsc-select-preview-minecraft-1203-and-1204-backends)
 3. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants. [See details](dev/changelog/details.md#3-crates-lang-frontend-allow-strings-and-json-as-compile-time-constants)
+4. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting. [See details](dev/changelog/details.md#4-vscode-zed-distinguish-json-and-nbt-keys-from-values-in-editor-highlighting)
 
 # 0.1.0 (2026-12-20)
 

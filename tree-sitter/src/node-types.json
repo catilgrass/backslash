@@ -20,6 +20,10 @@
           "named": true
         },
         {
+          "type": "bracket",
+          "named": true
+        },
+        {
           "type": "control_keyword",
           "named": true
         },
@@ -33,6 +37,97 @@
         },
         {
           "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "nbt_string",
+          "named": true
+        },
+        {
+          "type": "number",
+          "named": true
+        },
+        {
+          "type": "operator",
+          "named": true
+        },
+        {
+          "type": "pair",
+          "named": true
+        },
+        {
+          "type": "paren",
+          "named": true
+        },
+        {
+          "type": "punctuation",
+          "named": true
+        },
+        {
+          "type": "return_keyword",
+          "named": true
+        },
+        {
+          "type": "selector",
+          "named": true
+        },
+        {
+          "type": "self",
+          "named": true
+        },
+        {
+          "type": "string",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "bracket",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "await_keyword",
+          "named": true
+        },
+        {
+          "type": "block",
+          "named": true
+        },
+        {
+          "type": "boolean",
+          "named": true
+        },
+        {
+          "type": "bracket",
+          "named": true
+        },
+        {
+          "type": "colon",
+          "named": true
+        },
+        {
+          "type": "control_keyword",
+          "named": true
+        },
+        {
+          "type": "declaration_keyword",
+          "named": true
+        },
+        {
+          "type": "effect_keyword",
+          "named": true
+        },
+        {
+          "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "nbt_string",
           "named": true
         },
         {
@@ -71,9 +166,112 @@
     }
   },
   {
+    "type": "nbt_string",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "escape_sequence",
+          "named": true
+        },
+        {
+          "type": "nbt_string_content",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "operator",
     "named": true,
     "fields": {}
+  },
+  {
+    "type": "pair",
+    "named": true,
+    "fields": {
+      "key": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "nbt_string",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "block",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bracket",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "nbt_string",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "operator",
+            "named": true
+          },
+          {
+            "type": "paren",
+            "named": true
+          },
+          {
+            "type": "selector",
+            "named": true
+          },
+          {
+            "type": "self",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "colon",
+          "named": true
+        }
+      ]
+    }
   },
   {
     "type": "paren",
@@ -96,6 +294,14 @@
           "named": true
         },
         {
+          "type": "bracket",
+          "named": true
+        },
+        {
+          "type": "colon",
+          "named": true
+        },
+        {
           "type": "control_keyword",
           "named": true
         },
@@ -109,6 +315,10 @@
         },
         {
           "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "nbt_string",
           "named": true
         },
         {
@@ -173,6 +383,14 @@
           "named": true
         },
         {
+          "type": "bracket",
+          "named": true
+        },
+        {
+          "type": "colon",
+          "named": true
+        },
+        {
           "type": "control_keyword",
           "named": true
         },
@@ -186,6 +404,10 @@
         },
         {
           "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "nbt_string",
           "named": true
         },
         {
@@ -259,6 +481,10 @@
     "named": false
   },
   {
+    "type": "'",
+    "named": false
+  },
+  {
     "type": "(",
     "named": false
   },
@@ -295,10 +521,6 @@
     "named": false
   },
   {
-    "type": ":",
-    "named": false
-  },
-  {
     "type": ";",
     "named": false
   },
@@ -331,11 +553,23 @@
     "named": false
   },
   {
+    "type": "[",
+    "named": false
+  },
+  {
+    "type": "]",
+    "named": false
+  },
+  {
     "type": "await_keyword",
     "named": true
   },
   {
     "type": "boolean",
+    "named": true
+  },
+  {
+    "type": "colon",
     "named": true
   },
   {
@@ -362,6 +596,10 @@
     "type": "line_comment",
     "named": true,
     "extra": true
+  },
+  {
+    "type": "nbt_string_content",
+    "named": true
   },
   {
     "type": "number",

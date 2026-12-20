@@ -1,7 +1,7 @@
 (line_comment) @comment
 
 (string) @string
-(string_content) @string
+(nbt_string) @string
 (escape_sequence) @string.escape
 (selector) @string.special
 (number) @number
@@ -14,10 +14,13 @@
 (await_keyword) @keyword.coroutine
 (effect_keyword) @keyword
 (operator) @operator
+(colon) @operator
 (punctuation) @punctuation
 
 "{" @punctuation.bracket
 "}" @punctuation.bracket
+"[" @punctuation.bracket
+"]" @punctuation.bracket
 "(" @punctuation.bracket
 ")" @punctuation.bracket
 
@@ -61,3 +64,22 @@
   .
   (identifier) @property
   (#eq? @_dot "."))
+
+((identifier) @keyword
+  .
+  (block)
+  (#eq? @keyword "json"))
+
+((identifier) @keyword
+  .
+  (bracket)
+  (#eq? @keyword "json"))
+
+(pair
+  key: (string) @property)
+
+(pair
+  key: (nbt_string) @property)
+
+(pair
+  key: (identifier) @property)
