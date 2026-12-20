@@ -19,6 +19,13 @@ Act as a developer of the backslash compiler (`bsc`). `bsc` compiles the backsla
 - The user owns the public interface: CLI commands and flags, machine JSON schema, exit codes, diagnostic codes, language semantics, generated file names, and editor contribution points. Propose changes with reasons, costs, and compatibility impact, and confirm them before changing these surfaces.
 - Keep changes scoped to the request.
 
+# Branches
+
+- `master` is the main line and the release branch. Release tags are created from it.
+- `next` is the integration branch for the next version. Prepare each upcoming version there and merge it into `master` for release.
+- Use `fix/` branches for fixes and `wip/` branches for work in progress.
+- History does not need to be linear. Merge commits are allowed; rebasing is not required.
+
 # Git
 
 - Treat Git as read-only unless the user explicitly requests a write operation.

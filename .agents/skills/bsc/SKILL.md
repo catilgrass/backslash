@@ -30,6 +30,13 @@ description: Use when working in the bsc repository or with bsc. Covers the repo
 | `.agents/skills/bsc/` | Installed copy of this skill |
 | `SKILL.md` | Source of this skill |
 
+## Branches
+
+- `master` is the main line and the release branch. Release tags are created from it.
+- `next` is the integration branch for the next version. Prepare each upcoming version there and merge it into `master` for release.
+- Use `fix/` branches for fixes and `wip/` branches for work in progress.
+- History does not need to be linear. Merge commits are allowed; rebasing is not required.
+
 ## Build and test
 
 Run tasks through `run.ps1 <task>` on Windows, `./run.sh <task>` on Unix, or `cargo dev <task>`.
