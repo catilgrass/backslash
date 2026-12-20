@@ -1810,6 +1810,17 @@ impl<'tokens> Parser<'tokens> {
                 })
             }
             TokenKind::Identifier(name) => {
+                let has_dot = matches!(
+                    self.tokens.get(self.position + 1),
+                    Some(Token {
+                        kind: TokenKind::Dot,
+                        ..
+                    })
+                );
+                if has_dot {
+                    let path = self.parse_path("a selector constant")?;
+                    return Some(SelectorValue::Qualified(path));
+                }
                 let name = Name {
                     text: name.clone(),
                     span: self.current().span,

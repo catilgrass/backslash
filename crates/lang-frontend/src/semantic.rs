@@ -708,6 +708,7 @@ fn hook_capabilities(profile: &BackendProfile) -> HookCapabilities {
     capabilities
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct Analyzer {
     imports: BTreeSet<String>,
     declaration_imports: Option<DeclarationImports>,
@@ -2525,6 +2526,18 @@ impl Analyzer {
         match value {
             SelectorValue::Literal { value, .. } => Some(value.clone()),
             SelectorValue::Binding(name) => self.resolve_selector_binding(name),
+            SelectorValue::Qualified(path) => {
+                self.error(
+                    codes::UNKNOWN_VARIABLE,
+                    "name",
+                    path.span,
+                    format!(
+                        "unknown selector constant or hook entity binding `{}`",
+                        path.joined()
+                    ),
+                );
+                None
+            }
             SelectorValue::Select(select) => self.compile_select(select),
         }
     }

@@ -1093,6 +1093,7 @@ impl<'a> Resolver<'a> {
                     .or_else(|| self.lookup_constant(&name.text));
                 self.add_occurrence(&name.text, name.span, target, None);
             }
+            SelectorValue::Qualified(path) => self.reference_constant(path),
             SelectorValue::Select(select) => self.walk_select(select),
         }
     }

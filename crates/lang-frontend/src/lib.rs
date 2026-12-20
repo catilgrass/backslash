@@ -13,6 +13,7 @@ pub mod commands;
 pub mod conditional;
 pub mod diagnostic;
 pub mod lexer;
+pub mod link;
 pub mod modules;
 mod nbt;
 pub mod parser;

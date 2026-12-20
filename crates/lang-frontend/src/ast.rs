@@ -540,6 +540,8 @@ pub enum SelectorValue {
     },
     /// A hook primary entity binding, resolved to `@s` inside its hook.
     Binding(Name),
+    /// A fully qualified reference to an exported selector constant.
+    Qualified(Path),
     /// A `select(base, p => predicate)` expression.
     Select(SelectExpr),
 }
@@ -551,6 +553,7 @@ impl SelectorValue {
         match self {
             Self::Literal { span, .. } => *span,
             Self::Binding(name) => name.span,
+            Self::Qualified(path) => path.span,
             Self::Select(select) => select.span,
         }
     }

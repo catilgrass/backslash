@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
-const STANDARD_MODULES: [&str; 3] = ["std.time", "std.exe", "std.anchor"];
+pub(crate) const STANDARD_MODULES: [&str; 3] = ["std.time", "std.exe", "std.anchor"];
 
 /// One source file supplied to the module resolver.
 #[derive(Clone, Debug, Eq, PartialEq)]
