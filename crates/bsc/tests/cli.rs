@@ -1024,6 +1024,28 @@ fn backend_flag_accepts_selectable_profiles_and_rejects_planned_ones() {
 }
 
 #[test]
+fn snbt_profile_stays_planned_and_is_rejected() {
+    let source = repository_example();
+    let rejected = run_bsc(
+        None,
+        &[
+            "check",
+            &argument(&source),
+            "--backend",
+            "1.21.5",
+            "--no-log",
+        ],
+        None,
+    );
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(
+        text(&rejected.stderr).contains("unsupported Minecraft backend `1.21.5`"),
+        "{}",
+        text(&rejected.stderr)
+    );
+}
+
+#[test]
 fn check_evaluates_conditionals_for_the_exact_target() {
     let temp = TempDir::new("conditional-check");
     fs::write(

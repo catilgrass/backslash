@@ -12,11 +12,14 @@
 
 use ir::{Block, Function, Operation, Program, Terminator};
 use lang_frontend::{AnalyzedCondition, AnalyzedIntExpr, AnalyzedTextPart, CompareOp, IntOp};
-use mc_profile::{BackendProfile, PackFormat, ProfileId, TextEncoding};
+use mc_profile::{BackendProfile, PackFormat, ProfileId};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 mod optimize;
+mod text;
+
+use text::TextComponent;
 
 const PACK_DESCRIPTION: &str = "backslash data pack";
 const MAX_TICKS: u32 = 1_000_000;
@@ -60,7 +63,7 @@ pub struct EmitOptions {
     /// Backend profile used for validation and emission.
     ///
     /// The default profile is Java Edition 1.20.1. A profile must be
-    /// selectable, and its text encoding must be implemented by this backend.
+    /// selectable; its text-component encoding is selected from the profile.
     pub profile: ProfileId,
 }
 
@@ -96,19 +99,13 @@ pub fn emit_many(programs: &[Program]) -> Pack {
 ///
 /// # Panics
 ///
-/// Panics if the selected profile is not selectable or its text encoding is not
-/// implemented by this backend.
+/// Panics if the selected profile is not selectable.
 #[must_use]
 pub fn emit_many_with_options(programs: &[Program], options: EmitOptions) -> Pack {
     let profile = mc_profile::profile(options.profile);
     assert!(
         profile.is_selectable(),
         "backend profile `{}` is not selectable",
-        profile.id.canonical()
-    );
-    assert!(
-        matches!(profile.text.encoding, TextEncoding::Json),
-        "text encoding for backend profile `{}` is not implemented",
         profile.id.canonical()
     );
     let Some(first) = programs.first() else {
@@ -951,12 +948,7 @@ fn append_operations(
         let operation = &operations[index];
         match operation {
             Operation::Tellraw { selector, text } => {
-                let component = match profile.text.encoding {
-                    TextEncoding::Json => format!("{{\"text\":{}}}", json_string(text)),
-                    TextEncoding::Snbt => {
-                        unreachable!("text encoding is checked before emission")
-                    }
-                };
+                let component = TextComponent::Text(text.clone()).encode(profile);
                 lines.push(format!("tellraw {selector} {component}"));
             }
             Operation::TellrawParts { selector, parts } => {
@@ -1725,16 +1717,10 @@ fn render_text_components(
     optimize: bool,
     profile: &BackendProfile,
 ) -> Vec<String> {
-    match profile.text.encoding {
-        TextEncoding::Json => {}
-        TextEncoding::Snbt => unreachable!("text encoding is checked before emission"),
-    }
     let mut components = Vec::new();
     for part in parts {
-        match part {
-            AnalyzedTextPart::Text(text) => {
-                components.push(format!("{{\"text\":{}}}", json_string(text)));
-            }
+        let component = match part {
+            AnalyzedTextPart::Text(text) => TextComponent::Text(text.clone()),
             AnalyzedTextPart::Score(expression) => {
                 let operand = emit_int_expression(
                     lines,
@@ -1746,24 +1732,16 @@ fn render_text_components(
                     optimize,
                 );
                 match operand {
-                    Operand::Holder(holder) | Operand::Temp(holder) => components.push(format!(
-                        "{{\"score\":{{\"name\":{},\"objective\":{}}}}}",
-                        json_string(&holder),
-                        json_string(vars_objective)
-                    )),
-                    Operand::Literal(value) => {
-                        components
-                            .push(format!("{{\"text\":{}}}", json_string(&value.to_string())));
-                    }
+                    Operand::Holder(holder) | Operand::Temp(holder) => TextComponent::Score {
+                        holder,
+                        objective: vars_objective.to_owned(),
+                    },
+                    Operand::Literal(value) => TextComponent::Text(value.to_string()),
                 }
             }
-            AnalyzedTextPart::EntityNbtText { path } => {
-                components.push(format!(
-                    "{{\"nbt\":{},\"entity\":\"@s\",\"interpret\":false}}",
-                    json_string(path)
-                ));
-            }
-        }
+            AnalyzedTextPart::EntityNbtText { path } => TextComponent::Nbt { path: path.clone() },
+        };
+        components.push(component.encode(profile));
     }
     components
 }
@@ -3814,9 +3792,25 @@ fn json_string(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        advancement_file_path, block_path, function_file_path, pack_meta, predicate_file_path,
+        EmitOptions, advancement_file_path, append_actionbar_parts, append_tellraw_parts,
+        block_path, emit_many_with_options, function_file_path, pack_meta, predicate_file_path,
     };
+    use ir::Program;
+    use lang_frontend::AnalyzedTextPart;
     use mc_profile::ProfileId;
+    use std::collections::BTreeSet;
+
+    fn empty_program() -> Program {
+        Program {
+            namespace: "demo".to_owned(),
+            functions: Vec::new(),
+            hooks: Vec::new(),
+            entity_score_keys: BTreeSet::new(),
+            location_score_keys: BTreeSet::new(),
+            global_score_keys: BTreeSet::new(),
+            predicate_conditions: Vec::new(),
+        }
+    }
 
     #[test]
     fn pack_manifest_uses_the_profile_format_era() {
@@ -3871,6 +3865,70 @@ mod tests {
         assert_eq!(
             block_path("demo", "helper", 2, singular),
             "data/demo/function/__bs/blocks/helper/2.mcfunction"
+        );
+    }
+
+    #[test]
+    fn text_command_lists_follow_the_profile_text_encoding() {
+        let program = empty_program();
+        let parts = [
+            AnalyzedTextPart::Text("hello".to_owned()),
+            AnalyzedTextPart::EntityNbtText {
+                path: "Health".to_owned(),
+            },
+        ];
+        let mut next_temp = 0;
+
+        let mut json_lines = Vec::new();
+        append_tellraw_parts(
+            &mut json_lines,
+            &program,
+            "main",
+            "now",
+            &mut next_temp,
+            "@s",
+            &parts,
+            false,
+            mc_profile::profile(ProfileId::V1_20_1),
+        );
+        assert_eq!(
+            json_lines,
+            vec![
+                "tellraw @s [{\"text\":\"hello\"},{\"nbt\":\"Health\",\"entity\":\"@s\",\"interpret\":false}]"
+                    .to_owned()
+            ]
+        );
+
+        let mut snbt_lines = Vec::new();
+        append_actionbar_parts(
+            &mut snbt_lines,
+            &program,
+            "main",
+            "now",
+            &mut next_temp,
+            "@a",
+            &parts,
+            false,
+            mc_profile::profile(ProfileId::V1_21_5),
+        );
+        assert_eq!(
+            snbt_lines,
+            vec![
+                "title @a actionbar [{text:\"hello\"},{nbt:\"Health\",entity:\"@s\",interpret:false}]"
+                    .to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "backend profile `1.21.5` is not selectable")]
+    fn planned_snbt_profile_remains_unselectable_for_emission() {
+        let _ = emit_many_with_options(
+            &[],
+            EmitOptions {
+                optimize: false,
+                profile: ProfileId::V1_21_5,
+            },
         );
     }
 }
