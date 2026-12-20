@@ -2,7 +2,7 @@
 
 User-visible changes to the bsc compiler and its editor clients.
 
-# 0.1.0 (Unreleased)
+# 0.1.0 (2026-12-20)
 
 0.1.0 is the first release of bsc. It includes the backslash compiler, the `bsc` command-line interface, the `bsc-lsp` language server, and the VS Code and Zed extensions.
 
