@@ -1,6 +1,6 @@
 ## Introduction
 
-`bsc` is the command-line compiler. It reads `.bsl` and `.bslir` inputs, accepts standard-input snapshots, selects a backend profile and exact backend version, runs the analyzer, renders human or JSON Lines diagnostics, and publishes data packs or textual `.bslir` output. The selected version resolves target-conditional source before lowering and is recorded in version 2 `.bslir`; version 2 `.bslir` input requires that same exact target. It installs packs into save directories or `level.dat`, supports the opt-in aggressive optimizer, and installs or removes the bsc skill in a project. Command usage lives in `crates/bsc/usage/*.help`.
+`bsc` is the command-line compiler. It reads `.bsl` and `.bslir` inputs, accepts standard-input snapshots, selects a backend profile and exact backend version, runs the analyzer, renders human or JSON Lines diagnostics, and publishes data packs or textual `.bslir` output. Source builds link the root and explicitly included module files before analysis; `check`, `build`, and direct compilation accept repeatable `--include` module options, and `.bslir` input rejects those source-link options. The selected version resolves target-conditional source before lowering and is recorded in version 2 `.bslir`; version 2 `.bslir` input requires that same exact target. It installs packs into save directories or `level.dat`, supports the opt-in aggressive optimizer, and installs or removes the bsc skill for the current user or a project. Command usage lives in `crates/bsc/usage/*.help`.
 
 ## Boundaries
 

@@ -336,7 +336,7 @@ pub fn resolve_modules(
                         format!("module `{path}` is not loaded in this compilation"),
                     )
                     .with_note(
-                        "user modules must be supplied explicitly; a module file cannot be discovered by `use` alone",
+                        "user modules are identified by their declared `<namespace>.<file stem>` and must be supplied explicitly; `use` does not discover module files",
                     ),
                 );
                 continue;

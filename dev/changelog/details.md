@@ -24,35 +24,43 @@ The tree-sitter grammar no longer gives keyword tokens higher lexical precedence
 
 `bsc skill install` now installs the skill in `.agents/skills/bsc` under the user's home directory. Pass `--project` to install `.agents/skills/bsc` in the current directory instead. `bsc skill uninstall` follows the same default and accepts `--project`.
 
-### 2. **\[BREAKING!\]** [`crates`] [`ir`] [`bsc-analyzer`] [`bsc`] Record the exact backend target in textual IR
+### 2. **\[BREAKING!\]** [`crates`] [`bsc`] [`lang-frontend`] [`bsc-analyzer`] Compile source files as modules with exports and per-file imports
+
+Every `.bsl` source file is now a module. The root source given to `bsc`, `bsc check`, or `bsc build` must still contain one `fn main()` and all hooks; files loaded with `--include` (repeatable for check, build, and direct compilation) or `backslash.json` `includes` are modules in the same namespace and must not declare `main` or hooks. The old multi-file include model, where each included file was a complete program with its own namespace and `main`, is no longer accepted.
+
+Modules can expose top-level functions, templates, and constants with `export name;`. `use ns.file;` imports every exported name from an included file, and `ns.file.name` is a fully qualified reference for functions, templates, constants, and selector constants. Import names cannot conflict with local top-level declarations or with each other. `pub` still only controls the Minecraft function output, so a function used from another file must also be exported. Standard-library `use` declarations are file-local, and exported templates can be called from other modules.
+
+`bsc check` now accepts repeatable `--include <file>` options. `bsc build` and direct compilation use the same module loading for their existing include options, and `.bslir` input still rejects `--include`. Module file names must end in `.bsl` with a valid lowercase file stem; all modules currently must use the root namespace, so cross-namespace references fail with BSL2002. The new module diagnostics are BSL3024 through BSL3027. Files that only needed the previous include behavior must be rewritten as modules: remove their `main`/hooks, share the namespace, and export/import the names they use.
+
+### 3. **\[BREAKING!\]** [`crates`] [`ir`] [`bsc-analyzer`] [`bsc`] Record the exact backend target in textual IR
 
 Textual `.bslir` version 2 now includes a `target="<version>"` header field naming the exact backend that resolved its target-conditional branches. Checking or building version 2 IR with a different backend is a compile error, including between 1.20.3 and 1.20.4, so IR can no longer be reused across targets by silently carrying another target's branches. Version 1 `.bslir` files without target metadata remain accepted as legacy input. Regenerate IR from source when switching targets, or select the backend recorded in the IR.
 
-### 3. [`crates`] [`bsc`] Select preview Minecraft 1.20.2 through 1.21.1 backends
+### 4. [`crates`] [`bsc`] Select preview Minecraft 1.20.2 through 1.21.1 backends
 
 `bsc --backend 1.20.2`, `--backend 1.20.3`, `--backend 1.20.4`, `--backend 1.20.5`, `--backend 1.20.6`, `--backend 1.21`, and `--backend 1.21.1` now select preview backends. 1.20.2 emits pack format 18; 1.20.3 and 1.20.4 emit pack format 26; 1.20.5 and 1.20.6 emit pack format 41; 1.21 and 1.21.1 emit pack format 48 and use singular `function`, `tags/function`, `advancement`, and `predicate` resource directories. The default remains 1.20.1, and its generated output is unchanged. Preview backends use the current command, hook, and text surface; explicit NBT paths and values, predicate JSON, and command text are sent as written and are not translated between versions. The 1.20.5, 1.20.6, 1.21, and 1.21.1 previews do not convert item stacks or item arguments to data components. Selecting a preview logs a warning unless logging is disabled. Additional version profiles are registered in the compiler but are not selectable yet.
 
-### 4. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
+### 5. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
 
 `const NAME = <compile-time text>;` now binds compile-time strings and JSON text at file or local scope. JSON object and array literals use the explicit `json { ... }` and `json [ ... ]` syntax; their bodies are strict JSON, preserve source formatting, and remain separate from bare NBT literals. Text constants can be supplied as the JSON argument to `predicate_matches`, as complete message or command arguments, and after a string or JSON literal in concatenations. They emit no runtime string storage and reject runtime values. Initializers follow the existing text expression grammar, so concatenations must start with a string or JSON literal.
 
-### 5. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version
+### 6. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version
 
 Source files can select lines with `#if`, `#elif`, `#else`, and `#endif` using exact backend version symbols such as `BACKEND_1_20_1`. Conditions support `!`, `&&`, `||`, parentheses, and `true` or `false`. The selected `--backend` or `backslash.json` version chooses the active branch; inactive branches are skipped before lexing, while directive syntax and condition names are still validated.
 
 The compiler reports unknown condition names and malformed directives, and the selected branch is resolved before textual `.bslir` emission and is not re-evaluated from IR. Programs without conditional directives keep their existing output.
 
-### 6. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions
+### 7. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions
 
 Functions can now declare compile-time parameters with the `Selector`, `Text`, and `const Int` types, optionally mixed with runtime `Int` parameters. A function with at least one compile-time parameter is a template: calls specialize its compile-time arguments and inline the body at the call site instead of creating a separate Minecraft function. Templates return `Int` or `Void` and can be called from ordinary functions, hooks, and execute blocks.
 
 Compile-time arguments accept selector values, compile-time text values, and compile-time integer expressions; runtime locals and query results are rejected. Templates cannot be `pub`, recursive, or contain `await`, and template calls returning `Int` are runtime values rather than compile-time constants.
 
-### 7. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
+### 8. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
 
 The Backslash grammars now parse JSON objects, NBT compounds, lists, and single-quoted NBT strings. Keys in JSON and NBT objects use the property scope, while string, numeric, and identifier values keep their value scopes. The `json` literal prefix is highlighted as a keyword in both editors.
 
-### 8. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
+### 9. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
 
 VS Code and Zed recognize `#if`, `#elif`, `#else`, and `#endif` directives and highlight them as control keywords. The rest of a condition line is highlighted by each editor's existing rules; Zed's tree-sitter grammar also recognizes `!` as an operator.
 

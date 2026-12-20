@@ -152,9 +152,14 @@ fn rejects_unknown_and_duplicate_imports() {
         "namespace app;\nuse app.missing;\nfn main() {}\n",
     );
     let unknown = resolve(&unknown_root, &[]);
-    assert_eq!(
-        diagnostics_with_code(&unknown, codes::UNKNOWN_IMPORT).len(),
-        1
+    let unknown_imports = diagnostics_with_code(&unknown, codes::UNKNOWN_IMPORT);
+    assert_eq!(unknown_imports.len(), 1);
+    assert!(
+        unknown_imports[0]
+            .diagnostic
+            .notes
+            .iter()
+            .any(|note| note.contains("`<namespace>.<file stem>`"))
     );
 
     let duplicate_root = source(

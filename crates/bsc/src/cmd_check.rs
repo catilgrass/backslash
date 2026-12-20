@@ -7,22 +7,24 @@ use mingling::{
     metadata::Description,
     picker::EntryPicker,
     prelude::RenderResult,
+    res::ResCurrentDir,
 };
 
 use crate::Next;
 use crate::args::{
     ARG_MESSAGE_FORMAT, ARG_SOURCE, ARG_STDIN_FILENAME, STDIN_SENTINEL, parse_message_format,
-    protect_stdin_marker,
+    protect_stdin_marker, take_include_options,
 };
-use crate::runner::{run_check, usage_error};
+use crate::runner::{CheckOptions, run_check, usage_error};
 use crate::setups::{ResEmitIrEnabled, ResOptimizeEnabled, ResSelectedBackend};
 use crate::usage;
 
 /// Raw arguments passed after `bsc check`.
 #[command(node = "check", entry = EntryCheck)]
-pub fn check(args: EntryCheck) -> Next {
+pub fn check(args: EntryCheck, cwd: &ResCurrentDir) -> Next {
     let mut args = args;
     protect_stdin_marker(&mut args.0);
+    let includes = take_include_options(&mut args.0);
     let picked = args
         .pick_or_default(ARG_SOURCE)
         .pick_or_default(ARG_STDIN_FILENAME)
@@ -54,6 +56,8 @@ pub fn check(args: EntryCheck) -> Next {
         source,
         stdin_filename,
         json_output,
+        includes,
+        current_dir: cwd.to_path_buf(),
     }
     .into()
 }
@@ -83,6 +87,10 @@ pub struct StateCheck {
     stdin_filename: Option<String>,
     /// Whether to emit JSON Lines.
     json_output: bool,
+    /// Additional BSL module files to check with the root source.
+    includes: Vec<String>,
+    /// Directory used for relative include paths.
+    current_dir: std::path::PathBuf,
 }
 
 /// Runs the compiler and converts its result into the shared renderable report.
@@ -97,14 +105,20 @@ pub fn handle_check(
         source,
         stdin_filename,
         json_output,
+        includes,
+        current_dir,
     } = state;
     run_check(
         &source,
         stdin_filename.as_deref(),
-        json_output,
-        backend.explicit(),
-        optimize.enabled(),
-        emit_ir.enabled(),
+        CheckOptions {
+            json_output,
+            backend: backend.explicit(),
+            optimize: optimize.enabled(),
+            emit_ir: emit_ir.enabled(),
+            includes: &includes,
+            current_dir: &current_dir,
+        },
     )
     .into()
 }

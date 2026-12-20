@@ -18,10 +18,6 @@ pub const ARG_MESSAGE_FORMAT: PickerArg<'static, Option<String>> =
 pub const ARG_OUT: PickerArg<'static, Option<String>> =
     PickerArg::new(&["out", "output"], Some('o'), false);
 
-/// Additional full BSL source files included in the same pack.
-pub const ARG_INCLUDE: PickerArg<'static, Vec<String>> =
-    PickerArg::new(&["include"], Some('i'), false);
-
 /// Saved world directory or `level.dat` path for direct installation.
 pub const ARG_LEVEL: PickerArg<'static, Option<String>> = PickerArg::new(&["level"], None, false);
 
@@ -64,6 +60,45 @@ pub fn protect_stdin_marker(arguments: &mut [String]) {
     }
 }
 
+/// Removes module include options from raw arguments and returns their values.
+///
+/// Supports repeated `--include <file>` and `-i <file>` options, inline
+/// `--include=<file>` / `-i=<file>` forms, and multiple values after one
+/// include option. Include values continue until the next flag-like token.
+#[must_use]
+pub fn take_include_options(arguments: &mut Vec<String>) -> Vec<String> {
+    let mut includes = Vec::new();
+    let mut remaining = Vec::with_capacity(arguments.len());
+    let mut index = 0;
+    while index < arguments.len() {
+        let argument = &arguments[index];
+        if argument == "--include" || argument == "-i" {
+            index += 1;
+            while index < arguments.len() && !is_flag_like(&arguments[index]) {
+                includes.push(arguments[index].clone());
+                index += 1;
+            }
+            continue;
+        }
+        if let Some(value) = argument
+            .strip_prefix("--include=")
+            .or_else(|| argument.strip_prefix("-i="))
+        {
+            includes.push(value.to_owned());
+            index += 1;
+            continue;
+        }
+        remaining.push(argument.clone());
+        index += 1;
+    }
+    *arguments = remaining;
+    includes
+}
+
+fn is_flag_like(argument: &str) -> bool {
+    argument.starts_with('-') && argument != "-"
+}
+
 /// Parses the optional `--message-format` value. Absence means human output.
 pub fn parse_message_format(value: Option<&str>) -> Result<bool, String> {
     match value.unwrap_or("human") {
@@ -77,7 +112,7 @@ pub fn parse_message_format(value: Option<&str>) -> Result<bool, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{STDIN_SENTINEL, protect_stdin_marker};
+    use super::{STDIN_SENTINEL, protect_stdin_marker, take_include_options};
 
     #[test]
     fn a_lone_dash_is_protected_except_as_an_option_value() {
@@ -90,5 +125,24 @@ mod tests {
         protect_stdin_marker(&mut arguments);
         assert_eq!(arguments[0], STDIN_SENTINEL);
         assert_eq!(arguments[2], "-");
+    }
+
+    #[test]
+    fn repeated_include_options_are_extracted_before_picking() {
+        let mut arguments: Vec<String> = [
+            "main.bsl",
+            "--include",
+            "util.bsl",
+            "-i",
+            "extra.bsl",
+            "--include=third.bsl",
+            "--no-log",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let includes = take_include_options(&mut arguments);
+        assert_eq!(includes, vec!["util.bsl", "extra.bsl", "third.bsl"]);
+        assert_eq!(arguments, vec!["main.bsl", "--no-log"]);
     }
 }

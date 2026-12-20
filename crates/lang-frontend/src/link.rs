@@ -109,6 +109,7 @@ pub fn link_modules(
     let mut sources = Vec::with_capacity(includes.len() + 1);
     sources.push(root);
     sources.extend(includes);
+    let preserve_names = includes.is_empty();
     if sources.len() != resolution.modules.len() {
         diagnostics.push(ModuleDiagnostic {
             path: root.path.clone(),
@@ -215,6 +216,7 @@ pub fn link_modules(
             imported_names: resolved.imported_names,
             export_names: resolved.exports,
             visible: BTreeMap::new(),
+            preserve_names,
         });
     }
 
@@ -268,6 +270,7 @@ pub fn link_modules(
                 public_functions: &public_functions,
                 exports_by_id: &exports_by_id,
                 diagnostics: &mut diagnostics,
+                preserve_names: module.preserve_names,
             };
             context.rewrite_program(&mut program);
         }
@@ -403,13 +406,29 @@ fn internal_name(module_id: &ModuleId, source_name: &str) -> String {
     )
 }
 
-fn canonical_function_name(module_id: &ModuleId, function: &FnDecl) -> String {
+fn canonical_function_name(
+    module_id: &ModuleId,
+    function: &FnDecl,
+    preserve_names: bool,
+) -> String {
     if function.name.text == "main" {
         "main".to_owned()
-    } else if function.public && !is_template(function) {
+    } else if preserve_names || (function.public && !is_template(function)) {
         function.name.text.clone()
     } else {
         internal_name(module_id, &function.name.text)
+    }
+}
+
+fn canonical_constant_name(
+    module_id: &ModuleId,
+    source_name: &str,
+    preserve_names: bool,
+) -> String {
+    if preserve_names {
+        source_name.to_owned()
+    } else {
+        internal_name(module_id, source_name)
     }
 }
 
@@ -423,7 +442,7 @@ fn collect_module_symbols(
             diagnostics.push(module_diagnostic(&module.path, module.base, diagnostic));
         }
         let template = is_template(function);
-        let canonical = canonical_function_name(&module.id, function);
+        let canonical = canonical_function_name(&module.id, function, module.preserve_names);
         if canonical != function.name.text {
             display_names
                 .entry(canonical.clone())
@@ -452,7 +471,8 @@ fn collect_module_symbols(
         if let Some(diagnostic) = constant_name_diagnostic(&constant.name) {
             diagnostics.push(module_diagnostic(&module.path, module.base, diagnostic));
         }
-        let canonical = internal_name(&module.id, &constant.name.text);
+        let canonical =
+            canonical_constant_name(&module.id, &constant.name.text, module.preserve_names);
         display_names
             .entry(canonical.clone())
             .or_insert_with(|| constant.name.text.clone());
@@ -530,7 +550,7 @@ fn build_declaration_imports(modules: &[ModuleData]) -> DeclarationImports {
     for module in modules {
         for function in &module.program.functions {
             let template = is_template(function);
-            let canonical = canonical_function_name(&module.id, function);
+            let canonical = canonical_function_name(&module.id, function, module.preserve_names);
             if template {
                 imports
                     .template_imports
@@ -580,6 +600,7 @@ struct ModuleData {
     imported_names: BTreeMap<String, ModuleId>,
     export_names: BTreeSet<String>,
     visible: BTreeMap<String, SymbolEntry>,
+    preserve_names: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -601,13 +622,15 @@ struct RewriteContext<'a> {
     public_functions: &'a BTreeMap<String, PublicFunction>,
     exports_by_id: &'a BTreeMap<ModuleId, BTreeMap<String, SymbolEntry>>,
     diagnostics: &'a mut Vec<ModuleDiagnostic>,
+    preserve_names: bool,
 }
 
 impl RewriteContext<'_> {
     #[allow(clippy::too_many_lines)]
     fn rewrite_program(&mut self, program: &mut Program) {
         for constant in &mut program.constants {
-            let canonical = internal_name(self.module_id, &constant.name.text);
+            let canonical =
+                canonical_constant_name(self.module_id, &constant.name.text, self.preserve_names);
             constant.name.text = canonical;
             self.rewrite_const_expr(&mut constant.value, true);
         }
@@ -623,7 +646,7 @@ impl RewriteContext<'_> {
 
     fn rewrite_function(&mut self, function: &mut FnDecl) {
         let template = is_template(function);
-        let canonical = canonical_function_name(self.module_id, function);
+        let canonical = canonical_function_name(self.module_id, function, self.preserve_names);
         function.name.text = canonical;
         for parameter in &function.params {
             self.check_local_conflict(

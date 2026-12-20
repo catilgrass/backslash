@@ -471,3 +471,39 @@ fn Bad() {}
     );
     assert!(link.linked.is_none());
 }
+
+#[test]
+fn single_module_link_keeps_source_names() {
+    let root = source(
+        "main.bsl",
+        r#"
+namespace app;
+use std.exe;
+export helper;
+const limit = 2;
+fn helper() { tellraw(@a, "value: " + limit); }
+fn main() { helper(); }
+"#,
+    );
+    let link = link(&root, &[]);
+    assert!(link_errors(&link).is_empty(), "{:?}", link.diagnostics);
+    let linked = link.linked.as_ref().expect("linking should succeed");
+    let function_names: Vec<&str> = linked
+        .program
+        .functions
+        .iter()
+        .map(|function| function.name.text.as_str())
+        .collect();
+    assert_eq!(function_names, vec!["helper", "main"]);
+    let constant_names: Vec<&str> = linked
+        .program
+        .constants
+        .iter()
+        .map(|constant| constant.name.text.as_str())
+        .collect();
+    assert_eq!(constant_names, vec!["limit"]);
+
+    let output = analyze(&link);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    assert!(output.analyzed.is_some());
+}

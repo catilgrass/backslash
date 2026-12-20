@@ -1,6 +1,6 @@
 ---
 name: bsc
-description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition data packs (default backend 1.20.1; 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, and 1.21.1 previews). Covers Rust-like syntax and its differences, target-conditional compilation, compile-time constants and JSON literals, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
+description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition data packs (default backend 1.20.1; 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, and 1.21.1 previews). Covers Rust-like syntax and its differences, source modules, target-conditional compilation, compile-time constants and JSON literals, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
 ---
 
 # bsc
@@ -103,7 +103,7 @@ Rust-shaped forms:
 
 Important differences from Rust:
 
-- A file starts with `namespace <name>;`, then its `use` declarations, then items. Exactly one `fn main()` is required; it has no parameters and no return value.
+- The root source file starts with `namespace <name>;`, then its `use` declarations, then items. Exactly one `fn main()` is required in the root source; it has no parameters and no return value. Included module files must not declare `main`; see Source modules.
 - Return types are `Int` and `Void`. Template parameter types can also be `Selector`, `Text`, and `const Int`; these are parameter types only, because locals still have no type annotations. There is no `bool`, `String`, float, tuple, array, slice, reference, lifetime, ownership or borrowing system, struct, enum, trait, generic type parameter, or `impl`. Templates use compile-time value parameters, not Rust-style type generics.
 - `if` and `while` conditions are one comparison without parentheses: `if count > 0`, not `if (count > 0)`. There are no `&&`, `||`, or `!` boolean expressions in `if` or `while`; nest `if` blocks instead. Selector predicates use `&&` and are a separate form.
 - `if` and `while` are statements, not expressions. There is no `match`, `for`, `loop`, `break`, or `continue`. A `while` stops after 1000 iterations per entry.
@@ -116,18 +116,75 @@ Important differences from Rust:
 - There are no methods, closures, macros, or `format!`. `select(@a, p => ...)` is a selector predicate, not a general closure.
 - `await` is only `await wait(<compile-time ticks>)` inside `main`; there are no async functions.
 - `self` is the current primary Minecraft entity, not a Rust receiver.
-- `use` is not a module system. Only `std.exe`, `std.time`, and `std.anchor` are importable. `pub fn` exports a function to Minecraft rather than to another module.
+- `use` imports built-in standard-library modules (`std.exe`, `std.time`, and `std.anchor`) and user modules supplied with includes. `use ns.file;` imports every exported name from an included file; `ns.file.name` is a fully qualified reference. There are no selective imports, aliases, wildcards, or re-exports. See Source modules. `pub fn` exports a Minecraft function; module visibility uses `export name;`.
 
 ## Program structure
 
-- A file begins with one `namespace` declaration. Namespaces use lowercase letters, digits, `_`, or `-` and start with a lowercase letter or `_`. The namespace becomes the data-pack namespace and the prefix in `/function <namespace>:name`.
-- `use` declarations come next. The only modules are `std.exe`, `std.time`, and `std.anchor`.
-- Then come any number of `const`, `fn`, `pub fn`, and `hook` items. Their order does not matter after the imports.
-- Exactly one `fn main()` is required. It has no parameters and no return value. It can be empty.
-- `fn` and `hook` are top-level items and cannot be nested. User functions can call other user functions in the same file. There is no way to import a function from another `.bsl` file.
+- A source file begins with one `namespace` declaration. Namespaces use lowercase letters, digits, `_`, or `-` and start with a lowercase letter or `_`. The namespace becomes the data-pack namespace and the prefix in `/function <namespace>:name`. All files in one compilation currently must use the root source's namespace.
+- `use` declarations come before the `const`, `fn`, `pub fn`, and `hook` items. They can import `std.exe`, `std.time`, `std.anchor`, or any included user module. See Source modules.
+- Then come any number of `const`, `fn`, `pub fn`, and `hook` items. `export name;` statements can appear anywhere among top-level items, including before `use`. `hook` is allowed only in the root source. Declaration order does not matter after the imports.
+- Exactly one `fn main()` is required in the root source. It has no parameters and no return value. It can be empty. Included module files must not declare `main`.
+- `fn`, `export`, and `hook` are top-level items and cannot be nested. User functions can call functions in the same file and, through imports or fully qualified names, functions exported by other included files. Included files are modules, not separate programs.
 - Use lowercase ASCII names. `snake_case` for functions and variables and `UPPER_SNAKE_CASE` for constants is the common style. Function names beginning with `mc_` are reserved, and a declaration cannot shadow a visible name.
 - `//` runs to the end of the line. There are no block comments.
 - Semicolons end statements; `fn` and `hook` declarations do not take a trailing semicolon. The examples show `;` after `if`, `while`, and `execute` blocks; use that style.
+
+## Source modules
+
+Every source file, including the root, has a module identity `<namespace>.<file stem>`. The file path must end in `.bsl`, and its stem must use lowercase ASCII letters, digits, `_`, or `-` and start with a letter or `_`. For example, `app/util.bsl` with `namespace app;` is module `app.util`. The source given directly to `bsc`, `bsc check`, or `bsc build` is the root module. Extra files loaded with `--include` (repeatable for check, build, and direct compilation) or with `backslash.json` `includes` (for build) are included modules.
+
+The root module is the compilation entry. Only the root may declare `main` and hooks. Included module files contain top-level constants, functions, templates, `pub fn`, and `export` items. All files currently must use the same namespace as the root. A loaded module that declares another namespace is rejected with BSL2002 when linking runs; a `use` path that names a different module identity fails earlier with BSL3002 because module identities include their declared namespace.
+
+Top-level declarations are private to their module unless exported. Export a function, template, or constant with a separate top-level statement, which can appear anywhere among top-level items:
+
+```bsl
+export announce;
+export LIMIT;
+```
+
+Only functions, templates, and constants can be exported; `main` and hooks cannot. Exporting the same name twice is a warning (BSL3024) and is deduplicated. `export` controls source-module visibility only. `pub fn` still controls whether a procedure is emitted as the Minecraft function `<namespace>:<name>`; a `pub fn` is not available to another source module unless it is also exported.
+
+`use ns.file;` at the top of a file imports every name exported by that module, so you can use the names unqualified. There are no selective imports, aliases, wildcard imports, or re-exports. The imported module must already be loaded in the compilation. The root is also a module with identity `<namespace>.<root file stem>`; included files can import exported root names the same way.
+
+An exported name can also be referenced without `use` as `ns.file.name`. This works for functions, templates, constants, and selector constants wherever that kind of name is accepted, including selector positions such as `execute as`, `execute at`, and `entity_count`.
+
+Imported names conflict with local top-level declarations and with each other (BSL3026). Unknown modules are BSL3002, duplicate module identities are BSL3025, and invalid module file names are BSL3027. Two public functions with the same name in one compilation are BSL3009. As with any visible top-level name, local variables, parameters, local constants, hook bindings, and hook state cannot shadow imported names. Import cycles are allowed, but function and template recursion remain forbidden.
+
+Standard-library imports are file-local. An included module that uses `tellraw`, `raw`, or another `std.exe` name needs its own `use std.exe;`; it does not inherit the root's imports.
+
+`util.bsl`:
+
+```bsl
+namespace app;
+
+use std.exe;
+
+export announce;
+export LIMIT;
+
+const LIMIT = 3;
+
+fn announce(message: Text) {
+    tellraw(@a, "module: " + message);
+}
+```
+
+`main.bsl` (the root):
+
+```bsl
+namespace app;
+
+use std.exe;
+use app.util;
+
+fn main() {
+    announce("ready");
+    let count = LIMIT;
+    tellraw(@a, "value: " + count);
+}
+```
+
+Compile them with `bsc check main.bsl --include util.bsl` or `bsc build main.bsl --include util.bsl`. Repeat `--include` for more module files. The root here is `main.bsl`, module `app.main`.
 
 ## Values, variables, and text
 
@@ -186,7 +243,7 @@ Runtime values come from `let` locals, runtime `Int` parameters (including templ
 - Ordinary function parameters are `Int` values and require type annotations; template parameters are described below. Return types are `-> Int` for pure functions; omit the return type for procedures.
 - User functions can call other user functions in the same file before or after their declaration. Recursion is rejected.
 - `return` must be at the top level of a pure function, not inside `if` or `while`. Use a local accumulator and return after the branches.
-- `pub fn name()` on a no-argument procedure exports it as the Minecraft function `<namespace>:name`, callable with `/function`. `main` is always exported. `pub` is not Rust module visibility.
+- `pub fn name()` on a no-argument procedure exports it as the Minecraft function `<namespace>:name`, callable with `/function`. `main` is always exported. `pub` is not module visibility; use `export name;` to make a function available to other source modules.
 - `main` is `fn main()` with no parameters and no return value. It is the required entry point but must be started manually. Only `main` may contain `await`; hooks and other functions cannot.
 - `if <condition> { ... } else if <condition> { ... } else { ... };` chooses a branch. `while <condition> { ... };` repeats until the condition is false or 1000 iterations have run in that entry, whichever comes first. There is no `break`, `continue`, `for`, or `match`.
 - `await wait(<compile-time ticks>);` pauses `main` for 1 through 1,000,000 game ticks. `use std.time;` provides `TICK` (1) and `SECOND` (20), so `await wait(2 * SECOND);` waits two seconds. `await` may appear inside `if` or `while` in `main`, but not inside an `execute` block.
@@ -219,7 +276,7 @@ fn main() {
 - A function with at least one compile-time parameter is a template. The compile-time parameter types are `Selector`, `Text`, and `const Int`; runtime `Int` parameters can be mixed with them. Example: `fn announce(target: Selector, message: Text, times: const Int) { ... }`. A function with only `Int` parameters is ordinary.
 - A compile-time argument must be a compile-time value. A `Selector` argument accepts selector syntax valid in that call position (`@a`, `select(...)`, a selector constant, or a hook entity binding). A `Text` argument accepts a compile-time text value such as a string or JSON literal, a text constant, or a compile-time text expression. A `const Int` argument accepts a compile-time integer expression. Runtime locals and runtime query results cannot fill compile-time parameters.
 - Template calls are specialized for their compile-time arguments and expanded at the call site; they do not create a separate Minecraft function. Templates may return `Int` or `Void`. A returned `Int` is a runtime value, and the call cannot be used as a compile-time value in `const`, selector predicates, `wait`, or command-wrapper arguments. A template returning `Int` follows the pure `Int` function rules.
-- Templates cannot be `pub`, cannot call themselves recursively, and cannot contain `await`. They can be called from ordinary functions, hooks, and `execute` blocks. Compile-time parameters can be used in compile-time positions inside the template body.
+- Templates cannot be `pub`, cannot call themselves recursively, and cannot contain `await`. They can be called from ordinary functions, hooks, `execute` blocks, and other source files (including the root) when exported with `export`. Compile-time parameters can be used in compile-time positions inside the template body.
 - Function names, whether ordinary or template, are unique; there is no overloading.
 
 ```bsl
@@ -515,15 +572,15 @@ Commands that require operator permissions beyond data-pack execution are not av
 
 The common commands are `bsc check <file>` and `bsc build <file>`. The full option list is available through `bsc --help`, `bsc check --help`, and `bsc build --help`.
 
-- `bsc check <file>` accepts a `.bsl` or `.bslir` file and reports diagnostics without writing a pack.
+- `bsc check <file>` accepts a `.bsl` or `.bslir` file and reports diagnostics without writing a pack. For a `.bsl` source it accepts repeatable `-i <module.bsl>` or `--include <module.bsl>` options to load included modules. `--include` is rejected with `.bslir` input.
 - `bsc build <file>` writes a data pack. The default output is `dist/<namespace>/`. Use `-o <dir>` or `--output <dir>` to choose another directory.
-- `bsc <file>` is direct compilation of a `.bsl` or `.bslir` file. It writes a pack by default (or textual IR with `--emit-ir`) to the same default or custom output. It accepts `--output`, `--include`, `--backend`, `--optimize`, `--emit-ir`, `--message-format`, and logging options, ignores `backslash.json`, and has no `--level` installation mode.
+- `bsc <file>` is direct compilation of a `.bsl` or `.bslir` file. It writes a pack by default (or textual IR with `--emit-ir`) to the same default or custom output. It accepts `--output`, repeatable `--include`, `--backend`, `--optimize`, `--emit-ir`, `--message-format`, and logging options, ignores `backslash.json`, and has no `--level` installation mode.
 - `bsc build <file> --level <save-directory-or-level.dat>` installs the pack into a Minecraft save after building.
-- `bsc build <file> -i <other.bsl>` or `bsc build <file> --include <other.bsl>` includes another file in the same build. Each included file is a separate namespace program and must have its own `namespace` and `fn main()`.
+- `bsc build <file> -i <module.bsl>` or `bsc build <file> --include <module.bsl>` loads another source module into the same build. The option is repeatable. Included files must share the root namespace and must not declare `main` or hooks. `backslash.json` `includes` supplies module files in the same way; `bsc check` uses explicit `--include` only. Passing `--include` with `.bslir` input is a usage error.
 - `--backend <version>` selects the target used by check, build, or direct compilation. Without it, `bsc build` can take the target from `backslash.json`; all other cases use the default 1.20.1. A CLI value overrides the config.
-- `--emit-ir` writes textual IR to `<output>/<source-stem>.bslir` instead of a data pack for build or direct compilation. It requires a `.bsl` source and cannot be applied to `.bslir` input. Version 2 records the selected exact target; compile it with the same backend.
+- `--emit-ir` writes textual IR to `<output>/<source-stem>.bslir` instead of a data pack for build or direct compilation. It requires a `.bsl` source and cannot be applied to `.bslir` input. The emitted bundle contains the complete compiled program; source modules are not recorded in it. Version 2 records the selected exact target; compile it with the same backend.
 - `--no-log` suppresses runtime logging, including preview warnings; diagnostics and errors are still reported.
-- `bsc build` reads `backslash.json` from the working directory whether or not a source argument is given; explicit command-line options override it. Without a source argument, it uses the config's `source`, then `src/main.bsl`, then `src/lib.bsl`. The file accepts `source`, `includes`, `output`, `level`, and `backend`. `bsc check` and direct compilation ignore it.
+- `bsc build` reads `backslash.json` from the working directory whether or not a source argument is given; explicit command-line options override it. Without a source argument, it uses the config's `source`, then `src/main.bsl`, then `src/lib.bsl`. The file accepts `source`, `includes`, `output`, `level`, and `backend`; `includes` entries are module files. `bsc check` and direct compilation ignore it.
 - `--message-format json` on check, build, or direct compilation emits JSON Lines for tooling. Run the help commands for the remaining options.
 - `bsc build` and direct compilation exit successfully only when compilation succeeds. Errors include file locations. Fix errors reported by `bsc check` before building.
 
@@ -531,7 +588,10 @@ To run the pack, load it into a world (or use `--level`), run `/reload`, and sta
 
 ## Common errors
 
-- Missing `fn main()`: every file needs exactly one `fn main()` with no parameters and no return value.
+- Missing `fn main()`: the root source needs exactly one `fn main()` with no parameters and no return value. Included module files must not declare `main` (BSL3004) or hooks.
+- A function from another file is not visible: load that file with `--include` (or build `includes`), make sure the defining module exports the name with `export name;`, then import it with `use ns.file;` or use `ns.file.name`. `pub fn` alone only emits a Minecraft function; calling a public function that is not exported fails with BSL3006.
+- `export fn name() {}` is invalid: `export` is a separate top-level statement, `export name;`, not a modifier on a declaration.
+- Cross-namespace modules are not supported yet: a loaded module that uses another namespace fails with BSL2002 when linking runs. All files in one compilation currently must use the root source's namespace. A `use` must still name the module's actual `<namespace>.<file stem>` identity, so importing a file that declares another namespace under the root namespace's name fails earlier with BSL3002.
 - A template declaration marked `pub`, a recursive template call, or `await` inside a template fails the check: templates cannot be `pub`, recurse, or suspend.
 - A template's compile-time parameter cannot receive a runtime local or query result. A template call returning `Int` is a runtime value and cannot be used in a compile-time position such as a `const` initializer, selector predicate, `wait`, or command-wrapper argument.
 - `.bslir` target mismatch: version 2 `.bslir` records the exact backend target selected for its compile. Check, build, or directly compile it with that target (`--backend <version>`, or `backslash.json` for `bsc build`), or recompile the source for the target you want; legacy v1 IR is accepted without target checks or a warning.

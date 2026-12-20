@@ -1,8 +1,8 @@
 //! File-system and session orchestration for one check or build invocation.
 
 use bsc_analyzer::{
-    CompileOptions, SourceDiagnostic, SourceFile, compile_files_to_ir_with_options,
-    compile_files_with_options, compile_ir_files_with_options,
+    CompileOptions, SourceDiagnostic, SourceFile, compile_ir_files_with_options,
+    compile_source_modules_to_ir_with_options, compile_source_modules_with_options,
 };
 use lang_frontend::{Diagnostic, Severity};
 use serde::Deserialize;
@@ -58,6 +58,23 @@ pub struct BuildOptions<'a> {
     pub current_dir: &'a Path,
 }
 
+/// Options for one check invocation.
+#[derive(Clone, Copy)]
+pub struct CheckOptions<'a> {
+    /// Whether to emit JSON Lines.
+    pub json_output: bool,
+    /// Explicit backend version selected on the command line, if any.
+    pub backend: Option<&'a str>,
+    /// Whether to run the optional aggressive optimization pipeline.
+    pub optimize: bool,
+    /// Whether to request textual IR output, which check rejects.
+    pub emit_ir: bool,
+    /// Additional BSL module files selected on the command line.
+    pub includes: &'a [String],
+    /// Directory used for relative include paths.
+    pub current_dir: &'a Path,
+}
+
 struct ResolvedBuild {
     source: String,
     stdin_filename: Option<String>,
@@ -70,12 +87,17 @@ struct ResolvedBuild {
 pub fn run_check(
     source_argument: &str,
     stdin_filename: Option<&str>,
-    json_output: bool,
-    explicit_backend: Option<&str>,
-    optimize: bool,
-    emit_ir: bool,
+    options: CheckOptions<'_>,
 ) -> RunReport {
-    let selected_backend = explicit_backend.unwrap_or(setups::DEFAULT_BACKEND);
+    let CheckOptions {
+        json_output,
+        backend,
+        optimize,
+        emit_ir,
+        includes,
+        current_dir,
+    } = options;
+    let selected_backend = backend.unwrap_or(setups::DEFAULT_BACKEND);
     let selection = match setups::validate_backend_value(selected_backend) {
         Ok(selection) => selection,
         Err(message) => return usage_error("check", &message),
@@ -93,21 +115,39 @@ pub fn run_check(
         Ok(input) => input,
         Err(message) => return RunReport::host_error(message),
     };
+    let ir_input = is_ir_path(&input.path);
+    if ir_input && !includes.is_empty() {
+        return usage_error(
+            "check",
+            "`--include` cannot be combined with `.bslir` input; a `.bslir` bundle already contains all programs",
+        );
+    }
     log::info!("checking `{}`", input.path);
-    let files = vec![SourceFile {
-        path: input.path.clone(),
-        source: input.source.clone(),
-    }];
+    let source_path = input.path.clone();
+    let files = if ir_input {
+        vec![SourceFile {
+            path: input.path,
+            source: input.source,
+        }]
+    } else {
+        match read_sources(input, includes, current_dir) {
+            Ok(files) => files,
+            Err(message) => return RunReport::host_error(message),
+        }
+    };
     let compile_options = CompileOptions {
         optimize,
         profile,
         target_version: Some(selection.version),
     };
     log::debug!("optimization enabled: {}", compile_options.optimize);
-    let output = if is_ir_path(&input.path) {
+    let output = if ir_input {
         compile_ir_files_with_options(&files, compile_options)
     } else {
-        compile_files_with_options(&files, compile_options)
+        let Some((root, module_includes)) = files.split_first() else {
+            return RunReport::host_error("internal compiler error: check produced no source");
+        };
+        compile_source_modules_with_options(root, module_includes, compile_options)
     };
     let mut report = RunReport::default();
     push_diagnostics(&mut report, &output.diagnostics, &files, json_output);
@@ -120,7 +160,7 @@ pub fn run_check(
     } else if ok {
         report
             .stdout
-            .push(format!("Checked {}: no errors", input.path));
+            .push(format!("Checked {source_path}: no errors"));
     }
     report.exit_code = if ok { SUCCESS } else { COMPILE_ERROR };
     report
@@ -139,6 +179,7 @@ pub fn run_compile(options: BuildOptions<'_>) -> RunReport {
     run_build_like(&options, false, "__compile")
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) -> RunReport {
     let config = if read_config {
         match load_config(options.current_dir) {
@@ -217,7 +258,10 @@ fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) 
     let output = if ir_input {
         compile_ir_files_with_options(&files, compile_options)
     } else {
-        compile_files_with_options(&files, compile_options)
+        let Some((root, module_includes)) = files.split_first() else {
+            return RunReport::host_error("internal compiler error: build produced no source");
+        };
+        compile_source_modules_with_options(root, module_includes, compile_options)
     };
     let mut report = RunReport::default();
     push_diagnostics(
@@ -249,7 +293,10 @@ fn finish_ir_output(
     files: &[SourceFile],
     compile_options: CompileOptions,
 ) -> RunReport {
-    let output = compile_files_to_ir_with_options(files, compile_options);
+    let Some((root, module_includes)) = files.split_first() else {
+        return RunReport::host_error("internal compiler error: IR build produced no source");
+    };
+    let output = compile_source_modules_to_ir_with_options(root, module_includes, compile_options);
     let mut report = RunReport::default();
     push_diagnostics(&mut report, &output.diagnostics, files, options.json_output);
     let diagnostics = diagnostics_for_summary(&output.diagnostics);

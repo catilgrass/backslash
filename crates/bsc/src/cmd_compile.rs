@@ -12,8 +12,8 @@ use mingling::{
 
 use crate::Next;
 use crate::args::{
-    ARG_INCLUDE, ARG_MESSAGE_FORMAT, ARG_OUT, ARG_SOURCE, ARG_STDIN_FILENAME, STDIN_SENTINEL,
-    parse_message_format, protect_stdin_marker,
+    ARG_MESSAGE_FORMAT, ARG_OUT, ARG_SOURCE, ARG_STDIN_FILENAME, STDIN_SENTINEL,
+    parse_message_format, protect_stdin_marker, take_include_options,
 };
 use crate::runner::{BuildOptions, run_compile, usage_error};
 use crate::setups::{ResEmitIrEnabled, ResOptimizeEnabled, ResSelectedBackend};
@@ -24,15 +24,15 @@ use crate::usage;
 pub fn compile_command(args: EntryCompile, cwd: &ResCurrentDir) -> Next {
     let mut args = args;
     protect_stdin_marker(&mut args.0);
+    let includes = take_include_options(&mut args.0);
     let picked = args
         .pick_or_default(ARG_SOURCE)
         .pick_or_default(ARG_STDIN_FILENAME)
         .pick_or_default(ARG_MESSAGE_FORMAT)
         .pick_or_default(ARG_OUT)
-        .pick_or_default(ARG_INCLUDE)
         .pick(&UNMATCHED)
         .to_result();
-    let (source, stdin_filename, message_format, output, includes, unmatched) = match picked {
+    let (source, stdin_filename, message_format, output, unmatched) = match picked {
         Ok(picked) => picked,
         Err(next) => return next,
     };

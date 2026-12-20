@@ -8,6 +8,8 @@
 //! The analyzer is the pure compiler-session boundary. It intentionally has no
 //! filesystem or terminal dependencies so the CLI and future clients can share it.
 
+use lang_frontend::link::{ModuleLink, link_modules};
+use lang_frontend::modules::{ModuleDiagnostic, ModuleSource};
 use lang_frontend::{analyze_source_with_target as analyze_frontend, codes};
 use std::collections::BTreeMap;
 
@@ -247,6 +249,103 @@ pub fn compile_files_to_ir_with_options(
     }
 }
 
+/// Compiles a root source and included module sources into one pack.
+///
+/// The root source is the compilation entry and the included sources are
+/// modules in the same namespace. Only the root may declare `main` or hooks.
+#[must_use]
+pub fn compile_source_modules(root: &SourceFile, includes: &[SourceFile]) -> CompileFilesOutput {
+    compile_source_modules_with_options(root, includes, CompileOptions::default())
+}
+
+/// Compiles a root source and included module sources with explicit options.
+///
+/// The root source is the compilation entry and the included sources are
+/// modules in the same namespace. Only the root may declare `main` or hooks.
+#[must_use]
+pub fn compile_source_modules_with_options(
+    root: &SourceFile,
+    includes: &[SourceFile],
+    options: CompileOptions,
+) -> CompileFilesOutput {
+    let target_version = match selected_target_version(options) {
+        Ok(target_version) => target_version,
+        Err(message) => {
+            return CompileFilesOutput {
+                diagnostics: std::iter::once(root)
+                    .chain(includes)
+                    .map(|source| invalid_target_diagnostic(source, &message))
+                    .collect(),
+                pack: None,
+            };
+        }
+    };
+    let (diagnostics, program) = lower_source_modules(root, includes, options, target_version);
+    let pack = if has_source_errors(&diagnostics) {
+        None
+    } else {
+        program.map(|program| {
+            let optimize_emit = options.optimize && !ir::has_opaque_function_calls(&program);
+            lang_backend::emit_many_with_options(
+                std::slice::from_ref(&program),
+                lang_backend::EmitOptions {
+                    optimize: optimize_emit,
+                    profile: options.profile,
+                },
+            )
+        })
+    };
+    CompileFilesOutput { diagnostics, pack }
+}
+
+/// Compiles a root source and included module sources only as far as textual IR.
+#[must_use]
+pub fn compile_source_modules_to_ir(root: &SourceFile, includes: &[SourceFile]) -> CompileIrOutput {
+    compile_source_modules_to_ir_with_options(root, includes, CompileOptions::default())
+}
+
+/// Compiles a root source and included module sources to textual IR with options.
+///
+/// The emitted bundle contains the linked root namespace as one program.
+#[must_use]
+pub fn compile_source_modules_to_ir_with_options(
+    root: &SourceFile,
+    includes: &[SourceFile],
+    options: CompileOptions,
+) -> CompileIrOutput {
+    let target_version = match selected_target_version(options) {
+        Ok(target_version) => target_version,
+        Err(message) => {
+            return CompileIrOutput {
+                diagnostics: std::iter::once(root)
+                    .chain(includes)
+                    .map(|source| invalid_target_diagnostic(source, &message))
+                    .collect(),
+                ir: None,
+                namespace: None,
+            };
+        }
+    };
+    let (diagnostics, program) = lower_source_modules(root, includes, options, target_version);
+    let ir = if has_source_errors(&diagnostics) {
+        None
+    } else {
+        program
+            .as_ref()
+            .map(|program| ir::bslir::encode(std::slice::from_ref(program), target_version))
+    };
+    let namespace = if ir.is_some() {
+        program.as_ref().map(|program| program.namespace.clone())
+    } else {
+        None
+    };
+    CompileIrOutput {
+        diagnostics,
+        ir,
+        namespace,
+    }
+}
+
 /// Compiles textual IR bundles into one pack with default options.
 ///
 /// Version 2 bundles are compiled for the default 1.20.1 backend and reject a
@@ -354,6 +453,98 @@ pub fn compile_ir_files_with_options(
     CompileFilesOutput { diagnostics, pack }
 }
 
+#[allow(clippy::too_many_lines)]
+fn lower_source_modules(
+    root: &SourceFile,
+    includes: &[SourceFile],
+    options: CompileOptions,
+    target_version: &'static str,
+) -> (Vec<SourceDiagnostic>, Option<ir::Program>) {
+    let module_root = module_source(root);
+    let module_includes: Vec<ModuleSource> = includes.iter().map(module_source).collect();
+    let ModuleLink {
+        linked,
+        diagnostics: module_diagnostics,
+    } = link_modules(target_version, &module_root, &module_includes);
+    let mut diagnostics: Vec<SourceDiagnostic> = module_diagnostics
+        .into_iter()
+        .map(source_from_module_diagnostic)
+        .collect();
+    if has_source_errors(&diagnostics) {
+        return (diagnostics, None);
+    }
+    let Some(linked) = linked else {
+        diagnostics.push(internal_error(
+            &root.path,
+            "internal compiler error: module linking produced no program and no diagnostics",
+        ));
+        return (diagnostics, None);
+    };
+    let lang_frontend::AnalyzeOutput {
+        analyzed,
+        diagnostics: analyzer_diagnostics,
+    } = lang_frontend::analyze_linked_with_profile(
+        &linked.program,
+        options.profile,
+        linked.declaration_imports.clone(),
+    );
+    for mut diagnostic in analyzer_diagnostics {
+        apply_display_names(&mut diagnostic, &linked.display_names);
+        let source_diagnostic = if let Some((source, span)) = linked.locate(diagnostic.span) {
+            diagnostic.span = span;
+            SourceDiagnostic {
+                path: source.path.clone(),
+                diagnostic,
+            }
+        } else {
+            diagnostic.span = Span::point(0);
+            SourceDiagnostic {
+                path: root.path.clone(),
+                diagnostic,
+            }
+        };
+        diagnostics.push(source_diagnostic);
+    }
+    if has_source_errors(&diagnostics) {
+        return (diagnostics, None);
+    }
+    let Some(analyzed) = analyzed else {
+        diagnostics.push(internal_error(
+            &root.path,
+            "internal compiler error: linked frontend produced no program and no diagnostics",
+        ));
+        return (diagnostics, None);
+    };
+
+    let mut program = ir::lower(&analyzed);
+    if let Err(error) = ir::inline_template_specializations(&mut program) {
+        diagnostics.push(internal_error(
+            &root.path,
+            format!("internal template lowering failed: {error}"),
+        ));
+        return (diagnostics, None);
+    }
+    if let Err(error) = program.validate() {
+        diagnostics.push(internal_error(
+            &root.path,
+            format!("internal IR validation failed: {error}"),
+        ));
+        return (diagnostics, None);
+    }
+    if options.optimize && !ir::has_opaque_function_calls(&program) {
+        let optimized = ir::optimize(&program);
+        if let Err(error) = optimized.validate() {
+            diagnostics.push(internal_error(
+                &root.path,
+                format!("internal IR validation failed after optimization: {error}"),
+            ));
+            return (diagnostics, None);
+        }
+        program = optimized;
+    }
+    (diagnostics, Some(program))
+}
+
 fn lower_source_files(
     files: &[SourceFile],
     options: CompileOptions,
@@ -449,16 +640,58 @@ fn selected_target_version(options: CompileOptions) -> Result<&'static str, Stri
 fn invalid_target_diagnostics(files: &[SourceFile], message: &str) -> Vec<SourceDiagnostic> {
     files
         .iter()
-        .map(|file| SourceDiagnostic {
-            path: file.path.clone(),
-            diagnostic: Diagnostic::error(
-                "BSL9001",
-                "internal",
-                Span::point(0),
-                format!("internal compiler error: {message}"),
-            ),
-        })
+        .map(|file| invalid_target_diagnostic(file, message))
         .collect()
+}
+
+fn invalid_target_diagnostic(file: &SourceFile, message: &str) -> SourceDiagnostic {
+    SourceDiagnostic {
+        path: file.path.clone(),
+        diagnostic: Diagnostic::error(
+            "BSL9001",
+            "internal",
+            Span::point(0),
+            format!("internal compiler error: {message}"),
+        ),
+    }
+}
+
+fn module_source(file: &SourceFile) -> ModuleSource {
+    ModuleSource {
+        path: file.path.clone(),
+        source: file.source.clone(),
+    }
+}
+
+fn source_from_module_diagnostic(item: ModuleDiagnostic) -> SourceDiagnostic {
+    SourceDiagnostic {
+        path: item.path,
+        diagnostic: item.diagnostic,
+    }
+}
+
+fn has_source_errors(diagnostics: &[SourceDiagnostic]) -> bool {
+    diagnostics
+        .iter()
+        .any(|item| item.diagnostic.severity == Severity::Error)
+}
+
+fn internal_error(path: &str, message: impl Into<String>) -> SourceDiagnostic {
+    SourceDiagnostic {
+        path: path.to_owned(),
+        diagnostic: Diagnostic::error("BSL9001", "internal", Span::point(0), message),
+    }
+}
+
+fn apply_display_names(diagnostic: &mut Diagnostic, display_names: &BTreeMap<String, String>) {
+    let mut names: Vec<_> = display_names.iter().collect();
+    names.sort_by_key(|entry| std::cmp::Reverse(entry.0.len()));
+    for (internal, source) in names {
+        diagnostic.message = diagnostic.message.replace(internal, source);
+        for note in &mut diagnostic.notes {
+            *note = note.replace(internal, source);
+        }
+    }
 }
 
 fn optimize_programs(

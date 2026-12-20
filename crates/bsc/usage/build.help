@@ -4,7 +4,7 @@
 (--stdin-filename <path>) "Logical path for a `-` source on standard input"
 (--message-format <format>) "Output format: `human` or `json`"
 (-o|--output <dir>) "Output directory (default: `dist/<namespace>/`)"
-(-i|--include <file>) "Add a BSL file to the same build"
+(-i|--include <file>) "Add a BSL module file to the same build"
 (--level <path>) "Install the built pack into a save directory or level.dat"
 (--backend <version>) "Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview), 1.21/1.21.1 (preview)"
 (--optimize|-O) "Enable the aggressive optimizer"

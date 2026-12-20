@@ -681,21 +681,14 @@ fn sibling_bsc_programs_receive_arguments_help_and_exit_codes() {
 #[test]
 fn direct_file_compilation_uses_hidden_compile_visibility_and_includes() {
     let temp = TempDir::new("direct");
-    let main = "\
+    let root = "\
 namespace smoke;
 use std.exe;
 fn helper() { raw(\"say internal\"); }
 pub fn exported() { raw(\"say public\"); }
 fn main() { helper(); exported(); }
 ";
-    let library = "\
-namespace libns;
-use std.exe;
-pub fn greet() { raw(\"say lib\"); }
-fn main() { greet(); }
-";
-    fs::write(temp.path().join("func.bsl"), main).unwrap();
-    fs::write(temp.path().join("lib.bsl"), library).unwrap();
+    fs::write(temp.path().join("func.bsl"), root).unwrap();
 
     let built = run_bsc(Some(temp.path()), &["func.bsl", "--no-log"], None);
     assert!(built.status.success(), "{}", text(&built.stderr));
@@ -717,6 +710,29 @@ fn main() { greet(); }
     assert!(main_function.contains("function smoke:__bs/internal/helper\n"));
     assert!(main_function.contains("function smoke:exported\n"));
 
+    fs::write(
+        temp.path().join("func.bsl"),
+        "\
+namespace smoke;
+use std.exe;
+use smoke.lib;
+fn helper() { raw(\"say internal\"); }
+pub fn exported() { raw(\"say public\"); }
+fn main() { helper(); exported(); greet(); }
+",
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("lib.bsl"),
+        "\
+namespace smoke;
+use std.exe;
+export greet;
+pub fn greet() { raw(\"say lib\"); }
+",
+    )
+    .unwrap();
+
     let custom = run_bsc(
         Some(temp.path()),
         &[
@@ -734,15 +750,25 @@ fn main() { greet(); }
     assert!(custom_root.join("pack.mcmeta").is_file());
     assert!(
         custom_root
-            .join("data/libns/functions/greet.mcfunction")
+            .join("data/smoke/functions/greet.mcfunction")
             .is_file()
     );
     assert!(
         custom_root
-            .join("data/libns/functions/main.mcfunction")
+            .join("data/smoke/functions/__bs/internal/__bs_m_smoke.func.helper.mcfunction")
             .is_file()
     );
-    assert!(!custom_root.join("data/smoke/pack.mcmeta").exists());
+    let custom_main =
+        fs::read_to_string(custom_root.join("data/smoke/functions/main.mcfunction")).unwrap();
+    assert!(
+        custom_main.contains("function smoke:__bs/internal/__bs_m_smoke.func.helper\n"),
+        "{custom_main}"
+    );
+    assert!(
+        custom_main.contains("function smoke:greet\n"),
+        "{custom_main}"
+    );
+    assert!(!custom_root.join("data/libns").exists());
     let manifest: Value =
         serde_json::from_slice(&fs::read(custom_root.join(".bsc-pack.json")).unwrap()).unwrap();
     assert_eq!(manifest["namespace"], "smoke");
@@ -754,12 +780,12 @@ fn build_reads_backslash_json_and_installs_into_a_level() {
     fs::create_dir_all(temp.path().join("src")).unwrap();
     fs::write(
         temp.path().join("src/main.bsl"),
-        "namespace app;\nuse std.exe;\npub fn hello() { raw(\"say hello\"); }\nfn main() { hello(); }\n",
+        "namespace app;\nuse std.exe;\nuse app.shared;\npub fn hello() { raw(\"say hello\"); }\nfn main() { hello(); shared(); }\n",
     )
     .unwrap();
     fs::write(
         temp.path().join("src/shared.bsl"),
-        "namespace shared;\nuse std.exe;\nfn main() { raw(\"say shared\"); }\n",
+        "namespace app;\nuse std.exe;\nexport shared;\npub fn shared() { raw(\"say shared\"); }\n",
     )
     .unwrap();
     fs::write(
@@ -772,7 +798,7 @@ fn build_reads_backslash_json_and_installs_into_a_level() {
     let out = temp.path().join("out");
     assert!(out.join("pack.mcmeta").is_file());
     assert!(out.join("data/app/functions/hello.mcfunction").is_file());
-    assert!(out.join("data/shared/functions/main.mcfunction").is_file());
+    assert!(out.join("data/app/functions/shared.mcfunction").is_file());
 
     let world = temp.path().join("world");
     fs::create_dir_all(&world).unwrap();
@@ -787,7 +813,7 @@ fn build_reads_backslash_json_and_installs_into_a_level() {
     assert!(datapack.join("pack.mcmeta").is_file());
     assert!(
         datapack
-            .join("data/shared/functions/main.mcfunction")
+            .join("data/app/functions/shared.mcfunction")
             .is_file()
     );
     let manifest: Value =
@@ -1144,7 +1170,7 @@ fn include_diagnostics_carry_the_included_file_path() {
     .unwrap();
     fs::write(
         temp.path().join("bad-lib.bsl"),
-        "namespace lib;\nfn main() { missing(); }\n",
+        "namespace app;\nfn helper() { missing(); }\n",
     )
     .unwrap();
     let result = run_bsc(
@@ -1157,6 +1183,78 @@ fn include_diagnostics_carry_the_included_file_path() {
     assert!(stderr.contains("error[BSL3006]"));
     assert!(stderr.contains("bad-lib.bsl"));
     assert!(stderr.contains("missing();"));
+}
+
+#[test]
+fn check_supports_module_includes_and_reports_module_errors() {
+    let temp = TempDir::new("check-include");
+    fs::write(
+        temp.path().join("main.bsl"),
+        "namespace app;\nuse app.util;\nuse app.extra;\nfn main() { helper(); extra(); }\n",
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("util.bsl"),
+        "namespace app;\nexport helper;\nfn helper() { let value = 1; }\n",
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("extra.bsl"),
+        "namespace app;\nexport extra;\nfn extra() {}\n",
+    )
+    .unwrap();
+    let checked = run_bsc(
+        Some(temp.path()),
+        &[
+            "check",
+            "main.bsl",
+            "--include",
+            "util.bsl",
+            "--include",
+            "extra.bsl",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    assert!(text(&checked.stdout).contains("Checked main.bsl: no errors"));
+
+    fs::write(
+        temp.path().join("util.bsl"),
+        "namespace app;\nexport helper;\nfn helper() { missing(); }\n",
+    )
+    .unwrap();
+    let failed = run_bsc(
+        Some(temp.path()),
+        &[
+            "check",
+            "main.bsl",
+            "--include",
+            "util.bsl",
+            "--include",
+            "extra.bsl",
+            "--no-log",
+        ],
+        None,
+    );
+    assert_eq!(failed.status.code(), Some(1));
+    let stderr = text(&failed.stderr);
+    assert!(stderr.contains("error[BSL3006]"), "{stderr}");
+    assert!(stderr.contains("util.bsl"), "{stderr}");
+    assert!(stderr.contains("missing();"), "{stderr}");
+
+    fs::write(temp.path().join("main.bslir"), "not valid IR\n").unwrap();
+    let rejected = run_bsc(
+        Some(temp.path()),
+        &["check", "main.bslir", "--include", "util.bsl", "--no-log"],
+        None,
+    );
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(
+        text(&rejected.stderr).contains("`--include` cannot be combined"),
+        "{}",
+        text(&rejected.stderr)
+    );
 }
 
 #[test]
@@ -1369,12 +1467,12 @@ fn emit_ir_bundles_included_sources_in_one_file() {
     let temp = TempDir::new("emit-ir-includes");
     fs::write(
         temp.path().join("root.bsl"),
-        "namespace rootns;\nuse std.exe;\nfn main() { tellraw(@a, \"root\"); }\n",
+        "namespace app;\nuse std.exe;\nuse app.lib;\nfn main() { tellraw(@a, \"root\"); greet(); }\n",
     )
     .unwrap();
     fs::write(
         temp.path().join("lib.bsl"),
-        "namespace libns;\nuse std.exe;\nfn main() { tellraw(@a, \"lib\"); }\n",
+        "namespace app;\nuse std.exe;\nexport greet;\nfn greet() { tellraw(@a, \"lib\"); }\n",
     )
     .unwrap();
     let emitted = run_bsc(
@@ -1394,9 +1492,9 @@ fn emit_ir_bundles_included_sources_in_one_file() {
     assert!(temp.path().join("ir/root.bslir").is_file());
     assert_eq!(directory_snapshot(&temp.path().join("ir")).len(), 1);
     let ir = fs::read_to_string(temp.path().join("ir/root.bslir")).unwrap();
-    assert_eq!(ir.matches("program \"").count(), 2);
-    assert!(ir.contains("program \"rootns\" {"));
-    assert!(ir.contains("program \"libns\" {"));
+    assert_eq!(ir.matches("program \"").count(), 1);
+    assert!(ir.contains("program \"app\" {"));
+    assert!(ir.contains("__bs_m_app.lib.greet"));
 
     let direct = run_bsc(
         Some(temp.path()),
