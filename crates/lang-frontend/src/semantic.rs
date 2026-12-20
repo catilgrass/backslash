@@ -516,6 +516,23 @@ pub struct AnalyzeOutput {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// Standard-library imports applied per declaration of a linked source program.
+///
+/// A linked program normally has its file-level `use` declarations removed by
+/// the module linker. The plan restores the imports that apply while a
+/// function, template specialization, or hook is analyzed. Top-level
+/// constants are evaluated without a declaration import set, so their standard
+/// library references must already be fully qualified.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DeclarationImports {
+    /// Standard-library imports keyed by top-level function name.
+    pub function_imports: BTreeMap<String, BTreeSet<String>>,
+    /// Standard-library imports keyed by top-level template name.
+    pub template_imports: BTreeMap<String, BTreeSet<String>>,
+    /// Standard-library imports for hook declarations in the root module.
+    pub hook_imports: BTreeSet<String>,
+}
+
 /// Set of event names a backend can provide exactly.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HookCapabilities {
@@ -603,6 +620,37 @@ pub fn analyze_with_profile(program: &Program, profile_id: ProfileId) -> Analyze
     analyzer.run(program)
 }
 
+/// Checks a linked source program with per-declaration standard-library imports.
+///
+/// Program-level `use` declarations are not consulted when an import plan is
+/// supplied. The plan is authoritative for standard-library availability.
+#[must_use]
+pub fn analyze_with_import_plan(
+    program: &Program,
+    declaration_imports: DeclarationImports,
+) -> AnalyzeOutput {
+    let profile = mc_profile::profile(mc_profile::DEFAULT_PROFILE);
+    let mut analyzer = Analyzer::new(profile, HookCapabilities::only_tick());
+    analyzer.declaration_imports = Some(declaration_imports);
+    analyzer.run(program)
+}
+
+/// Checks a linked source program for one backend profile with declaration imports.
+///
+/// Program-level `use` declarations are not consulted when an import plan is
+/// supplied. The plan is authoritative for standard-library availability.
+#[must_use]
+pub fn analyze_with_profile_and_import_plan(
+    program: &Program,
+    profile_id: ProfileId,
+    declaration_imports: DeclarationImports,
+) -> AnalyzeOutput {
+    let profile = mc_profile::profile(profile_id);
+    let mut analyzer = Analyzer::new(profile, hook_capabilities(profile));
+    analyzer.declaration_imports = Some(declaration_imports);
+    analyzer.run(program)
+}
+
 /// Builds the hook gate for one backend profile.
 #[must_use]
 pub fn hook_capabilities_for_profile(profile_id: ProfileId) -> HookCapabilities {
@@ -628,6 +676,7 @@ fn hook_capabilities(profile: &BackendProfile) -> HookCapabilities {
 
 struct Analyzer {
     imports: BTreeSet<String>,
+    declaration_imports: Option<DeclarationImports>,
     diagnostics: Vec<Diagnostic>,
     local_constants: BTreeMap<String, i32>,
     local_texts: BTreeMap<String, String>,
@@ -1006,6 +1055,7 @@ impl Analyzer {
     const fn new(profile: &'static BackendProfile, hook_capabilities: HookCapabilities) -> Self {
         Self {
             imports: BTreeSet::new(),
+            declaration_imports: None,
             diagnostics: Vec::new(),
             local_constants: BTreeMap::new(),
             local_texts: BTreeMap::new(),
@@ -1068,7 +1118,11 @@ impl Analyzer {
         if let Some(namespace) = &namespace {
             self.namespace.clone_from(namespace);
         }
-        self.collect_imports(program);
+        if self.declaration_imports.is_some() {
+            self.imports.clear();
+        } else {
+            self.collect_imports(program);
+        }
         let declared = self.collect_functions(&program.functions, program.namespace.as_ref());
         self.declared_functions = declared.clone();
         self.signatures = program
@@ -1102,6 +1156,16 @@ impl Analyzer {
             self.anchors.clear();
             self.next_anchor = 0;
             self.current_function.clone_from(&function.name.text);
+            let function_imports = self.declaration_imports.as_ref().map(|imports| {
+                imports
+                    .function_imports
+                    .get(&function.name.text)
+                    .cloned()
+                    .unwrap_or_default()
+            });
+            if let Some(function_imports) = function_imports {
+                self.imports = function_imports;
+            }
             self.returns_int = function.return_type == ValueType::Int;
             self.control_depth = 0;
             if function.name.text == "main" && (!function.params.is_empty() || self.returns_int) {
@@ -1141,6 +1205,9 @@ impl Analyzer {
             });
         }
         let mut hooks = Vec::new();
+        if let Some(imports) = self.declaration_imports.as_ref() {
+            self.imports = imports.hook_imports.clone();
+        }
         for (index, hook) in program.hooks.iter().enumerate() {
             if let Some(checked) = self.check_hook(hook, index, &declared) {
                 hooks.push(checked);
@@ -4001,6 +4068,17 @@ impl Analyzer {
         );
         self.next_template_specialization += 1;
         let declared = self.declared_functions.clone();
+        let saved_imports = self.imports.clone();
+        let template_imports = self.declaration_imports.as_ref().map(|imports| {
+            imports
+                .template_imports
+                .get(name)
+                .cloned()
+                .unwrap_or_default()
+        });
+        if let Some(template_imports) = template_imports {
+            self.imports = template_imports;
+        }
         let saved_variables = std::mem::take(&mut self.variables);
         let saved_constants = std::mem::take(&mut self.local_constants);
         let saved_texts = std::mem::take(&mut self.local_texts);
@@ -4121,6 +4199,7 @@ impl Analyzer {
         self.in_execute_block = saved_in_execute_block;
         self.hook_self_available = saved_hook_self_available;
         self.hook_entity_bindings = saved_hook_entity_bindings;
+        self.imports = saved_imports;
         self.template_stack.pop();
 
         let generated = generated?;

@@ -34,8 +34,9 @@ pub use parser::{ParseOutput, parse};
 pub use semantic::{
     AnalyzeOutput, AnalyzedCondition, AnalyzedDimensionFilter, AnalyzedFunction, AnalyzedHook,
     AnalyzedHookPayloadSlot, AnalyzedIntExpr, AnalyzedProgram, AnalyzedStatHook, AnalyzedState,
-    AnalyzedStmt, AnalyzedTextPart, HookCapabilities, analyze, analyze_with_hook_capabilities,
-    analyze_with_profile, hook_capabilities_for_profile,
+    AnalyzedStmt, AnalyzedTextPart, DeclarationImports, HookCapabilities, analyze,
+    analyze_with_hook_capabilities, analyze_with_import_plan, analyze_with_profile,
+    analyze_with_profile_and_import_plan, hook_capabilities_for_profile,
 };
 pub use span::Span;
 
