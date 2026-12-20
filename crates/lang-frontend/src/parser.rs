@@ -2,11 +2,11 @@
 
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    ConstExpr, ExecuteStmt, FnDecl, HookBinding, HookBlockFilter, HookDecl, HookDimensionFilter,
-    HookTextFilter, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name, NbtEntry, NbtExpr,
-    NearestBlockTarget, Param, ParamType, Path, PredicateExpr, Program, ReturnStmt, SelectExpr,
-    SelectorValue, StatHookSpec, StateDecl, Stmt, TargetBlockTarget, TextExpr, UseDecl, ValueType,
-    WhileStmt,
+    ConstExpr, ExecuteStmt, ExportDecl, FnDecl, HookBinding, HookBlockFilter, HookDecl,
+    HookDimensionFilter, HookTextFilter, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name,
+    NbtEntry, NbtExpr, NearestBlockTarget, Param, ParamType, Path, PredicateExpr, Program,
+    ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, TargetBlockTarget,
+    TextExpr, UseDecl, ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -24,7 +24,18 @@ pub struct ParseOutput {
 /// Parses a complete token stream, which must end with an EOF token.
 #[must_use]
 pub fn parse(tokens: &[Token]) -> ParseOutput {
-    let mut parser = Parser::new(tokens);
+    let mut parser = Parser::new(tokens, false);
+    let program = parser.parse_program();
+    ParseOutput {
+        program,
+        diagnostics: parser.diagnostics,
+    }
+}
+
+/// Parses a complete token stream with top-level module items enabled.
+#[must_use]
+pub(crate) fn parse_with_module_items(tokens: &[Token]) -> ParseOutput {
+    let mut parser = Parser::new(tokens, true);
     let program = parser.parse_program();
     ParseOutput {
         program,
@@ -36,6 +47,7 @@ struct Parser<'tokens> {
     tokens: &'tokens [Token],
     position: usize,
     diagnostics: Vec<Diagnostic>,
+    module_items: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -89,11 +101,12 @@ fn split_nbt_number(raw: &str) -> (&str, NbtNumericKind) {
 }
 
 impl<'tokens> Parser<'tokens> {
-    const fn new(tokens: &'tokens [Token]) -> Self {
+    const fn new(tokens: &'tokens [Token], module_items: bool) -> Self {
         Self {
             tokens,
             position: 0,
             diagnostics: Vec::new(),
+            module_items,
         }
     }
 
@@ -208,15 +221,27 @@ impl<'tokens> Parser<'tokens> {
                 "expected a `namespace` declaration at the start of the file",
             );
         }
-        while self.check_keyword(Keyword::Use) {
-            if let Some(declaration) = self.parse_use() {
-                program.uses.push(declaration);
+        loop {
+            if self.check_keyword(Keyword::Use) {
+                if let Some(declaration) = self.parse_use() {
+                    program.uses.push(declaration);
+                }
+            } else if self.module_items && self.check_export_start() {
+                if let Some(declaration) = self.parse_export() {
+                    program.exports.push(declaration);
+                }
+            } else {
+                break;
             }
         }
         loop {
             if self.check_keyword(Keyword::Const) {
                 if let Some(declaration) = self.parse_const_declaration() {
                     program.constants.push(declaration);
+                }
+            } else if self.module_items && self.check_export_start() {
+                if let Some(declaration) = self.parse_export() {
+                    program.exports.push(declaration);
                 }
             } else if self.check_keyword(Keyword::Pub) || self.check_keyword(Keyword::Fn) {
                 if let Some(declaration) = self.parse_function() {
@@ -232,10 +257,15 @@ impl<'tokens> Parser<'tokens> {
         }
         if !self.at_eof() {
             let span = self.current().span;
+            let expected = if self.module_items {
+                "`namespace`, `use`, `export`, `const`, `fn`, `pub fn`, or `hook`"
+            } else {
+                "`namespace`, `use`, `const`, `fn`, `pub fn`, or `hook`"
+            };
             self.error(
                 codes::SYNTAX,
                 span,
-                "unexpected token at top level; expected `namespace`, `use`, `const`, `fn`, `pub fn`, or `hook`",
+                format!("unexpected token at top level; expected {expected}"),
             );
         }
         program
@@ -257,6 +287,25 @@ impl<'tokens> Parser<'tokens> {
         Some(UseDecl {
             span: start.join(end_before_semicolon),
             path,
+        })
+    }
+
+    fn check_export_start(&self) -> bool {
+        matches!(
+            &self.current().kind,
+            TokenKind::Identifier(text) if text == "export"
+        )
+    }
+
+    fn parse_export(&mut self) -> Option<ExportDecl> {
+        let start = self.current().span;
+        self.bump();
+        let name = self.expect_name("a name after `export`")?;
+        let end = self.previous_span();
+        self.expect_semicolon("after the export name");
+        Some(ExportDecl {
+            name,
+            span: start.join(end),
         })
     }
 

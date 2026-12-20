@@ -39,6 +39,8 @@ pub struct Program {
     pub namespace: Option<Name>,
     /// All `use` declarations in source order.
     pub uses: Vec<UseDecl>,
+    /// Top-level export declarations in source order.
+    pub exports: Vec<ExportDecl>,
     /// Compile-time constants in declaration order.
     pub constants: Vec<ConstDecl>,
     /// All function declarations in source order.
@@ -52,6 +54,15 @@ pub struct Program {
 pub struct UseDecl {
     /// Imported module path.
     pub path: Path,
+    /// Span of the whole declaration.
+    pub span: Span,
+}
+
+/// One top-level `export name;` declaration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExportDecl {
+    /// Exported name.
+    pub name: Name,
     /// Span of the whole declaration.
     pub span: Span,
 }

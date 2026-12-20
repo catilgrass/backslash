@@ -59,6 +59,14 @@ pub mod codes {
     pub const HOOK_UNSUPPORTED: &str = "BSL3022";
     /// A hook declaration, binding, period, or state placement is invalid.
     pub const INVALID_HOOK: &str = "BSL3023";
+    /// The same name is exported more than once from one module.
+    pub const DUPLICATE_EXPORT: &str = "BSL3024";
+    /// Two source files declare the same module identifier.
+    pub const DUPLICATE_MODULE: &str = "BSL3025";
+    /// Imported names are ambiguous or collide with local declarations.
+    pub const IMPORT_CONFLICT: &str = "BSL3026";
+    /// A source file cannot supply a valid module identifier.
+    pub const INVALID_MODULE: &str = "BSL3027";
     /// A name cannot be resolved.
     pub const UNKNOWN_NAME: &str = "BSL3005";
     /// A call names no known command function.
@@ -133,6 +141,24 @@ impl Diagnostic {
             code,
             phase,
             severity: Severity::Error,
+            message: message.into(),
+            span,
+            notes: Vec::new(),
+        }
+    }
+
+    /// Creates a warning diagnostic.
+    #[must_use]
+    pub fn warning(
+        code: &'static str,
+        phase: &'static str,
+        span: Span,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            code,
+            phase,
+            severity: Severity::Warning,
             message: message.into(),
             span,
             notes: Vec::new(),

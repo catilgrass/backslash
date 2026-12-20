@@ -13,6 +13,7 @@ pub mod commands;
 pub mod conditional;
 pub mod diagnostic;
 pub mod lexer;
+pub mod modules;
 mod nbt;
 pub mod parser;
 mod piston;
@@ -21,8 +22,8 @@ pub mod span;
 
 pub use ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    ConstExpr, ExecuteStmt, FnDecl, HookBinding, HookDecl, IfStmt, IntExpr, IntOp, LetStmt,
-    LetTextStmt, Name, NbtEntry, NbtExpr, Param, ParamType, Path, PredicateExpr, Program,
+    ConstExpr, ExecuteStmt, ExportDecl, FnDecl, HookBinding, HookDecl, IfStmt, IntExpr, IntOp,
+    LetStmt, LetTextStmt, Name, NbtEntry, NbtExpr, Param, ParamType, Path, PredicateExpr, Program,
     ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, TargetBlockTarget,
     TextExpr, UseDecl, ValueType, WhileStmt,
 };
