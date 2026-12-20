@@ -108,7 +108,10 @@ fn named(words: &[String]) -> Option<PathBuf> {
 }
 
 const fn is_builtin(word: &str) -> bool {
-    matches!(word.as_bytes(), b"check" | b"build" | b"__compile")
+    matches!(
+        word.as_bytes(),
+        b"check" | b"build" | b"skill" | b"__compile"
+    )
 }
 
 fn program_name(word: &str) -> String {
@@ -133,7 +136,7 @@ fn names_a_program(word: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{help_flag, names_a_program, program_name};
+    use super::{help_flag, is_builtin, names_a_program, program_name};
 
     #[test]
     fn a_word_names_a_program_unless_it_is_a_flag_or_a_path() {
@@ -158,5 +161,11 @@ mod tests {
     #[test]
     fn help_uses_the_framework_flag() {
         assert_eq!(help_flag(), "--help");
+    }
+
+    #[test]
+    fn built_in_commands_reach_their_own_dispatchers() {
+        assert!(is_builtin("skill"));
+        assert!(!is_builtin("skill-sidecar"));
     }
 }

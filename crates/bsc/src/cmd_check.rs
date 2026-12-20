@@ -61,7 +61,7 @@ pub fn check(args: EntryCheck) -> Next {
 /// Describes the command for the top-level help.
 #[metadata(EntryCheck)]
 pub fn desc_check() -> Description {
-    Description::from("Check a .bsl or .bslir snapshot without writing files")
+    Description::from("Check a .bsl or .bslir source")
 }
 
 /// Renders `bsc check --help` from the usage-language document.

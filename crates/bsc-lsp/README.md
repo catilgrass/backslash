@@ -1,11 +1,7 @@
 ## Introduction
 
-`bsc-lsp` is the standalone Language Server Protocol adapter over `bsc-analyzer`.
-It owns stdio JSON-RPC framing, open-document synchronization, publishDiagnostics
-notifications, and editor-facing query responses. It never writes data packs.
+`bsc-lsp` is the standalone Language Server Protocol server over `bsc-analyzer`. It owns stdio JSON-RPC framing, synchronizes full open-document text, publishes diagnostics, and serves document and workspace symbols, hover, definitions, references, completion with server-provided text edits, signature help, folding ranges including consecutive comments, code actions for missing std imports, semantic tokens, formatting, selection ranges, rename and prepareRename, and document highlights. Workspace symbols search open documents and `.bsl` files under the workspace root.
 
-## Boundary
+## Boundaries
 
-It does not implement compiler semantics, parse source independently, touch the
-filesystem, or own VS Code widget state. Those belong to `bsc-analyzer` and the
-`vscode/` client. Build and generated-pack opening remain CLI workflows.
+It does not implement compiler semantics, lower Minecraft commands, build or write data packs, or own editor state. Compiler diagnostics and document queries come from `bsc-analyzer`; editor integration belongs to the VS Code and Zed clients. It reads open-document snapshots over the protocol and reads `.bsl` files under the workspace root to answer workspace symbol requests.

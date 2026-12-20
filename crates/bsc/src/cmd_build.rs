@@ -72,9 +72,7 @@ pub fn build(args: EntryBuild, cwd: &ResCurrentDir) -> Next {
 /// Describes the command for the top-level help.
 #[metadata(EntryBuild)]
 pub fn desc_build() -> Description {
-    Description::from(
-        "Build a Minecraft Java Edition 1.20.1 data pack or textual IR from a backslash source snapshot",
-    )
+    Description::from("Build a data pack or textual IR")
 }
 
 /// Renders `bsc build --help` from the usage-language document.

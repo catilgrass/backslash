@@ -74,7 +74,7 @@ pub fn compile_command(args: EntryCompile, cwd: &ResCurrentDir) -> Next {
 /// Describes the hidden command for generated program metadata.
 #[metadata(EntryCompile)]
 pub fn desc_compile() -> Description {
-    Description::from("Compile one .bsl or .bslir file directly")
+    Description::from("Compile a .bsl or .bslir file")
 }
 
 /// Renders help for the hidden direct compile command.

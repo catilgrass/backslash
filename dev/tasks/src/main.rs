@@ -16,7 +16,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const TASKS: [&str; 10] = [
+const TASKS: [&str; 11] = [
     "fmt",
     "fmt-check",
     "check",
@@ -26,6 +26,7 @@ const TASKS: [&str; 10] = [
     "golden-update",
     "extension-check",
     "export",
+    "changelog",
     "ci-agent",
 ];
 
@@ -312,6 +313,7 @@ fn dispatch(session: &mut Session, args: &[String]) -> i32 {
         "golden-update" => no_args(session, args, |session| golden_task(session, true)),
         "extension-check" => extension_check(session, args),
         "export" => no_args(session, args, export_task),
+        "changelog" => changelog_task(session, args),
         "ci-agent" => no_args(session, args, ci_agent),
         _ => 2,
     }
@@ -802,6 +804,24 @@ fn export_task(session: &mut Session) -> i32 {
     0
 }
 
+fn changelog_task(session: &mut Session, args: &[String]) -> i32 {
+    let temp = session.root.join("dev/changelog/.tmp");
+    if let Err(error) = fs::create_dir_all(&temp) {
+        eprintln!(
+            "error: cannot create changelog workspace {}: {error}",
+            temp.display()
+        );
+        return 2;
+    }
+    let python = env::var_os("PYTHON").unwrap_or_else(|| OsString::from("python"));
+    let script = session
+        .root
+        .join(".agents/skills/changelog-entry/scripts/changelog.py");
+    let mut arguments = vec![script.to_string_lossy().into_owned()];
+    arguments.extend(args.iter().cloned());
+    session.run("changelog", &python, &arguments)
+}
+
 type Check = (&'static str, fn(&mut Session) -> i32);
 
 fn ci_agent(session: &mut Session) -> i32 {
@@ -944,7 +964,7 @@ fn format_command(program: &OsStr, args: &[String]) -> String {
 
 fn print_help() {
     println!(
-        "Usage: cargo dev <task> [arguments]\n\nTasks:\n  fmt              Format Rust sources in place\n  fmt-check        Check Rust formatting without writing\n  check            Run workspace Clippy with warnings denied\n  test             Run workspace unit and integration tests\n  compile          Build bsc and compile a source to an isolated pack\n  golden-check     Compare fixed input against committed goldens and determinism\n  golden-update    Owner-only: regenerate the committed golden directory\n  extension-check  Run VS Code unit tests (--unit); --host reports UNVERIFIED_ENV here\n  export           Build the hand-off tree under build/: bin/, vscode/, zed/, README.md, LICENSE\n  ci-agent         Read-only gate: fmt-check, check, test, golden-check, extension-check --unit"
+        "Usage: cargo dev <task> [arguments]\n\nTasks:\n  fmt              Format Rust sources\n  fmt-check        Check Rust formatting\n  check            Run Clippy for the workspace with warnings denied\n  test             Run Rust workspace tests\n  compile          Build bsc and compile a source to an isolated pack\n  golden-check     Compare inputs with the committed goldens\n  golden-update    Regenerate the committed goldens\n  extension-check  Run VS Code tests: --unit or --host\n  export           Build the hand-off tree under build/\n  changelog        Run the changelog editor\n  ci-agent         Run the read-only gate"
     );
 }
 
@@ -954,11 +974,14 @@ fn print_task_help(task: &str) {
             "Usage: cargo dev compile [source] [--out <dir>]\nDefaults: examples/hello.bsl and an isolated .cache/backslash/tmp/<run-id>/pack directory."
         ),
         "extension-check" => println!(
-            "Usage: cargo dev extension-check [--unit|--host]\n--unit runs the VS Code extension's pure pnpm tests. --host is not configured and reports UNVERIFIED_ENV."
+            "Usage: cargo dev extension-check [--unit|--host]\n--unit runs the VS Code extension's pnpm tests. --host runs the VS Code Extension Host tests."
         ),
-        "export" => println!(
-            "Usage: cargo dev export\nClears the ignored build/ directory, builds release bsc and bsc-lsp into build/bin/, packages vscode/ into build/vscode/backslash.vsix, copies zed/ into build/zed/ as a dev extension, and copies README.md and LICENSE to build/."
-        ),
+        "export" => {
+            println!("Usage: cargo dev export\nBuilds the release hand-off tree under build/.");
+        }
+        "changelog" => {
+            println!("Usage: cargo dev changelog <arguments>\nRuns the changelog editor.");
+        }
         _ => println!("Usage: cargo dev {task}\nThis task takes no arguments."),
     }
 }

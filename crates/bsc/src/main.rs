@@ -14,6 +14,7 @@ mod args;
 mod cmd_build;
 mod cmd_check;
 mod cmd_compile;
+mod cmd_skill;
 mod diagnostics;
 mod exit_codes;
 mod external;

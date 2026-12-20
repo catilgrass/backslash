@@ -1,13 +1,7 @@
 ## Introduction
 
-`bsc-analyzer` is the compiler driver. It takes one or more named immutable source
-snapshots, runs the frontend, IR, and backend stages, and returns located diagnostics
-plus an in-memory multi-namespace data-pack artifact set for the CLI and future clients.
-It can also stop after lowering and return canonical `.bslir` text, or accept
-textual `.bslir` bundles and compile them through the same IR and backend path.
+`bsc-analyzer` is the compiler driver and read-only document-query layer. It accepts one or more named source snapshots, runs the frontend, IR, and backend stages, and returns located diagnostics plus an in-memory multi-namespace data-pack artifact set. It also produces canonical `.bslir` text from lowered functions and compiles `.bslir` input through the same IR and backend path. Its document queries supply symbols, occurrences, hover, definitions, visible definitions, reference lookup, completion context, folding and comment-folding spans, formatting, selection spans, signature help, and semantic tokens.
 
-## Boundary
+## Boundaries
 
-It does not read or write files, parse command-line arguments, launch processes,
-print to the terminal, or depend on any UI framework. Those concerns belong to
-the `bsc` CLI or a future client adapter.
+It does not read or write files, parse command-line arguments, launch processes, format terminal output, or depend on an editor or UI framework. File and terminal I/O belong to `bsc`, LSP framing belongs to `bsc-lsp`, and editor state belongs to the editor clients.

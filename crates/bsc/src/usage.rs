@@ -337,11 +337,22 @@ fn section_heading(title: &str) -> String {
 mod tests {
     use super::render_with_color;
 
-    const HELP_DOCUMENTS: [(&str, &str, &str); 4] = [
+    const HELP_DOCUMENTS: [(&str, &str, &str); 7] = [
         ("bsc", "", include_str!("../usage/bsc.help")),
         ("check", "bsc", include_str!("../usage/check.help")),
         ("build", "bsc", include_str!("../usage/build.help")),
         ("__compile", "bsc", include_str!("../usage/compile.help")),
+        ("skill", "bsc", include_str!("../usage/skill.help")),
+        (
+            "skill install",
+            "bsc skill",
+            include_str!("../usage/skill-install.help"),
+        ),
+        (
+            "skill uninstall",
+            "bsc skill",
+            include_str!("../usage/skill-uninstall.help"),
+        ),
     ];
 
     fn plain(prefix: &str, source: &str) -> String {
@@ -368,24 +379,23 @@ mod tests {
         let text = plain("", HELP_DOCUMENTS[0].2);
         assert_eq!(
             text,
-            concat!(
-                "Build and check backslash programs as Minecraft Java Edition 1.20.1 data packs\n\n",
-                "Usage: bsc <COMMAND> [ARGUMENTS]\n",
-                "       bsc <FILE> [--output <DIR>] [--include <FILE>]\n\n",
-                "Commands:\n",
-                "  check <SOURCE> [OPTIONS]  Check a source snapshot without writing files\n",
-                "  build [SOURCE] [OPTIONS]  Build a data pack; without a source, uses backslash.json or src/main.bsl / src/lib.bsl\n\n",
-                "Options:\n",
-                "  --backend <VERSION>       Minecraft backend version; only `1.20.1` is implemented\n",
-                "  -O, --optimize            Enable the optional aggressive optimization pipeline; one boolean switch with no -O1/-O2 levels\n",
-                "  --emit-ir                 Write textual IR instead of a data pack for build and direct compilation\n",
-                "  --no-log                  Disable runtime logs on stderr\n",
-                "  -v, --verbose             Raise runtime logs to debug and trace\n",
-                "  -V, --version             Print the bsc version\n\n",
-                "Run `bsc check --help` or `bsc build --help` for command options.\n",
-                "A command word that names no built-in command is handed to a sibling `bsc-<word>` executable when one exists beside this binary.\n",
-                "`bsc file.bsl` and `bsc file.bslir` are dispatched to the hidden `__compile` command before built-in and sibling command lookup."
-            )
+            r"Build and check backslash programs for Minecraft Java Edition 1.20.1 data packs
+
+Usage: bsc <COMMAND> [ARGUMENTS]
+       bsc <FILE> [--output <DIR>] [--include <FILE>]
+
+Commands:
+  check <SOURCE> [OPTIONS]  Check a .bsl or .bslir source
+  build [SOURCE] [OPTIONS]  Build a data pack or textual IR
+  skill <COMMAND>           Install or remove the bsc skill in the current directory
+
+Options:
+  --backend <VERSION>       Minecraft backend version (1.20.1)
+  -O, --optimize            Enable the aggressive optimizer
+  --emit-ir                 Write textual IR for build and direct compilation
+  --no-log                  Disable logs
+  -v, --verbose             Log at debug and trace levels
+  -V, --version             Print the bsc version"
         );
     }
 
@@ -394,22 +404,21 @@ mod tests {
         let text = plain("bsc", HELP_DOCUMENTS[1].2);
         assert_eq!(
             text,
-            concat!(
-                "Check a .bsl or .bslir snapshot without writing a data pack\n\n",
-                "Usage: bsc check <SOURCE> [--stdin-filename <PATH>] [--message-format <FORMAT>]\n\n",
-                "Flags:\n",
-                "  --stdin-filename <PATH>    Logical source path used for diagnostics when <source> is `-`\n",
-                "  --message-format <FORMAT>  Output format: `human` (default) or `json`\n",
-                "  --backend <VERSION>        Minecraft backend version; only `1.20.1` is implemented\n",
-                "  -O, --optimize             Enable the optional aggressive optimization pipeline; one boolean switch with no -O1/-O2 levels\n",
-                "  --emit-ir                  Not supported by check; textual IR is written by build or direct compilation\n",
-                "  --no-log                   Disable runtime logs on stderr\n",
-                "  -v, --verbose              Raise runtime logs to debug and trace\n",
-                "  -V, --version              Print the bsc version\n\n",
-                "Use `-` as <source> to read UTF-8 bytes from standard input; `--stdin-filename` is required then.\n",
-                "check accepts .bsl and .bslir inputs; it never writes output files.\n",
-                "JSON mode writes JSON Lines to stdout: diagnostics first, then one summary. stderr is reserved for logs."
-            )
+            r"Check a .bsl or .bslir source
+
+Usage: bsc check <SOURCE> [OPTIONS]
+
+Flags:
+  --stdin-filename <PATH>    Logical path for a `-` source on standard input
+  --message-format <FORMAT>  Output format: `human` or `json`
+  --backend <VERSION>        Minecraft backend version (1.20.1)
+  -O, --optimize             Enable the aggressive optimizer
+  --no-log                   Disable logs
+  -v, --verbose              Log at debug and trace levels
+  -V, --version              Print the bsc version
+
+Use `-` as <source> to read from standard input.
+JSON mode writes JSON Lines to standard output."
         );
     }
 

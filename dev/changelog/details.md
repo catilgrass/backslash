@@ -1,0 +1,45 @@
+# Changelog
+
+User-visible changes to the bsc compiler and its editor clients.
+
+# 0.1.0 (Unreleased)
+
+0.1.0 is the first release of bsc. It includes the backslash compiler, the `bsc` command-line interface, the `bsc-lsp` language server, and the VS Code and Zed extensions.
+
+## Feature
+
+### 1. [`crates`] [`bsc`] Compile and check backslash programs from the command line
+
+`bsc` compiles `.bsl` sources and `.bslir` IR bundles into Minecraft Java Edition 1.20.1 data packs or textual IR. `bsc check` reports diagnostics for one source, `bsc build` discovers `backslash.json` or the default source files and writes a pack or `.bslir` file, and a direct `bsc <file>` invocation compiles one `.bsl` or `.bslir` file. The command suite supports include files, explicit output directories, installation into a save directory or `level.dat`, opt-in aggressive optimization, stdin snapshots, JSON Lines output, and runtime log controls.
+
+### 2. [`crates`] [`bsc`] Install the bsc skill in a project
+
+`bsc skill install` writes the bsc skill from the workspace-root `SKILL.md` to `.agents/skills/bsc/SKILL.md` in the current directory. It replaces the bsc skill directory and keeps other skills in place. `bsc skill uninstall` removes `.agents/skills/bsc`.
+
+### 3. [`crates`] [`bsc-analyzer`] Run compiler sessions and document queries
+
+`bsc-analyzer` runs one or more named source snapshots through the frontend, IR, and backend, returns located diagnostics and an in-memory multi-namespace pack artifact set, exports canonical `.bslir` text, and compiles `.bslir` input through the same IR and backend path. Its read-only document surface provides symbols, occurrences, hover, definitions, visible definitions, reference lookup, completion context, folding and comment-folding spans, formatting, selection spans, signature help, and semantic tokens.
+
+### 4. [`crates`] [`bsc-lsp`] Serve the Backslash Language Server Protocol endpoint
+
+`bsc-lsp` synchronizes full open documents over stdio, publishes diagnostics, and serves document and workspace symbols, hover, definitions, references, completion with server-provided text edits, signature help, folding ranges that include consecutive comments, code actions for missing std imports, semantic tokens, formatting, selection ranges, rename and prepareRename, and document highlights. Workspace symbols search open documents and `.bsl` files under the workspace root.
+
+### 5. [`crates`] [`ir`] Lower programs to control-flow IR and textual `.bslir`
+
+`ir` lowers analyzed functions to basic blocks with explicit operations, effects, and `await` suspend transitions and verifies the resulting structure. The optional optimizer removes unreachable blocks and functions, folds constant branches and integer expressions, merges straight-line blocks, and inlines private raw-free functions with one call site. The versioned `.bslir` text form supports inspection, `bsc --emit-ir`, and recompilation from `.bslir` input.
+
+### 6. [`crates`] [`lang-backend`] Emit Minecraft Java Edition 1.20.1 data packs
+
+`lang-backend` turns namespaced IR programs into a deterministic data pack with function paths, command rendering, objectives and fake players, generated coroutine runtime, tags, predicates, hook providers, and in-memory artifacts. Runtime anchors and block searches lower to generated marker carriers, and `target_block` uses a pure-vanilla eye-ray search. The optional target-level optimizer simplifies expression and comparison lowering, fuses position reads, updates scores immediately, reduces branch no-ops, aliases and inlines generated functions, and removes empty and unreferenced generated functions.
+
+### 7. [`crates`] [`lang-frontend`] Compile the backslash language
+
+`lang-frontend` lexes, parses, resolves, and type-checks source into an analyzed program. It covers compile-time integer, selector, and NBT constants; NBT literals and SNBT; typed pure `Int` functions and `Void` procedures; runtime `Int` locals and assignment; `if`/`else`, bounded `while`, and `await wait`; execute blocks with `as`, `positioned`, `at`, `in`, `at nearest_block`, `at each_block`, and `at target_block`; tick, statistic, and event hooks; selector predicates; text and command wrappers; runtime anchors; and block, entity, position, score, and NBT operations. Diagnostics carry stable `BSL` codes and source spans.
+
+### 8. [`vscode`] Use bsc from VS Code
+
+The VS Code extension provides `Backslash: Check Current File`, `Backslash: Build Data Pack`, and `Backslash: Open Generated Data Pack`. It starts `bsc-lsp` for trusted workspaces and exposes live diagnostics and editor language features through VS Code providers. It contributes Backslash syntax highlighting and settings for the `bsc` path, `bsc-lsp` path, language server enablement, and generated output directory.
+
+### 9. [`zed`] Use bsc from Zed
+
+The Zed extension registers the Backslash language for `.bsl` files and starts `bsc-lsp`. It resolves the server from the `lsp.bsc-lsp.binary.path` setting, then `PATH`, then beside `bsc` on `PATH`. Syntax highlighting uses the Backslash tree-sitter grammar.

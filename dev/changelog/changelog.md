@@ -1,0 +1,19 @@
+# Changelog
+
+User-visible changes to the bsc compiler and its editor clients.
+
+# 0.1.0 (Unreleased)
+
+0.1.0 is the first release of bsc. It includes the backslash compiler, the `bsc` command-line interface, the `bsc-lsp` language server, and the VS Code and Zed extensions.
+
+## Feature
+
+1. [`crates`] [`bsc`] Compile and check backslash programs from the command line. [See details](dev/changelog/details.md#1-crates-bsc-compile-and-check-backslash-programs-from-the-command-line)
+2. [`crates`] [`bsc`] Install the bsc skill in a project. [See details](dev/changelog/details.md#2-crates-bsc-install-the-bsc-skill-in-a-project)
+3. [`crates`] [`bsc-analyzer`] Run compiler sessions and document queries. [See details](dev/changelog/details.md#3-crates-bsc-analyzer-run-compiler-sessions-and-document-queries)
+4. [`crates`] [`bsc-lsp`] Serve the Backslash Language Server Protocol endpoint. [See details](dev/changelog/details.md#4-crates-bsc-lsp-serve-the-backslash-language-server-protocol-endpoint)
+5. [`crates`] [`ir`] Lower programs to control-flow IR and textual `.bslir`. [See details](dev/changelog/details.md#5-crates-ir-lower-programs-to-control-flow-ir-and-textual-bslir)
+6. [`crates`] [`lang-backend`] Emit Minecraft Java Edition 1.20.1 data packs. [See details](dev/changelog/details.md#6-crates-lang-backend-emit-minecraft-java-edition-1201-data-packs)
+7. [`crates`] [`lang-frontend`] Compile the backslash language. [See details](dev/changelog/details.md#7-crates-lang-frontend-compile-the-backslash-language)
+8. [`vscode`] Use bsc from VS Code. [See details](dev/changelog/details.md#8-vscode-use-bsc-from-vs-code)
+9. [`zed`] Use bsc from Zed. [See details](dev/changelog/details.md#9-zed-use-bsc-from-zed)

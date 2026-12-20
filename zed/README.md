@@ -1,35 +1,9 @@
 ## Introduction
 
-Zed extension for the backslash language. It registers the `Backslash` language
-for `.bsl` files and starts `bsc-lsp` as the language server, which supplies
-diagnostics, completion, hover, navigation, formatting, and semantic
-highlighting.
+The Zed extension registers the `Backslash` language for `.bsl` files and starts `bsc-lsp` as the language server. `bsc-lsp` supplies diagnostics, completion, hover, navigation, formatting, and semantic highlighting. Syntax highlighting uses the tree-sitter grammar at the repository root (`tree-sitter/`). Load the `zed/` directory as a dev extension to use it.
 
-## Install as a dev extension
+`bsc-lsp` is resolved from the `lsp.bsc-lsp.binary.path` setting, then `PATH`, then beside `bsc` when `bsc` is on `PATH`. A local build that is not on `PATH` is selected through `lsp.bsc-lsp.binary.path`.
 
-1. Build `bsc-lsp` in the workspace, or make it available on `PATH`.
-2. In Zed open the Extensions view and click `Install Dev Extension`.
-3. Select this `zed/` directory.
+## Boundaries
 
-`bsc-lsp` is resolved from the `lsp.bsc-lsp.binary.path` setting, then `PATH`,
-then beside `bsc` if `bsc` is on `PATH`. For a local build that is not on
-`PATH`, configure it in Zed's settings, for example:
-
-```json
-{
-  "lsp": {
-    "bsc-lsp": {
-      "binary": {
-        "path": "/home/catilgrass/Projects/bsc/target/debug/bsc-lsp"
-      }
-    }
-  }
-}
-```
-
-## Boundary
-
-This extension does not compile data packs or invoke `bsc` directly. Syntax
-highlighting comes from the tree-sitter grammar at the repository root
-(`tree-sitter/`); `bsc-lsp` supplies semantics, diagnostics,
-completion, navigation, and formatting.
+The extension does not compile data packs or invoke `bsc` directly. Compiler behavior, diagnostics, completion, navigation, formatting, and semantic highlighting come from `bsc-lsp` and the compiler crates. The extension owns Zed language registration and server launch, and uses the grammar under `tree-sitter/` for syntax highlighting.
