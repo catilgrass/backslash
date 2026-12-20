@@ -3597,7 +3597,7 @@ impl Analyzer {
             command.push(' ');
             command.push_str(&rendered);
         }
-        match validate_minecraft_command(&command) {
+        match validate_minecraft_command(&command, self.profile.functions.macros) {
             Ok(command) => Some(AnalyzedStmt::VanillaCommand {
                 command,
                 span: statement.span,
@@ -4436,7 +4436,7 @@ impl Analyzer {
             );
             return None;
         };
-        match validate_raw_command(text) {
+        match validate_raw_command(text, self.profile.functions.macros) {
             Ok(command) => Some(AnalyzedStmt::Raw {
                 command,
                 span: statement.span,
@@ -5157,7 +5157,24 @@ fn is_valid_block_properties(properties: &str) -> bool {
     true
 }
 
-fn validate_raw_command(command: &str) -> Result<String, String> {
+fn validate_function_line_syntax(command: &str, label: &str, macros: bool) -> Result<(), String> {
+    if !macros {
+        return Ok(());
+    }
+    if command.starts_with('$') {
+        return Err(format!(
+            "{label} must not start with `$` when the selected backend supports function macros"
+        ));
+    }
+    if command.ends_with('\\') {
+        return Err(format!(
+            "{label} must not end with a backslash when the selected backend supports function macros"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_raw_command(command: &str, macros: bool) -> Result<String, String> {
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return Err("raw command must not be empty".to_owned());
@@ -5174,6 +5191,7 @@ fn validate_raw_command(command: &str) -> Result<String, String> {
     {
         return Err("raw command must not contain control characters".to_owned());
     }
+    validate_function_line_syntax(trimmed, "raw command", macros)?;
     let words = command_words(trimmed)?;
     let Some(root) = words.first().map(String::as_str) else {
         return Err("raw command must contain one command".to_owned());
@@ -5190,7 +5208,7 @@ fn validate_raw_command(command: &str) -> Result<String, String> {
     Ok(trimmed.to_owned())
 }
 
-fn validate_minecraft_command(command: &str) -> Result<String, String> {
+fn validate_minecraft_command(command: &str, macros: bool) -> Result<String, String> {
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return Err("Minecraft command must not be empty".to_owned());
@@ -5204,6 +5222,7 @@ fn validate_minecraft_command(command: &str) -> Result<String, String> {
     {
         return Err("Minecraft command must not contain control characters".to_owned());
     }
+    validate_function_line_syntax(trimmed, "Minecraft command", macros)?;
     command_words_for(trimmed, "Minecraft command")?;
     Ok(trimmed.to_owned())
 }

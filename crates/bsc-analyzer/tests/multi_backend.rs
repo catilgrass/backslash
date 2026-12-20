@@ -110,6 +110,66 @@ fn source_compilation_uses_the_selected_profile() {
 }
 
 #[test]
+fn preview_1202_compiles_with_pack_format_18() {
+    const SOURCE: &str =
+        "namespace preview1202;\nuse std.exe;\nfn main() {\n    tellraw(@a, \"hi\");\n}\n";
+    let baseline = compile_profile(SOURCE, ProfileId::V1_20_1);
+    let preview = compile_profile(SOURCE, ProfileId::V1_20_2);
+    assert!(
+        baseline.diagnostics.is_empty(),
+        "{:?}",
+        baseline.diagnostics
+    );
+    assert!(preview.diagnostics.is_empty(), "{:?}", preview.diagnostics);
+    let baseline_pack = baseline
+        .pack
+        .unwrap_or_else(|| unreachable!("baseline pack"));
+    let preview_pack = preview.pack.unwrap_or_else(|| unreachable!("preview pack"));
+    assert_eq!(preview_pack.profile, ProfileId::V1_20_2);
+    assert!(
+        artifact_at(&preview_pack, "pack.mcmeta")
+            .unwrap_or_else(|| unreachable!("preview manifest"))
+            .contains("\"pack_format\": 18")
+    );
+    let baseline_paths: BTreeSet<&str> = baseline_pack
+        .files
+        .iter()
+        .map(|artifact| artifact.path.as_str())
+        .collect();
+    let preview_paths: BTreeSet<&str> = preview_pack
+        .files
+        .iter()
+        .map(|artifact| artifact.path.as_str())
+        .collect();
+    assert_eq!(baseline_paths, preview_paths);
+    for artifact in &baseline_pack.files {
+        if artifact.path == "pack.mcmeta" {
+            continue;
+        }
+        assert_eq!(
+            artifact.contents,
+            artifact_at(&preview_pack, &artifact.path)
+                .unwrap_or_else(|| unreachable!("missing preview artifact {}", artifact.path))
+        );
+    }
+
+    let files = [SourceFile {
+        path: "<memory>.bsl".to_owned(),
+        source: SOURCE.to_owned(),
+    }];
+    let ir = compile_files_to_ir_with_options(
+        &files,
+        CompileOptions {
+            profile: ProfileId::V1_20_2,
+            ..CompileOptions::default()
+        },
+    )
+    .ir
+    .unwrap_or_else(|| unreachable!("IR output"));
+    assert!(ir.starts_with("bslir 2\ntarget=\"1.20.2\"\n"), "{ir}");
+}
+
+#[test]
 fn source_validation_uses_the_selected_profile_vocabulary() {
     let source = "namespace profileblocks;\nuse std.exe;\nfn main() {\n    fill_relative(0, 0, 0, 1, 1, 1, \"minecraft:heavy_core\");\n}\n";
     let baseline = compile_profile(source, ProfileId::V1_20_1);
@@ -118,6 +178,13 @@ fn source_validation_uses_the_selected_profile_vocabulary() {
     let preview = compile_profile(source, ProfileId::V1_20_3);
     assert!(preview.diagnostics.is_empty(), "{:?}", preview.diagnostics);
     assert!(preview.pack.is_some());
+    let preview_1202 = compile_profile(source, ProfileId::V1_20_2);
+    assert!(
+        preview_1202.diagnostics.is_empty(),
+        "{:?}",
+        preview_1202.diagnostics
+    );
+    assert!(preview_1202.pack.is_some());
 }
 
 #[test]

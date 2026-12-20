@@ -926,7 +926,7 @@ fn logging_flags_control_stderr_and_verbose_raises_levels() {
 #[test]
 fn backend_flag_accepts_selectable_profiles_and_rejects_planned_ones() {
     let source = repository_example();
-    for backend in ["1.20.1", "1.20.3", "1.20.4"] {
+    for backend in ["1.20.1", "1.20.2", "1.20.3", "1.20.4"] {
         let accepted = run_bsc(
             None,
             &[
@@ -964,6 +964,24 @@ fn backend_flag_accepts_selectable_profiles_and_rejects_planned_ones() {
         .unwrap_or_else(|error| panic!("missing preview manifest: {error}"));
     assert!(manifest.contains("\"pack_format\": 26"));
 
+    let built_1202 = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            &argument(&source),
+            "--backend",
+            "1.20.2",
+            "--output",
+            "preview-pack-18",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(built_1202.status.success(), "{}", text(&built_1202.stderr));
+    let manifest_1202 = fs::read_to_string(temp.path().join("preview-pack-18/pack.mcmeta"))
+        .unwrap_or_else(|error| panic!("missing 1.20.2 preview manifest: {error}"));
+    assert!(manifest_1202.contains("\"pack_format\": 18"));
+
     let preview = run_bsc(
         None,
         &["check", &argument(&source), "--backend", "1.20.3"],
@@ -971,6 +989,22 @@ fn backend_flag_accepts_selectable_profiles_and_rejects_planned_ones() {
     );
     assert!(preview.status.success(), "{}", text(&preview.stderr));
     assert!(text(&preview.stderr).contains("[WARN] backend `1.20.3` is preview output"));
+
+    let preview_1202 = run_bsc(
+        None,
+        &["check", &argument(&source), "--backend", "1.20.2"],
+        None,
+    );
+    assert!(
+        preview_1202.status.success(),
+        "{}",
+        text(&preview_1202.stderr)
+    );
+    assert!(
+        text(&preview_1202.stderr).contains("[WARN] backend `1.20.2` is preview output"),
+        "{}",
+        text(&preview_1202.stderr)
+    );
 
     let rejected = run_bsc(
         None,

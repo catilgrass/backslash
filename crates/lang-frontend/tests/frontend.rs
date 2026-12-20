@@ -24,6 +24,14 @@ fn diagnostic_codes(source: &str) -> Vec<&'static str> {
         .collect()
 }
 
+fn diagnostic_codes_for_profile(source: &str, profile: ProfileId) -> Vec<&'static str> {
+    analyze_source_with_profile(source, profile)
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code)
+        .collect()
+}
+
 fn function_names(result: SourceAnalysis) -> Vec<String> {
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     result
@@ -641,6 +649,47 @@ fn main() {
         6,
         "{invalid_codes:?}"
     );
+}
+
+#[test]
+fn macro_enabled_targets_reject_function_line_syntax() {
+    let raw_macro_line = r#"namespace ns;
+use std.exe;
+fn main() {
+    raw("$say hi");
+}"#;
+    let raw_continuation = r#"namespace ns;
+use std.exe;
+fn main() {
+    raw("say tail\\");
+}"#;
+    let wrapper_continuation = r#"namespace ns;
+use std.exe;
+fn main() {
+    mc_say("tail\\");
+}"#;
+
+    assert!(diagnostic_codes(raw_macro_line).is_empty());
+    assert!(diagnostic_codes(raw_continuation).is_empty());
+    assert!(diagnostic_codes(wrapper_continuation).is_empty());
+
+    for profile in [ProfileId::V1_20_2, ProfileId::V1_20_3] {
+        assert_eq!(
+            diagnostic_codes_for_profile(raw_macro_line, profile),
+            vec![codes::INVALID_RAW],
+            "{profile:?}"
+        );
+        assert_eq!(
+            diagnostic_codes_for_profile(raw_continuation, profile),
+            vec![codes::INVALID_RAW],
+            "{profile:?}"
+        );
+        assert_eq!(
+            diagnostic_codes_for_profile(wrapper_continuation, profile),
+            vec![codes::INVALID_ARGUMENT],
+            "{profile:?}"
+        );
+    }
 }
 
 #[test]
@@ -2048,6 +2097,29 @@ fn main() {
     let preview = analyze_source_with_profile(source, ProfileId::V1_20_3);
     assert!(preview.diagnostics.is_empty(), "{:?}", preview.diagnostics);
     assert!(preview.analyzed.is_some());
+    let preview_1202 = analyze_source_with_profile(source, ProfileId::V1_20_2);
+    assert!(
+        preview_1202.diagnostics.is_empty(),
+        "{:?}",
+        preview_1202.diagnostics
+    );
+    assert!(preview_1202.analyzed.is_some());
+}
+
+#[test]
+fn preview_1202_command_surface_stays_on_the_shared_1201_set() {
+    let source = "namespace previewcmd;\nfn main() {\n    mc_random();\n}\n";
+    let output = analyze_source_with_profile(source, ProfileId::V1_20_2);
+    assert!(
+        output.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == codes::UNKNOWN_CALL
+                && diagnostic
+                    .message
+                    .contains("unknown Minecraft command wrapper")
+        }),
+        "{:?}",
+        output.diagnostics
+    );
 }
 
 #[test]
@@ -2058,7 +2130,7 @@ fn main() {
     fill_relative(0, 0, 0, 1, 1, 1, "Minecraft:HeavyCore");
 }
 "#;
-    for profile in [ProfileId::V1_20_1, ProfileId::V1_20_3] {
+    for profile in [ProfileId::V1_20_1, ProfileId::V1_20_2, ProfileId::V1_20_3] {
         let output = analyze_source_with_profile(invalid_name_source, profile);
         assert!(
             output
@@ -2150,6 +2222,35 @@ fn main() {}
     assert_eq!(
         function_names(analyze_source_with_profile(source, ProfileId::V1_20_3)),
         vec!["selected_three", "main"]
+    );
+}
+
+#[test]
+fn selectable_1202_condition_uses_the_exact_target() {
+    let source = r"namespace conditional;
+#if BACKEND_1_20_2
+fn selected_two() {}
+#else
+fn selected_other() {}
+#endif
+fn main() {}
+";
+
+    assert_eq!(
+        function_names(analyze_source_with_target(
+            source,
+            ProfileId::V1_20_2,
+            "1.20.2"
+        )),
+        vec!["selected_two", "main"]
+    );
+    assert_eq!(
+        function_names(analyze_source_with_target(
+            source,
+            ProfileId::V1_20_3,
+            "1.20.3"
+        )),
+        vec!["selected_other", "main"]
     );
 }
 

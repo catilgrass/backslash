@@ -1,11 +1,11 @@
 ---
 name: bsc
-description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition data packs (default backend 1.20.1; 1.20.3 and 1.20.4 previews). Covers Rust-like syntax and its differences, target-conditional compilation, compile-time constants and JSON literals, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
+description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition data packs (default backend 1.20.1; 1.20.2, 1.20.3, and 1.20.4 previews). Covers Rust-like syntax and its differences, target-conditional compilation, compile-time constants and JSON literals, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
 ---
 
 # bsc
 
-`bsc` compiles the backslash language (`.bsl`) into vanilla Minecraft Java Edition data packs. The default backend is 1.20.1; 1.20.3 and 1.20.4 are preview backends. Use this guide to write a program, validate it with `bsc check`, and produce a data pack with `bsc build`. This guide is self-contained; treat compiler diagnostics as the final check.
+`bsc` compiles the backslash language (`.bsl`) into vanilla Minecraft Java Edition data packs. The default backend is 1.20.1; 1.20.2, 1.20.3, and 1.20.4 are preview backends. Use this guide to write a program, validate it with `bsc check`, and produce a data pack with `bsc build`. This guide is self-contained; treat compiler diagnostics as the final check.
 
 ## Quick start
 
@@ -41,9 +41,10 @@ The compiler emits only vanilla data-pack resources; Minecraft ignores bsc's hid
 ## Backends and version-specific behavior
 
 - The default backend is Minecraft Java Edition 1.20.1. It is verified and emits pack format 15.
-- `--backend 1.20.3` and `--backend 1.20.4` select preview backends for those versions (pack format 26). They compile and are available for testing, but their full feature verification is still in progress. `backslash.json` is read only by `bsc build`; it can supply `"backend": "<version>"` when `--backend` is absent, and an explicit `--backend` overrides it. `bsc check` and direct `bsc <file>` compilation ignore the config. Selecting a preview logs a warning unless logging is disabled with `--no-log`. Other version profiles are not selectable; an unsupported or planned backend fails as a usage error.
-- The current selectable backends use the same source language, command-wrapper names, hook events, and sound sources described below. For block IDs, the default 1.20.1 backend checks searches, fill, block predicates, and hook filters against a fixed table; the previews accept syntactically valid IDs without checking whether the block exists. No backend checks whether a block-state property belongs to the block, and the 1.20.1 fill and search paths do not reject malformed state syntax; the previews enforce generic `name=value` syntax. Use states valid for the selected Minecraft version.
+- `--backend 1.20.2` selects a preview backend that emits pack format 18. `--backend 1.20.3` and `--backend 1.20.4` select preview backends that emit pack format 26. Preview backends compile and are available for testing, but their full feature verification is still in progress. `backslash.json` is read only by `bsc build`; it can supply `"backend": "<version>"` when `--backend` is absent, and an explicit `--backend` overrides it. `bsc check` and direct `bsc <file>` compilation ignore the config. Selecting a preview logs a warning unless logging is disabled with `--no-log`. Other version profiles are not selectable; an unsupported or planned backend fails as a usage error.
+- The current selectable backends use the same source language, command-wrapper names, hook events, and sound sources described below. Preview backends do not expose commands or hook events added after 1.20.1, and the compiler does not generate function macros. For block IDs, the default 1.20.1 backend checks searches, fill, block predicates, and hook filters against a fixed table; the previews accept syntactically valid IDs without checking whether the block exists. No backend checks whether a block-state property belongs to the block, and the 1.20.1 fill and search paths do not reject malformed state syntax; the previews enforce generic `name=value` syntax. Use states valid for the selected Minecraft version.
 - Explicit NBT paths, predicate JSON, and command-wrapper argument text are sent to Minecraft as written. The compiler does not translate them between versions. When using a preview backend, use field names and syntax valid for that version.
+- The 1.20.2, 1.20.3, and 1.20.4 function files recognize macro-line and line-continuation syntax. The compiler rejects command text that would make a generated line start with `$` or end with a backslash.
 - Textual `.bslir` version 2 records the exact backend target selected for the compile. Target-conditional branches are already resolved, so checking, building, or directly compiling it with another target is a compile error; select the recorded backend or recompile the source for the target you want. Version 1 `.bslir` files without target metadata remain accepted silently as legacy input but are not target-checked.
 
 ## Target-conditional compilation
@@ -64,6 +65,10 @@ use std.exe;
 #if BACKEND_1_20_1
 fn main() {
     tellraw(@a, "Running on 1.20.1");
+}
+#elif BACKEND_1_20_2
+fn main() {
+    tellraw(@a, "Running on 1.20.2");
 }
 #elif BACKEND_1_20_3 || BACKEND_1_20_4
 fn main() {
@@ -446,6 +451,7 @@ Every supported Minecraft command root has a function named `mc_<command>`. Thes
 - All arguments are compile-time: text, `Int`s, selectors, selector constants, `select(...)`, `self`, and NBT literals or constants. Runtime locals and runtime query results cannot be passed to a wrapper.
 - Text arguments are inserted as plain command tokens, not automatically quoted. Include any quotes the vanilla command needs.
 - The compiler validates the command root and basic token structure, not the full Minecraft command grammar. Use valid syntax for the selected backend (1.20.1 by default).
+- On preview backends, command text must not make a generated function line start with `$` or end with a backslash; those forms are macro-line and line-continuation syntax. The compiler rejects such command text.
 - The `mc_` prefix is reserved for function names.
 - For example, these are valid statements inside a function or hook:
 

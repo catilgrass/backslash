@@ -7,13 +7,14 @@ User-visible changes to the bsc compiler and its editor clients.
 ## Bugfix
 
 1. [`crates`] [`bsc`] Use the backend configured in backslash.json. [See details](dev/changelog/details.md#1-crates-bsc-use-the-backend-configured-in-backslashjson)
-2. [`zed`] Keep identifiers that contain keywords intact in Zed highlighting. [See details](dev/changelog/details.md#2-zed-keep-identifiers-that-contain-keywords-intact-in-zed-highlighting)
+2. [`crates`] [`lang-frontend`] Reject function-macro line syntax in preview commands. [See details](dev/changelog/details.md#2-crates-lang-frontend-reject-function-macro-line-syntax-in-preview-commands)
+3. [`zed`] Keep identifiers that contain keywords intact in Zed highlighting. [See details](dev/changelog/details.md#3-zed-keep-identifiers-that-contain-keywords-intact-in-zed-highlighting)
 
 ## Feature
 
 1. **\[BREAKING!\]** [`crates`] [`bsc`] Install the bsc skill at user level by default. [See details](dev/changelog/details.md#1-breaking-crates-bsc-install-the-bsc-skill-at-user-level-by-default)
 2. **\[BREAKING!\]** [`crates`] [`ir`] [`bsc-analyzer`] [`bsc`] Record the exact backend target in textual IR. [See details](dev/changelog/details.md#2-breaking-crates-ir-bsc-analyzer-bsc-record-the-exact-backend-target-in-textual-ir)
-3. [`crates`] [`bsc`] Select preview Minecraft 1.20.3 and 1.20.4 backends. [See details](dev/changelog/details.md#3-crates-bsc-select-preview-minecraft-1203-and-1204-backends)
+3. [`crates`] [`bsc`] Select preview Minecraft 1.20.2, 1.20.3, and 1.20.4 backends. [See details](dev/changelog/details.md#3-crates-bsc-select-preview-minecraft-1202-1203-and-1204-backends)
 4. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants. [See details](dev/changelog/details.md#4-crates-lang-frontend-allow-strings-and-json-as-compile-time-constants)
 5. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version. [See details](dev/changelog/details.md#5-crates-lang-frontend-conditionally-compile-source-for-the-selected-backend-version)
 6. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting. [See details](dev/changelog/details.md#6-vscode-zed-distinguish-json-and-nbt-keys-from-values-in-editor-highlighting)

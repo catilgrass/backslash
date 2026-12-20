@@ -10,7 +10,11 @@ User-visible changes to the bsc compiler and its editor clients.
 
 `bsc build` now compiles with the `backend` value from `backslash.json` instead of validating it and then using the default 1.20.1 profile. A command-line `--backend` still overrides the configured value.
 
-### 2. [`zed`] Keep identifiers that contain keywords intact in Zed highlighting
+### 2. [`crates`] [`lang-frontend`] Reject function-macro line syntax in preview commands
+
+Under the 1.20.2, 1.20.3, and 1.20.4 preview profiles, function files treat a line starting with `$` as a macro line and a trailing backslash as a line continuation. The compiler now rejects raw commands that would start such a line and raw or `mc_*` command text that would end with a backslash. The default 1.20.1 behavior is unchanged.
+
+### 3. [`zed`] Keep identifiers that contain keywords intact in Zed highlighting
 
 The tree-sitter grammar no longer gives keyword tokens higher lexical precedence than the full identifier match. Identifiers such as `block.interact` and `return_value` are highlighted as one identifier instead of having their keyword prefix colored as a keyword.
 
@@ -24,9 +28,9 @@ The tree-sitter grammar no longer gives keyword tokens higher lexical precedence
 
 Textual `.bslir` version 2 now includes a `target="<version>"` header field naming the exact backend that resolved its target-conditional branches. Checking or building version 2 IR with a different backend is a compile error, including between 1.20.3 and 1.20.4, so IR can no longer be reused across targets by silently carrying another target's branches. Version 1 `.bslir` files without target metadata remain accepted as legacy input. Regenerate IR from source when switching targets, or select the backend recorded in the IR.
 
-### 3. [`crates`] [`bsc`] Select preview Minecraft 1.20.3 and 1.20.4 backends
+### 3. [`crates`] [`bsc`] Select preview Minecraft 1.20.2, 1.20.3, and 1.20.4 backends
 
-`bsc --backend 1.20.3` and `bsc --backend 1.20.4` now select preview backends that emit pack format 26. The default remains 1.20.1, and its generated output is unchanged. Preview backends use the current command, hook, and text surface; explicit NBT paths, predicate JSON, and command text are sent as written and are not translated between versions. Selecting a preview logs a warning unless logging is disabled. Additional version profiles are registered in the compiler but are not selectable yet.
+`bsc --backend 1.20.2`, `--backend 1.20.3`, and `--backend 1.20.4` now select preview backends. 1.20.2 emits pack format 18; 1.20.3 and 1.20.4 emit pack format 26. The default remains 1.20.1, and its generated output is unchanged. Preview backends use the current command, hook, and text surface; explicit NBT paths, predicate JSON, and command text are sent as written and are not translated between versions. Selecting a preview logs a warning unless logging is disabled. Additional version profiles are registered in the compiler but are not selectable yet.
 
 ### 4. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
 

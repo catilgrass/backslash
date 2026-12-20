@@ -547,6 +547,7 @@ mod tests {
     #[test]
     fn selectable_targets_resolve_and_planned_targets_are_rejected() {
         assert_eq!(resolve_target("1.20.1"), Ok(DEFAULT_PROFILE));
+        assert_eq!(resolve_target("1.20.2"), Ok(ProfileId::V1_20_2));
         assert_eq!(resolve_target("1.20.4"), Ok(ProfileId::V1_20_3));
         assert_eq!(lookup("1.20.4"), Some(ProfileId::V1_20_3));
         assert_eq!(
@@ -561,7 +562,7 @@ mod tests {
         assert_eq!(matched_version("1.20"), None);
         assert_eq!(
             selectable_versions().collect::<Vec<_>>(),
-            vec!["1.20.1", "1.20.3", "1.20.4"]
+            vec!["1.20.1", "1.20.2", "1.20.3", "1.20.4"]
         );
     }
 
@@ -571,7 +572,7 @@ mod tests {
         let message = planned.to_string();
         assert!(message.contains("unsupported Minecraft backend `1.21`"));
         assert!(message.contains("planned"));
-        assert!(message.contains("1.20.1, 1.20.3, 1.20.4"));
+        assert!(message.contains("1.20.1, 1.20.2, 1.20.3, 1.20.4"));
 
         let unknown = resolve_target("1.99").expect_err("unknown target must be rejected");
         assert!(
@@ -659,10 +660,27 @@ mod tests {
     #[test]
     fn future_profiles_track_major_generator_boundaries() {
         let v1202 = profile(ProfileId::V1_20_2);
-        assert_eq!(v1202.status, ProfileStatus::Planned);
+        assert_eq!(v1202.status, ProfileStatus::Preview);
+        assert_eq!(
+            v1202.pack.format,
+            PackFormat::Legacy {
+                data: 18,
+                resource: 18
+            }
+        );
         assert!(v1202.functions.macros);
         assert!(!v1202.functions.return_run);
         assert_eq!(v1202.text.encoding, TextEncoding::Json);
+        assert_eq!(
+            v1202.commands.exposed_roots,
+            profile(DEFAULT_PROFILE).commands.exposed_roots
+        );
+        assert_eq!(
+            v1202.commands.unavailable_roots,
+            profile(DEFAULT_PROFILE).commands.unavailable_roots
+        );
+        assert_eq!(v1202.hooks.advancements.len(), 31);
+        assert_eq!(v1202.hooks.mined.len(), 25);
 
         let v121 = profile(ProfileId::V1_21);
         assert_eq!(v121.layout.functions, "function");
