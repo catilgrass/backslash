@@ -2,6 +2,14 @@
 
 User-visible changes to the bsc compiler and its editor clients.
 
+# 0.2.0 (Unreleased)
+
+## Feature
+
+### 1. **\[BREAKING!\]** [`crates`] [`bsc`] Install the bsc skill at user level by default
+
+`bsc skill install` now installs the skill in `.agents/skills/bsc` under the user's home directory. Pass `--project` to install `.agents/skills/bsc` in the current directory instead. `bsc skill uninstall` follows the same default and accepts `--project`.
+
 # 0.1.0 (2026-12-20)
 
 0.1.0 is the first release of bsc. It includes the backslash compiler, the `bsc` command-line interface, the `bsc-lsp` language server, and the VS Code and Zed extensions.

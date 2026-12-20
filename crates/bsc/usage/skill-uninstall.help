@@ -1,1 +1,6 @@
-{uninstall} "Remove the bsc skill from .agents/skills/bsc"
+{uninstall} [options] "Remove the bsc skill for the current user"
+""
+:FLAGS
+(--project) "Remove .agents/skills/bsc from the current directory"
+:
+"Without --project, the skill is removed from .agents/skills/bsc under the user's home directory."

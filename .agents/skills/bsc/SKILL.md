@@ -1,11 +1,13 @@
 ---
 name: bsc
-description: Use when working in the bsc repository or with bsc. Covers the repository map, build and test tasks, compiler and CLI conventions, verification, changelog, and release workflow.
+description: Use when working in the bsc repository. Covers the repository map, compiler flow, build and test tasks, verification, code and documentation conventions, changelog, and release workflow.
 ---
 
 # bsc
 
 `bsc` compiles the backslash language into vanilla Minecraft Java Edition 1.20.1 data packs. Source passes through the language frontend, control-flow IR, and the Minecraft 1.20.1 backend. The CLI, language server, and editor extensions use the analyzed program and generated data-pack artifacts. All design and generated behavior stay within the pure vanilla Java Edition 1.20.1 data-pack platform.
+
+This file is the repository-internal bsc skill. The public user-facing skill installed by `bsc skill install` is the repository-root `SKILL.md`.
 
 ## Repository
 
@@ -27,8 +29,8 @@ description: Use when working in the bsc repository or with bsc. Covers the repo
 | `dev/packaging/` | Windows MSI source and Linux package configuration |
 | `.github/` | GitHub Actions CI and release workflow |
 | `.agents/skills/changelog-entry/` | Changelog editor skill |
-| `.agents/skills/bsc/` | Installed copy of this skill |
-| `SKILL.md` | Source of this skill |
+| `.agents/skills/bsc/` | Repository-internal bsc skill |
+| `SKILL.md` | Public external bsc skill installed by `bsc skill install` |
 
 ## Branches
 
@@ -82,7 +84,7 @@ The built-in command words are `check`, `build`, and `skill`; `__compile` is the
 
 Command results use stdout; diagnostics, errors, and runtime logs use stderr. Machine modes write JSON Lines to stdout, and the JSON schema and exit codes are part of the interface. Keep argument parsing in the picker and route command results through the shared report renderer.
 
-`bsc skill install` writes this repository's `SKILL.md` to `.agents/skills/bsc/SKILL.md` in the current directory. `bsc skill uninstall` removes `.agents/skills/bsc`.
+`bsc skill install` installs the public root `SKILL.md` to `.agents/skills/bsc/SKILL.md` under the user's home directory. `--project` targets `.agents/skills/bsc` in the current directory instead. `bsc skill uninstall` removes the same target and accepts `--project`. Do not run `bsc skill install --project` inside this repository; it would replace the repository-internal skill with the public one.
 
 ## Source and documentation
 
@@ -121,6 +123,10 @@ Archive the newest `(Unreleased)` section with the changelog editor when prepari
 
 The GitHub Actions workflow runs the check matrix on pushes and pull requests. The editor package job also runs the VS Code extension unit tests. A tag push also builds and publishes a GitHub release; the tag version, with an optional leading `v`, must match `Cargo.toml`, `vscode/package.json`, `zed/extension.toml`, and `zed/Cargo.toml`. The release body is the archived version section of `dev/changelog/changelog.md`, with its detail links made absolute on GitHub. The release publishes `backslash-<version>.vsix`, `backslash-zed-extension-<version>.zip`, `backslash-treesitter-<version>.zip`, `backslash-<version>.msi`, and the static musl packages `backslash-musl-<version>.deb`, `backslash-musl-<version>.rpm`, and `backslash-musl-<version>.pkg.tar.zst`. Branch pushes build and upload the same packages as workflow artifacts without creating a release. The Windows package uses WiX 5.0.2 from `dev/packaging/windows/backslash.wxs`; the Linux packages use nFPM 2.48.0 from `dev/packaging/linux/nfpm.yaml`.
 
-## Maintaining this skill
+## Maintaining the skills
 
-This file is the source for the `bsc` skill. Edit it when repository content changes, then run `bsc skill install` to refresh `.agents/skills/bsc/SKILL.md`.
+This file is the repository-internal bsc skill. Update it when the repository structure, development workflow, verification, or other maintenance details change.
+
+The repository-root `SKILL.md` is a separate public skill for external users. It must remain self-contained for users who do not have this repository and must not mention repository files, source layout, crates, compiler internals, repository build or test tasks, contribution or release workflows, or other internal details. It teaches an agent to write and compile backslash programs without reading source.
+
+Keep the two skills separate. Never run `bsc skill install --project` in this repository: it would replace this internal skill with the public one. Test the public skill outside the repository or with a user-level install. The public skill is embedded in the `bsc` binary at build time, so rebuild `bsc` after editing it before installing or evaluating the updated skill. See `AGENTS.md` for the full maintenance and validation rules.

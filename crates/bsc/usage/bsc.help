@@ -4,7 +4,7 @@
 :COMMANDS
 {check} <source> [options] "Check a .bsl or .bslir source"
 {build} [source] [options] "Build a data pack or textual IR"
-{skill} <command> "Install or remove the bsc skill in the current directory"
+{skill} <command> "Install or remove the bsc skill for the current user or a project"
 :OPTIONS
 (--backend <version>) "Minecraft backend version (1.20.1)"
 (--optimize|-O) "Enable the aggressive optimizer"

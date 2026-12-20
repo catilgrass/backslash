@@ -1,11 +1,13 @@
-//! The `bsc skill` commands: install and remove the project skill.
+//! The `bsc skill` commands: install and remove the user or project skill.
 
 use mingling::{
     Grouped,
+    consts::UNMATCHED,
     macros::{chain, command, dispatcher, help, metadata, renderer},
     metadata::Description,
+    picker::{EntryPicker, PickerArg, value::Flag},
     prelude::RenderResult,
-    res::ResCurrentDir,
+    res::{ResCurrentDir, ResHomeDir},
 };
 use std::fs;
 use std::io;
@@ -19,12 +21,15 @@ use crate::usage;
 /// The root skill source embedded in the CLI.
 const EMBEDDED_SKILL: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../SKILL.md"));
 
+/// Flag that selects the project-local skill directory instead of the user-level one.
+const ARG_PROJECT: PickerArg<'static, Flag> = PickerArg::new(&["project"], None, false);
+
 dispatcher!("skill", EntrySkill);
 
 /// Describes the `skill` namespace for generated command metadata.
 #[metadata(EntrySkill)]
 pub fn desc_skill() -> Description {
-    Description::from("Install or remove the bsc skill in the current directory")
+    Description::from("Install or remove the bsc skill for the current user or a project")
 }
 
 /// Renders `bsc skill --help`.
@@ -60,7 +65,7 @@ fn skill_help() -> RenderResult {
 /// Describes `bsc skill install` for generated command metadata.
 #[metadata(EntrySkillInstall)]
 pub fn desc_skill_install() -> Description {
-    Description::from("Install the bsc skill into .agents/skills/bsc")
+    Description::from("Install the bsc skill for the current user")
 }
 
 /// Renders `bsc skill install --help`.
@@ -75,16 +80,33 @@ pub fn help_skill_install(_prev: EntrySkillInstall) -> RenderResult {
 
 /// Raw arguments after `bsc skill install`.
 #[command(node = "skill.install", entry = EntrySkillInstall)]
-pub fn skill_install(args: EntrySkillInstall, cwd: &ResCurrentDir) -> Next {
-    let EntrySkillInstall(unmatched) = args;
+pub fn skill_install(args: EntrySkillInstall, cwd: &ResCurrentDir, home: &ResHomeDir) -> Next {
+    let picked = args
+        .pick_or_default(ARG_PROJECT)
+        .pick(&UNMATCHED)
+        .to_result();
+    let (project, unmatched) = match picked {
+        Ok(picked) => picked,
+        Err(next) => return next,
+    };
     if !unmatched.is_empty() {
+        let unexpected = unmatched
+            .iter()
+            .map(|argument| argument.raw.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
         return usage_error(
             "skill install",
-            &format!("unexpected argument(s): {}", unmatched.join(" ")),
+            &format!("unexpected argument(s): {unexpected}"),
         )
         .into();
     }
-    match install_into(cwd.as_ref()) {
+    let root: &Path = if project.bool() {
+        cwd.as_ref()
+    } else {
+        home.as_ref()
+    };
+    match install_into(root) {
         Ok(path) => RunReport {
             exit_code: 0,
             stdout: vec![format!("Installed the bsc skill at {}", path.display())],
@@ -100,7 +122,7 @@ pub fn skill_install(args: EntrySkillInstall, cwd: &ResCurrentDir) -> Next {
 /// Describes `bsc skill uninstall` for generated command metadata.
 #[metadata(EntrySkillUninstall)]
 pub fn desc_skill_uninstall() -> Description {
-    Description::from("Remove the bsc skill from .agents/skills/bsc")
+    Description::from("Remove the bsc skill for the current user")
 }
 
 /// Renders `bsc skill uninstall --help`.
@@ -115,16 +137,33 @@ pub fn help_skill_uninstall(_prev: EntrySkillUninstall) -> RenderResult {
 
 /// Raw arguments after `bsc skill uninstall`.
 #[command(node = "skill.uninstall", entry = EntrySkillUninstall)]
-pub fn skill_uninstall(args: EntrySkillUninstall, cwd: &ResCurrentDir) -> Next {
-    let EntrySkillUninstall(unmatched) = args;
+pub fn skill_uninstall(args: EntrySkillUninstall, cwd: &ResCurrentDir, home: &ResHomeDir) -> Next {
+    let picked = args
+        .pick_or_default(ARG_PROJECT)
+        .pick(&UNMATCHED)
+        .to_result();
+    let (project, unmatched) = match picked {
+        Ok(picked) => picked,
+        Err(next) => return next,
+    };
     if !unmatched.is_empty() {
+        let unexpected = unmatched
+            .iter()
+            .map(|argument| argument.raw.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
         return usage_error(
             "skill uninstall",
-            &format!("unexpected argument(s): {}", unmatched.join(" ")),
+            &format!("unexpected argument(s): {unexpected}"),
         )
         .into();
     }
-    match uninstall_from(cwd.as_ref()) {
+    let root: &Path = if project.bool() {
+        cwd.as_ref()
+    } else {
+        home.as_ref()
+    };
+    match uninstall_from(root) {
         Ok(Some(path)) => RunReport {
             exit_code: 0,
             stdout: vec![format!("Removed the bsc skill from {}", path.display())],
@@ -135,7 +174,7 @@ pub fn skill_uninstall(args: EntrySkillUninstall, cwd: &ResCurrentDir) -> Next {
             exit_code: 0,
             stdout: vec![format!(
                 "No bsc skill is installed at {}",
-                skill_directory(cwd.as_ref()).display()
+                skill_directory(root).display()
             )],
             stderr: Vec::new(),
         }
@@ -228,6 +267,25 @@ mod tests {
     }
 
     #[test]
+    fn the_embedded_skill_avoids_repository_internals() {
+        for marker in [
+            "mingling",
+            "crates/",
+            ".agents/",
+            "AGENTS.md",
+            "run.ps1",
+            "run.sh",
+            "bsc-lsp",
+            "dev/changelog",
+        ] {
+            assert!(
+                !EMBEDDED_SKILL.contains(marker),
+                "public bsc skill contains repository-only text `{marker}`"
+            );
+        }
+    }
+
+    #[test]
     fn uninstall_removes_only_the_bsc_skill() {
         let temp = TempDir::new("uninstall");
         install_into(temp.path()).unwrap_or_else(|error| panic!("cannot install skill: {error}"));
@@ -249,14 +307,5 @@ mod tests {
                 .unwrap_or_else(|error| panic!("cannot uninstall skill again: {error}"))
                 .is_none()
         );
-    }
-
-    #[test]
-    fn the_project_copy_matches_the_embedded_skill() {
-        let installed = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../.agents/skills/bsc/SKILL.md"
-        ));
-        assert_eq!(installed, EMBEDDED_SKILL);
     }
 }

@@ -2,6 +2,12 @@
 
 User-visible changes to the bsc compiler and its editor clients.
 
+# 0.2.0 (Unreleased)
+
+## Feature
+
+1. **\[BREAKING!\]** [`crates`] [`bsc`] Install the bsc skill at user level by default. [See details](dev/changelog/details.md#1-breaking-crates-bsc-install-the-bsc-skill-at-user-level-by-default)
+
 # 0.1.0 (2026-12-20)
 
 0.1.0 is the first release of bsc. It includes the backslash compiler, the `bsc` command-line interface, the `bsc-lsp` language server, and the VS Code and Zed extensions.

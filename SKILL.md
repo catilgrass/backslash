@@ -1,126 +1,430 @@
 ---
 name: bsc
-description: Use when working in the bsc repository or with bsc. Covers the repository map, build and test tasks, compiler and CLI conventions, verification, changelog, and release workflow.
+description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition 1.20.1 data packs. Covers Rust-like syntax and its differences, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
 ---
 
 # bsc
 
-`bsc` compiles the backslash language into vanilla Minecraft Java Edition 1.20.1 data packs. Source passes through the language frontend, control-flow IR, and the Minecraft 1.20.1 backend. The CLI, language server, and editor extensions use the analyzed program and generated data-pack artifacts. All design and generated behavior stay within the pure vanilla Java Edition 1.20.1 data-pack platform.
+`bsc` compiles the backslash language (`.bsl`) into vanilla Minecraft Java Edition 1.20.1 data packs. Use this guide to write a program, validate it with `bsc check`, and produce a data pack with `bsc build`. This guide is self-contained; treat compiler diagnostics as the final check.
 
-## Repository
+## Quick start
 
-| Path | Content |
+Save this as `hello.bsl`:
+
+```bsl
+namespace hello;
+
+use std.exe;
+
+hook tick(period = 20) {
+    tellraw(@a, "Hello from bsc");
+}
+
+fn main() {}
+```
+
+Then run:
+
+```text
+bsc check hello.bsl
+bsc build hello.bsl
+```
+
+`check` validates the file without writing a pack. `build` writes a data pack to `dist/hello/` by default; `-o <dir>` or `--output <dir>` chooses another output directory. `bsc build hello.bsl --level <save-directory-or-level.dat>` also installs the pack into that Minecraft save.
+
+Tick and event hooks start automatically after the pack loads. `main` is required but is not started automatically: call it with `/function hello:main` from the server console or with operator permissions. If `main` contains `await`, it resumes on later ticks after that initial call.
+
+The compiler targets Minecraft Java Edition 1.20.1 only and emits only vanilla data-pack resources. A pack load or `/reload` resets hook state and any in-progress coroutine. Run `bsc --help`, `bsc check --help`, and `bsc build --help` for the full current command-line interface.
+
+## Rust comparison
+
+If you know Rust, much surface syntax will look familiar. This is a much smaller, Minecraft-specific language, so transfer the shapes below and then apply the differences.
+
+Rust-shaped forms:
+
+- Function declarations and calls: `fn name(value: Int) -> Int { ... }`, `fn name() { ... }`, `pub fn`, and `name(1)`.
+- Braces, `//` comments, and semicolons at statement boundaries.
+- `let x = expression;`, assignment `x = expression;`, `if condition { ... } else { ... }`, and `while condition { ... }`.
+- Integer expressions with `+`, `-`, `*`, `/`, `%`, parentheses, and comparisons.
+- Top-level `const` and `use` declarations.
+
+Important differences from Rust:
+
+- A file starts with `namespace <name>;`, then its `use` declarations, then items. Exactly one `fn main()` is required; it has no parameters and no return value.
+- Valid type names are `Int` and `Void`. There is no `bool`, `String`, float, tuple, array, slice, reference, lifetime, ownership or borrowing system, struct, enum, trait, generic, or `impl`. Locals have no type annotations.
+- `if` and `while` conditions are one comparison without parentheses: `if count > 0`, not `if (count > 0)`. There are no `&&`, `||`, or `!` boolean expressions in `if` or `while`; nest `if` blocks instead. Selector predicates use `&&` and are a separate form.
+- `if` and `while` are statements, not expressions. There is no `match`, `for`, `loop`, `break`, or `continue`. A `while` stops after 1000 iterations per entry.
+- `return` is allowed only in pure `fn ... -> Int` functions and only at the top level of the function, not inside `if` or `while`. Recursion is rejected.
+- There is no `mut`, and a new declaration cannot shadow a visible name. Runtime locals are assigned with `name = expression;`.
+- Text is not a Rust `String`. A double-quoted literal is a compile-time text value, and `let msg = "...";` is a compile-time text binding. Runtime text exists only inside message expressions.
+- String literals allow only `\"` and `\\` escapes. Comments are `//` only. Integer literals are decimal and do not take underscores.
+- `Int` is signed 32-bit. Arithmetic wraps, and `/` and `%` use floor semantics: `-7 / 2` is `-4`, and `-7 % 3` is `2`.
+- There are no methods, closures, macros, or `format!`. `select(@a, p => ...)` is a selector predicate, not a general closure.
+- `await` is only `await wait(<compile-time ticks>)` inside `main`; there are no async functions.
+- `self` is the current primary Minecraft entity, not a Rust receiver.
+- `use` is not a module system. Only `std.exe`, `std.time`, and `std.anchor` are importable. `pub fn` exports a function to Minecraft rather than to another module.
+
+## Program structure
+
+- A file begins with one `namespace` declaration. Namespaces use lowercase letters, digits, `_`, or `-` and start with a lowercase letter or `_`. The namespace becomes the data-pack namespace and the prefix in `/function <namespace>:name`.
+- `use` declarations come next. The only modules are `std.exe`, `std.time`, and `std.anchor`.
+- Then come any number of `const`, `fn`, `pub fn`, and `hook` items. Their order does not matter after the imports.
+- Exactly one `fn main()` is required. It has no parameters and no return value. It can be empty.
+- `fn` and `hook` are top-level items and cannot be nested. User functions can call other user functions in the same file. There is no way to import a function from another `.bsl` file.
+- Use lowercase ASCII names. `snake_case` for functions and variables and `UPPER_SNAKE_CASE` for constants is the common style. Function names beginning with `mc_` are reserved, and a declaration cannot shadow a visible name.
+- `//` runs to the end of the line. There are no block comments.
+- Semicolons end statements; `fn` and `hook` declarations do not take a trailing semicolon. The examples show `;` after `if`, `while`, and `execute` blocks; use that style.
+
+## Values, variables, and text
+
+- `Int` is the integer type used in arithmetic and comparisons. `Void` denotes no return value. Integer expressions use decimal literals, constants, runtime locals, function parameters, pure function calls, and runtime queries. They support unary `-` and binary `+`, `-`, `*`, `/`, `%`, parentheses, and Rust-like precedence. There are no bitwise or boolean operators in integer expressions.
+- A condition for `if` or `while` is either `true`, `false`, or exactly one comparison from `<`, `<=`, `>`, `>=`, `==`, or `!=` between two `Int` expressions. Do not wrap the condition in parentheses. To combine conditions, nest `if` blocks. `else if` is allowed.
+- `const NAME = value;` declares a compile-time value. The value may be an `Int` expression, a selector (`@a` or `select(...)`), or an NBT literal. String constants are not supported. `const` can appear at top level or inside a function or hook.
+- `let name = <int expression>;` declares a runtime `Int`. Assign to it with `name = <int expression>;`. There is no `mut`, no type annotation, and no shadowing. Names are block-scoped.
+- `let name = <compile-time text expression>;` declares a compile-time text binding. It can be a string literal or a compile-time concatenation, including other compile-time text names and compile-time integers. It may be used as a complete text argument to `tellraw`, `actionbar`, or an `mc_*` wrapper, or as part of another compile-time text expression. It cannot contain runtime values and cannot be reassigned.
+- For a message with runtime values, start the message expression with a double-quoted string literal, for example `tellraw(@a, "Count: " + count);`. After that first literal, compile-time text locals and runtime values can be joined with `+`; runtime values include `Int` expressions and `entity_nbt_text("path")`. For example, `tellraw(@a, "Players: " + label + count);` is valid when `label` is compile-time text. A runtime message cannot be stored in a text local: `let msg = "Count: " + count;` is a compile error.
+- String literals use double quotes. The only escapes are `\"` and `\\`; other escapes such as `\n` are rejected.
+- `let place = anchor.spawn(x, y, z);` declares a runtime position handle. See the context section.
+- NBT values and constants use their own syntax; see the NBT section.
+
+### Compile-time versus runtime
+
+The compiler needs to know the shape of the data pack before it emits commands. These positions are compile-time: `namespace` and `use` names, `const` initial values, selector predicates, hook event names and filters, hook periods, stat thresholds, `wait` ticks, `mc_*` wrapper arguments, NBT literals and paths, `execute positioned` coordinates, and anchor spawn coordinates.
+
+Runtime values come from `let` locals, function parameters, hook payloads, and query expressions. They can be used in expressions, conditions, message text, score writes, and command effect arguments where noted. A runtime value cannot be placed in a compile-time position. `bsc check` reports these mismatches.
+
+## Functions and control flow
+
+- `fn name(parameter: Int, ...) -> Int { ... }` defines a pure value function. It must return an `Int` using a top-level `return`. It cannot issue commands, use an `execute` block, or create or destroy anchors.
+- `fn name(parameter: Int, ...) { ... }` defines a procedure. It can call commands and other functions and returns no value. `return` is not allowed in a procedure.
+- Parameters are `Int` values and require type annotations. Return types are `-> Int` for pure functions; omit the return type for procedures.
+- User functions can call other user functions in the same file before or after their declaration. Recursion is rejected.
+- `return` must be at the top level of a pure function, not inside `if` or `while`. Use a local accumulator and return after the branches.
+- `pub fn name()` on a no-argument procedure exports it as the Minecraft function `<namespace>:name`, callable with `/function`. `main` is always exported. `pub` is not Rust module visibility.
+- `main` is `fn main()` with no parameters and no return value. It is the required entry point but must be started manually. Only `main` may contain `await`; hooks and other functions cannot.
+- `if <condition> { ... } else if <condition> { ... } else { ... };` chooses a branch. `while <condition> { ... };` repeats until the condition is false or 1000 iterations have run in that entry, whichever comes first. There is no `break`, `continue`, `for`, or `match`.
+- `await wait(<compile-time ticks>);` pauses `main` for 1 through 1,000,000 game ticks. `use std.time;` provides `TICK` (1) and `SECOND` (20), so `await wait(2 * SECOND);` waits two seconds. `await` may appear inside `if` or `while` in `main`, but not inside an `execute` block.
+- Blocks introduce scopes. A declaration in a nested block cannot reuse a visible name.
+
+This complete program shows a pure `Int` function, a procedure, calls, and `main`:
+
+```bsl
+namespace helpers;
+
+use std.exe;
+
+fn doubled(value: Int) -> Int {
+    return value * 2;
+}
+
+fn announce(value: Int) {
+    tellraw(@a, "Value: " + value);
+}
+
+fn main() {
+    announce(doubled(21));
+}
+```
+
+`doubled` is pure; `announce` is a procedure. Call `/function helpers:main` to run this program. Without a hook, nothing runs until you call `main`.
+
+## Selectors
+
+Minecraft target selection uses selector literals or `select`.
+
+- Selector literals are exactly `@a`, `@e`, `@p`, `@r`, and `@s`. They do not accept selector arguments such as `@a[tag=x]`; use `select` for filtering.
+- `select(base, binder => predicate)` filters a base selector. `base` must be `@a`, `@e`, `@p`, `@r`, `@s`, or `self`. The binder is an ordinary identifier, commonly `p`.
+- A predicate is a conjunction (`&&`) of one or more of these forms:
+  - `p.type == "minecraft:zombie"` or `p.type != "minecraft:zombie"`
+  - `p.tag == "name"` or `p.tag != "name"`
+  - `p.gamemode == "survival"|"creative"|"adventure"|"spectator"` or the same with `!=`
+  - `p.nbt == "{...}"`
+  - `p.distance <= N` or `p.distance >= N`
+  - `p.scores.<objective> <op> N` or `p.entity_score.<key> <op> N`
+- Selector rules:
+  - There is no `||` and no general negation of a predicate. Use `&&` and the supported `!=` forms.
+  - `distance` supports only `<=` and `>=`. Score comparisons support `<`, `<=`, `>`, `>=`, and `==`; `!=` on a score predicate is rejected.
+  - Values in predicates must be compile-time expressions. Runtime locals and runtime queries cannot be used in selector predicates.
+  - A selector may contain only one `gamemode` predicate. `p.nbt` supports only `==`. Type, tag, and gamemode string values must be valid.
+  - `p.scores.<objective>` reads an existing vanilla scoreboard objective. `p.entity_score.<key>` reads a key managed by `entity_score` and `set_entity_score`.
+  - `p.distance` is measured from the current execution position, so set the execution position with `execute` when needed.
+- Selectors may be stored in `const`. Both the bare selector and `select` forms are allowed:
+
+  ```text
+  const ALL = @a;
+  const ACTIVE = select(@a, p => p.gamemode != "spectator");
+  ```
+
+- A selector constant can be used in `execute as`/`at`, as the first argument of `tellraw`, `actionbar`, or `play_sound`, in `entity_count`, and in `mc_*` wrapper arguments. It cannot be used as the base of another `select`.
+- `entity_count(selector)` returns the number of matched entities as an `Int`.
+
+The `select` predicate is not a Rust closure and the binder is not a runtime value. It is a compile-time description of a selector.
+
+Here is a complete program that uses a selector constant:
+
+```bsl
+namespace serverstats;
+
+use std.exe;
+
+const ACTIVE = select(@a, p => p.gamemode != "spectator");
+
+hook tick(period = 20) {
+    tellraw(ACTIVE, "Active players: " + entity_count(ACTIVE));
+}
+
+fn main() {}
+```
+
+## Context and execute
+
+Commands and runtime queries act on an execution context: a primary entity (`@s`), a position, a rotation, and a dimension. The `execute` statement sets that context in a block.
+
+- `execute as <selector> { ... };` sets the primary entity.
+- `execute at <selector|self|anchor> { ... };` sets position, rotation, and dimension from the target.
+- `execute positioned <x> <y> <z> { ... };` sets an absolute position from compile-time `Int` coordinates. There is no relative `~` or caret syntax here.
+- `execute in "<dimension>" { ... };` sets the dimension, for example `"minecraft:overworld"`.
+- `execute at nearest_block("<block>", <radius>) { ... };` moves to the nearest matching block within radius 1 through 16.
+- `execute at each_block("<block-or-#tag>", <radius>) { ... };` runs the body at every matching block in range.
+- `execute at target_block("<block>") { ... };` moves to the first matching block along the current view ray.
+- The regular `as`, `at`, `positioned`, and `in` clauses can be combined, except that `at` and `positioned` cannot both appear. The three block-search forms cannot be combined with `as`, `in`, `positioned`, or another `at`; nest another `execute` to add context.
+- Block-search arguments accept a block ID, an optional block-state string, or a `#namespace:path` block tag. `nearest_block` and `each_block` require a compile-time radius from 1 through 16.
+- `self` is the current primary entity. It is available in event hooks and inside `execute` blocks, but not in a tick hook outside `execute`. `@s` is the same target as a selector.
+- Tick hooks have no primary entity. Event hooks provide the primary player, but position-dependent work should set position explicitly, for example `execute at self { ... };`. Stat hooks run from the tick dispatcher, so set position explicitly as well.
+- An `execute` body has its own runtime scope. It cannot read runtime locals, function parameters, hook state, or anchor handles declared outside it. Compile-time constants, selector constants, and compile-time text locals remain visible. Recompute runtime values inside the body or use selectors and queries.
+- An `execute` block cannot appear in a pure `Int` function, and it cannot contain `await`.
+- Runtime anchors provide positions that are created during execution:
+
+  ```text
+  let place = anchor.spawn(x, y, z);
+  execute at place { ... };
+  anchor.destroy(place);
+  ```
+
+  The three coordinates are compile-time `Int` expressions. An anchor handle is only for `execute at` and `anchor.destroy`; it is not an `Int`, cannot be assigned, and cannot be passed to functions. `use std.anchor;` provides `anchor.spawn` and `anchor.destroy`.
+- A primary-entity query such as `entity_nbt_int("...")` or `entity_score("...")` operates on `@s`. Use it inside an event hook or `execute as` block. A position query such as `block_matches(...)`, `position_int(...)`, or `block_nbt_int(...)` uses the current execution position; use `execute at` or a block search to set it.
+
+This complete program sets entity and position context in `main`:
+
+```bsl
+namespace greeting;
+
+use std.exe;
+
+fn main() {
+    execute as @a at @s {
+        tellraw(self, "Hello, player");
+    };
+}
+```
+
+Run `/function greeting:main` to execute it.
+
+## Runtime commands and queries
+
+Commands are statements. The `std.exe` command functions require `use std.exe;`. Runtime queries are expressions and need no import. Runtime queries are values at runtime, so they cannot replace compile-time arguments.
+
+### Queries
+
+| Expression | Result | Meaning |
+| --- | --- | --- |
+| `entity_count(selector)` | `Int` | Number of entities matched by the selector. |
+| `entity_score("key")` | `Int` | Managed score for the current entity (`@s`). |
+| `location_score("key")` | `Int` | Managed score for the current execution position. |
+| `global_score("key")` | `Int` | Managed global score. |
+| `entity_nbt_int("path")` | `Int` | Integer NBT at `path` on the current entity; missing paths read 0. |
+| `entity_nbt_text("path")` | text | Text NBT at `path` on the current entity; usable in message expressions. |
+| `block_nbt_int("path")` | `Int` | Integer NBT in the block at the current position. |
+| `block_nbt_matches(compound)` | `Int` | 1 if the block at the current position matches the NBT compound, otherwise 0. |
+| `block_matches("block[state]")` | `Int` | 1 if the block at the current position matches, otherwise 0. |
+| `position_int("x")`, `position_int("y")`, `position_int("z")` | `Int` | Floor of the current execution position on that axis. |
+| `predicate_matches(predicate)` | `Int` | 1 if the compile-time Minecraft predicate JSON matches, otherwise 0. |
+| `game_time()` | `Int` | Current game time in ticks. |
+| `gamerule_int("rule")` | `Int` | Current value of a numeric game rule. |
+| `player.health` | `Int` | Current primary player's health snapshot. Only in event hooks or `execute` blocks. |
+| `player.y` | `Int` | Current primary player's Y-coordinate snapshot. Only in event hooks or `execute` blocks. |
+
+`player.health` and `player.y` require a primary player. They are integer snapshots, so do not rely on fractional precision; use NBT predicates when exact fractional health matters. `predicate_matches` takes a compile-time predicate JSON object or array. Its conditions are evaluated by Minecraft, so valid 1.20.1 predicate JSON is required. The query returns 0 or 1.
+
+### Runtime commands
+
+| Statement | Effect |
 | --- | --- |
-| `crates/lang-frontend` | Spans, lexer, parser, AST, semantic analysis, compile-time values, diagnostics, selectors, NBT, hooks, and the analyzed program |
-| `crates/ir` | Control-flow IR, the optional IR optimizer, and `.bslir` encoding and decoding |
-| `crates/lang-backend` | Minecraft Java Edition 1.20.1 emission, commands, functions, predicates, tags, runtime resources, hook providers, marker carriers, and the target-level optimizer |
-| `crates/bsc-analyzer` | Compile sessions, diagnostics, in-memory pack artifacts, and read-only document queries |
-| `crates/bsc` | CLI commands, usage documents, pack publication, world installation, and `bsc skill` |
-| `crates/bsc-lsp` | Stdio Language Server Protocol adapter over `bsc-analyzer` |
-| `vscode/` | VS Code extension: check and build commands, generated-pack opening, and the `bsc-lsp` client |
-| `zed/` | Zed extension: Backslash language registration and `bsc-lsp` launch |
-| `tree-sitter/` | Backslash grammar used by editor syntax highlighting |
-| `res/` | Branding images and the root README's code-shelf source, render script, and PNG |
-| `examples/` | Compiling reference programs |
-| `tests/mc1201/` | Minecraft 1.20.1 probe input and runner |
-| `dev/` | Repository task workspace and task shims behind `run.ps1` and `run.sh` |
-| `dev/packaging/` | Windows MSI source and Linux package configuration |
-| `.github/` | GitHub Actions CI and release workflow |
-| `.agents/skills/changelog-entry/` | Changelog editor skill |
-| `.agents/skills/bsc/` | Installed copy of this skill |
-| `SKILL.md` | Source of this skill |
+| `tellraw(selector, text)` | Sends a chat message to the selector. `text` may be a string literal, a compile-time text local, or a runtime message expression. |
+| `actionbar(selector, text)` | Shows action-bar text to the selector, with the same text rules. |
+| `play_sound(selector, sound_id, source, volume, pitch)` | Plays a sound for the selector. `sound_id` and `source` are string literals; `volume` and `pitch` are compile-time `Int`s. |
+| `fill_relative(x1, y1, z1, x2, y2, z2, block)` | Fills a cuboid relative to the current position. All coordinates are compile-time `Int`s; `block` is a block ID or block-state string. |
+| `translate(dx, dy, dz)` | Teleports the primary entity by a relative offset. The offsets are compile-time `Int`s. |
+| `set_entity_score("key", value)` | Sets the managed score for the current entity. |
+| `set_location_score("key", value)` | Sets the managed score for the current position. |
+| `set_global_score("key", value)` | Sets the managed global score. |
+| `await wait(ticks)` | Suspends `main` for 1 through 1,000,000 ticks. Requires `std.time`; only valid in `main`. |
 
-## Branches
+The valid sound source names are `master`, `music`, `record`, `weather`, `block`, `hostile`, `neutral`, `player`, `ambient`, and `voice`.
 
-- `master` is the main line and the release branch. Release tags are created from it.
-- `next` is the integration branch for the next version. Prepare each upcoming version there and merge it into `master` for release.
-- Use `fix/` branches for fixes and `wip/` branches for work in progress.
-- History does not need to be linear. Merge commits are allowed; rebasing is not required.
+Managed scores use string keys made of lowercase letters, digits, and `_`. `entity_score`, `location_score`, and `global_score` read those scores; the matching `set_` functions write them. They start at 0 and persist in scoreboard data rather than being reset by reloads. Use them for per-entity, per-position, and global persistent state. The entity and location forms need an entity or position context, respectively. `p.entity_score.<key>` in a selector reads the same keys; `p.scores.<objective>` reads a normal vanilla scoreboard objective.
 
-## Build and test
+`state` in a hook is different. It is described under Hooks.
 
-Run tasks through `run.ps1 <task>` on Windows, `./run.sh <task>` on Unix, or `cargo dev <task>`.
+## Hooks
 
-| Task | Action |
-| --- | --- |
-| `fmt` | Format Rust sources |
-| `fmt-check` | Check Rust formatting |
-| `check` | Run workspace Clippy with warnings denied |
-| `test` | Run workspace Rust tests |
-| `compile` | Build `bsc` and compile a source to an isolated pack |
-| `golden-check` | Compare fixed input against committed goldens and check determinism |
-| `golden-update` | Regenerate the committed golden directory |
-| `extension-check` | Run VS Code tests: `--unit` for pnpm unit tests, `--host` for the Extension Host |
-| `export` | Build the ignored `build/` hand-off tree: release binaries, VSIX, Zed extension, README, and LICENSE |
-| `changelog` | Run the changelog editor |
-| `ci-agent` | Read-only gate: `fmt-check`, `check`, `test`, `golden-check`, and `extension-check --unit` |
+Hooks are top-level event declarations, not functions you can call. They are registered automatically in the generated pack and run after their event occurs.
 
-`run.ps1 ci-agent` is the final gate. Each task writes its report to `.cache/backslash/reports/<run-id>/report.txt`; task scratch data lives under `.cache/backslash/tmp/<run-id>/`.
+- `hook tick { ... }` runs every tick. `hook tick(period = <compile-time Int>) { ... }` runs every N ticks; N must be from 1 through 1,000,000. Tick hooks have no primary entity.
+- `hook stat("<namespace:path>", reaches = <compile-time Int>, player) { ... }` watches a per-player statistic and triggers when it reaches the threshold. Add `rearm = true` before the binding to re-arm after the statistic drops below the threshold: `hook stat("minecraft:time_since_rest", reaches = 72000, rearm = true, player) { ... }`. The default is one-shot. The last parameter is the only binding and is the primary player; use a name or `_`.
+- Other hooks have the form `hook <event>(<primary>, <payload>) { ... }` with exactly two bindings. The first binding is the event's primary player and can be named. The second binding must be `_` because only one event currently exposes a second payload:
+  - `hook player.target_hit(player, power)` exposes `power` as a second `Int` binding (the signal strength, 1 through 15).
+- Two event types accept filters before their bindings:
+  - `hook block.interact("minecraft:chest", player, _)` accepts an optional compile-time block-ID string as its first argument. The filter accepts an ID only, not tags or block states.
+  - `hook player.changed_dimension(from = "minecraft:overworld", to = "minecraft:the_nether", player, _)` accepts optional `from` and `to` dimension IDs.
+- The supported event hooks are:
 
-Before hand-off, run the final gate on the finished tree and report the exact commands, exit codes, report paths, and anything not run. Clean only task run directories you created.
+```text
+block.bee_nest_destroyed  block.interact  block.place
+entity.interact  item.consume
+player.bred_animals  player.brewed_potion  player.changed_dimension
+player.channeled_lightning  player.constructed_beacon  player.effects_changed
+player.enchanted_item  player.fall_from_height  player.filled_bucket
+player.hurt  player.hurt_entity  player.inventory_changed  player.item_damaged
+player.kill_entity  player.levitation  player.lightning_strike
+player.ride_entity_in_lava  player.shot_crossbow  player.slept_in_bed
+player.start_riding  player.tame_entity  player.target_hit
+player.traded_with_villager  player.used_ender_eye  player.used_totem
+player.using_item
+```
 
-`run.ps1 golden-update` regenerates files under `crates/bsc-analyzer/tests/golden/`.
+- The available `player.mined_*` events are: `player.mined_stone`, `player.mined_cobblestone`, `player.mined_deepslate`, `player.mined_dirt`, `player.mined_grass_block`, `player.mined_sand`, `player.mined_gravel`, `player.mined_oak_log`, `player.mined_iron_ore`, `player.mined_coal_ore`, `player.mined_copper_ore`, `player.mined_gold_ore`, `player.mined_diamond_ore`, `player.mined_redstone_ore`, `player.mined_emerald_ore`, `player.mined_lapis_ore`, `player.mined_netherrack`, `player.mined_granite`, `player.mined_diorite`, `player.mined_andesite`, `player.mined_tuff`, `player.mined_basalt`, `player.mined_blackstone`, `player.mined_end_stone`, and `player.mined_obsidian`.
+- Event hooks observe after the event. They cannot cancel or modify it. Some events can fire repeatedly for one action (for example `player.using_item`, `player.levitation`, and `player.ride_entity_in_lava`); use `state` or per-entity scores to guard one-time behavior.
+- `state name = <compile-time Int>;` is allowed only at the start of a hook body. It is private to that hook, shared by all invocations of that hook (not per player or per entity), and reset to its initial value on a pack load or `/reload`. Use `entity_score` for per-player persistent state. A state variable is a runtime local and is not visible inside an `execute` block.
+- In a non-tick hook, `self` and a named primary binding refer to the primary player. Execution position is not guaranteed to be the player's position; use `execute at self` when you need position-based operations. In a tick hook, use `execute as select(...) at @s` to establish entity and position context.
+- Hook bodies are synchronous and cannot use `await`.
+- There are no join, leave, death, or item-use hooks. There is no event cancellation hook.
 
-`run.ps1 extension-check --host` builds debug `bsc` and `bsc-lsp` and runs the VS Code Extension Host tests through `VSCODE_EXECUTABLE` or a standard VS Code installation.
+This complete program records a per-player best hit and reports it through the hook payload:
 
-`run.ps1 export` builds release `bsc` and `bsc-lsp` into `build/bin/`, packages the VS Code extension into `build/vscode/backslash.vsix`, copies the Zed extension into `build/zed/`, and copies `README.md` and `LICENSE` into `build/`.
+```bsl
+namespace targetbest;
 
-## Compiler flow
+use std.exe;
 
-1. `lang-frontend` turns source files into an analyzed program and diagnostics.
-2. `ir` lowers analyzed functions into basic blocks and terms with explicit operations and effects.
-3. `lang-backend` emits commands, functions, predicates, tags, and runtime resources for Minecraft Java Edition 1.20.1.
-4. `bsc-analyzer` runs the stages, packages artifacts, and serves document queries to the CLI and `bsc-lsp`.
+hook player.target_hit(player, power) {
+    let best = entity_score("best_hit");
+    if power > best {
+        set_entity_score("best_hit", power);
+        tellraw(player, "New best hit: " + power + "/15");
+    } else {
+        tellraw(player, "Best hit: " + best + "/15");
+    };
+}
 
-The workspace version lives in `[workspace.package] version` of `Cargo.toml`. The VS Code extension version lives in `vscode/package.json`.
+fn main() {}
+```
 
-## CLI and help
+`entity_score("best_hit")` starts at 0 for each player and persists. The hook provides `power` as a runtime `Int`.
 
-The CLI is a mingling shell. Commands live in `crates/bsc/src/cmd_*.rs`; `main.rs` wires setups, hooks, and help. Command usage lives in `crates/bsc/usage/*.help`. Keep those files aligned with every command, option, and behavior they describe, and keep the `#[metadata(...)]` command descriptions aligned with them. Each help file states the command usage, options, and current behavior that a user needs to choose and run the command.
+## NBT
 
-The built-in command words are `check`, `build`, and `skill`; `__compile` is the hidden direct-file command. A first argument ending in `.bsl` or `.bslir` dispatches to `__compile`. An unknown first word dispatches to a sibling `bsc-<word>` executable when present. Add new built-in command words to `crates/bsc/src/external.rs`.
+NBT literals use a JSON-like SNBT form. They can be stored in `const` and passed to `block_nbt_matches` and `mc_*` command wrappers. Runtime values cannot appear inside an NBT literal.
 
-Command results use stdout; diagnostics, errors, and runtime logs use stderr. Machine modes write JSON Lines to stdout, and the JSON schema and exit codes are part of the interface. Keep argument parsing in the picker and route command results through the shared report renderer.
+- Compounds use `{ key: value, ... }`, lists use `[...]`, and typed arrays use `[B; ...]`, `[I; ...]`, or `[L; ...]`.
+- NBT scalars may have suffixes: `b` for byte, `s` for short, `L` for long, `f` for float, `d` for double. Plain integers are allowed.
+- Strings inside NBT may be single- or double-quoted. This is data inside an NBT literal, not a general string variable or a string `const`.
+- Comments inside literals are `//`. Trailing commas are allowed.
+- `const NAME = { ... };` creates an NBT constant. NBT constants can be used inline or by name.
 
-`bsc skill install` writes this repository's `SKILL.md` to `.agents/skills/bsc/SKILL.md` in the current directory. `bsc skill uninstall` removes `.agents/skills/bsc`.
+NBT queries:
 
-## Source and documentation
+- `entity_nbt_int("path")` and `entity_nbt_text("path")` read the current entity's NBT at a path. `block_nbt_int("path")` reads the current block entity's NBT.
+- `block_nbt_matches(compound)` returns 1 when the block at the current position matches the compound pattern, otherwise 0.
+- A path string uses ordinary NBT path syntax with compound keys, list indexes, and simple filters, for example `Inventory[{Slot:0b}].id`.
 
-- Rust crates deny warnings, missing docs, `rust_2018_idioms`, and Clippy pedantic and nursery lints. Document public items and keep modules focused.
-- Read the current files and commands before changing them. The tree is authoritative for paths, names, and behavior.
-- Comments explain why the code is shaped this way and describe current behavior. Use the repository markers for escape hatches: `// SAFETY:`, `// UNWRAP:`, `// PANIC:`, and `// WORKAROUND:`.
-- README files use the sections `## Introduction` and `## Boundaries`. Crate and area READMEs state what the component is, what it does, and what belongs elsewhere. The root README is a product overview with a centered hero, summary badges, feature highlights, and a dark rendered code preview; keep its claims and visuals current.
-- Usage documents state each command and option directly and describe the current behavior that a user needs. README files and skills describe current content and the actions an agent should take.
-- Documentation prose uses the paths and interfaces in this repository and states their current behavior.
-- The root README's dark code preview is generated from `res/code-shelf/index.html` by `node res/code-shelf/render.mjs` (headless Chrome, Chromium, or Edge; `CHROME_PATH` overrides detection). Refresh the PNG when the page or its source example changes.
-- Golden outputs are generated data. `run.ps1 golden-update` regenerates them; tests compare against the committed copies.
-- Repository content is written in English with plain ASCII punctuation; reply to the user in the language they use.
-- Compiler core crates stay independent of Node, editor APIs, and UI frameworks. Shared Rust dependency versions use `[workspace.dependencies]`; `dev/` and `vscode/` stay outside the root Cargo workspace.
+The typed language has no NBT write primitive. To change block, item, or entity data, use the command wrappers, for example `mc_data` or `mc_item`. In a command-wrapper argument, an NBT constant can be appended to an item text token with `+`, for example `"minecraft:diamond_sword" + SWORD_NBT`. The compiler inserts the compound into the command argument.
 
-## Language and runtime
+Block NBT functions act on the current execution position. Use `execute at target_block("minecraft:chest")` or `execute at nearest_block("minecraft:chest", 5)` to move to the intended block before querying it.
 
-New syntax and runtime behavior use general language primitives lowered by `lang-backend`. A dedicated primitive is justified when the same need appears in at least 8 of 10 scripts; otherwise compose existing primitives in scripts or libraries.
+This complete program shows a block-interaction hook with a block filter, `target_block`, and a named NBT constant:
 
-A requested behavior that needs a Minecraft command uses a general typed language primitive lowered by the backend. Scripts use typed primitives; the legacy `raw(...)` builtin remains available in compiler tests that exercise that surface.
+```bsl
+namespace chestwatch;
 
-Examples under `examples/` compile through the normal compiler and remain raw-free. Use descriptive names without round numbers.
+use std.exe;
 
-Runtime behavior that depends on Minecraft commands is verified on an unmodified Minecraft Java Edition 1.20.1 server. Record the server version, pack digest, probe commands, and relevant log output. VS Code editor behavior is verified through the Extension Host runner used by `run.ps1 extension-check --host`.
+const DIAMOND_CHEST = { CustomName: '{"text":"diamond"}' };
 
-## Dependencies and packaging
+hook block.interact("minecraft:chest", player, _) {
+    execute at target_block("minecraft:chest") {
+        if block_nbt_matches(DIAMOND_CHEST) > 0 {
+            tellraw(self, "That is the diamond chest");
+        };
+    };
+}
 
-The `bsc` CLI leaf crate uses mingling for command parsing, metadata, and help. Keep mingling in that crate and use the existing shared CLI adapter.
+fn main() {}
+```
 
-The VS Code extension has no runtime package dependencies and uses pnpm with its own lockfile. Dependency changes are deliberate and use the workspace dependency table for shared Rust versions.
+The block filter limits the hook to chest interactions. Since the event carries no block position, `execute at target_block("minecraft:chest")` positions the query at the chest in the player's view.
 
-## Changelog and release
+## Minecraft command wrappers
 
-Load the `changelog-entry` skill when a change affects shipped behavior. Its hand-written source is `dev/changelog/details.md`; `dev/changelog/changelog.md` is generated from it. Run the editor through `run.ps1 changelog <command>` or `./run.sh changelog <command>`; drafts and backups live under the ignored `dev/changelog/.tmp/`.
+Every supported Minecraft command root has a function named `mc_<command>`. These wrappers need no import and are an escape hatch for commands not covered by the typed primitives.
 
-Archive the newest `(Unreleased)` section with the changelog editor when preparing a release. The archived section and the generated summary are committed before the release tag.
+- All arguments are compile-time: text, `Int`s, selectors, selector constants, `select(...)`, `self`, and NBT literals or constants. Runtime locals and runtime query results cannot be passed to a wrapper.
+- Text arguments are inserted as plain command tokens, not automatically quoted. Include any quotes the vanilla command needs.
+- The compiler validates the command root and basic token structure, not the full Minecraft command grammar. Use valid Minecraft Java Edition 1.20.1 syntax.
+- The `mc_` prefix is reserved for function names.
+- For example, these are valid statements inside a function or hook:
 
-The GitHub Actions workflow runs the check matrix on pushes and pull requests. The editor package job also runs the VS Code extension unit tests. A tag push also builds and publishes a GitHub release; the tag version, with an optional leading `v`, must match `Cargo.toml`, `vscode/package.json`, `zed/extension.toml`, and `zed/Cargo.toml`. The release body is the archived version section of `dev/changelog/changelog.md`, with its detail links made absolute on GitHub. The release publishes `backslash-<version>.vsix`, `backslash-zed-extension-<version>.zip`, `backslash-treesitter-<version>.zip`, `backslash-<version>.msi`, and the static musl packages `backslash-musl-<version>.deb`, `backslash-musl-<version>.rpm`, and `backslash-musl-<version>.pkg.tar.zst`. Branch pushes build and upload the same packages as workflow artifacts without creating a release. The Windows package uses WiX 5.0.2 from `dev/packaging/windows/backslash.wxs`; the Linux packages use nFPM 2.48.0 from `dev/packaging/linux/nfpm.yaml`.
+  ```text
+  mc_time("set", "day");
+  mc_weather("clear");
+  mc_give(@a, "minecraft:stone", 64);
+  ```
 
-## Maintaining this skill
+The available roots are:
 
-This file is the source for the `bsc` skill. Edit it when repository content changes, then run `bsc skill install` to refresh `.agents/skills/bsc/SKILL.md`.
+```text
+advancement attribute bossbar clear clone damage data datapack defaultgamemode
+difficulty effect enchant execute experience fill fillbiome forceload function
+gamemode gamerule give help item kill list locate loot me msg particle place
+playsound recipe reload return ride say schedule scoreboard seed setblock
+setworldspawn spawnpoint spectate spreadplayers stopsound summon tag team
+teammsg teleport tell tellraw time title tm tp trigger w weather worldborder xp
+```
+
+Commands that require operator permissions beyond data-pack execution are not available.
+
+## CLI and pack installation
+
+The common commands are `bsc check <file>` and `bsc build <file>`. The full option list is available through `bsc --help`, `bsc check --help`, and `bsc build --help`.
+
+- `bsc check <file>` accepts a `.bsl` file and reports diagnostics without writing a pack.
+- `bsc build <file>` writes a data pack. The default output is `dist/<namespace>/`. Use `-o <dir>` or `--output <dir>` to choose another directory.
+- `bsc build <file> --level <save-directory-or-level.dat>` installs the pack into a Minecraft save after building.
+- `bsc build <file> -i <other.bsl>` includes another file in the same build. Each included file is a separate namespace program and must have its own `namespace` and `fn main()`.
+- Without a file argument, `bsc build` looks for `backslash.json`, `src/main.bsl`, or `src/lib.bsl`. `backslash.json` accepts `source`, `includes`, `output`, and `level`.
+- `--message-format json` on check or build emits JSON Lines for tooling. Run the help commands for the remaining options.
+- `bsc build` exits successfully only when compilation succeeds. Errors include file locations. Fix errors reported by `bsc check` before building.
+
+To run the pack, load it into a world (or use `--level`), run `/reload`, and start `main` with `/function <namespace>:main`. Hooks start automatically after the pack loads.
+
+## Common errors
+
+- Missing `fn main()`: every file needs exactly one `fn main()` with no parameters and no return value.
+- `tellraw`, `actionbar`, `play_sound`, `fill_relative`, `translate`, and the `set_*_score` functions are unavailable: add `use std.exe;`.
+- `wait` is unavailable: add `use std.time;`.
+- `if (x > 0)` fails: write `if x > 0`. `if` and `while` conditions take no parentheses.
+- `if a && b` or `if a || b` fails: nest conditions with separate `if` blocks. `&&` is valid only inside a `select` predicate.
+- `let x = "text" + runtimeValue;` fails: compile-time text locals cannot contain runtime values. Write the message expression directly in `tellraw` or `actionbar`.
+- Runtime values in `const`, selector predicates, hook periods or filters, `wait` ticks, or `mc_*` arguments fail: those positions require compile-time values.
+- A runtime local declared outside an `execute` block is not visible inside it. You cannot pass outer runtime locals in; recompute them using queries, compile-time constants, or the runtime context.
+- `player.health` or `player.y` is unknown in `main` or a tick hook: these names require an event hook or an `execute` block with a player as `@s`.
+- `self` is unknown in a tick hook: use `execute as <selector> at @s { ... };` and `self` inside.
+- A second hook binding named something other than `_` is rejected: unless the event is `player.target_hit`, ignore the second binding with `_`.
+- A selector literal with arguments fails: use `select`, not `@a[...]`. Selector predicates cannot use `||` or score `!=`.
+- `let` with the same name as a visible variable fails: Backslash does not allow shadowing. Use assignment for runtime variables, or choose another name.
+- `return` inside `if` or `while` fails. Use one top-level return in a pure `Int` function.
+- A `while` loop may stop after 1000 iterations. Use a tick hook for long-running behavior instead of a long loop.
+- `state` is rejected outside the start of a hook body. It is also not per-player and resets on load/reload; use `entity_score` for persistent per-player data.
+- `main` does nothing after loading a pack until it is called. Hooks in the same pack do run automatically.
+- Hook events cannot be cancelled, and there are no join, leave, death, or item-use hooks.
+- `mc_*` arguments are compile-time tokens, and text tokens are not auto-quoted. Use a typed primitive for runtime values.

@@ -387,7 +387,7 @@ Usage: bsc <COMMAND> [ARGUMENTS]
 Commands:
   check <SOURCE> [OPTIONS]  Check a .bsl or .bslir source
   build [SOURCE] [OPTIONS]  Build a data pack or textual IR
-  skill <COMMAND>           Install or remove the bsc skill in the current directory
+  skill <COMMAND>           Install or remove the bsc skill for the current user or a project
 
 Options:
   --backend <VERSION>       Minecraft backend version (1.20.1)

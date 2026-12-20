@@ -1,5 +1,5 @@
-{skill} <command> "Install or remove the bsc skill in the current directory"
+{skill} <command> "Install or remove the bsc skill for the current user or a project"
 ""
 :COMMANDS
-{install} "Install .agents/skills/bsc/SKILL.md"
-{uninstall} "Remove .agents/skills/bsc"
+{install} "Install the bsc skill for the current user"
+{uninstall} "Remove the bsc skill for the current user"

@@ -49,7 +49,7 @@ fn repository_example() -> PathBuf {
         .join("hello.bsl")
 }
 
-fn repository_skill() -> PathBuf {
+fn public_skill() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
@@ -57,11 +57,23 @@ fn repository_skill() -> PathBuf {
 }
 
 fn run_bsc(cwd: Option<&Path>, args: &[&str], stdin: Option<&str>) -> Output {
+    run_bsc_with_env(cwd, args, stdin, &[])
+}
+
+fn run_bsc_with_env(
+    cwd: Option<&Path>,
+    args: &[&str],
+    stdin: Option<&str>,
+    envs: &[(&str, &str)],
+) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_bsc"));
     command.args(args);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(directory) = cwd {
         command.current_dir(directory);
+    }
+    for (key, value) in envs {
+        command.env(key, value);
     }
     if stdin.is_some() {
         command.stdin(Stdio::piped());
@@ -463,40 +475,117 @@ fn help_and_version_are_available_without_a_command() {
     let install = run_bsc(None, &["skill", "install", "--help"], None);
     assert!(install.status.success());
     assert!(text(&install.stdout).contains("Usage: bsc skill install"));
+    assert!(text(&install.stdout).contains("--project"));
+    assert!(text(&install.stdout).contains("user's home directory"));
     let uninstall = run_bsc(None, &["skill", "uninstall", "--help"], None);
     assert!(uninstall.status.success());
     assert!(text(&uninstall.stdout).contains("Usage: bsc skill uninstall"));
+    assert!(text(&uninstall.stdout).contains("--project"));
+    assert!(text(&uninstall.stdout).contains("user's home directory"));
     let version = run_bsc(None, &["--version"], None);
     assert!(version.status.success());
     assert!(text(&version.stdout).starts_with("bsc "));
 }
 
 #[test]
-fn skill_install_and_uninstall_manage_the_project_skill() {
-    let temp = TempDir::new("skill");
-    let installed = temp.path().join(".agents/skills/bsc/SKILL.md");
-    let other = temp.path().join(".agents/skills/changelog-entry/SKILL.md");
+fn skill_install_and_uninstall_manage_the_user_skill_by_default() {
+    let home = TempDir::new("skill-home");
+    let project = TempDir::new("skill-project");
+    let home_text = home.path().to_string_lossy().into_owned();
+    let envs = [
+        ("HOME", home_text.as_str()),
+        ("USERPROFILE", home_text.as_str()),
+    ];
+    let installed = home.path().join(".agents/skills/bsc/SKILL.md");
+    let other = home.path().join(".agents/skills/changelog-entry/SKILL.md");
     fs::create_dir_all(other.parent().unwrap()).unwrap();
     fs::write(&other, "other skill").unwrap();
 
-    let install = run_bsc(Some(temp.path()), &["skill", "install"], None);
+    let install = run_bsc_with_env(Some(project.path()), &["skill", "install"], None, &envs);
     assert!(install.status.success(), "{}", text(&install.stderr));
     assert_eq!(
         fs::read_to_string(&installed).unwrap(),
-        fs::read_to_string(repository_skill()).unwrap()
+        fs::read_to_string(public_skill()).unwrap()
     );
-    fs::write(temp.path().join(".agents/skills/bsc/extra.txt"), "old").unwrap();
-    let reinstall = run_bsc(Some(temp.path()), &["skill", "install"], None);
+    assert!(!project.path().join(".agents/skills/bsc").exists());
+
+    fs::write(home.path().join(".agents/skills/bsc/extra.txt"), "old").unwrap();
+    let reinstall = run_bsc_with_env(Some(project.path()), &["skill", "install"], None, &envs);
     assert!(reinstall.status.success(), "{}", text(&reinstall.stderr));
-    assert!(!temp.path().join(".agents/skills/bsc/extra.txt").exists());
+    assert!(!home.path().join(".agents/skills/bsc/extra.txt").exists());
     assert!(other.is_file());
+    assert!(!project.path().join(".agents/skills/bsc").exists());
 
-    let uninstall = run_bsc(Some(temp.path()), &["skill", "uninstall"], None);
+    let uninstall = run_bsc_with_env(Some(project.path()), &["skill", "uninstall"], None, &envs);
     assert!(uninstall.status.success(), "{}", text(&uninstall.stderr));
-    assert!(!temp.path().join(".agents/skills/bsc").exists());
+    assert!(!home.path().join(".agents/skills/bsc").exists());
     assert!(other.is_file());
 
-    let again = run_bsc(Some(temp.path()), &["skill", "uninstall"], None);
+    let again = run_bsc_with_env(Some(project.path()), &["skill", "uninstall"], None, &envs);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+}
+
+#[test]
+fn skill_install_and_uninstall_manage_the_project_skill_with_project() {
+    let home = TempDir::new("skill-home");
+    let project = TempDir::new("skill-project");
+    let home_text = home.path().to_string_lossy().into_owned();
+    let envs = [
+        ("HOME", home_text.as_str()),
+        ("USERPROFILE", home_text.as_str()),
+    ];
+    let user_installed = home.path().join(".agents/skills/bsc/SKILL.md");
+    let installed = project.path().join(".agents/skills/bsc/SKILL.md");
+    let other = project
+        .path()
+        .join(".agents/skills/changelog-entry/SKILL.md");
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::write(&other, "other skill").unwrap();
+
+    let user = run_bsc_with_env(Some(project.path()), &["skill", "install"], None, &envs);
+    assert!(user.status.success(), "{}", text(&user.stderr));
+
+    let install = run_bsc_with_env(
+        Some(project.path()),
+        &["skill", "install", "--project"],
+        None,
+        &envs,
+    );
+    assert!(install.status.success(), "{}", text(&install.stderr));
+    assert_eq!(
+        fs::read_to_string(&installed).unwrap(),
+        fs::read_to_string(public_skill()).unwrap()
+    );
+    assert!(user_installed.is_file());
+
+    fs::write(project.path().join(".agents/skills/bsc/extra.txt"), "old").unwrap();
+    let reinstall = run_bsc_with_env(
+        Some(project.path()),
+        &["skill", "install", "--project"],
+        None,
+        &envs,
+    );
+    assert!(reinstall.status.success(), "{}", text(&reinstall.stderr));
+    assert!(!project.path().join(".agents/skills/bsc/extra.txt").exists());
+    assert!(other.is_file());
+
+    let uninstall = run_bsc_with_env(
+        Some(project.path()),
+        &["skill", "uninstall", "--project"],
+        None,
+        &envs,
+    );
+    assert!(uninstall.status.success(), "{}", text(&uninstall.stderr));
+    assert!(!project.path().join(".agents/skills/bsc").exists());
+    assert!(other.is_file());
+    assert!(user_installed.is_file());
+
+    let again = run_bsc_with_env(
+        Some(project.path()),
+        &["skill", "uninstall", "--project"],
+        None,
+        &envs,
+    );
     assert!(again.status.success(), "{}", text(&again.stderr));
 }
 
