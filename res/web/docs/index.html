@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Backslash Docs</title>
+  <meta</title> name="description" content="Backslash language and toolchain documentation.">
+  <link rel="icon" type="image/svg+xml" href="../../logo.svg">
+  <link rel="stylesheet" href="css/docs.css">
+  <script>
+    (function () {
+      var theme = "dark";
+      try {
+        var params = new URLSearchParams(window.location.search);
+        var requested = params.get("theme");
+        var stored = localStorage.getItem("bsc-docs-theme");
+        if (requested === "light" || requested === "dark") {
+          theme = requested;
+        } else if (stored === "light" || stored === "dark") {
+          theme = stored;
+        } else if (
+          window.matchMedia &&
+          window.matchMedia("(prefers-color-scheme: light)").matches
+        ) {
+          theme = "light";
+        }
+      } catch (e) {
+        /* keep dark */
+      }
+      document.documentElement.setAttribute("data-theme", theme);
+    })();
+  </script>
+  <script>
+    window.$docsify = {
+      name: "Backslash Docs",
+      nameLink: "#/",
+      loadSidebar: true,
+      maxLevel: 0,
+      subMaxLevel: 0,
+      auto2top: true,
+      homepage: "README.md",
+      plugins: [],
+      search: {
+        placeholder: "Search docs",
+        noData: "No results.",
+        depth: 3,
+        paths: "auto",
+      },
+      "flexible-alerts": {
+        style: "flat",
+      },
+      shellSimulation: {
+        interval: 70,
+        loopDelay: 3500,
+      },
+    };
+  </script>
+</head>
+<body>
+  <header class="docs-topbar">
+    <a class="docs-brand" href="../index.html">
+      <img src="../../logo.svg" alt="">
+      <span class="docs-brand-name">backslash</span>
+      <span class="docs-brand-tag">Docs</span>
+    </a>
+    <nav class="docs-nav">
+      <a class="docs-link" href="../index.html">Home</a>
+      <a class="docs-link" href="https://github.com/catilgrass/backslash" target="_blank" rel="noreferrer">GitHub</a>
+      <button class="theme-btn" id="theme-toggle" type="button" aria-label="Switch color theme" title="Toggle theme">
+        <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M20 15.5A8 8 0 0 1 8.5 4a8 8 0 1 0 11.5 11.5Z"/>
+        </svg>
+        <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/>
+          <path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/>
+        </svg>
+      </button>
+      <button class="nav-toggle" id="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 6h18M3 12h18M3 18h18"/>
+        </svg>
+      </button>
+    </nav>
+  </header>
+
+  <div class="docs-scrim" id="docs-scrim"></div>
+  <div id="app"></div>
+
+  <noscript>
+    <p style="padding: 80px 24px; text-align: center">Enable JavaScript to read the documentation.</p>
+  </noscript>
+
+  <script src="scripts/docsify.min.js"></script>
+  <script src="scripts/search.js"></script>
+  <script src="scripts/prism-bash.min.js"></script>
+  <script src="scripts/prism-toml.min.js"></script>
+  <script src="scripts/prism-rust.js"></script>
+  <script src="scripts/prism-bsl.js"></script>
+  <script src="scripts/prism-mcfunction.js"></script>
+  <script src="scripts/prism-json.js"></script>
+  <script src="scripts/docsify-plugin-flexible-alerts.js"></script>
+  <script src="scripts/docsify-plugin-prevnext.js"></script>
+  <script src="scripts/docsify-plugin-shell-simulation.js"></script>
+  <script src="scripts/docsify-plugin-file-tree.js"></script>
+  <script src="scripts/docsify-plugin-diff.js"></script>
+  <script src="scripts/docsify-plugin-line-highlight.js"></script>
+  <script src="scripts/code-line-numbers.js"></script>
+  <script src="scripts/code-line-stripes.js"></script>
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const themeBtn = document.getElementById("theme-toggle");
+
+      function updateThemeLabel(theme) {
+        themeBtn.setAttribute(
+          "aria-label",
+          theme === "dark" ? "Switch to light theme" : "Switch to dark theme",
+        );
+      }
+
+      function setTheme(theme) {
+        root.setAttribute("data-theme", theme);
+        updateThemeLabel(theme);
+        try {
+          localStorage.setItem("bsc-docs-theme", theme);
+        } catch (e) {
+          /* ignore */
+        }
+      }
+
+      updateThemeLabel(root.getAttribute("data-theme") || "dark");
+      themeBtn.addEventListener("click", function () {
+        setTheme(root.getAttribute("data-theme") === "dark" ? "light" : "dark");
+      });
+
+      const body = document.body;
+      const navToggle = document.getElementById("nav-toggle");
+      const scrim = document.getElementById("docs-scrim");
+
+      function setNav(open) {
+        body.classList.toggle("docs-nav-open", open);
+        navToggle.setAttribute("aria-expanded", String(open));
+      }
+
+      navToggle.addEventListener("click", function () {
+        setNav(!body.classList.contains("docs-nav-open"));
+      });
+      scrim.addEventListener("click", function () {
+        setNav(false);
+      });
+      window.addEventListener("keydown", function (event) {
+        if (event.key === "Escape") setNav(false);
+      });
+
+      if (window.$docsify) {
+        window.$docsify.plugins = (window.$docsify.plugins || []).concat(
+          function (hook) {
+            hook.doneEach(function () {
+              setNav(false);
+            });
+          },
+        );
+      }
+    })();
+  </script>
+</body>
+</html>

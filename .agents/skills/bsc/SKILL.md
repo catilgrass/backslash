@@ -152,6 +152,7 @@ Command results use stdout; diagnostics, errors, and runtime logs use stderr. Ma
 - Usage documents state each command and option directly and describe the current behavior that a user needs. README files and skills describe current content and the actions an agent should take.
 - Documentation prose uses the paths and interfaces in this repository and states their current behavior.
 - The root README's dark code preview is generated from `res/code-shelf/index.html` by `node res/code-shelf/render.mjs` (headless Chrome, Chromium, or Edge; `CHROME_PATH` overrides detection). Refresh the PNG when the page or its source example changes.
+- The docs site lives under `res/web/docs/` (docsify with local scripts and a low-saturation theme). `res/web/docs/_sidebar.md` is generated from the pages; use the `docs-sidebar` skill to refresh it after adding, renaming, or removing pages. Serve the site with `./run.sh http-preview`.
 - Golden outputs are generated data. `run.ps1 golden-update` regenerates them; tests compare against the committed copies.
 - Repository content is written in English with plain ASCII punctuation; reply to the user in the language they use.
 - Compiler core crates stay independent of Node, editor APIs, and UI frameworks. Shared Rust dependency versions use `[workspace.dependencies]`; `dev/` and `vscode/` stay outside the root Cargo workspace.

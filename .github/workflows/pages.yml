@@ -84,7 +84,7 @@ jobs:
             exit 1
           fi
           mkdir -p _site/res/web
-          cp res/web/index.html _site/res/web/index.html
+          cp -R res/web/. _site/res/web/
           cp res/logo.svg _site/res/
           cp res/logo-*.png _site/res/
           cp README.md LICENSE _site/
