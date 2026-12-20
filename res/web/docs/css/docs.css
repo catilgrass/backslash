@@ -210,7 +210,8 @@ body {
   transition: color 0.15s ease;
 }
 
-.docs-link:hover {
+.docs-link:hover,
+.docs-link.is-active {
   color: var(--accent-warm);
 }
 

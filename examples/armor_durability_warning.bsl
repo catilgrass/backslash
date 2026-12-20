@@ -1,3 +1,10 @@
+// ---
+// name: Armor Durability Warning
+// description: Track wearable armor durability from item damage and warn a player once when a slot is nearly broken.
+// category: ticks
+// labels: ["selectors", "nbt", "execute", "scores"]
+// ---
+
 namespace armordurability;
 
 use std.exe;

@@ -1,3 +1,10 @@
+// ---
+// name: Wandering Trader Alert
+// description: Scan every vanilla dimension for loaded wandering traders and announce each once to nearby players.
+// category: ticks
+// labels: ["selectors", "nbt", "execute", "scores"]
+// ---
+
 namespace wanderingtraderalert;
 
 use std.exe;

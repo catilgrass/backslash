@@ -1,3 +1,10 @@
+// ---
+// name: Potion Effect Expiry Alert
+// description: Track each player's active potion effects independently and warn when an effect reaches its final ten seconds.
+// category: ticks
+// labels: ["selectors", "nbt", "execute", "scores"]
+// ---
+
 namespace potionexpiry;
 
 use std.exe;

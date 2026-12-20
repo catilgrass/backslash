@@ -1,3 +1,10 @@
+// ---
+// name: Speed Sword Diamond Chest
+// description: Give a speed sword from a chest whose CustomName is the canonical text component diamond.
+// category: blocks
+// labels: ["nbt", "execute", "items"]
+// ---
+
 namespace speedsword;
 
 use std.exe;

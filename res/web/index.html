@@ -159,6 +159,18 @@
       color: var(--yellow);
     }
 
+    .toplink-cta {
+      padding: 7px 9px;
+      border: 1px solid var(--blue);
+      background: var(--blue);
+      color: var(--yellow);
+    }
+
+    .toplink-cta:hover {
+      border-color: var(--yellow);
+      color: var(--yellow);
+    }
+
     .lang {
       display: inline-flex;
       border: 1px solid var(--line);
@@ -237,31 +249,12 @@
       to { transform: translateY(-6px); }
     }
 
-    .eyebrow {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 7px 10px;
-      border: 1px solid var(--line);
-      background: rgba(7, 11, 28, 0.72);
-      color: var(--blue-soft);
-      font: 600 11px/1 var(--mono);
-      letter-spacing: 0.14em;
-    }
-
-    .eyebrow-dot {
-      width: 6px;
-      height: 6px;
-      background: var(--yellow);
-      animation: blink 1.6s steps(2, start) infinite;
-    }
-
     @keyframes blink {
       50% { opacity: 0; }
     }
 
     h1 {
-      margin: 16px 0 12px;
+      margin: 0 0 12px;
       color: var(--ink);
       font: 800 clamp(32px, 7.8vw, 82px) / 0.98 var(--mono);
       letter-spacing: -0.03em;
@@ -292,45 +285,47 @@
       line-height: 1.55;
     }
 
-    .chips {
+    .hero-actions {
       display: flex;
       flex-wrap: wrap;
       justify-content: center;
-      gap: 8px;
-      margin-bottom: 22px;
+      gap: 12px;
     }
 
-    .chips span {
-      padding: 5px 9px;
-      border: 1px solid rgba(2, 10, 255, 0.45);
-      background: rgba(7, 11, 28, 0.55);
-      color: var(--muted);
-      font: 600 11px/1 var(--mono);
-      letter-spacing: 0.05em;
-      text-transform: uppercase;
-    }
-
-    .cmdline {
+    .btn {
       display: inline-flex;
       align-items: center;
-      gap: 10px;
-      padding: 12px 15px;
-      border: 1px solid var(--line);
-      background: linear-gradient(180deg, #080c20, #05070f);
-      box-shadow: 6px 6px 0 rgba(2, 10, 255, 0.35);
-      color: var(--ink);
-      font: 600 14px/1 var(--mono);
+      gap: 8px;
+      padding: 11px 18px;
+      border: 1px solid var(--blue);
+      font: 700 13px/1 var(--mono);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      text-decoration: none;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
     }
 
-    .cmd-prompt {
-      color: var(--yellow);
-    }
-
-    .cmd-caret {
-      width: 8px;
-      height: 15px;
+    .btn-primary {
+      border-color: var(--yellow);
       background: var(--yellow);
-      animation: blink 1.05s steps(2, start) infinite;
+      color: #05070f;
+      box-shadow: 5px 5px 0 rgba(2, 10, 255, 0.4);
+    }
+
+    .btn-primary:hover {
+      border-color: var(--blue-soft);
+      background: var(--blue-soft);
+    }
+
+    .btn-ghost {
+      border-color: var(--line);
+      background: rgba(7, 11, 28, 0.6);
+      color: var(--ink);
+    }
+
+    .btn-ghost:hover {
+      border-color: var(--yellow);
+      color: var(--yellow);
     }
 
     /* ---------- compiler demo ---------- */
@@ -718,9 +713,7 @@
       .backdrop-scan,
       .hero-mark::before,
       .hero-mark img,
-      .eyebrow-dot,
       h1 .slash,
-      .cmd-caret,
       .code-caret,
       .flow-track::before,
       .flow-track::after {
@@ -743,12 +736,14 @@
     </a>
     <nav class="topnav">
       <a class="toplink" href="docs/">Docs</a>
+      <a class="toplink" href="examples/">Examples</a>
       <a class="toplink" href="https://github.com/catilgrass/backslash" target="_blank" rel="noreferrer">GitHub</a>
       <a class="toplink" href="../../README.md">README</a>
       <div class="lang" role="group" aria-label="Language">
         <button type="button" class="lang-btn" data-set-lang="zh" aria-pressed="false">中</button>
         <button type="button" class="lang-btn" data-set-lang="en" aria-pressed="true">EN</button>
       </div>
+      <a class="toplink toplink-cta" href="download/" data-en="Download" data-zh="下载">Download</a>
     </nav>
   </header>
 
@@ -758,26 +753,13 @@
         <img src="../logo.svg" alt="Backslash logo">
       </div>
 
-      <div class="eyebrow">
-        <span class="eyebrow-dot"></span>
-        MINECRAFT JAVA 1.20.1
-      </div>
-
       <h1><span class="slash">\</span> Backslash <span class="slash">\</span></h1>
 
       <p class="tagline" data-en="A DSL for describing Minecraft data packs." data-zh="用于描述 Minecraft 数据包的 DSL。">A DSL for describing Minecraft data packs.</p>
 
-      <div class="chips">
-        <span data-en="Staged" data-zh="分阶段">Staged</span>
-        <span data-en="Typed" data-zh="强类型">Typed</span>
-        <span data-en="Deterministic" data-zh="确定性">Deterministic</span>
-        <span data-en="Vanilla" data-zh="纯原版">Vanilla</span>
-      </div>
-
-      <div class="cmdline" aria-hidden="true">
-        <span class="cmd-prompt">$</span>
-        <span>bsc build hello.bsl</span>
-        <span class="cmd-caret"></span>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="download/" data-en="Download" data-zh="下载">Download</a>
+        <a class="btn btn-ghost" href="https://github.com/catilgrass/backslash" target="_blank" rel="noreferrer">GitHub</a>
       </div>
     </section>
 

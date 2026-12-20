@@ -1,3 +1,10 @@
+// ---
+// name: Sleep Vote Progress
+// description: Show live sleep-vote progress on the action bar from the non-spectator players in the Overworld.
+// category: ticks
+// labels: ["selectors", "nbt", "execute", "predicates"]
+// ---
+
 namespace sleepvoteprogress;
 
 use std.exe;

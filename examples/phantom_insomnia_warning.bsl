@@ -1,3 +1,10 @@
+// ---
+// name: Phantom Insomnia Warning
+// description: Use a rearming statistic hook to warn players once when they have not slept for three in-game days.
+// category: stats
+// labels: ["selectors", "execute", "tellraw", "sounds"]
+// ---
+
 namespace insomniawarning;
 
 use std.exe;

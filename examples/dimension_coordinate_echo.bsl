@@ -1,3 +1,10 @@
+// ---
+// name: Dimension Coordinate Echo
+// description: Echo scaled Nether and Overworld coordinates when a player changes dimension, using floor division.
+// category: player
+// labels: ["player", "coordinates", "tellraw"]
+// ---
+
 namespace dimensionecho;
 
 use std.exe;

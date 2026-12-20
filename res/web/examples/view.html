@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Example</title> - Backslash</title>
+  <meta name="description" content="Backslash example source viewer.">
+  <link rel="icon" type="image/svg+xml" href="../../logo.svg">
+  <link rel="stylesheet" href="../docs/css/docs.css">
+  <link rel="stylesheet" href="examples.css">
+  <script>
+    (function () {
+      var theme = "dark";
+      try {
+        var params = new URLSearchParams(window.location.search);
+        var requested = params.get("theme");
+        var stored = localStorage.getItem("bsc-docs-theme");
+        if (requested === "light" || requested === "dark") {
+          theme = requested;
+        } else if (stored === "light" || stored === "dark") {
+          theme = stored;
+        } else if (
+          window.matchMedia &&
+          window.matchMedia("(prefers-color-scheme: light)").matches
+        ) {
+          theme = "light";
+        }
+      } catch (e) {
+        /* keep dark */
+      }
+      document.documentElement.setAttribute("data-theme", theme);
+    })();
+  </script>
+</head>
+<body>
+  <header class="docs-topbar">
+    <a class="docs-brand" href="../index.html">
+      <img src="../../logo.svg" alt="">
+      <span class="docs-brand-name">backslash</span>
+      <span class="docs-brand-tag">Examples</span>
+    </a>
+    <nav class="docs-nav">
+      <a class="docs-link" href="../index.html">Home</a>
+      <a class="docs-link" href="../docs/">Docs</a>
+      <a class="docs-link is-active" href="./">Examples</a>
+      <a class="docs-link" href="../download/">Download</a>
+      <a class="docs-link" href="https://github.com/catilgrass/backslash" target="_blank" rel="noreferrer">GitHub</a>
+      <button class="theme-btn" id="theme-toggle" type="button" aria-label="Switch color theme" title="Toggle theme">
+        <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M20 15.5A8 8 0 0 1 8.5 4a8 8 0 1 0 11.5 11.5Z"/>
+        </svg>
+        <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/>
+          <path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/>
+        </svg>
+      </button>
+    </nav>
+  </header>
+
+  <main class="viewer-page">
+    <a class="viewer-back" href="./">&#8592; Examples</a>
+
+    <div class="viewer-head">
+      <div>
+        <h1 id="title">Loading...</h1>
+        <p class="viewer-desc" id="desc"></p>
+        <div class="viewer-meta" id="meta"></div>
+      </div>
+      <a class="viewer-github" id="github-link" href="#" target="_blank" rel="noreferrer">View on GitHub &#8599;</a>
+    </div>
+
+    <section class="viewer-frame">
+      <div class="viewer-bar">
+        <span class="viewer-filename" id="filename">source.bsl</span>
+        <button class="code-tool-btn" id="copy-btn" type="button" title="Copy code" aria-label="Copy code">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="viewer-code-wrap" id="code-wrap">
+        <p class="viewer-loading" id="loading">Loading source...</p>
+        <pre class="viewer-code" id="code-pre" hidden><code id="code-body"></code></pre>
+        <div class="viewer-highlight" id="line-highlight"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const themeBtn = document.getElementById("theme-toggle");
+
+      function updateThemeLabel(theme) {
+        themeBtn.setAttribute(
+          "aria-label",
+          theme === "dark" ? "Switch to light theme" : "Switch to dark theme",
+        );
+      }
+
+      themeBtn.addEventListener("click", function () {
+        const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        root.setAttribute("data-theme", next);
+        updateThemeLabel(next);
+        try {
+          localStorage.setItem("bsc-docs-theme", next);
+        } catch (e) {
+          /* ignore */
+        }
+      });
+      updateThemeLabel(root.getAttribute("data-theme") || "dark");
+    })();
+
+    (function () {
+      const KEYWORDS = new Set([
+        "namespace",
+        "use",
+        "hook",
+        "fn",
+        "let",
+        "if",
+        "else",
+        "while",
+        "await",
+        "return",
+        "execute",
+        "as",
+        "at",
+        "in",
+        "state",
+        "const",
+        "pub",
+        "self",
+        "true",
+        "false",
+      ]);
+      const TYPES = new Set(["Int", "Void", "Bool", "String", "Long", "Float"]);
+      const TOKEN_RE =
+        /(\/\/[^\n]*)|("(?:\\[\s\S]|[^\\"\n])*")|(@[a-z])|(\b\d+(?:\.\d+)?\b)|(\b[A-Za-z_][A-Za-z0-9_]*\b)|(=>|->|&&|\|\||[+\-*/=!<>]=?)|([{}()\[\];,.:?])|(\s+)|([^\s])/g;
+
+      const titleEl = document.getElementById("title");
+      const descEl = document.getElementById("desc");
+      const metaEl = document.getElementById("meta");
+      const githubLink = document.getElementById("github-link");
+      const filenameEl = document.getElementById("filename");
+      const copyBtn = document.getElementById("copy-btn");
+      const loadingEl = document.getElementById("loading");
+      const codeWrap = document.getElementById("code-wrap");
+      const codePre = document.getElementById("code-pre");
+      const codeBody = document.getElementById("code-body");
+      const highlightEl = document.getElementById("line-highlight");
+
+      let rawSource = "";
+
+      function escapeHtml(text) {
+        return String(text)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function previousNonSpace(line, index) {
+        for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+          if (!/\s/.test(line[cursor])) return line[cursor];
+        }
+        return "";
+      }
+
+      function nextNonSpace(line, index) {
+        for (let cursor = index; cursor < line.length; cursor += 1) {
+          if (!/\s/.test(line[cursor])) return line[cursor];
+        }
+        return "";
+      }
+
+      function highlightLine(line) {
+        let html = "";
+        let lastKeyword = "";
+        for (const match of line.matchAll(TOKEN_RE)) {
+          const token = match[0];
+
+          if (match[1] !== undefined) {
+            html += '<span class="token comment">' + escapeHtml(token) + "</span>";
+            lastKeyword = "";
+          } else if (match[2] !== undefined) {
+            html += '<span class="token string">' + escapeHtml(token) + "</span>";
+            lastKeyword = "";
+          } else if (match[3] !== undefined) {
+            html += '<span class="token selector">' + escapeHtml(token) + "</span>";
+            lastKeyword = "";
+          } else if (match[4] !== undefined) {
+            html += '<span class="token number">' + escapeHtml(token) + "</span>";
+            lastKeyword = "";
+          } else if (match[5] !== undefined) {
+            let cls = "";
+            if (KEYWORDS.has(token)) {
+              cls = "keyword";
+            } else if (TYPES.has(token)) {
+              cls = "type";
+            } else if (lastKeyword === "hook") {
+              cls = "function";
+            } else if (previousNonSpace(line, match.index) === ".") {
+              cls = "property";
+            } else if (nextNonSpace(line, match.index + token.length) === "(") {
+              cls = "function";
+            }
+
+            if (cls) {
+              html += '<span class="token ' + cls + '">' + escapeHtml(token) + "</span>";
+              lastKeyword = KEYWORDS.has(token) ? token : "";
+            } else {
+              html += escapeHtml(token);
+              lastKeyword = "";
+            }
+          } else if (match[6] !== undefined) {
+            html += '<span class="token operator">' + escapeHtml(token) + "</span>";
+            lastKeyword = "";
+          } else if (match[7] !== undefined) {
+            html += '<span class="token punctuation">' + escapeHtml(token) + "</span>";
+            lastKeyword = "";
+          } else {
+            html += escapeHtml(token);
+          }
+        }
+        return html;
+      }
+
+      function renderCode(source) {
+        const lines = source.replace(/\r\n?/g, "\n").split("\n");
+        if (lines.length && lines[lines.length - 1] === "") lines.pop();
+        return lines
+          .map(function (line, index) {
+            return (
+              '<span class="code-line"><span class="code-ln">' +
+              (index + 1) +
+              '</span><span class="code-content">' +
+              highlightLine(line) +
+              "</span></span>"
+            );
+          })
+          .join("");
+      }
+
+      function addMeta(text, className) {
+        const item = document.createElement("span");
+        item.className = "meta-item" + (className ? " " + className : "");
+        item.textContent = text;
+        metaEl.appendChild(item);
+      }
+
+      function showError(message) {
+        titleEl.textContent = "Example unavailable";
+        descEl.textContent = message;
+        githubLink.hidden = true;
+        copyBtn.hidden = true;
+        loadingEl.textContent = message;
+        loadingEl.hidden = false;
+        codePre.hidden = true;
+      }
+
+      function copyText(text) {
+        function fallback() {
+          const area = document.createElement("textarea");
+          area.value = text;
+          area.style.position = "fixed";
+          area.style.opacity = "0";
+          document.body.appendChild(area);
+          area.select();
+          try {
+            document.execCommand("copy");
+          } catch (e) {
+            /* ignore */
+          }
+          document.body.removeChild(area);
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () {}, fallback);
+        } else {
+          fallback();
+        }
+      }
+
+      copyBtn.addEventListener("click", function () {
+        if (!rawSource) return;
+        copyText(rawSource);
+        copyBtn.classList.add("is-copied");
+        setTimeout(function () {
+          copyBtn.classList.remove("is-copied");
+        }, 1200);
+      });
+
+      function attachHover() {
+        codeWrap.addEventListener("mousemove", function (event) {
+          const line = event.target.closest(".code-line");
+          if (!line) {
+            highlightEl.style.opacity = "0";
+            return;
+          }
+          const wrapRect = codeWrap.getBoundingClientRect();
+          const lineRect = line.getBoundingClientRect();
+          highlightEl.style.top =
+            lineRect.top - wrapRect.top + codeWrap.scrollTop + "px";
+          highlightEl.style.height = lineRect.height + "px";
+          highlightEl.style.opacity = "1";
+        });
+        codeWrap.addEventListener("mouseleave", function () {
+          highlightEl.style.opacity = "0";
+        });
+      }
+
+      async function load() {
+        const params = new URLSearchParams(window.location.search);
+        const id = params.get("id");
+        if (!id) {
+          showError("No example specified. Pick one from the Examples page.");
+          return;
+        }
+
+        try {
+          const listResponse = await fetch("generated/examples.json", { cache: "no-store" });
+          if (!listResponse.ok) throw new Error("HTTP " + listResponse.status);
+          const examples = await listResponse.json();
+          const example = examples.find(function (item) {
+            return item.id === id;
+          });
+
+          if (!example) {
+            showError("Unknown example: " + id);
+            return;
+          }
+
+          document.title = example.name + " - Backslash Examples";
+          titleEl.textContent = example.name;
+          descEl.textContent = example.description;
+          filenameEl.textContent = example.id + ".bsl";
+          githubLink.href =
+            "https://github.com/catilgrass/backslash/blob/master/examples/" +
+            encodeURIComponent(example.id) +
+            ".bsl";
+
+          addMeta(example.category, "accent");
+          addMeta(example.lines + " lines");
+          if (example.namespace) addMeta("namespace " + example.namespace);
+          example.hooks.forEach(function (hook) {
+            addMeta("hook " + hook);
+          });
+          example.labels.forEach(function (tag) {
+            addMeta("#" + tag);
+          });
+
+          const sourceResponse = await fetch(example.source, { cache: "no-store" });
+          if (!sourceResponse.ok) throw new Error("HTTP " + sourceResponse.status);
+          rawSource = await sourceResponse.text();
+          codeBody.innerHTML = renderCode(rawSource);
+          loadingEl.hidden = true;
+          codePre.hidden = false;
+          attachHover();
+        } catch (error) {
+          showError(
+            "Failed to load example data (" +
+              error.message +
+              "). Run ./run.sh setup-web-page and serve the site over HTTP.",
+          );
+        }
+      }
+
+      load();
+    })();
+  </script>
+</body>
+</html>

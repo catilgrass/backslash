@@ -1,3 +1,10 @@
+// ---
+// name: Bell Restock Report
+// description: Report a bell ring from a player's block use when the nearest bell is unpowered, keeping redstone rings out.
+// category: blocks
+// labels: ["selectors", "execute", "tellraw"]
+// ---
+
 namespace bellrestock;
 
 use std.exe;

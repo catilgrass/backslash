@@ -1,3 +1,10 @@
+// ---
+// name: Brewing HUD
+// description: Show the nearest brewing stand's BrewTime and Fuel on the action bar and announce completed batches with a sound.
+// category: ticks
+// labels: ["actionbar", "nbt", "scores", "sounds"]
+// ---
+
 namespace brewhud;
 
 use std.exe;

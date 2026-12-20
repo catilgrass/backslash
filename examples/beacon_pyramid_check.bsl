@@ -1,3 +1,10 @@
+// ---
+// name: Beacon Pyramid Check
+// description: Scan valid beacon base blocks near a beacon and decide which pyramid layer each block contributes to.
+// category: blocks
+// labels: ["selectors", "execute", "scores", "tellraw"]
+// ---
+
 namespace beaconcheck;
 
 use std.exe;

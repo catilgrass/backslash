@@ -1,3 +1,10 @@
+// ---
+// name: Villager Profession Alert
+// description: Read a villager's vanilla profession as a stable integer index, falling back to none when unknown.
+// category: ticks
+// labels: ["selectors", "nbt", "execute", "scores"]
+// ---
+
 namespace villagerprof;
 
 use std.exe;

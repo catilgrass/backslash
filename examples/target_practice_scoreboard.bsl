@@ -1,3 +1,10 @@
+// ---
+// name: Target Practice Scoreboard
+// description: Track each shooter's target block hits and best accuracy from the target_hit advancement trigger.
+// category: player
+// labels: ["scores", "tellraw", "sounds", "advancement"]
+// ---
+
 namespace targetpractice;
 
 use std.exe;

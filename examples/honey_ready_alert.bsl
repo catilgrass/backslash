@@ -1,3 +1,10 @@
+// ---
+// name: Honey Ready Alert
+// description: Alert nearby players once when a bee nest or beehive reaches honey_level 5 and re-arm after it drops.
+// category: ticks
+// labels: ["selectors", "execute", "scores", "tellraw"]
+// ---
+
 namespace honeyreadyalert;
 
 use std.exe;

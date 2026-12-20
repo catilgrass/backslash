@@ -1,3 +1,10 @@
+// ---
+// name: Elytra Flight Record
+// description: Track each player's elytra gliding state and flight ticks from the FallFlying NBT flag.
+// category: ticks
+// labels: ["selectors", "nbt", "execute", "scores"]
+// ---
+
 namespace elytrarecord;
 
 use std.exe;
