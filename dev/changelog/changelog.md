@@ -4,6 +4,10 @@ User-visible changes to the bsc compiler and its editor clients.
 
 # 0.2.0 (Unreleased)
 
+## Bugfix
+
+1. [`zed`] Keep identifiers that contain keywords intact in Zed highlighting. [See details](dev/changelog/details.md#1-zed-keep-identifiers-that-contain-keywords-intact-in-zed-highlighting)
+
 ## Feature
 
 1. **\[BREAKING!\]** [`crates`] [`bsc`] Install the bsc skill at user level by default. [See details](dev/changelog/details.md#1-breaking-crates-bsc-install-the-bsc-skill-at-user-level-by-default)

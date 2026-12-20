@@ -61,7 +61,7 @@ module.exports = grammar({
 
     line_comment: _ => token(seq('//', /.*/)),
 
-    declaration_keyword: _ => token(prec(1, choice(
+    declaration_keyword: _ => token(choice(
       'namespace',
       'use',
       'fn',
@@ -71,25 +71,25 @@ module.exports = grammar({
       'pub',
       'const',
       'let',
-    ))),
+    )),
 
-    control_keyword: _ => token(prec(1, choice('if', 'else', 'while'))),
+    control_keyword: _ => token(choice('if', 'else', 'while')),
 
-    return_keyword: _ => token(prec(1, 'return')),
+    return_keyword: _ => token('return'),
 
-    await_keyword: _ => token(prec(1, 'await')),
+    await_keyword: _ => token('await'),
 
-    effect_keyword: _ => token(prec(1, choice(
+    effect_keyword: _ => token(choice(
       'execute',
       'as',
       'at',
       'in',
       'positioned',
-    ))),
+    )),
 
-    boolean: _ => token(prec(1, choice('true', 'false'))),
+    boolean: _ => token(choice('true', 'false')),
 
-    self: _ => token(prec(1, 'self')),
+    self: _ => token('self'),
 
     identifier: _ => /[A-Za-z_][A-Za-z0-9_-]*/,
 
