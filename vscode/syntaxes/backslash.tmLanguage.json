@@ -4,6 +4,7 @@
     "scopeName": "source.backslash",
     "patterns": [
         { "include": "#comments" },
+        { "include": "#conditional-directives" },
         { "include": "#json-prefix" },
         { "include": "#strings" },
         { "include": "#numbers" },
@@ -17,6 +18,14 @@
                 {
                     "name": "comment.line.double-slash.backslash",
                     "match": "//.*$"
+                }
+            ]
+        },
+        "conditional-directives": {
+            "patterns": [
+                {
+                    "name": "keyword.control.backslash",
+                    "match": "#(?:if|elif|else|endif)\\b"
                 }
             ]
         },
@@ -107,6 +116,7 @@
             "end": "\\}",
             "patterns": [
                 { "include": "#comments" },
+                { "include": "#conditional-directives" },
                 { "include": "#property-keys" },
                 { "include": "#json-prefix" },
                 { "include": "#strings" },

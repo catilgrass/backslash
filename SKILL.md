@@ -1,6 +1,6 @@
 ---
 name: bsc
-description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition data packs (default backend 1.20.1; 1.20.3 and 1.20.4 previews). Covers Rust-like syntax and its differences, compile-time constants and JSON literals, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
+description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition data packs (default backend 1.20.1; 1.20.3 and 1.20.4 previews). Covers Rust-like syntax and its differences, target-conditional compilation, compile-time constants and JSON literals, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
 ---
 
 # bsc
@@ -44,7 +44,35 @@ The compiler emits only vanilla data-pack resources; Minecraft ignores bsc's hid
 - `--backend 1.20.3` and `--backend 1.20.4` select preview backends for those versions (pack format 26). They compile and are available for testing, but their full feature verification is still in progress. `backslash.json` also accepts `"backend": "<version>"`; an explicit `--backend` overrides the config. Selecting a preview logs a warning unless logging is disabled. Other version profiles are not selectable; an unsupported or planned backend fails as a usage error.
 - The current selectable backends use the same source language, command-wrapper names, hook events, and sound sources described below. For block IDs, the default 1.20.1 backend checks searches, fill, block predicates, and hook filters against a fixed table; the previews accept syntactically valid IDs without checking whether the block exists. No backend checks whether a block-state property belongs to the block, and the 1.20.1 fill and search paths do not reject malformed state syntax; the previews enforce generic `name=value` syntax. Use states valid for the selected Minecraft version.
 - Explicit NBT paths, predicate JSON, and command-wrapper argument text are sent to Minecraft as written. The compiler does not translate them between versions. When using a preview backend, use field names and syntax valid for that version.
-- Textual `.bslir` IR does not record a backend. Recompile it with the intended backend; do not assume IR from one backend is compatible with a backend that has different command or hook support.
+- Textual `.bslir` IR does not record a backend or target version, and target-conditional branches are already resolved. Produce IR from source for the intended backend; compiling an `.bslir` file for another backend does not re-evaluate conditionals. Do not assume IR from one backend is compatible with a backend that has different command or hook support.
+
+## Target-conditional compilation
+
+`#if`, `#elif`, `#else`, and `#endif` select source lines at compile time. Each directive must be the first non-whitespace text on its line; it applies to that line and cannot share a line with code. Directives can be nested and can appear between declarations, statements, or NBT entries. Conditions may use `BACKEND_<version>` symbols, `true`, `false`, `!`, `&&`, `||`, and parentheses.
+
+A `BACKEND_<version>` condition uses the exact selected backend version with dots replaced by underscores. The selected version comes from `--backend` or `backslash.json` (default 1.20.1). The condition is true only for that exact version: `1.20.3` and `1.20.4` are separate condition names even though they share a backend profile, so cover both with `||`.
+
+Only the active branch is compiled. Inactive branches are skipped without parsing or type checking. Directive syntax and condition names are still checked inside inactive branches, and an unknown condition name is a compile error.
+
+```bsl
+namespace versioned;
+
+use std.exe;
+
+#if BACKEND_1_20_1
+fn main() {
+    tellraw(@a, "Running on 1.20.1");
+}
+#elif BACKEND_1_20_3 || BACKEND_1_20_4
+fn main() {
+    tellraw(@a, "Running on 1.20.3 or 1.20.4");
+}
+#else
+fn main() {
+    tellraw(@a, "Running on another backend");
+}
+#endif
+```
 
 ## Rust comparison
 
@@ -370,6 +398,7 @@ fn main() {}
 NBT literals use a JSON-like SNBT form. They can be stored in `const` and passed to `block_nbt_matches` and `mc_*` command wrappers. Runtime values cannot appear inside an NBT literal. A bare `{ ... }` or `[ ... ]` is NBT; for compile-time JSON text, use the explicit `json { ... }` or `json [ ... ]` form described above.
 
 - Compounds use `{ key: value, ... }`, lists use `[...]`, and typed arrays use `[B; ...]`, `[I; ...]`, or `[L; ...]`.
+- Bare compound keys must be identifiers. Quote a key that is a language keyword, for example `"before"`, `"true"`, or `"let"`.
 - NBT scalars may have suffixes: `b` for byte, `s` for short, `L` for long, `f` for float, `d` for double. Plain integers are allowed.
 - Strings inside NBT may be single- or double-quoted. They are NBT data, not general string variables or compile-time text constants.
 - Comments inside literals are `//`. Trailing commas are allowed.

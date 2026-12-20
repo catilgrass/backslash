@@ -12,6 +12,7 @@ module.exports = grammar({
     // entry is parsed as a pair so highlighting can tell keys from values
     // without treating function parameter annotations as keys.
     _block_token: $ => choice(
+      $.conditional_keyword,
       $.block,
       $.bracket,
       $.paren,
@@ -60,6 +61,8 @@ module.exports = grammar({
     ),
 
     line_comment: _ => token(seq('//', /.*/)),
+
+    conditional_keyword: _ => token(/#(?:if|elif|else|endif)/),
 
     declaration_keyword: _ => token(choice(
       'namespace',
@@ -121,6 +124,7 @@ module.exports = grammar({
       '>=',
       '==',
       '!=',
+      '!',
       '=>',
       '&&',
       '||',

@@ -596,3 +596,85 @@ fn comment_folding_spans_cover_consecutive_line_comments_only() {
     );
     assert_eq!(spans.len(), 2);
 }
+
+#[test]
+fn document_queries_use_default_target_conditionals() {
+    let source = r"namespace conditional;
+use std.exe;
+#if BACKEND_1_20_1
+fn active_helper(value: Int) -> Int {
+    return value;
+}
+fn main() {
+    let chosen = active_helper(1);
+}
+#elif BACKEND_1_20_4
+fn preview_helper(value: Int) -> Int {
+    return value;
+}
+fn preview_caller() -> Int {
+    return preview_helper(1);
+}
+#endif
+";
+    let analysis = analyze_document(source);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let names: Vec<&str> = analysis
+        .definitions
+        .iter()
+        .map(|definition| definition.name.as_str())
+        .collect();
+    assert!(names.contains(&"active_helper"), "{names:?}");
+    assert!(names.contains(&"main"), "{names:?}");
+    assert!(!names.contains(&"preview_helper"), "{names:?}");
+    assert!(!names.contains(&"preview_caller"), "{names:?}");
+
+    let folds = folding_spans(source);
+    let has_fold = |needle: &str| {
+        folds
+            .iter()
+            .any(|span| source[span.start..span.end].starts_with(needle))
+    };
+    assert!(has_fold("fn active_helper"), "{folds:?}");
+    assert!(has_fold("fn main"), "{folds:?}");
+    assert!(!has_fold("fn preview_helper"), "{folds:?}");
+    assert!(!has_fold("fn preview_caller"), "{folds:?}");
+
+    let tokens = semantic_tokens(source);
+    assert!(
+        tokens
+            .iter()
+            .any(|token| &source[token.span.start..token.span.end] == "active_helper")
+    );
+    assert!(
+        !tokens
+            .iter()
+            .any(|token| &source[token.span.start..token.span.end] == "preview_helper")
+    );
+    assert!(
+        !tokens
+            .iter()
+            .any(|token| &source[token.span.start..token.span.end] == "preview_caller")
+    );
+
+    let active_call = source.find("active_helper(1)").unwrap() + "active_helper(".len();
+    let active_help = signature_help(source, active_call)
+        .unwrap_or_else(|| unreachable!("active call signature"));
+    assert_eq!(active_help.label, "fn active_helper(value: Int) -> Int");
+    let inactive_call = source.find("preview_helper(1)").unwrap() + "preview_helper(".len();
+    assert!(signature_help(source, inactive_call).is_none());
+}
+
+#[test]
+fn formatting_preserves_conditional_directives_and_all_branches() {
+    let source = "namespace demo;\nfn main() {\n#if BACKEND_1_20_1\ntellraw(@a, \"one\");\n#else\ntellraw(@a, \"other\");\n#endif\n}\n";
+    let formatted = format_indentation(source, 4, true);
+    assert_eq!(
+        formatted,
+        "namespace demo;\nfn main() {\n    #if BACKEND_1_20_1\n    tellraw(@a, \"one\");\n    #else\n    tellraw(@a, \"other\");\n    #endif\n}\n"
+    );
+}

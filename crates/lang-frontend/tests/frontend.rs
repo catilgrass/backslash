@@ -7,8 +7,9 @@
 
 use lang_frontend::{
     AnalyzedIntExpr, AnalyzedStmt, ConstExpr, HookCapabilities, Keyword, NbtEntry, NbtExpr,
-    ProfileId, Severity, TokenKind, analyze, analyze_source, analyze_source_with_hook_capabilities,
-    analyze_source_with_profile, codes, lex, parse,
+    ProfileId, Severity, SourceAnalysis, TokenKind, analyze, analyze_source,
+    analyze_source_with_hook_capabilities, analyze_source_with_profile, analyze_source_with_target,
+    codes, conditional, lex, parse,
 };
 
 const fn hello_source() -> &'static str {
@@ -20,6 +21,17 @@ fn diagnostic_codes(source: &str) -> Vec<&'static str> {
         .diagnostics
         .iter()
         .map(|diagnostic| diagnostic.code)
+        .collect()
+}
+
+fn function_names(result: SourceAnalysis) -> Vec<String> {
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    result
+        .analyzed
+        .unwrap_or_else(|| unreachable!("an analyzed source has a program"))
+        .functions
+        .into_iter()
+        .map(|function| function.name)
         .collect()
 }
 
@@ -2102,5 +2114,257 @@ fn main() {
             .any(|diagnostic| diagnostic.code == codes::INVALID_ARGUMENT),
         "{:?}",
         output.diagnostics
+    );
+}
+
+#[test]
+fn backend_conditions_select_the_exact_target_version() {
+    let source = r"namespace conditional;
+#if BACKEND_1_20_1
+fn selected_one() {}
+#elif BACKEND_1_20_3
+fn selected_three() {}
+#elif BACKEND_1_20_4
+fn selected_four() {}
+#else
+// inactive: é
+fn selected_other() {}
+#endif
+fn main() {}
+";
+
+    for (profile, version, expected) in [
+        (ProfileId::V1_20_1, "1.20.1", "selected_one"),
+        (ProfileId::V1_20_2, "1.20.2", "selected_other"),
+        (ProfileId::V1_20_3, "1.20.3", "selected_three"),
+        (ProfileId::V1_20_3, "1.20.4", "selected_four"),
+    ] {
+        let names = function_names(analyze_source_with_target(source, profile, version));
+        assert_eq!(names, vec![expected, "main"], "{version}");
+    }
+
+    assert_eq!(
+        function_names(analyze_source(source)),
+        vec!["selected_one", "main"]
+    );
+    assert_eq!(
+        function_names(analyze_source_with_profile(source, ProfileId::V1_20_3)),
+        vec!["selected_three", "main"]
+    );
+}
+
+#[test]
+fn conditional_preprocessing_preserves_bytes_and_masks_inactive_lines() {
+    let source = "namespace demo;\r\n#if BACKEND_1_20_1\r\nfn main() {}\r\n#else\r\nfn other() {}\r\n#endif\r\n";
+    let selected = conditional::preprocess(source, "1.20.1");
+    assert!(selected.diagnostics.is_empty());
+    assert_eq!(selected.source.len(), source.len());
+    assert_eq!(
+        selected.source.matches("\r\n").count(),
+        source.matches("\r\n").count()
+    );
+    assert!(selected.source.contains("fn main() {}"));
+    assert!(!selected.source.contains("fn other() {}"));
+    assert!(!selected.source.contains("#if"));
+
+    let preview = conditional::preprocess(source, "1.20.4");
+    assert!(preview.diagnostics.is_empty());
+    assert_eq!(preview.source.len(), source.len());
+    assert!(preview.source.contains("fn other() {}"));
+    assert!(!preview.source.contains("fn main() {}"));
+}
+
+#[test]
+fn backend_conditions_support_boolean_operators_nesting_and_comments() {
+    let source = r"namespace conditional;
+// ordinary comments are not directives
+#if BACKEND_1_20_1 || BACKEND_1_20_4 // first group
+fn grouped() {}
+#endif // group end
+#if BACKEND_1_20_1
+    #if !BACKEND_1_20_3 && (true || false)
+    fn nested() {}
+    #endif
+#elif BACKEND_1_20_4
+    fn preview_nested() {}
+#endif
+#if (BACKEND_1_20_1 || BACKEND_1_20_3) && !BACKEND_1_20_4
+fn legacy_family() {}
+#endif
+#if BACKEND_1_21_5
+fn planned() {}
+#endif
+#if true && !false
+fn always() {}
+#endif
+fn main() {}
+";
+
+    for (profile, version, expected) in [
+        (
+            ProfileId::V1_20_1,
+            "1.20.1",
+            vec!["grouped", "nested", "legacy_family", "always", "main"],
+        ),
+        (
+            ProfileId::V1_20_3,
+            "1.20.3",
+            vec!["legacy_family", "always", "main"],
+        ),
+        (
+            ProfileId::V1_20_3,
+            "1.20.4",
+            vec!["grouped", "preview_nested", "always", "main"],
+        ),
+    ] {
+        let names = function_names(analyze_source_with_target(source, profile, version));
+        assert_eq!(names, expected, "{version}");
+    }
+}
+
+#[test]
+fn inactive_conditional_branches_are_not_parsed() {
+    let source = r#"namespace conditional;
+use std.exe;
+#if BACKEND_1_20_1
+fn main() {
+    raw("say one");
+}
+#else
+fn broken( { @@@
+#endif
+"#;
+
+    let one = analyze_source_with_target(source, ProfileId::V1_20_1, "1.20.1");
+    assert!(one.diagnostics.is_empty(), "{:?}", one.diagnostics);
+    let analyzed = one.analyzed.unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        analyzed.main_function().statements[0],
+        AnalyzedStmt::Raw {
+            command: "say one".to_owned(),
+            span: analyzed.main_function().statements[0].span(),
+        }
+    );
+
+    let four = analyze_source_with_target(source, ProfileId::V1_20_3, "1.20.4");
+    assert!(four.analyzed.is_none());
+    assert!(
+        four.diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == codes::SYNTAX),
+        "{:?}",
+        four.diagnostics
+    );
+}
+
+#[test]
+fn conditionals_work_between_statements_and_nbt_entries() {
+    let source = r#"namespace conditional;
+use std.exe;
+const DATA = {
+#if BACKEND_1_20_1
+    a: 1
+#elif BACKEND_1_20_4
+    b: 2
+#endif
+};
+fn main() {
+#if BACKEND_1_20_1
+    tellraw(@a, "one");
+#elif BACKEND_1_20_4
+    tellraw(@a, "four");
+#endif
+}
+"#;
+    for (profile, version) in [
+        (ProfileId::V1_20_1, "1.20.1"),
+        (ProfileId::V1_20_3, "1.20.4"),
+    ] {
+        let result = analyze_source_with_target(source, profile, version);
+        assert!(
+            result.diagnostics.is_empty(),
+            "{version}: {:?}",
+            result.diagnostics
+        );
+        assert!(result.analyzed.is_some(), "{version}");
+    }
+}
+
+#[test]
+fn conditional_diagnostics_use_syntax_and_unknown_name_codes() {
+    let unknown = "namespace conditional;\n#if BACKEND_1_20\nfn main() {}\n#endif\n";
+    let result = analyze_source_with_target(unknown, ProfileId::V1_20_1, "1.20.1");
+    assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
+    let diagnostic = &result.diagnostics[0];
+    assert_eq!(diagnostic.code, codes::UNKNOWN_NAME);
+    assert_eq!(diagnostic.phase, "conditional");
+    assert_eq!(
+        &unknown[diagnostic.span.start..diagnostic.span.end],
+        "BACKEND_1_20"
+    );
+    assert!(diagnostic.message.contains("BACKEND_1_20"));
+
+    let cases = [
+        ("#else", "`#else` without a matching `#if`"),
+        ("#elif BACKEND_1_20_1", "`#elif` without a matching `#if`"),
+        ("#endif", "`#endif` without a matching `#if`"),
+        ("#if", "missing condition after `#if`"),
+        ("#if BACKEND_1_20_1", "unterminated conditional block"),
+        (
+            "#if BACKEND_1_20_1\n#else\nfoo\n#elif BACKEND_1_20_3\n#endif",
+            "`#elif` cannot follow `#else`",
+        ),
+        (
+            "#if BACKEND_1_20_1\n#else\n#else\n#endif",
+            "duplicate `#else`",
+        ),
+        (
+            "#if BACKEND_1_20_1\n#endif extra",
+            "unexpected tokens after `#endif`",
+        ),
+        ("#bogus", "unknown conditional directive"),
+        ("#if BACKEND_1_20_1 &&", "expected a backend condition"),
+    ];
+    for (body, expected) in cases {
+        let source = format!("namespace conditional;\n{body}\nfn main() {{}}\n");
+        let result = analyze_source_with_target(&source, ProfileId::V1_20_1, "1.20.1");
+        assert!(
+            result.diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == codes::SYNTAX && diagnostic.message.contains(expected)
+            }),
+            "{expected}: {:?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
+fn conditional_directives_preserve_original_spans() {
+    let source = "\u{feff}#if BACKEND_1_20_1\r\nnamespace conditional;\r\nfn main() {\r\n    let value = missing;\r\n}\r\n#endif\r\n";
+    let result = analyze_source_with_target(source, ProfileId::V1_20_1, "1.20.1");
+    assert!(
+        !result
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.phase == "conditional"),
+        "{:?}",
+        result.diagnostics
+    );
+    assert!(
+        !result
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == codes::UNEXPECTED_CHARACTER),
+        "{:?}",
+        result.diagnostics
+    );
+    let diagnostic = result
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == codes::UNKNOWN_NAME)
+        .unwrap_or_else(|| panic!("missing unknown-name diagnostic: {:?}", result.diagnostics));
+    assert_eq!(
+        &source[diagnostic.span.start..diagnostic.span.end],
+        "missing"
     );
 }

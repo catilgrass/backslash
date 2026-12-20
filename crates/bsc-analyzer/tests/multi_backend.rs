@@ -6,6 +6,19 @@ use bsc_analyzer::{
 };
 use std::collections::BTreeSet;
 
+const CONDITIONAL_SOURCE: &str = "namespace conditional;
+use std.exe;
+fn main() {
+#if BACKEND_1_20_1
+    tellraw(@a, \"selected-one\");
+#elif BACKEND_1_20_3
+    tellraw(@a, \"selected-three\");
+#elif BACKEND_1_20_4
+    tellraw(@a, \"selected-four\");
+#endif
+}
+";
+
 fn compile_profile(source: &str, profile: ProfileId) -> CompileFilesOutput {
     compile_files_with_options(
         &[SourceFile {
@@ -14,6 +27,24 @@ fn compile_profile(source: &str, profile: ProfileId) -> CompileFilesOutput {
         }],
         CompileOptions {
             profile,
+            ..CompileOptions::default()
+        },
+    )
+}
+
+fn compile_target(
+    source: &str,
+    profile: ProfileId,
+    target_version: &'static str,
+) -> CompileFilesOutput {
+    compile_files_with_options(
+        &[SourceFile {
+            path: "<memory>".to_owned(),
+            source: source.to_owned(),
+        }],
+        CompileOptions {
+            profile,
+            target_version: Some(target_version),
             ..CompileOptions::default()
         },
     )
@@ -132,4 +163,61 @@ fn compile_convenience_keeps_the_default_profile() {
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
     let pack = output.pack.unwrap_or_else(|| unreachable!("default pack"));
     assert_eq!(pack.profile, ProfileId::V1_20_1);
+}
+
+#[test]
+fn conditional_compilation_uses_the_exact_target_version() {
+    for (profile, version, selected) in [
+        (ProfileId::V1_20_1, "1.20.1", "selected-one"),
+        (ProfileId::V1_20_3, "1.20.3", "selected-three"),
+        (ProfileId::V1_20_3, "1.20.4", "selected-four"),
+    ] {
+        let output = compile_target(CONDITIONAL_SOURCE, profile, version);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{version}: {:?}",
+            output.diagnostics
+        );
+        let pack = output
+            .pack
+            .unwrap_or_else(|| unreachable!("pack for {version}"));
+        let main = artifact_at(&pack, "data/conditional/functions/main.mcfunction")
+            .unwrap_or_else(|| unreachable!("main function for {version}"));
+        assert!(main.contains(selected), "{version}: {main}");
+        for other in ["selected-one", "selected-three", "selected-four"] {
+            if other != selected {
+                assert!(!main.contains(other), "{version}: {main}");
+            }
+        }
+    }
+
+    let defaulted = compile_profile(CONDITIONAL_SOURCE, ProfileId::V1_20_3);
+    let pack = defaulted
+        .pack
+        .unwrap_or_else(|| unreachable!("canonical profile pack"));
+    let main = artifact_at(&pack, "data/conditional/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("canonical main function"));
+    assert!(main.contains("selected-three"), "{main}");
+    assert!(!main.contains("selected-four"), "{main}");
+}
+
+#[test]
+fn textual_ir_resolves_conditionals_for_the_selected_target() {
+    let files = [SourceFile {
+        path: "<memory>.bsl".to_owned(),
+        source: CONDITIONAL_SOURCE.to_owned(),
+    }];
+    let ir = compile_files_to_ir_with_options(
+        &files,
+        CompileOptions {
+            profile: ProfileId::V1_20_3,
+            target_version: Some("1.20.4"),
+            ..CompileOptions::default()
+        },
+    )
+    .ir
+    .unwrap_or_else(|| unreachable!("conditional IR output"));
+    assert!(ir.contains("selected-four"), "{ir}");
+    assert!(!ir.contains("selected-three"), "{ir}");
+    assert!(!ir.contains("selected-one"), "{ir}");
 }

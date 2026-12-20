@@ -1,9 +1,14 @@
 //! Conservative indentation formatting built on lexer tokens.
+//!
+//! Formatting runs on the original source so conditional directives and every
+//! conditional branch survive intact. Target filtering belongs to read-only
+//! semantic queries.
 
 use lang_frontend::{TokenKind, lex};
 
 /// Reindents code lines from brace depth while preserving every non-leading
-/// character, line ending, comment, blank line, and token spelling.
+/// character, line ending, comment, blank line, conditional directive, and
+/// token spelling.
 #[must_use]
 pub fn format_indentation(source: &str, tab_size: usize, insert_spaces: bool) -> String {
     let tab_size = tab_size.clamp(1, 32);

@@ -843,6 +843,55 @@ fn build_config_backend_selects_the_pack_profile() {
 }
 
 #[test]
+fn conditional_branches_follow_cli_and_config_backends() {
+    let temp = TempDir::new("conditional-backends");
+    fs::create_dir_all(temp.path().join("src")).unwrap();
+    fs::write(
+        temp.path().join("src/main.bsl"),
+        "namespace conditional;\nuse std.exe;\nfn main() {\n#if BACKEND_1_20_1\n    tellraw(@a, \"selected-one\");\n#elif BACKEND_1_20_3\n    tellraw(@a, \"selected-three\");\n#elif BACKEND_1_20_4\n    tellraw(@a, \"selected-four\");\n#endif\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("backslash.json"),
+        "{\n  \"output\": \"configured\",\n  \"backend\": \"1.20.3\"\n}\n",
+    )
+    .unwrap();
+
+    let four = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "--output",
+            "four",
+            "--backend",
+            "1.20.4",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(four.status.success(), "{}", text(&four.stderr));
+    let main_four = fs::read_to_string(
+        temp.path()
+            .join("four/data/conditional/functions/main.mcfunction"),
+    )
+    .unwrap();
+    assert!(main_four.contains("selected-four"), "{main_four}");
+    assert!(!main_four.contains("selected-three"), "{main_four}");
+    assert!(!main_four.contains("selected-one"), "{main_four}");
+
+    let configured = run_bsc(Some(temp.path()), &["build", "--no-log"], None);
+    assert!(configured.status.success(), "{}", text(&configured.stderr));
+    let main_three = fs::read_to_string(
+        temp.path()
+            .join("configured/data/conditional/functions/main.mcfunction"),
+    )
+    .unwrap();
+    assert!(main_three.contains("selected-three"), "{main_three}");
+    assert!(!main_three.contains("selected-four"), "{main_three}");
+    assert!(!main_three.contains("selected-one"), "{main_three}");
+}
+
+#[test]
 fn build_discovers_src_lib_bsl_when_no_config_exists() {
     let temp = TempDir::new("build-lib");
     fs::create_dir_all(temp.path().join("src")).unwrap();
@@ -938,6 +987,35 @@ fn backend_flag_accepts_selectable_profiles_and_rejects_planned_ones() {
     );
     assert_eq!(build_rejected.status.code(), Some(2));
     assert!(text(&build_rejected.stderr).contains("unsupported Minecraft backend `1.21`"));
+}
+
+#[test]
+fn check_evaluates_conditionals_for_the_exact_target() {
+    let temp = TempDir::new("conditional-check");
+    fs::write(
+        temp.path().join("main.bsl"),
+        "namespace conditionalcheck;\n#if BACKEND_1_20_1\nfn main() {\n    let value = missing;\n}\n#elif BACKEND_1_20_4\nfn main() {}\n#endif\n",
+    )
+    .unwrap();
+
+    let baseline = run_bsc(
+        Some(temp.path()),
+        &["check", "main.bsl", "--backend", "1.20.1", "--no-log"],
+        None,
+    );
+    assert_eq!(baseline.status.code(), Some(1));
+    assert!(
+        text(&baseline.stderr).contains("missing"),
+        "{}",
+        text(&baseline.stderr)
+    );
+
+    let preview = run_bsc(
+        Some(temp.path()),
+        &["check", "main.bsl", "--backend", "1.20.4", "--no-log"],
+        None,
+    );
+    assert!(preview.status.success(), "{}", text(&preview.stderr));
 }
 
 #[test]

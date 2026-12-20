@@ -76,10 +76,11 @@ pub fn run_check(
     emit_ir: bool,
 ) -> RunReport {
     let selected_backend = explicit_backend.unwrap_or(setups::DEFAULT_BACKEND);
-    let profile = match setups::validate_backend_value(selected_backend) {
-        Ok(profile) => profile,
+    let selection = match setups::validate_backend_value(selected_backend) {
+        Ok(selection) => selection,
         Err(message) => return usage_error("check", &message),
     };
+    let profile = selection.profile;
     if emit_ir {
         return usage_error(
             "check",
@@ -97,7 +98,11 @@ pub fn run_check(
         path: input.path.clone(),
         source: input.source.clone(),
     }];
-    let compile_options = CompileOptions { optimize, profile };
+    let compile_options = CompileOptions {
+        optimize,
+        profile,
+        target_version: Some(selection.version),
+    };
     log::debug!("optimization enabled: {}", compile_options.optimize);
     let output = if is_ir_path(&input.path) {
         compile_ir_files_with_options(&files, compile_options)
@@ -144,10 +149,11 @@ fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) 
         BackslashConfig::default()
     };
     let selected_backend = selected_backend_value(&config, options.backend);
-    let profile = match validate_backend(&config, options.backend) {
-        Ok(profile) => profile,
+    let selection = match validate_backend(&config, options.backend) {
+        Ok(selection) => selection,
         Err(message) => return usage_error(command, &message),
     };
+    let profile = selection.profile;
     let resolved = match resolve_build(options, &config) {
         Ok(resolved) => resolved,
         Err(message) => return usage_error(command, &message),
@@ -202,6 +208,7 @@ fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) 
     let compile_options = CompileOptions {
         optimize: options.optimize,
         profile,
+        target_version: Some(selection.version),
     };
     log::debug!("optimization enabled: {}", compile_options.optimize);
     if options.emit_ir {
@@ -378,7 +385,7 @@ fn load_config(current_dir: &Path) -> Result<BackslashConfig, String> {
 fn validate_backend(
     config: &BackslashConfig,
     explicit_backend: Option<&str>,
-) -> Result<mc_profile::ProfileId, String> {
+) -> Result<setups::BackendSelection, String> {
     setups::validate_backend_value(selected_backend_value(config, explicit_backend))
 }
 

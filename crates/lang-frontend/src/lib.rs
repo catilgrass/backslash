@@ -10,6 +10,7 @@
 
 pub mod ast;
 pub mod commands;
+pub mod conditional;
 pub mod diagnostic;
 pub mod lexer;
 mod nbt;
@@ -58,7 +59,7 @@ pub fn analyze_source_with_hook_capabilities(
     source: &str,
     capabilities: &HookCapabilities,
 ) -> SourceAnalysis {
-    analyze_source_with_semantics(source, |program| {
+    analyze_source_with_semantics(source, DEFAULT_PROFILE.canonical(), |program| {
         analyze_with_hook_capabilities(program, capabilities)
     })
 }
@@ -66,14 +67,46 @@ pub fn analyze_source_with_hook_capabilities(
 /// Runs all frontend stages for one backend profile.
 #[must_use]
 pub fn analyze_source_with_profile(source: &str, profile_id: ProfileId) -> SourceAnalysis {
-    analyze_source_with_semantics(source, |program| analyze_with_profile(program, profile_id))
+    analyze_source_with_semantics(source, profile_id.canonical(), |program| {
+        analyze_with_profile(program, profile_id)
+    })
+}
+
+/// Runs all frontend stages for one exact backend version.
+///
+/// Target-conditional compilation directives are evaluated for
+/// `target_version`, which must be one of the selected profile's registered
+/// version strings.
+#[must_use]
+pub fn analyze_source_with_target(
+    source: &str,
+    profile_id: ProfileId,
+    target_version: &str,
+) -> SourceAnalysis {
+    debug_assert!(
+        mc_profile::profile(profile_id).supports_version(target_version),
+        "target version `{target_version}` does not belong to backend profile {profile_id:?}"
+    );
+    analyze_source_with_semantics(source, target_version, |program| {
+        analyze_with_profile(program, profile_id)
+    })
 }
 
 fn analyze_source_with_semantics(
     source: &str,
+    target_version: &str,
     analyze_program: impl FnOnce(&Program) -> AnalyzeOutput,
 ) -> SourceAnalysis {
-    let lexed = lex(source);
+    let preprocessed = conditional::preprocess(source, target_version);
+    if !preprocessed.diagnostics.is_empty() {
+        let mut diagnostics = preprocessed.diagnostics;
+        sort_diagnostics(&mut diagnostics);
+        return SourceAnalysis {
+            analyzed: None,
+            diagnostics,
+        };
+    }
+    let lexed = lex(&preprocessed.source);
     let mut parsed = parse(&lexed.tokens);
     let mut diagnostics = lexed.diagnostics;
     diagnostics.append(&mut parsed.diagnostics);
@@ -84,6 +117,14 @@ fn analyze_source_with_semantics(
     } else {
         None
     };
+    sort_diagnostics(&mut diagnostics);
+    SourceAnalysis {
+        analyzed,
+        diagnostics,
+    }
+}
+
+fn sort_diagnostics(diagnostics: &mut [Diagnostic]) {
     diagnostics.sort_by(|left, right| {
         (left.span.start, left.span.end, left.code).cmp(&(
             right.span.start,
@@ -91,8 +132,4 @@ fn analyze_source_with_semantics(
             right.code,
         ))
     });
-    SourceAnalysis {
-        analyzed,
-        diagnostics,
-    }
 }

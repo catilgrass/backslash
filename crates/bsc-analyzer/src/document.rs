@@ -1,6 +1,6 @@
 //! Read-only document queries for editor clients.
 
-use crate::{CompileOutput, compile};
+use crate::{CompileOutput, compile, document_source};
 use lang_frontend::{
     Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, ConstExpr, Diagnostic,
     ExecuteStmt, FnDecl, HookDecl, IntExpr, NbtExpr, Path, PredicateExpr, Program, SelectExpr,
@@ -106,6 +106,8 @@ pub enum CompletionContext {
 /// Classifies the lexical context at `offset` without parsing an incomplete file.
 #[must_use]
 pub fn completion_context(source: &str, offset: usize) -> CompletionContext {
+    let source = document_source(source);
+    let source = source.as_str();
     let offset = offset.min(source.len());
     let lexed = lex(source);
     for token in &lexed.tokens {
@@ -146,6 +148,8 @@ pub fn completion_context(source: &str, offset: usize) -> CompletionContext {
 /// Returns multiline declaration and control-block spans suitable for folding.
 #[must_use]
 pub fn folding_spans(source: &str) -> Vec<Span> {
+    let source = document_source(source);
+    let source = source.as_str();
     let lexed = lex(source);
     let parsed = parse(&lexed.tokens);
     let mut spans = Vec::new();
@@ -232,11 +236,12 @@ fn collect_block_folding(block: &Block, spans: &mut Vec<Span>) {
 #[must_use]
 pub fn analyze_document(source: &str) -> DocumentAnalysis {
     let compile = compile(source);
-    let lexed = lex(source);
+    let active_source = document_source(source);
+    let lexed = lex(&active_source);
     let parsed = parse(&lexed.tokens);
     let mut symbols = collect_program(&parsed.program);
     symbols.sort_by_key(|symbol| (symbol.range.start, symbol.range.end));
-    let (definitions, occurrences) = resolve_document(&parsed.program, source);
+    let (definitions, occurrences) = resolve_document(&parsed.program, active_source.as_str());
     DocumentAnalysis {
         diagnostics: compile.diagnostics.clone(),
         symbols,

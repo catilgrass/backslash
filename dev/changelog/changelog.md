@@ -14,7 +14,9 @@ User-visible changes to the bsc compiler and its editor clients.
 1. **\[BREAKING!\]** [`crates`] [`bsc`] Install the bsc skill at user level by default. [See details](dev/changelog/details.md#1-breaking-crates-bsc-install-the-bsc-skill-at-user-level-by-default)
 2. [`crates`] [`bsc`] Select preview Minecraft 1.20.3 and 1.20.4 backends. [See details](dev/changelog/details.md#2-crates-bsc-select-preview-minecraft-1203-and-1204-backends)
 3. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants. [See details](dev/changelog/details.md#3-crates-lang-frontend-allow-strings-and-json-as-compile-time-constants)
-4. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting. [See details](dev/changelog/details.md#4-vscode-zed-distinguish-json-and-nbt-keys-from-values-in-editor-highlighting)
+4. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version. [See details](dev/changelog/details.md#4-crates-lang-frontend-conditionally-compile-source-for-the-selected-backend-version)
+5. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting. [See details](dev/changelog/details.md#5-vscode-zed-distinguish-json-and-nbt-keys-from-values-in-editor-highlighting)
+6. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed. [See details](dev/changelog/details.md#6-vscode-zed-highlight-target-conditional-directives-in-vs-code-and-zed)
 
 # 0.1.0 (2026-12-20)
 

@@ -28,9 +28,19 @@ The tree-sitter grammar no longer gives keyword tokens higher lexical precedence
 
 `const NAME = <compile-time text>;` now binds compile-time strings and JSON text at file or local scope. JSON object and array literals use the explicit `json { ... }` and `json [ ... ]` syntax; their bodies are strict JSON, preserve source formatting, and remain separate from bare NBT literals. Text constants can be supplied as the JSON argument to `predicate_matches`, as complete message or command arguments, and after a string or JSON literal in concatenations. They emit no runtime string storage and reject runtime values. Initializers follow the existing text expression grammar, so concatenations must start with a string or JSON literal.
 
-### 4. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
+### 4. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version
+
+Source files can select lines with `#if`, `#elif`, `#else`, and `#endif` using exact backend version symbols such as `BACKEND_1_20_1`. Conditions support `!`, `&&`, `||`, parentheses, and `true` or `false`. The selected `--backend` or `backslash.json` version chooses the active branch; inactive branches are skipped before lexing, while directive syntax and condition names are still validated.
+
+The compiler reports unknown condition names and malformed directives, and the selected branch is resolved before textual `.bslir` emission. `.bslir` remains without target metadata, so compiling the same IR for another backend does not re-evaluate conditional branches. Programs without conditional directives keep their existing output.
+
+### 5. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
 
 The Backslash grammars now parse JSON objects, NBT compounds, lists, and single-quoted NBT strings. Keys in JSON and NBT objects use the property scope, while string, numeric, and identifier values keep their value scopes. The `json` literal prefix is highlighted as a keyword in both editors.
+
+### 6. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
+
+VS Code and Zed recognize `#if`, `#elif`, `#else`, and `#endif` directives and highlight them as control keywords. The rest of a condition line is highlighted by each editor's existing rules; Zed's tree-sitter grammar also recognizes `!` as an operator.
 
 # 0.1.0 (2026-12-20)
 

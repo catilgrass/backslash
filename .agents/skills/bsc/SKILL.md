@@ -13,7 +13,7 @@ This file is the repository-internal bsc skill. The public user-facing skill ins
 
 | Path | Content |
 | --- | --- |
-| `crates/lang-frontend` | Spans, lexer, parser, AST, semantic analysis, compile-time values, diagnostics, selectors, NBT, hooks, and the analyzed program |
+| `crates/lang-frontend` | Spans, target-conditional preprocessing, lexer, parser, AST, semantic analysis, compile-time values, diagnostics, selectors, NBT, hooks, and the analyzed program |
 | `crates/ir` | Control-flow IR, the optional IR optimizer, and `.bslir` encoding and decoding |
 | `crates/mc-profile` | Static Minecraft version profiles: accepted versions, pack manifests, layouts, function/text/NBT facts, command roots, hook providers, budgets, and verification status |
 | `crates/lang-backend` | Profile-driven Minecraft emission, commands, functions, predicates, tags, runtime resources, hook providers, marker carriers, and the target-level optimizer |
@@ -71,7 +71,7 @@ Before hand-off, run the final gate on the finished tree and report the exact co
 ## Compiler flow
 
 1. `mc-profile` supplies the static target record for the selected backend.
-2. `lang-frontend` turns source files into an analyzed program and diagnostics using profile-owned command, hook, vocabulary, and validation facts.
+2. `lang-frontend` applies target-conditional preprocessing for the exact selected backend version, then turns source files into an analyzed program and diagnostics using profile-owned command, hook, vocabulary, and validation facts.
 3. `ir` lowers analyzed functions into basic blocks and terms with explicit operations and effects.
 4. `lang-backend` emits commands, functions, predicates, tags, and runtime resources for the selected profile.
 5. `bsc-analyzer` runs the stages, packages artifacts, and serves document queries to the CLI and `bsc-lsp`.
@@ -86,6 +86,7 @@ The workspace version lives in `[workspace.package] version` of `Cargo.toml`. Th
   - `Preview`: selectable and statically tested, but the backend is not fully server-verified. The CLI logs a preview warning unless logging is disabled.
   - `Verified`: selectable with recorded server-probe evidence.
 - 1.20.1 is the default and verified profile. 1.20.3 and 1.20.4 are selectable previews. The remaining registered profiles are planned. `--backend` selects one target per invocation; `backslash.json` accepts `backend`, and the CLI value overrides it. The selected target is recorded in `Pack.profile`.
+- Each registered version string also supplies a target-conditional symbol `BACKEND_<version>` with dots replaced by underscores. Conditions compare against the exact selected version; aliases that share a profile remain distinct symbols.
 - Profile records cover pack manifests, resource layouts, function capabilities, text encoding, NBT/item models, block and sound vocabularies, command roots, hook providers, budgets, and verification metadata. `lang-backend` currently asserts that a target is selectable and that its text encoding is JSON.
 - When adding or promoting a profile:
   1. Update `crates/mc-profile/src/data.rs`, the profile invariants, and `crates/bsc/usage/*.help`. The usage test checks the selectable backend descriptions and statuses.
@@ -93,11 +94,21 @@ The workspace version lives in `[workspace.package] version` of `Cargo.toml`. Th
   3. Keep 1.20.1 output byte-identical and update goldens only for intentional target-specific changes.
   4. Probe runtime behavior on an unmodified vanilla server matching the target. Record server version, pack digest, commands, and logs in `bsc-docs`.
   5. Keep a profile at `Preview` until verification covers its advertised feature set, then record the probe evidence and promote it.
+- Adding or changing version strings in `mc-profile` automatically changes the known target-conditional symbols; there is no second condition table to update. Keep the public skill examples and tests aligned when those symbols become user-visible.
 - Current protocol limits:
-  - `.bslir` v1 has no target identifier, and IR input skips the frontend's capability checks. Treat IR as compatible only across profiles with matching command and hook capabilities. Current selectable profiles share the 1.20.1 command, hook, and text capability sets; a target with different capabilities needs target metadata or an explicit restriction first.
+  - `.bslir` v1 has no target identifier, and IR input skips the frontend's capability checks. Target-conditional branches are resolved before lowering, so compiling IR for another backend does not re-evaluate them. Treat IR as compatible only across profiles with matching command and hook capabilities. Current selectable profiles share the 1.20.1 command, hook, and text capability sets; a target with different capabilities needs target metadata or an explicit restriction first.
   - Block validation is policy-driven but incomplete: 1.20.1 checks block IDs against the builtin block table, while previews accept syntactically valid IDs. Generic block-state syntax is checked inconsistently across call paths, and no profile checks whether a state property belongs to the block. Do not describe compile-time block-state validation as complete.
-  - `bsc-lsp` still uses the default profile for completions and document queries. Active-backend editor selection is not implemented.
+  - `bsc-lsp` still uses the default profile for completions and document queries. Document queries evaluate target-conditional sources for the default 1.20.1 backend, and formatting preserves every conditional branch. Active-backend editor selection is not implemented.
   - `tests/mc1201` validates 1.20.1 server feedback wording. A new target needs a feedback-aware runner or a separate probe runner.
+
+## Target-conditional compilation
+
+- Source files may use line-based `#if`, `#elif`, `#else`, and `#endif` directives. `lang-frontend::conditional` replaces directive lines and inactive branch lines with spaces before lexing, preserving byte offsets and line endings. Inactive branch code is not lexed or parsed; directive syntax and condition names are still validated when their enclosing branch is inactive.
+- Conditions support `BACKEND_<version>` for every registered version, `true`, `false`, `!`, `&&`, `||`, and parentheses. Only the exact selected version is true. Unknown conditions use `BSL3005`, directive syntax errors use `BSL2001`, and both use diagnostic phase `conditional`; conditional compilation adds no diagnostic codes.
+- The CLI and build config pass the exact selected version through `CompileOptions.target_version`. A library compile that omits `target_version` uses the selected profile's canonical version. `.bslir` retains no target metadata, and source conditionals are resolved before IR emission.
+- `bsc-lsp` and the read-only document queries use the default 1.20.1 target. `format_indentation` deliberately formats the full original source and preserves all conditional branches.
+- Editor highlighting uses the `conditional_keyword` token in `tree-sitter`, the Zed query in `zed/languages/backslash/highlights.scm`, and the VS Code TextMate grammar. After changing the grammar, regenerate with `npx --yes tree-sitter-cli@0.25.10 generate` in `tree-sitter/`, remove the generated `parser.exp`, `parser.lib`, and `parser.obj` artifacts, and validate with `tree-sitter parse` and `tree-sitter query`. Commit the grammar changes, then point `[grammars.backslash].rev` in `zed/extension.toml` at a commit that contains them.
+- Frontend tests cover exact-version branches, boolean expressions, nesting, structural errors, unknown conditions, span preservation, directives inside statements and NBT entries, and byte-length preservation. Analyzer tests cover compiler options, `.bslir`, document queries, and default-target editor behavior; CLI tests cover backend flag and config selection.
 
 ## CLI and help
 

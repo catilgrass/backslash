@@ -21,6 +21,15 @@ const ARG_OPTIMIZE: PickerArg<'static, Flag> = PickerArg::new(&["optimize"], Som
 /// Global flag that selects textual IR output instead of a data pack.
 const ARG_EMIT_IR: PickerArg<'static, Flag> = PickerArg::new(&["emit-ir"], None, false);
 
+/// A validated command-line backend selection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BackendSelection {
+    /// Selected backend profile.
+    pub profile: mc_profile::ProfileId,
+    /// Exact accepted backend version string.
+    pub version: &'static str,
+}
+
 /// Explicit backend selection captured from the command line.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Grouped, Wrap)]
 pub struct ResSelectedBackend(Option<String>);
@@ -73,13 +82,16 @@ where
     }
 }
 
-/// Resolves one backend version string to a selectable profile.
+/// Resolves one backend version string to a selectable profile and exact version.
 ///
 /// # Errors
 ///
 /// Returns a human-readable message when the backend is unknown or planned.
-pub fn validate_backend_value(selected: &str) -> Result<mc_profile::ProfileId, String> {
-    mc_profile::resolve_target(selected).map_err(|error| error.to_string())
+pub fn validate_backend_value(selected: &str) -> Result<BackendSelection, String> {
+    let profile = mc_profile::resolve_target(selected).map_err(|error| error.to_string())?;
+    let version = mc_profile::matched_version(selected)
+        .ok_or_else(|| format!("backend `{selected}` is not a registered version"))?;
+    Ok(BackendSelection { profile, version })
 }
 
 /// Enables the optional aggressive optimization pipeline before command

@@ -1,6 +1,6 @@
 //! Nested selection spans for editor smart-select support.
 
-use crate::folding_spans;
+use crate::{document_source, folding_spans};
 use lang_frontend::{Span, TokenKind, lex};
 
 /// Returns an innermost-to-outermost chain of spans containing `offset`.
@@ -11,6 +11,8 @@ use lang_frontend::{Span, TokenKind, lex};
 /// so each span strictly contains its predecessor.
 #[must_use]
 pub fn selection_spans(source: &str, offset: usize) -> Vec<Span> {
+    let source = document_source(source);
+    let source = source.as_str();
     let offset = offset.min(source.len());
     let current = Span::point(offset);
     let mut candidates = Vec::new();

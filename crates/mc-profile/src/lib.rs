@@ -459,6 +459,15 @@ pub fn lookup(version: &str) -> Option<ProfileId> {
         .map(|profile| profile.id)
 }
 
+/// Returns the registered spelling of an exact version alias.
+#[must_use]
+pub fn matched_version(version: &str) -> Option<&'static str> {
+    PROFILE_TABLE
+        .iter()
+        .flat_map(|profile| profile.versions.iter().copied())
+        .find(|candidate| *candidate == version)
+}
+
 /// Resolves an exact version string to a selectable profile.
 ///
 /// # Errors
@@ -493,7 +502,8 @@ mod tests {
 
     use super::{
         BlockVocabulary, DEFAULT_PROFILE, PackFormat, ProfileId, ProfileStatus, SnbtDialect,
-        TargetError, TextEncoding, lookup, profile, profiles, resolve_target, selectable_versions,
+        TargetError, TextEncoding, lookup, matched_version, profile, profiles, resolve_target,
+        selectable_versions,
     };
     use std::collections::BTreeSet;
 
@@ -528,6 +538,7 @@ mod tests {
             for version in entry.versions {
                 assert!(versions.insert(*version), "duplicate version {version}");
                 assert_eq!(lookup(version), Some(entry.id));
+                assert_eq!(matched_version(version), Some(*version));
                 assert!(entry.supports_version(version));
             }
         }
@@ -546,6 +557,8 @@ mod tests {
             resolve_target("1.20"),
             Err(TargetError::Unknown(_))
         ));
+        assert_eq!(matched_version("1.20.4"), Some("1.20.4"));
+        assert_eq!(matched_version("1.20"), None);
         assert_eq!(
             selectable_versions().collect::<Vec<_>>(),
             vec!["1.20.1", "1.20.3", "1.20.4"]

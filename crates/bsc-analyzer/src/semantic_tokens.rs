@@ -1,6 +1,6 @@
 //! Semantic token classification for editor highlighting.
 
-use crate::{DocumentSymbolKind, analyze_document};
+use crate::{DocumentSymbolKind, analyze_document, document_source};
 use lang_frontend::{Span, TokenKind, lex};
 use std::collections::BTreeMap;
 
@@ -106,7 +106,8 @@ pub fn semantic_tokens(source: &str) -> Vec<SemanticToken> {
             kinds.insert((occurrence.span.start, occurrence.span.end), kind);
         }
     }
-    let lexed = lex(source);
+    let active_source = document_source(source);
+    let lexed = lex(&active_source);
     let mut tokens = Vec::new();
     for token in &lexed.tokens {
         let kind = match &token.kind {

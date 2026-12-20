@@ -1,6 +1,6 @@
 ## Introduction
 
-`bsc-lsp` is the standalone Language Server Protocol server over `bsc-analyzer`. It owns stdio JSON-RPC framing, synchronizes full open-document text, publishes diagnostics, and serves document and workspace symbols, hover, definitions, references, completion with server-provided text edits, signature help, folding ranges including consecutive comments, code actions for missing std imports, semantic tokens, formatting, selection ranges, rename and prepareRename, and document highlights. Workspace symbols search open documents and `.bsl` files under the workspace root. Command and hook completions currently use the default backend profile.
+`bsc-lsp` is the standalone Language Server Protocol server over `bsc-analyzer`. It owns stdio JSON-RPC framing, synchronizes full open-document text, publishes diagnostics, and serves document and workspace symbols, hover, definitions, references, completion with server-provided text edits, signature help, folding ranges including consecutive comments, code actions for missing std imports, semantic tokens, formatting, selection ranges, rename and prepareRename, and document highlights. Workspace symbols search open documents and `.bsl` files under the workspace root. Compiler diagnostics and document queries currently evaluate target-conditional source for the default 1.20.1 backend, and command and hook completions use the same default profile. Formatting preserves every conditional branch.
 
 ## Boundaries
 

@@ -8,7 +8,7 @@
 //! The analyzer is the pure compiler-session boundary. It intentionally has no
 //! filesystem or terminal dependencies so the CLI and future clients can share it.
 
-use lang_frontend::{analyze_source_with_profile as analyze_frontend, codes};
+use lang_frontend::{analyze_source_with_target as analyze_frontend, codes};
 use std::collections::BTreeMap;
 
 pub use lang_backend::{Artifact, Pack};
@@ -29,6 +29,15 @@ pub use formatting::format_indentation;
 pub use selection::selection_spans;
 pub use semantic_tokens::{SemanticToken, SemanticTokenKind, semantic_tokens};
 pub use signature::{DocumentSignatureHelp, signature_help};
+
+/// Returns the target-filtered source used by read-only document queries.
+///
+/// Editor clients do not select a backend yet, so document queries use the
+/// default Java Edition 1.20.1 target. Formatting remains target-independent
+/// and works on the full source, including inactive branches.
+pub(crate) fn document_source(source: &str) -> String {
+    lang_frontend::conditional::preprocess(source, mc_profile::DEFAULT_PROFILE.canonical()).source
+}
 
 /// Result of compiling one source snapshot.
 #[derive(Clone, Debug, Default)]
@@ -56,6 +65,11 @@ pub struct CompileOptions {
     /// The default profile is Java Edition 1.20.1. Profiles that are not
     /// selectable are rejected by the CLI before compilation starts.
     pub profile: ProfileId,
+    /// Exact backend version used for target-conditional compilation.
+    ///
+    /// The version must be one of the selected profile's accepted version
+    /// strings. When absent, the profile's canonical version is used.
+    pub target_version: Option<&'static str>,
 }
 
 /// One named source snapshot.
@@ -289,9 +303,12 @@ fn lower_source_files(
     let mut diagnostics = Vec::new();
     let mut programs = Vec::with_capacity(files.len());
     let mut namespaces: BTreeMap<String, String> = BTreeMap::new();
+    let target_version = options
+        .target_version
+        .unwrap_or_else(|| options.profile.canonical());
 
     for file in files {
-        let frontend = analyze_frontend(&file.source, options.profile);
+        let frontend = analyze_frontend(&file.source, options.profile, target_version);
         if !frontend.diagnostics.is_empty() {
             diagnostics.extend(frontend.diagnostics.into_iter().map(|diagnostic| {
                 SourceDiagnostic {

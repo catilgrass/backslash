@@ -9,6 +9,7 @@
 (self) @variable.builtin
 
 (declaration_keyword) @keyword
+(conditional_keyword) @keyword.control
 (control_keyword) @keyword.control
 (return_keyword) @keyword.return
 (await_keyword) @keyword.coroutine

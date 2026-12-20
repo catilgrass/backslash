@@ -1,5 +1,6 @@
 //! Call-site signature help over a recovered syntax tree.
 
+use crate::document_source;
 use lang_frontend::{
     Block, CallArgValue, CallStmt, Condition, ConstExpr, FnDecl, HookDecl, IntExpr, Path,
     PredicateExpr, Program, SelectExpr, SelectorValue, Span, Stmt, TextExpr, ValueType, lex, parse,
@@ -35,6 +36,8 @@ const fn type_name(ty: ValueType) -> &'static str {
 /// Finds the innermost callable signature containing `offset`.
 #[must_use]
 pub fn signature_help(source: &str, offset: usize) -> Option<DocumentSignatureHelp> {
+    let source = document_source(source);
+    let source = source.as_str();
     let lexed = lex(source);
     let parsed = parse(&lexed.tokens);
     let mut candidates = Vec::new();

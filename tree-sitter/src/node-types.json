@@ -24,6 +24,10 @@
           "named": true
         },
         {
+          "type": "conditional_keyword",
+          "named": true
+        },
+        {
           "type": "control_keyword",
           "named": true
         },
@@ -108,6 +112,10 @@
         },
         {
           "type": "colon",
+          "named": true
+        },
+        {
+          "type": "conditional_keyword",
           "named": true
         },
         {
@@ -302,6 +310,10 @@
           "named": true
         },
         {
+          "type": "conditional_keyword",
+          "named": true
+        },
+        {
           "type": "control_keyword",
           "named": true
         },
@@ -391,6 +403,10 @@
           "named": true
         },
         {
+          "type": "conditional_keyword",
+          "named": true
+        },
+        {
           "type": "control_keyword",
           "named": true
         },
@@ -463,6 +479,10 @@
         }
       ]
     }
+  },
+  {
+    "type": "!",
+    "named": false
   },
   {
     "type": "!=",
@@ -570,6 +590,10 @@
   },
   {
     "type": "colon",
+    "named": true
+  },
+  {
+    "type": "conditional_keyword",
     "named": true
   },
   {

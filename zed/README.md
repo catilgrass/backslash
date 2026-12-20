@@ -1,6 +1,6 @@
 ## Introduction
 
-The Zed extension registers the `Backslash` language for `.bsl` files and starts `bsc-lsp` as the language server. `bsc-lsp` supplies diagnostics, completion, hover, navigation, formatting, and semantic highlighting. Syntax highlighting uses the tree-sitter grammar at the repository root (`tree-sitter/`). Load the `zed/` directory as a dev extension to use it.
+The Zed extension registers the `Backslash` language for `.bsl` files and starts `bsc-lsp` as the language server. `bsc-lsp` supplies diagnostics, completion, hover, navigation, formatting, and semantic highlighting. Syntax highlighting uses the tree-sitter grammar at the repository root (`tree-sitter/`) and includes target-conditional directives. Load the `zed/` directory as a dev extension to use it.
 
 `bsc-lsp` is resolved from the `lsp.bsc-lsp.binary.path` setting, then `PATH`, then beside `bsc` when `bsc` is on `PATH`. A local build that is not on `PATH` is selected through `lsp.bsc-lsp.binary.path`.
 

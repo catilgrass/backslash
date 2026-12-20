@@ -1,6 +1,6 @@
 ## Introduction
 
-`bsc-analyzer` is the compiler driver and read-only document-query layer. It accepts one or more named source snapshots, selects a backend profile, runs the frontend, IR, and backend stages, and returns located diagnostics plus an in-memory multi-namespace data-pack artifact set carrying the selected profile. It also produces canonical `.bslir` text from lowered functions and compiles `.bslir` input through the same IR and backend path. Its document queries supply symbols, occurrences, hover, definitions, visible definitions, reference lookup, completion context, folding and comment-folding spans, formatting, selection spans, signature help, and semantic tokens.
+`bsc-analyzer` is the compiler driver and read-only document-query layer. It accepts one or more named source snapshots, selects a backend profile and exact backend version, runs the frontend, IR, and backend stages, and returns located diagnostics plus an in-memory multi-namespace data-pack artifact set carrying the selected profile. It also produces canonical `.bslir` text from lowered functions and compiles `.bslir` input through the same IR and backend path. Its document queries supply symbols, occurrences, hover, definitions, visible definitions, reference lookup, completion context, folding and comment-folding spans, formatting, selection spans, signature help, and semantic tokens. Document queries evaluate target-conditional source for the default 1.20.1 backend; formatting runs on the full source and preserves every conditional branch.
 
 ## Boundaries
 
