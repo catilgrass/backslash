@@ -432,9 +432,6 @@
     overflow-x: auto;
   }
 
-  .docs-link[href="../index.html"] {
-    display: none;
-  }
 
   .examples-page,
   .viewer-page {

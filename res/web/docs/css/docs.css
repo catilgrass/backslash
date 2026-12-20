@@ -1200,9 +1200,6 @@ div#app:empty::before {
     padding: 0 14px;
   }
 
-  .docs-link[href="../index.html"] {
-    display: none;
-  }
 
   .markdown-section pre {
     margin-left: -8px;
