@@ -2354,6 +2354,57 @@ fn compile_time_text_constants_emit_predicates() {
 }
 
 #[test]
+fn compile_time_json_literal_emits_predicate_with_original_formatting() {
+    let source = r#"namespace jsonliteral;
+use std.exe;
+const MAINHAND = json {
+    "condition": "minecraft:entity_properties",
+    "entity": "this",
+    "predicate": {
+        "equipment": {
+            "mainhand": {
+                "items": ["minecraft:golden_axe"]
+            }
+        }
+    }
+};
+fn main() {
+    if predicate_matches(MAINHAND) > 0 {
+        tellraw(@a, "golden axe");
+    };
+}"#;
+    let output = compile(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.unwrap_or_else(|| unreachable!());
+    let all = pack
+        .files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        all.contains("if predicate jsonliteral:__bs/predicate_0"),
+        "missing JSON literal predicate query"
+    );
+    let predicate = pack
+        .files
+        .iter()
+        .find(|file| file.path == "data/jsonliteral/predicates/__bs/predicate_0.json")
+        .unwrap_or_else(|| unreachable!("missing JSON literal predicate"));
+    let body_start = source
+        .find("json {")
+        .unwrap_or_else(|| unreachable!("missing JSON literal"))
+        + "json ".len();
+    let body_end = source
+        .find("};")
+        .unwrap_or_else(|| unreachable!("missing JSON literal terminator"));
+    assert_eq!(
+        predicate.contents,
+        format!("{}\n", &source[body_start..=body_end])
+    );
+}
+
+#[test]
 fn string_const_in_function_rejects_runtime_values_without_a_parse_loop() {
     let source = "namespace ok; use std.exe; fn main () { let a = 1; let b = 2 + a; const msg = \"message: \" + b; }";
     let output = compile(source);

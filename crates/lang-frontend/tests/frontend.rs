@@ -6,8 +6,9 @@
 #![allow(clippy::assert_is_empty)]
 
 use lang_frontend::{
-    AnalyzedIntExpr, AnalyzedStmt, ConstExpr, HookCapabilities, NbtEntry, NbtExpr, Severity,
-    TokenKind, analyze, analyze_source, analyze_source_with_hook_capabilities, codes, lex, parse,
+    AnalyzedIntExpr, AnalyzedStmt, ConstExpr, HookCapabilities, Keyword, NbtEntry, NbtExpr,
+    Severity, TokenKind, analyze, analyze_source, analyze_source_with_hook_capabilities, codes,
+    lex, parse,
 };
 
 const fn hello_source() -> &'static str {
@@ -103,6 +104,80 @@ fn lexer_tokenizes_nbt_numbers_brackets_and_single_quoted_text() {
             TokenKind::RBracket,
             TokenKind::Eof,
         ]
+    );
+}
+
+#[test]
+fn lexer_tokenizes_json_literals_with_full_json_syntax() {
+    let source = r#"const JSON = json {"a": [true, null, "b\n\u0041"], "brace": "}", "quote": "\"x\"", "slash": "\\"}; const LIST = json [1, {"c": false}];"#;
+    let lexed = lex(source);
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    let kinds: Vec<TokenKind> = lexed.tokens.into_iter().map(|token| token.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            TokenKind::Keyword(Keyword::Const),
+            TokenKind::Identifier("JSON".to_owned()),
+            TokenKind::Equal,
+            TokenKind::Json(
+                r#"{"a": [true, null, "b\n\u0041"], "brace": "}", "quote": "\"x\"", "slash": "\\"}"#
+                    .to_owned()
+            ),
+            TokenKind::Semicolon,
+            TokenKind::Keyword(Keyword::Const),
+            TokenKind::Identifier("LIST".to_owned()),
+            TokenKind::Equal,
+            TokenKind::Json(r#"[1, {"c": false}]"#.to_owned()),
+            TokenKind::Semicolon,
+            TokenKind::Eof,
+        ]
+    );
+}
+
+#[test]
+fn lexer_keeps_json_as_an_identifier_outside_literal_positions() {
+    let source = "const json = @a; const OTHER = json; fn main() { execute as json { tellraw(json, \"x\"); }; }";
+    let lexed = lex(source);
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    assert!(
+        !lexed
+            .tokens
+            .iter()
+            .any(|token| matches!(&token.kind, TokenKind::Json(_))),
+        "{:?}",
+        lexed.tokens
+    );
+    let identifiers = lexed
+        .tokens
+        .iter()
+        .filter(|token| {
+            matches!(
+                &token.kind,
+                TokenKind::Identifier(name) if name.as_str() == "json"
+            )
+        })
+        .count();
+    assert_eq!(identifiers, 4);
+}
+
+#[test]
+fn lexer_reports_invalid_and_unterminated_json_literals() {
+    let invalid = lex("const X = json {\"a\": true,};");
+    assert!(
+        invalid.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == codes::SYNTAX && diagnostic.message.contains("invalid JSON literal")
+        }),
+        "{:?}",
+        invalid.diagnostics
+    );
+    let unterminated = lex("const X = json {\"a\": 1");
+    assert!(
+        unterminated.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == codes::SYNTAX
+                && diagnostic.message.contains("unterminated JSON literal")
+        }),
+        "{:?}",
+        unterminated.diagnostics
     );
 }
 
@@ -740,6 +815,87 @@ fn compile_time_text_constant_errors_are_reported() {
         diagnostic_codes("namespace ns; const MESSAGE = \"x\"; fn main() { MESSAGE = 1; }")
             .contains(&codes::INVALID_ARGUMENT)
     );
+}
+
+#[test]
+fn compile_time_json_literals_get_text_semantics() {
+    let source = r#"
+namespace ns;
+use std.exe;
+const PREDICATE = json {
+    "condition": "minecraft:weather_check",
+    "raining": true
+};
+const PREFIX = "value: ";
+const INLINE = "prefix: " + json {"a": [1, true, null]};
+const AFTER = json {"a": 1} + PREFIX;
+const LIST = json [{"condition": "minecraft:weather_check", "raining": true}];
+fn main() {
+    const LOCAL = json {"local": "value"};
+    if predicate_matches(PREDICATE) > 0 {
+        tellraw(@a, "rain");
+    };
+    if predicate_matches(json {
+        "condition": "minecraft:weather_check",
+        "raining": true
+    }) > 0 {
+        actionbar(@a, "inline");
+    };
+    if predicate_matches(LIST) > 0 {
+        actionbar(@a, "list");
+    };
+    tellraw(@a, INLINE);
+    tellraw(@a, AFTER);
+    tellraw(@a, json {"text": "direct"});
+    let label = json {"label": "value"};
+    tellraw(@a, "direct: " + label);
+    let merged = "local: " + LOCAL;
+    tellraw(@a, merged);
+    let count = 2;
+    tellraw(@a, json {"count": 0} + count);
+}
+"#;
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+}
+
+#[test]
+fn compile_time_json_literal_errors_are_reported() {
+    assert!(
+        diagnostic_codes("namespace ns; const JSON = {\"a\": true}; fn main() {}")
+            .contains(&codes::SYNTAX)
+    );
+    assert!(
+        diagnostic_codes("namespace ns; const JSON = json {\"a\": true,}; fn main() {}")
+            .contains(&codes::SYNTAX)
+    );
+    assert!(
+        diagnostic_codes(
+            "namespace ns; const JSON = json {\"a\": 1}; fn main() { let value = JSON; }"
+        )
+        .contains(&codes::INVALID_ARGUMENT)
+    );
+    assert!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; const JSON = json {\"a\": 1}; fn main() { tellraw(JSON, \"x\"); }"
+        )
+        .contains(&codes::INVALID_ARGUMENT)
+    );
+}
+
+#[test]
+fn json_can_still_be_an_identifier() {
+    let source = "\
+namespace ns;
+use std.exe;
+const json = @a;
+fn main() {
+    execute as json {
+        tellraw(json, \"ok\");
+    };
+}";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
 }
 
 #[test]

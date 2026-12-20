@@ -93,6 +93,8 @@ pub enum TokenKind {
     Integer(u64),
     /// A decoded string literal.
     Text(String),
+    /// A validated JSON object or array literal, storing its raw JSON text.
+    Json(String),
     /// A single-quoted NBT string literal.
     NbtText(String),
     /// A numeric literal with an NBT suffix or a floating-point form.
@@ -301,12 +303,121 @@ impl<'source> Lexer<'source> {
             }
             break;
         }
+        // `json` is a soft literal prefix, not a global keyword. It is
+        // recognized only where a text value can start and only before an
+        // object or array; NBT braces are never interpreted as JSON this way.
+        if &self.source[start..self.position] == "json"
+            && self.can_start_json_literal()
+            && let Some(body_start) = self.json_body_start()
+        {
+            self.lex_json_literal(start, body_start);
+            return;
+        }
         let text = &self.source[start..self.position];
         let kind = Keyword::from_identifier(text).map_or_else(
             || TokenKind::Identifier(text.to_owned()),
             TokenKind::Keyword,
         );
         self.push(kind, Span::new(start, self.position));
+    }
+
+    fn can_start_json_literal(&self) -> bool {
+        self.tokens.last().is_some_and(|token| {
+            matches!(
+                &token.kind,
+                TokenKind::Equal | TokenKind::LParen | TokenKind::Comma | TokenKind::Plus
+            )
+        })
+    }
+
+    fn json_body_start(&self) -> Option<usize> {
+        let mut index = self.position;
+        loop {
+            while let Some(character) = self.source[index..].chars().next() {
+                if !character.is_whitespace() {
+                    break;
+                }
+                index += character.len_utf8();
+            }
+            if self.source[index..].starts_with("//") {
+                index += 2;
+                while self
+                    .source
+                    .as_bytes()
+                    .get(index)
+                    .is_some_and(|byte| *byte != b'\n')
+                {
+                    index += 1;
+                }
+                continue;
+            }
+            break;
+        }
+        let character = self.source[index..].chars().next()?;
+        matches!(character, '{' | '[').then_some(index)
+    }
+
+    fn lex_json_literal(&mut self, start: usize, body_start: usize) {
+        // Find the balanced object or array while skipping string contents,
+        // then validate it as strict JSON. The raw slice is retained so the
+        // source formatting carries through to generated predicate files.
+        let mut index = body_start;
+        let mut depth = 0_usize;
+        let mut in_string = false;
+        let mut escaped = false;
+        let mut end = None;
+        while let Some(character) = self.source[index..].chars().next() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else {
+                    match character {
+                        '\\' => escaped = true,
+                        '"' => in_string = false,
+                        _ => {}
+                    }
+                }
+            } else {
+                match character {
+                    '"' => in_string = true,
+                    '{' | '[' => depth += 1,
+                    '}' | ']' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            index += character.len_utf8();
+                            end = Some(index);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            index += character.len_utf8();
+        }
+        let Some(end) = end else {
+            let span = Span::new(start, index);
+            self.position = index;
+            self.push_error(
+                codes::SYNTAX,
+                span,
+                "unterminated JSON literal; expected a closing `}` or `]`",
+            );
+            self.push(
+                TokenKind::Json(self.source[body_start..index].to_owned()),
+                span,
+            );
+            return;
+        };
+        self.position = end;
+        let raw = &self.source[body_start..end];
+        if let Err(error) = serde_json::from_str::<serde_json::Value>(raw) {
+            self.push_error(
+                codes::SYNTAX,
+                Span::new(start, end),
+                format!("invalid JSON literal: {error}"),
+            );
+        }
+        self.push(TokenKind::Json(raw.to_owned()), Span::new(start, end));
     }
 
     fn lex_number(&mut self) {

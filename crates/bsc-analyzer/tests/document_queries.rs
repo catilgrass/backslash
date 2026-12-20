@@ -258,7 +258,7 @@ fn text_constants_resolve_in_document_queries() {
 use std.exe;
 const PREFIX = "value: ";
 const MESSAGE = "prefix: " + PREFIX;
-const PREDICATE = "{\"condition\":\"minecraft:weather_check\",\"raining\":true}";
+const PREDICATE = json {"condition": "minecraft:weather_check", "raining": true};
 fn main() {
     const LOCAL = "local";
     tellraw(@a, MESSAGE);
@@ -289,7 +289,7 @@ fn main() {
     assert_eq!(message.detail, "const MESSAGE = \"prefix: \" + PREFIX");
     let predicate = find_definition("PREDICATE");
     assert_eq!(predicate.kind, DocumentSymbolKind::Constant);
-    assert!(predicate.detail.starts_with("const PREDICATE = \""));
+    assert!(predicate.detail.starts_with("const PREDICATE = json {"));
     let local = find_definition("LOCAL");
     assert_eq!(local.kind, DocumentSymbolKind::Constant);
 
@@ -320,6 +320,27 @@ fn main() {
         .target_at(local_offset)
         .unwrap_or_else(|| unreachable!("missing LOCAL reference"));
     assert_eq!(local_target.range, local.range);
+}
+
+#[test]
+fn completion_context_treats_json_literals_as_strings() {
+    let source = "const JSON = json {\"a\": \"value\"};";
+    let offset = source.find("value").unwrap_or(0);
+    assert_eq!(
+        completion_context(source, offset),
+        CompletionContext::String
+    );
+}
+
+#[test]
+fn semantic_tokens_classify_json_literals_as_strings() {
+    let source = "namespace demo;\nconst DATA = json {\"a\": true};\nfn main() {}\n";
+    let tokens = semantic_tokens(source);
+    let json = tokens
+        .iter()
+        .find(|token| source[token.span.start..token.span.end].starts_with("json {"))
+        .unwrap_or_else(|| unreachable!("missing JSON literal token"));
+    assert_eq!(json.kind, SemanticTokenKind::String);
 }
 
 #[test]

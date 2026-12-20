@@ -111,7 +111,10 @@ pub fn completion_context(source: &str, offset: usize) -> CompletionContext {
     for token in &lexed.tokens {
         if matches!(
             token.kind,
-            TokenKind::Text(_) | TokenKind::NbtText(_) | TokenKind::Selector(_)
+            TokenKind::Text(_)
+                | TokenKind::Json(_)
+                | TokenKind::NbtText(_)
+                | TokenKind::Selector(_)
         ) && token.span.start < offset
             && offset < token.span.end
         {

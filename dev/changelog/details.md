@@ -12,7 +12,7 @@ User-visible changes to the bsc compiler and its editor clients.
 
 ### 2. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
 
-`const NAME = <compile-time text>;` now binds compile-time strings and JSON text at file or local scope. Text constants can be supplied as the JSON argument to `predicate_matches`, as complete message or command arguments, and after a string literal in concatenations. They emit no runtime string storage and reject runtime values. Initializers follow the existing text expression grammar, so concatenations must start with a string literal.
+`const NAME = <compile-time text>;` now binds compile-time strings and JSON text at file or local scope. JSON object and array literals use the explicit `json { ... }` and `json [ ... ]` syntax; their bodies are strict JSON, preserve source formatting, and remain separate from bare NBT literals. Text constants can be supplied as the JSON argument to `predicate_matches`, as complete message or command arguments, and after a string or JSON literal in concatenations. They emit no runtime string storage and reject runtime values. Initializers follow the existing text expression grammar, so concatenations must start with a string or JSON literal.
 
 # 0.1.0 (2026-12-20)
 

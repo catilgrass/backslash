@@ -267,7 +267,7 @@ impl<'tokens> Parser<'tokens> {
             self.skip_to_statement_end();
             return None;
         }
-        let value = if matches!(self.current().kind, TokenKind::Text(_)) {
+        let value = if self.is_text_literal_start() {
             let Some(value) = self.parse_text_expr() else {
                 self.skip_to_statement_end();
                 return None;
@@ -1254,7 +1254,7 @@ impl<'tokens> Parser<'tokens> {
             self.skip_to_statement_end();
             return None;
         }
-        if matches!(self.current().kind, TokenKind::Text(_)) {
+        if self.is_text_literal_start() {
             let Some(value) = self.parse_text_expr() else {
                 self.skip_to_statement_end();
                 return None;
@@ -1977,6 +1977,10 @@ impl<'tokens> Parser<'tokens> {
         }
     }
 
+    fn is_text_literal_start(&self) -> bool {
+        matches!(self.current().kind, TokenKind::Text(_) | TokenKind::Json(_))
+    }
+
     fn parse_text_literal(&mut self) -> Option<(String, Span)> {
         if let TokenKind::Text(text) = &self.current().kind {
             let value = text.clone();
@@ -2140,7 +2144,7 @@ impl<'tokens> Parser<'tokens> {
                         self.bump();
                         value
                     }
-                    TokenKind::Text(text) => {
+                    TokenKind::Text(text) | TokenKind::Json(text) => {
                         let text = text.clone();
                         self.bump();
                         let literal = TextExpr::Literal {
@@ -2241,7 +2245,7 @@ impl<'tokens> Parser<'tokens> {
 
     fn parse_text_atom(&mut self) -> Option<TextExpr> {
         let start = self.current().span;
-        if let TokenKind::Text(text) = &self.current().kind {
+        if let TokenKind::Text(text) | TokenKind::Json(text) = &self.current().kind {
             let value = text.clone();
             self.bump();
             return Some(TextExpr::Literal { value, span: start });

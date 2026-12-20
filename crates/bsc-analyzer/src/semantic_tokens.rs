@@ -111,9 +111,10 @@ pub fn semantic_tokens(source: &str) -> Vec<SemanticToken> {
     for token in &lexed.tokens {
         let kind = match &token.kind {
             TokenKind::Keyword(_) => Some(SemanticTokenKind::Keyword),
-            TokenKind::Text(_) | TokenKind::NbtText(_) | TokenKind::Selector(_) => {
-                Some(SemanticTokenKind::String)
-            }
+            TokenKind::Text(_)
+            | TokenKind::Json(_)
+            | TokenKind::NbtText(_)
+            | TokenKind::Selector(_) => Some(SemanticTokenKind::String),
             TokenKind::Integer(_) | TokenKind::NbtNumber(_) => Some(SemanticTokenKind::Number),
             TokenKind::Identifier(_) => kinds.get(&(token.span.start, token.span.end)).copied(),
             _ => None,

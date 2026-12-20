@@ -1,6 +1,6 @@
 ---
 name: bsc
-description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition 1.20.1 data packs. Covers Rust-like syntax and its differences, compile-time constants, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
+description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition 1.20.1 data packs. Covers Rust-like syntax and its differences, compile-time constants and JSON literals, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
 ---
 
 # bsc
@@ -59,6 +59,7 @@ Important differences from Rust:
 - `return` is allowed only in pure `fn ... -> Int` functions and only at the top level of the function, not inside `if` or `while`. Recursion is rejected.
 - There is no `mut`, and a new declaration cannot shadow a visible name. Runtime locals are assigned with `name = expression;`.
 - Text is not a Rust `String`. A double-quoted literal is a compile-time text value; `let msg = "...";` and `const NAME = "...";` can bind compile-time text. Runtime text exists only inside message expressions.
+- A JSON object or array literal is written `json { ... }` or `json [ ... ]`. The `json` prefix is required; a bare `{ ... }` or `[ ... ]` is an NBT literal. JSON literal bodies use strict JSON, including `true`, `false`, and `null`.
 - String literals allow only `\"` and `\\` escapes. Comments are `//` only. Integer literals are decimal and do not take underscores.
 - `Int` is signed 32-bit. Arithmetic wraps, and `/` and `%` use floor semantics: `-7 / 2` is `-4`, and `-7 % 3` is `2`.
 - There are no methods, closures, macros, or `format!`. `select(@a, p => ...)` is a selector predicate, not a general closure.
@@ -83,29 +84,43 @@ Important differences from Rust:
 - A condition for `if` or `while` is either `true`, `false`, or exactly one comparison from `<`, `<=`, `>`, `>=`, `==`, or `!=` between two `Int` expressions. Do not wrap the condition in parentheses. To combine conditions, nest `if` blocks. `else if` is allowed.
 - `const NAME = value;` declares a compile-time value. The value may be an `Int` expression, a selector (`@a` or `select(...)`), an NBT literal, or a compile-time text expression. `const` can appear at top level or inside a function or hook.
 - `let name = <int expression>;` declares a runtime `Int`. Assign to it with `name = <int expression>;`. There is no `mut`, no type annotation, and no shadowing. Names are block-scoped.
-- `let name = <compile-time text expression>;` and `const NAME = <compile-time text expression>;` bind compile-time text. The initializer starts with a string literal; further `+` operands may be compile-time text names or compile-time integers. A text constant may be used as a complete text argument to `tellraw`, `actionbar`, or an `mc_*` wrapper, as the `predicate_matches` argument, or after a string literal in a text expression. Text bindings and text constants are compile-time values only: they cannot contain runtime values, cannot be stored as runtime strings, and cannot be reassigned.
-- For a message with runtime values, start the message expression with a double-quoted string literal, for example `tellraw(@a, "Count: " + count);`. After that first literal, compile-time text locals, text constants, and runtime values can be joined with `+`; runtime values include `Int` expressions and `entity_nbt_text("path")`. For example, `tellraw(@a, "Players: " + label + count);` is valid when `label` is compile-time text. A runtime message cannot be stored in a text binding or constant: `let msg = "Count: " + count;` is a compile error.
+- `let name = <compile-time text expression>;` and `const NAME = <compile-time text expression>;` bind compile-time text. The initializer starts with a string literal or a `json` object/array literal; further `+` operands may be compile-time text or compile-time integers. A text constant may be used as a complete text argument to `tellraw`, `actionbar`, or an `mc_*` wrapper, as the `predicate_matches` argument, or after a string or JSON literal in a text expression. Text bindings and text constants are compile-time values only: they cannot contain runtime values, cannot be stored as runtime strings, and cannot be reassigned.
+- `json { ... }` and `json [ ... ]` are explicit compile-time JSON literals. The body is strict JSON: object keys and strings are double-quoted, and comments and trailing commas are rejected. JSON escapes such as `\"`, `\\`, `\n`, and `\uXXXX` work inside the literal, and the original formatting is preserved.
+- Use the `json` prefix. A bare `{ ... }` or `[ ... ]` is an NBT literal, not JSON. JSON literals are compile-time text, not NBT values, and can be used in the text positions above, including text constants, text bindings, text concatenations, and the `predicate_matches` argument. JSON arrays are text data, not a language array type.
+- For a message with runtime values, start the message expression with a text literal, either a double-quoted string or a `json` object/array literal, for example `tellraw(@a, "Count: " + count);`. After that first literal, compile-time text locals, text constants, and runtime values can be joined with `+`; runtime values include `Int` expressions and `entity_nbt_text("path")`. For example, `tellraw(@a, "Players: " + label + count);` is valid when `label` is compile-time text. A runtime message cannot be stored in a text binding or constant: `let msg = "Count: " + count;` is a compile error.
 - String literals use double quotes. The only escapes are `\"` and `\\`; other escapes such as `\n` are rejected.
 - `let place = anchor.spawn(x, y, z);` declares a runtime position handle. See the context section.
 - NBT values and constants use their own syntax; see the NBT section.
 
-Text constants can hold predicate JSON:
+JSON literals are useful for predicate JSON:
 
 ```bsl
-namespace raincheck;
+namespace axecheck;
 
 use std.exe;
 
-const RAIN = "{\"condition\":\"minecraft:weather_check\",\"raining\":true}";
+const MAINHAND_GOLDEN_AXE = json {
+    "condition": "minecraft:entity_properties",
+    "entity": "this",
+    "predicate": {
+        "equipment": {
+            "mainhand": {
+                "items": ["minecraft:golden_axe"]
+            }
+        }
+    }
+};
 
-fn main() {
-    if predicate_matches(RAIN) > 0 {
-        tellraw(@a, "It is raining");
+hook player.hurt_entity(player, _) {
+    if predicate_matches(MAINHAND_GOLDEN_AXE) > 0 {
+        tellraw(player, "Holding a golden axe");
     };
 }
+
+fn main() {}
 ```
 
-The JSON is resolved at compile time. No runtime string value or score slot is created for the constant.
+The predicate JSON is resolved at compile time, and its formatting is preserved in the generated predicate file. No runtime string value or score slot is created for the constant.
 
 ### Compile-time versus runtime
 
@@ -264,13 +279,13 @@ Commands are statements. The `std.exe` command functions require `use std.exe;`.
 | `player.health` | `Int` | Current primary player's health snapshot. Only in event hooks or `execute` blocks. |
 | `player.y` | `Int` | Current primary player's Y-coordinate snapshot. Only in event hooks or `execute` blocks. |
 
-`player.health` and `player.y` require a primary player. They are integer snapshots, so do not rely on fractional precision; use NBT predicates when exact fractional health matters. `predicate_matches` takes a compile-time predicate JSON object or array, including one held in a text constant. Its conditions are evaluated by Minecraft, so valid 1.20.1 predicate JSON is required. The query returns 0 or 1.
+`player.health` and `player.y` require a primary player. They are integer snapshots, so do not rely on fractional precision; use NBT predicates when exact fractional health matters. `predicate_matches` takes a compile-time predicate JSON object or array, including one written as a `json` literal or held in a text constant. Its conditions are evaluated by Minecraft, so valid 1.20.1 predicate JSON is required. The query returns 0 or 1.
 
 ### Runtime commands
 
 | Statement | Effect |
 | --- | --- |
-| `tellraw(selector, text)` | Sends a chat message to the selector. `text` may be a string literal, a compile-time text binding, or a runtime message expression. |
+| `tellraw(selector, text)` | Sends a chat message to the selector. `text` may be a string literal, a JSON literal, a compile-time text binding, or a runtime message expression. |
 | `actionbar(selector, text)` | Shows action-bar text to the selector, with the same text rules. |
 | `play_sound(selector, sound_id, source, volume, pitch)` | Plays a sound for the selector. `sound_id` and `source` are string literals; `volume` and `pitch` are compile-time `Int`s. |
 | `fill_relative(x1, y1, z1, x2, y2, z2, block)` | Fills a cuboid relative to the current position. All coordinates are compile-time `Int`s; `block` is a block ID or block-state string. |
@@ -344,7 +359,7 @@ fn main() {}
 
 ## NBT
 
-NBT literals use a JSON-like SNBT form. They can be stored in `const` and passed to `block_nbt_matches` and `mc_*` command wrappers. Runtime values cannot appear inside an NBT literal.
+NBT literals use a JSON-like SNBT form. They can be stored in `const` and passed to `block_nbt_matches` and `mc_*` command wrappers. Runtime values cannot appear inside an NBT literal. A bare `{ ... }` or `[ ... ]` is NBT; for compile-time JSON text, use the explicit `json { ... }` or `json [ ... ]` form described above.
 
 - Compounds use `{ key: value, ... }`, lists use `[...]`, and typed arrays use `[B; ...]`, `[I; ...]`, or `[L; ...]`.
 - NBT scalars may have suffixes: `b` for byte, `s` for short, `L` for long, `f` for float, `d` for double. Plain integers are allowed.
@@ -438,7 +453,8 @@ To run the pack, load it into a world (or use `--level`), run `/reload`, and sta
 - `const x = "text" + runtimeValue;` fails the same way: text constants are compile-time only.
 - Using a text constant as an `Int`, selector, or NBT value fails; it is valid only in compile-time text positions.
 - Parameters documented as string literals, such as sound IDs, score keys, block IDs, and selector predicate strings, still require literal strings; text constants are not accepted there.
-- A text concatenation used for a message, command argument, or text initializer must begin with a string literal. `tellraw(@a, PREFIX + "x")` and `const MESSAGE = PREFIX + "x";` fail; put the literal first or pass the constant alone.
+- A bare `{ ... }` or `[ ... ]` is NBT, not JSON. `const JSON = {"a": true};` fails because NBT has no boolean type; write `const JSON = json { "a": true };` for JSON text. A `json` literal must contain a strict JSON object or array.
+- A text concatenation used for a message, command argument, or text initializer must begin with a string literal or JSON literal. `tellraw(@a, PREFIX + "x")` and `const MESSAGE = PREFIX + "x";` fail; put a literal first or pass the constant alone.
 - Runtime values in `const`, selector predicates, hook periods or filters, `wait` ticks, or `mc_*` arguments fail: those positions require compile-time values.
 - A runtime local declared outside an `execute` block is not visible inside it. You cannot pass outer runtime locals in; recompute them using queries, compile-time constants, or the runtime context.
 - `player.health` or `player.y` is unknown in `main` or a tick hook: these names require an event hook or an `execute` block with a player as `@s`.
