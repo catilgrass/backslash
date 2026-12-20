@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="res/logo.png" alt="bsc logo" width="80%">
+  <img src="res/legacy/logo.png" alt="bsc logo" width="80%">
 </p>
 
 <h3 align="center">From backslash to vanilla Minecraft data packs.</h3>
