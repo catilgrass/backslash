@@ -12,6 +12,7 @@ const GENERATED_PREFIXES: [&str; 2] = ["__bs/blocks/", "__bs/state/"];
 
 /// Applies the target-level cleanup passes to an emitted pack.
 pub fn optimize_pack(pack: &mut Pack, raw_functions: &BTreeSet<String>) {
+    let functions = mc_profile::profile(pack.profile).layout.functions;
     let mut lines_by_file: Vec<Vec<String>> = pack
         .files
         .iter()
@@ -27,7 +28,7 @@ pub fn optimize_pack(pack: &mut Pack, raw_functions: &BTreeSet<String>) {
             }
         })
         .collect();
-    let (function_ids, generated_ids) = collect_functions(pack, raw_functions);
+    let (function_ids, generated_ids) = collect_functions(pack, raw_functions, functions);
     let mut removed = BTreeSet::new();
     for _ in 0..MAX_ROUNDS {
         let mut changed = false;
@@ -81,6 +82,7 @@ pub fn optimize_pack(pack: &mut Pack, raw_functions: &BTreeSet<String>) {
 fn collect_functions(
     pack: &Pack,
     raw_functions: &BTreeSet<String>,
+    functions: &str,
 ) -> (BTreeMap<String, usize>, BTreeSet<String>) {
     let mut function_ids = BTreeMap::new();
     let mut generated_ids = BTreeSet::new();
@@ -88,7 +90,7 @@ fn collect_functions(
         if !artifact.path.ends_with(".mcfunction") {
             continue;
         }
-        let Some(id) = function_id_from_path(&artifact.path) else {
+        let Some(id) = function_id_from_path(&artifact.path, functions) else {
             continue;
         };
         if is_generated_id(&id) && !raw_function_owns_id(&id, raw_functions) {
@@ -113,9 +115,15 @@ fn raw_function_owns_id(id: &str, raw_functions: &BTreeSet<String>) -> bool {
     false
 }
 
-fn function_id_from_path(path: &str) -> Option<String> {
+fn function_id_from_path(path: &str, functions: &str) -> Option<String> {
     let rest = path.strip_prefix("data/")?;
-    let (namespace, file) = rest.split_once("/functions/")?;
+    let mut segments = rest.splitn(3, '/');
+    let namespace = segments.next()?;
+    let directory = segments.next()?;
+    if directory != functions {
+        return None;
+    }
+    let file = segments.next()?;
     let relative = file.strip_suffix(".mcfunction")?;
     Some(format!("{namespace}:{relative}"))
 }
@@ -401,4 +409,29 @@ fn is_self_copy(line: &str) -> bool {
         && tokens[5] == "="
         && tokens[3] == tokens[6]
         && tokens[4] == tokens[7]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::function_id_from_path;
+
+    #[test]
+    fn function_paths_use_the_profile_function_directory() {
+        assert_eq!(
+            function_id_from_path("data/demo/function/main.mcfunction", "function"),
+            Some("demo:main".to_owned())
+        );
+        assert_eq!(
+            function_id_from_path("data/demo/functions/main.mcfunction", "functions"),
+            Some("demo:main".to_owned())
+        );
+        assert_eq!(
+            function_id_from_path("data/demo/functions/main.mcfunction", "function"),
+            None
+        );
+        assert_eq!(
+            function_id_from_path("data/demo/function/main.mcfunction", "functions"),
+            None
+        );
+    }
 }

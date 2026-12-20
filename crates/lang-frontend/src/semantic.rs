@@ -10,6 +10,7 @@ use crate::commands;
 use crate::diagnostic::{Diagnostic, codes};
 use crate::nbt::{NbtKind, NbtValue};
 use crate::span::Span;
+use mc_profile::{BackendProfile, BlockVocabulary, ProfileId};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A fully checked v0.1 program.
@@ -588,8 +589,40 @@ pub fn analyze_with_hook_capabilities(
     program: &Program,
     capabilities: &HookCapabilities,
 ) -> AnalyzeOutput {
-    let mut analyzer = Analyzer::new(capabilities.clone());
+    let profile = mc_profile::profile(mc_profile::DEFAULT_PROFILE);
+    let mut analyzer = Analyzer::new(profile, capabilities.clone());
     analyzer.run(program)
+}
+
+/// Checks a parsed program for one backend profile.
+#[must_use]
+pub fn analyze_with_profile(program: &Program, profile_id: ProfileId) -> AnalyzeOutput {
+    let profile = mc_profile::profile(profile_id);
+    let mut analyzer = Analyzer::new(profile, hook_capabilities(profile));
+    analyzer.run(program)
+}
+
+/// Builds the hook gate for one backend profile.
+#[must_use]
+pub fn hook_capabilities_for_profile(profile_id: ProfileId) -> HookCapabilities {
+    hook_capabilities(mc_profile::profile(profile_id))
+}
+
+fn hook_capabilities(profile: &BackendProfile) -> HookCapabilities {
+    let mut capabilities = HookCapabilities::none();
+    if profile.hooks.tick {
+        capabilities.insert("tick");
+    }
+    if profile.hooks.stat {
+        capabilities.insert_with_payloads("stat", &[0]);
+    }
+    for hook in profile.hooks.advancements {
+        capabilities.insert_with_payloads(hook.event, hook.payloads);
+    }
+    for hook in profile.hooks.mined {
+        capabilities.insert_with_payloads(hook.event, hook.payloads);
+    }
+    capabilities
 }
 
 struct Analyzer {
@@ -621,6 +654,7 @@ struct Analyzer {
     block_counter: u32,
     generated_functions: Vec<AnalyzedFunction>,
     in_execute_block: bool,
+    profile: &'static BackendProfile,
     hook_capabilities: HookCapabilities,
     hook_self_available: bool,
     hook_entity_bindings: BTreeSet<String>,
@@ -750,7 +784,7 @@ fn hook_binding_count(event: &str) -> Option<usize> {
 }
 
 impl Analyzer {
-    const fn new(hook_capabilities: HookCapabilities) -> Self {
+    const fn new(profile: &'static BackendProfile, hook_capabilities: HookCapabilities) -> Self {
         Self {
             imports: BTreeSet::new(),
             diagnostics: Vec::new(),
@@ -780,6 +814,7 @@ impl Analyzer {
             block_counter: 0,
             generated_functions: Vec::new(),
             in_execute_block: false,
+            profile,
             hook_capabilities,
             hook_self_available: false,
             hook_entity_bindings: BTreeSet::new(),
@@ -1483,12 +1518,14 @@ impl Analyzer {
             );
             return Err(());
         }
-        let Some(block) = canonical_hook_block_filter(&filter.block) else {
+        let Some(block) =
+            canonical_hook_block_filter(&filter.block, self.profile.vocabulary.blocks)
+        else {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
                 filter.span,
-                "block.interact filter expects a known Java 1.20.1 block id without states or tags",
+                "block.interact filter expects a block id without states or tags",
             );
             return Err(());
         };
@@ -1908,15 +1945,12 @@ impl Analyzer {
                 );
                 return None;
             }
-            if !is_valid_block_search_target(&target.block) {
+            if !is_valid_block_search_target(&target.block, self.profile.vocabulary.blocks) {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
                     target.span,
-                    format!(
-                        "unknown Minecraft Java 1.20.1 block id or block tag `{}`",
-                        target.block
-                    ),
+                    format!("invalid block id or block tag `{}`", target.block),
                 );
                 return None;
             }
@@ -1953,15 +1987,12 @@ impl Analyzer {
                 );
                 return None;
             }
-            if !is_valid_block_search_target(&target.block) {
+            if !is_valid_block_search_target(&target.block, self.profile.vocabulary.blocks) {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
                     target.span,
-                    format!(
-                        "unknown Minecraft Java 1.20.1 block id or block tag `{}`",
-                        target.block
-                    ),
+                    format!("invalid block id or block tag `{}`", target.block),
                 );
                 return None;
             }
@@ -1998,15 +2029,12 @@ impl Analyzer {
                 );
                 return None;
             }
-            if !is_valid_block_search_target(&target.block) {
+            if !is_valid_block_search_target(&target.block, self.profile.vocabulary.blocks) {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
                     target.span,
-                    format!(
-                        "unknown Minecraft Java 1.20.1 block id or block tag `{}`",
-                        target.block
-                    ),
+                    format!("invalid block id or block tag `{}`", target.block),
                 );
                 return None;
             }
@@ -2685,7 +2713,7 @@ impl Analyzer {
                             "type",
                             *span,
                             format!(
-                                "string concatenation requires compile-time values; runtime local `{name}` cannot be converted to text because Minecraft 1.20.1 has no mutable string variables"
+                                "string concatenation requires compile-time values; runtime local `{name}` cannot be converted to text because Minecraft data packs have no mutable string variables"
                             ),
                         );
                         return None;
@@ -2803,7 +2831,7 @@ impl Analyzer {
                 "type",
                 statement.name.span,
                 format!(
-                    "compile-time text `{}` cannot be assigned at runtime; Minecraft 1.20.1 has no mutable string variables",
+                    "compile-time text `{}` cannot be assigned at runtime; Minecraft data packs have no mutable string variables",
                     statement.name.text
                 ),
             );
@@ -2905,7 +2933,7 @@ impl Analyzer {
                 Some(AnalyzedIntExpr::EntityCount { selector })
             }
             IntExpr::BlockMatches { block, span } => {
-                if !is_valid_block_predicate(block) {
+                if !is_valid_block_predicate(block, self.profile.vocabulary.blocks) {
                     self.error(
                         codes::INVALID_ARGUMENT,
                         "type",
@@ -3541,20 +3569,21 @@ impl Analyzer {
     fn check_minecraft_command(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
         let name = &statement.callee.segments[0].text;
         let root = commands::wrapper_root(name).unwrap_or_default();
-        if !commands::is_data_pack_command(root) {
-            let message = if commands::is_unavailable_command(root) {
+        if !commands::is_data_pack_command(&self.profile.commands, root) {
+            let unavailable = commands::is_unavailable_command(&self.profile.commands, root);
+            let message = if unavailable {
                 format!(
                     "Minecraft command wrapper `{name}` is not available in data-pack functions"
                 )
             } else {
                 format!("unknown Minecraft command wrapper `{name}`")
             };
-            let note = if commands::is_unavailable_command(root) {
+            let note = if unavailable {
                 format!(
                     "`/{root}` requires operator level 3 or higher, a server session, or a dedicated-server-only context"
                 )
             } else {
-                "use `mc_<command>` for a 1.20.1 command such as `mc_time` or `mc_give`".to_owned()
+                "use `mc_<command>` for a command supported by the selected backend, such as `mc_time` or `mc_give`".to_owned()
             };
             self.diagnostics.push(
                 Diagnostic::error(codes::UNKNOWN_CALL, "name", statement.callee.span, message)
@@ -3644,7 +3673,7 @@ impl Analyzer {
                             "type",
                             argument.span,
                             format!(
-                                "runtime local `{name}` cannot be embedded in a 1.20.1 Minecraft command argument"
+                                "runtime local `{name}` cannot be embedded in a Minecraft command argument"
                             ),
                         );
                         return None;
@@ -3988,24 +4017,17 @@ impl Analyzer {
         };
         let source = source.clone();
         let source_span = statement.args[2].span;
-        if !matches!(
-            source.as_str(),
-            "master"
-                | "music"
-                | "record"
-                | "weather"
-                | "block"
-                | "hostile"
-                | "neutral"
-                | "player"
-                | "ambient"
-                | "voice"
-        ) {
+        if !self
+            .profile
+            .vocabulary
+            .sound_sources
+            .contains(&source.as_str())
+        {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
                 source_span,
-                "sound source must be a vanilla 1.20.1 sound category",
+                "sound source must be a vanilla sound category supported by the selected backend",
             );
             return None;
         }
@@ -4345,12 +4367,16 @@ impl Analyzer {
             );
             return None;
         };
-        if crate::piston::is_pushable(block).is_none() {
+        let valid_block = match self.profile.vocabulary.blocks {
+            BlockVocabulary::Builtin1201 => crate::piston::is_pushable(block).is_some(),
+            BlockVocabulary::Permissive => is_valid_block_state_syntax(block),
+        };
+        if !valid_block {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
                 statement.args[6].span,
-                format!("unknown Minecraft Java 1.20.1 block state `{block}`"),
+                format!("invalid block state `{block}`"),
             );
             return None;
         }
@@ -5024,20 +5050,29 @@ fn is_valid_resource_location(value: &str) -> bool {
         })
 }
 
-fn is_valid_block_search_target(value: &str) -> bool {
+fn is_valid_block_search_target(value: &str, vocabulary: BlockVocabulary) -> bool {
     let trimmed = value.trim();
     if let Some(tag) = trimmed.strip_prefix('#') {
         return is_valid_resource_location(tag);
     }
-    crate::piston::is_pushable(trimmed).is_some()
+    match vocabulary {
+        BlockVocabulary::Builtin1201 => crate::piston::is_pushable(trimmed).is_some(),
+        BlockVocabulary::Permissive => is_valid_block_state_syntax(trimmed),
+    }
 }
 
-fn canonical_hook_block_filter(value: &str) -> Option<String> {
+fn canonical_hook_block_filter(value: &str, vocabulary: BlockVocabulary) -> Option<String> {
     let trimmed = value.trim();
     if trimmed.is_empty() || trimmed.contains('[') || trimmed.contains(']') {
         return None;
     }
-    crate::piston::is_pushable(trimmed)?;
+    let valid = match vocabulary {
+        BlockVocabulary::Builtin1201 => crate::piston::is_pushable(trimmed).is_some(),
+        BlockVocabulary::Permissive => is_valid_block_name(trimmed),
+    };
+    if !valid {
+        return None;
+    }
     if trimmed.contains(':') {
         Some(trimmed.to_owned())
     } else {
@@ -5045,26 +5080,60 @@ fn canonical_hook_block_filter(value: &str) -> Option<String> {
     }
 }
 
-fn is_valid_block_predicate(value: &str) -> bool {
+fn is_valid_block_predicate(value: &str, vocabulary: BlockVocabulary) -> bool {
     let trimmed = value.trim();
     if let Some(tag) = trimmed.strip_prefix('#') {
         return is_valid_resource_location(tag);
     }
-    let (block, properties) = match trimmed.split_once('[') {
-        Some((block, rest)) => {
-            let Some(properties) = rest.strip_suffix(']') else {
-                return false;
-            };
-            (block.trim(), Some(properties))
-        }
-        None => (trimmed, None),
+    let Some((block, properties)) = split_block_state(trimmed) else {
+        return false;
     };
-    if crate::piston::is_pushable(block).is_none() {
+    let valid_block = match vocabulary {
+        BlockVocabulary::Builtin1201 => crate::piston::is_pushable(block).is_some(),
+        BlockVocabulary::Permissive => is_valid_block_name(block),
+    };
+    if !valid_block {
         return false;
     }
     let Some(properties) = properties else {
         return true;
     };
+    is_valid_block_properties(properties)
+}
+
+fn is_valid_block_state_syntax(value: &str) -> bool {
+    let Some((block, properties)) = split_block_state(value.trim()) else {
+        return false;
+    };
+    if !is_valid_block_name(block) {
+        return false;
+    }
+    properties.is_none_or(is_valid_block_properties)
+}
+
+fn is_valid_block_name(value: &str) -> bool {
+    if value.is_empty() {
+        return false;
+    }
+    if value.contains(':') {
+        return is_valid_resource_location(value);
+    }
+    value.bytes().all(|byte| {
+        byte.is_ascii_lowercase()
+            || byte.is_ascii_digit()
+            || matches!(byte, b'_' | b'-' | b'.' | b'/')
+    })
+}
+
+fn split_block_state(value: &str) -> Option<(&str, Option<&str>)> {
+    let (block, properties) = match value.split_once('[') {
+        Some((block, rest)) => (block.trim(), Some(rest.strip_suffix(']')?)),
+        None => (value, None),
+    };
+    (!block.is_empty()).then_some((block, properties))
+}
+
+fn is_valid_block_properties(properties: &str) -> bool {
     if properties.is_empty() {
         return false;
     }

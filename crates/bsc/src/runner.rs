@@ -76,16 +76,17 @@ pub fn run_check(
     emit_ir: bool,
 ) -> RunReport {
     let selected_backend = explicit_backend.unwrap_or(setups::DEFAULT_BACKEND);
-    if let Err(message) = setups::validate_backend_value(selected_backend) {
-        return usage_error("check", &message);
-    }
+    let profile = match setups::validate_backend_value(selected_backend) {
+        Ok(profile) => profile,
+        Err(message) => return usage_error("check", &message),
+    };
     if emit_ir {
         return usage_error(
             "check",
             "`--emit-ir` is only valid with direct compilation or `bsc build`",
         );
     }
-    log::debug!("backend `{selected_backend}` selected");
+    log_selected_backend(profile, selected_backend);
     log::trace!("check source argument `{source_argument}`");
     let input = match validate_and_read(source_argument, stdin_filename) {
         Ok(input) => input,
@@ -96,7 +97,7 @@ pub fn run_check(
         path: input.path.clone(),
         source: input.source.clone(),
     }];
-    let compile_options = CompileOptions { optimize };
+    let compile_options = CompileOptions { optimize, profile };
     log::debug!("optimization enabled: {}", compile_options.optimize);
     let output = if is_ir_path(&input.path) {
         compile_ir_files_with_options(&files, compile_options)
@@ -142,10 +143,11 @@ fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) 
     } else {
         BackslashConfig::default()
     };
-    let selected_backend = options.backend.unwrap_or(setups::DEFAULT_BACKEND);
-    if let Err(message) = validate_backend(&config, options.backend) {
-        return usage_error(command, &message);
-    }
+    let selected_backend = selected_backend_value(&config, options.backend);
+    let profile = match validate_backend(&config, options.backend) {
+        Ok(profile) => profile,
+        Err(message) => return usage_error(command, &message),
+    };
     let resolved = match resolve_build(options, &config) {
         Ok(resolved) => resolved,
         Err(message) => return usage_error(command, &message),
@@ -171,7 +173,7 @@ fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) 
     if options.emit_ir && resolved.level.is_some() {
         return usage_error(command, "`--level` cannot be combined with `--emit-ir`");
     }
-    log::debug!("backend `{selected_backend}` selected");
+    log_selected_backend(profile, selected_backend);
     log::debug!(
         "build source `{}`, output `{}`, {} include(s)",
         resolved.source,
@@ -199,6 +201,7 @@ fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) 
     }
     let compile_options = CompileOptions {
         optimize: options.optimize,
+        profile,
     };
     log::debug!("optimization enabled: {}", compile_options.optimize);
     if options.emit_ir {
@@ -375,13 +378,24 @@ fn load_config(current_dir: &Path) -> Result<BackslashConfig, String> {
 fn validate_backend(
     config: &BackslashConfig,
     explicit_backend: Option<&str>,
-) -> Result<(), String> {
-    if explicit_backend.is_none()
-        && let Some(backend) = config.backend.as_deref()
-    {
-        setups::validate_backend_value(backend)?;
+) -> Result<mc_profile::ProfileId, String> {
+    setups::validate_backend_value(selected_backend_value(config, explicit_backend))
+}
+
+fn selected_backend_value<'a>(
+    config: &'a BackslashConfig,
+    explicit_backend: Option<&'a str>,
+) -> &'a str {
+    explicit_backend
+        .or(config.backend.as_deref())
+        .unwrap_or(setups::DEFAULT_BACKEND)
+}
+
+fn log_selected_backend(profile: mc_profile::ProfileId, selected: &str) {
+    log::debug!("backend `{selected}` selected");
+    if mc_profile::profile(profile).status == mc_profile::ProfileStatus::Preview {
+        log::warn!("backend `{selected}` is preview output; server verification is incomplete");
     }
-    setups::validate_backend_value(explicit_backend.unwrap_or(setups::DEFAULT_BACKEND))
 }
 
 fn resolve_build(

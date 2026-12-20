@@ -6,114 +6,25 @@
 #![deny(clippy::nursery)]
 
 //! v0.1 lowers linear IR functions into the smallest practical Minecraft Java
-//! Edition 1.20.1 data pack. All names are derived from validated namespaces
+//! Edition data pack for the selected backend profile. All names are derived from validated namespaces
 //! and function names; generated files never contain timestamps or
 //! environment-dependent text.
 
 use ir::{Block, Function, Operation, Program, Terminator};
 use lang_frontend::{AnalyzedCondition, AnalyzedIntExpr, AnalyzedTextPart, CompareOp, IntOp};
+use mc_profile::{BackendProfile, PackFormat, ProfileId, TextEncoding};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 mod optimize;
 
-const PACK_FORMAT: u32 = 15;
 const PACK_DESCRIPTION: &str = "backslash data pack";
 const MAX_TICKS: u32 = 1_000_000;
 
-/// Hook events that the 1.20.1 backend can provide exactly today.
+/// Hook events that the default backend profile can provide exactly.
 #[must_use]
 pub fn hook_capabilities() -> lang_frontend::HookCapabilities {
-    let mut capabilities = lang_frontend::HookCapabilities::only_tick();
-    capabilities.insert_with_payloads("stat", &[0]);
-    capabilities.insert_with_payloads("player.hurt", &[0]);
-    capabilities.insert_with_payloads("player.hurt_entity", &[0]);
-    capabilities.insert_with_payloads("player.kill_entity", &[0]);
-    capabilities.insert_with_payloads("block.place", &[0]);
-    capabilities.insert_with_payloads("block.interact", &[0]);
-    capabilities.insert_with_payloads("entity.interact", &[0]);
-    capabilities.insert_with_payloads("item.consume", &[0]);
-    capabilities.insert_with_payloads("player.using_item", &[0]);
-    capabilities.insert_with_payloads("player.tame_entity", &[0]);
-    capabilities.insert_with_payloads("player.start_riding", &[0]);
-    capabilities.insert_with_payloads("player.shot_crossbow", &[0]);
-    capabilities.insert_with_payloads("player.inventory_changed", &[0]);
-    capabilities.insert_with_payloads("player.changed_dimension", &[0]);
-    capabilities.insert_with_payloads("player.item_damaged", &[0]);
-    capabilities.insert_with_payloads("player.used_totem", &[0]);
-    capabilities.insert_with_payloads("player.filled_bucket", &[0]);
-    capabilities.insert_with_payloads("player.effects_changed", &[0]);
-    capabilities.insert_with_payloads("player.used_ender_eye", &[0]);
-    capabilities.insert_with_payloads("block.bee_nest_destroyed", &[0]);
-    capabilities.insert_with_payloads("player.fall_from_height", &[0]);
-    capabilities.insert_with_payloads("player.bred_animals", &[0]);
-    capabilities.insert_with_payloads("player.slept_in_bed", &[0]);
-    capabilities.insert_with_payloads("player.traded_with_villager", &[0]);
-    capabilities.insert_with_payloads("player.enchanted_item", &[0]);
-    capabilities.insert_with_payloads("player.brewed_potion", &[0]);
-    capabilities.insert_with_payloads("player.target_hit", &[0, 1]);
-    capabilities.insert_with_payloads("player.constructed_beacon", &[0]);
-    capabilities.insert_with_payloads("player.levitation", &[0]);
-    capabilities.insert_with_payloads("player.channeled_lightning", &[0]);
-    capabilities.insert_with_payloads("player.ride_entity_in_lava", &[0]);
-    capabilities.insert_with_payloads("player.lightning_strike", &[0]);
-    capabilities.insert_with_payloads("player.mined_stone", &[0]);
-    capabilities.insert_with_payloads("player.mined_cobblestone", &[0]);
-    capabilities.insert_with_payloads("player.mined_deepslate", &[0]);
-    capabilities.insert_with_payloads("player.mined_dirt", &[0]);
-    capabilities.insert_with_payloads("player.mined_grass_block", &[0]);
-    capabilities.insert_with_payloads("player.mined_sand", &[0]);
-    capabilities.insert_with_payloads("player.mined_gravel", &[0]);
-    capabilities.insert_with_payloads("player.mined_oak_log", &[0]);
-    capabilities.insert_with_payloads("player.mined_iron_ore", &[0]);
-    capabilities.insert_with_payloads("player.mined_coal_ore", &[0]);
-    capabilities.insert_with_payloads("player.mined_copper_ore", &[0]);
-    capabilities.insert_with_payloads("player.mined_gold_ore", &[0]);
-    capabilities.insert_with_payloads("player.mined_diamond_ore", &[0]);
-    capabilities.insert_with_payloads("player.mined_redstone_ore", &[0]);
-    capabilities.insert_with_payloads("player.mined_emerald_ore", &[0]);
-    capabilities.insert_with_payloads("player.mined_lapis_ore", &[0]);
-    capabilities.insert_with_payloads("player.mined_netherrack", &[0]);
-    capabilities.insert_with_payloads("player.mined_granite", &[0]);
-    capabilities.insert_with_payloads("player.mined_diorite", &[0]);
-    capabilities.insert_with_payloads("player.mined_andesite", &[0]);
-    capabilities.insert_with_payloads("player.mined_tuff", &[0]);
-    capabilities.insert_with_payloads("player.mined_basalt", &[0]);
-    capabilities.insert_with_payloads("player.mined_blackstone", &[0]);
-    capabilities.insert_with_payloads("player.mined_end_stone", &[0]);
-    capabilities.insert_with_payloads("player.mined_obsidian", &[0]);
-    capabilities
-}
-
-fn mined_stat_block(event: &str) -> Option<&'static str> {
-    match event {
-        "player.mined_stone" => Some("minecraft.stone"),
-        "player.mined_cobblestone" => Some("minecraft.cobblestone"),
-        "player.mined_deepslate" => Some("minecraft.deepslate"),
-        "player.mined_dirt" => Some("minecraft.dirt"),
-        "player.mined_grass_block" => Some("minecraft.grass_block"),
-        "player.mined_sand" => Some("minecraft.sand"),
-        "player.mined_gravel" => Some("minecraft.gravel"),
-        "player.mined_oak_log" => Some("minecraft.oak_log"),
-        "player.mined_iron_ore" => Some("minecraft.iron_ore"),
-        "player.mined_coal_ore" => Some("minecraft.coal_ore"),
-        "player.mined_copper_ore" => Some("minecraft.copper_ore"),
-        "player.mined_gold_ore" => Some("minecraft.gold_ore"),
-        "player.mined_diamond_ore" => Some("minecraft.diamond_ore"),
-        "player.mined_redstone_ore" => Some("minecraft.redstone_ore"),
-        "player.mined_emerald_ore" => Some("minecraft.emerald_ore"),
-        "player.mined_lapis_ore" => Some("minecraft.lapis_ore"),
-        "player.mined_netherrack" => Some("minecraft.netherrack"),
-        "player.mined_granite" => Some("minecraft.granite"),
-        "player.mined_diorite" => Some("minecraft.diorite"),
-        "player.mined_andesite" => Some("minecraft.andesite"),
-        "player.mined_tuff" => Some("minecraft.tuff"),
-        "player.mined_basalt" => Some("minecraft.basalt"),
-        "player.mined_blackstone" => Some("minecraft.blackstone"),
-        "player.mined_end_stone" => Some("minecraft.end_stone"),
-        "player.mined_obsidian" => Some("minecraft.obsidian"),
-        _ => None,
-    }
+    lang_frontend::hook_capabilities_for_profile(ProfileId::default())
 }
 
 /// One generated file, keyed by a slash-separated path relative to the pack root.
@@ -132,6 +43,8 @@ pub struct Pack {
     pub namespace: String,
     /// All namespaces included in this pack, in source order.
     pub namespaces: Vec<String>,
+    /// Backend profile that produced this pack.
+    pub profile: ProfileId,
     /// Generated files in deterministic order.
     pub files: Vec<Artifact>,
     /// Pack-relative path of the root main function file.
@@ -144,6 +57,11 @@ pub struct EmitOptions {
     /// Enables aggressive target-level command and generated-function
     /// optimization. The default emits the conservative pack unchanged.
     pub optimize: bool,
+    /// Backend profile used for validation and emission.
+    ///
+    /// The default profile is Java Edition 1.20.1. A profile must be
+    /// selectable, and its text encoding must be implemented by this backend.
+    pub profile: ProfileId,
 }
 
 /// Lowers and renders one validated IR program.
@@ -175,19 +93,36 @@ pub fn emit_many(programs: &[Program]) -> Pack {
 /// With `options.optimize`, the backend emits simplified expressions and
 /// branches and then removes redundant generated block functions. The default
 /// options produce the same pack as [`emit_many`].
+///
+/// # Panics
+///
+/// Panics if the selected profile is not selectable or its text encoding is not
+/// implemented by this backend.
 #[must_use]
 pub fn emit_many_with_options(programs: &[Program], options: EmitOptions) -> Pack {
+    let profile = mc_profile::profile(options.profile);
+    assert!(
+        profile.is_selectable(),
+        "backend profile `{}` is not selectable",
+        profile.id.canonical()
+    );
+    assert!(
+        matches!(profile.text.encoding, TextEncoding::Json),
+        "text encoding for backend profile `{}` is not implemented",
+        profile.id.canonical()
+    );
     let Some(first) = programs.first() else {
         return Pack {
             namespace: String::new(),
             namespaces: Vec::new(),
+            profile: options.profile,
             files: Vec::new(),
             entry: String::new(),
         };
     };
     let mut files = vec![Artifact {
         path: "pack.mcmeta".to_owned(),
-        contents: pack_meta(&first.namespace),
+        contents: pack_meta(&first.namespace, profile),
     }];
     let mut namespaces = Vec::new();
     let mut load = Vec::new();
@@ -196,25 +131,33 @@ pub fn emit_many_with_options(programs: &[Program], options: EmitOptions) -> Pac
     for program in programs {
         namespaces.push(program.namespace.clone());
         if program.namespace == first.namespace {
-            entry = function_path(&program.namespace, program.main_function());
+            entry = function_path(&program.namespace, program.main_function(), profile);
         }
-        emit_namespace(program, &mut files, &mut load, &mut tick, options.optimize);
+        emit_namespace(
+            program,
+            &mut files,
+            &mut load,
+            &mut tick,
+            options.optimize,
+            profile,
+        );
     }
     if !load.is_empty() {
         files.push(file(
-            "data/minecraft/tags/functions/load.json",
+            &format!("data/minecraft/{}/load.json", profile.layout.function_tags),
             tag_json(&load),
         ));
     }
     if !tick.is_empty() {
         files.push(file(
-            "data/minecraft/tags/functions/tick.json",
+            &format!("data/minecraft/{}/tick.json", profile.layout.function_tags),
             tag_json(&tick),
         ));
     }
     let mut pack = Pack {
         namespace: first.namespace.clone(),
         namespaces,
+        profile: options.profile,
         files,
         entry,
     };
@@ -263,6 +206,7 @@ fn emit_namespace(
     load: &mut Vec<String>,
     tick: &mut Vec<String>,
     optimize: bool,
+    profile: &'static BackendProfile,
 ) {
     NamespaceEmitter {
         program,
@@ -271,6 +215,7 @@ fn emit_namespace(
         load,
         tick,
         optimize,
+        profile,
     }
     .emit();
 }
@@ -282,6 +227,7 @@ struct NamespaceEmitter<'a> {
     load: &'a mut Vec<String>,
     tick: &'a mut Vec<String>,
     optimize: bool,
+    profile: &'static BackendProfile,
 }
 
 impl NamespaceEmitter<'_> {
@@ -297,12 +243,12 @@ impl NamespaceEmitter<'_> {
             .program
             .hooks
             .iter()
-            .any(|hook| mined_stat_block(&hook.event).is_some());
+            .any(|hook| self.profile.hooks.mined(&hook.event).is_some());
         let has_stat_hooks = self.program.hooks.iter().any(|hook| hook.event == "stat");
         let has_tick_dispatch = has_tick_hooks || has_mined_stat_hooks || has_stat_hooks;
         let has_hook_vars = self.program.hooks.iter().any(|hook| {
             matches!(hook.event.as_str(), "tick" | "stat")
-                || mined_stat_block(&hook.event).is_some()
+                || self.profile.hooks.mined(&hook.event).is_some()
                 || hook.function.local_count > 0
                 || hook.function.returns_int
         });
@@ -370,7 +316,7 @@ impl NamespaceEmitter<'_> {
             }
             self.append_mined_stat_checks(&mut lines, namespace);
             self.files.push(file(
-                &format!("data/{namespace}/functions/__bs/tick.mcfunction"),
+                &function_file_path(namespace, self.profile, "__bs/tick"),
                 lines_to_text(&lines),
             ));
             self.tick.push(format!("{namespace}:__bs/tick"));
@@ -383,16 +329,21 @@ impl NamespaceEmitter<'_> {
                 init_lines.push(format!("scoreboard objectives add {vars_objective} dummy"));
             }
             init_lines.extend(anchor_cleanup_lines(self.program, namespace));
-            init_lines.extend(hook_init_lines(self.program, namespace, &vars_objective));
+            init_lines.extend(hook_init_lines(
+                self.program,
+                namespace,
+                &vars_objective,
+                self.profile,
+            ));
             self.files.push(file(
-                &format!("data/{namespace}/functions/__bs/init.mcfunction"),
+                &function_file_path(namespace, self.profile, "__bs/init"),
                 lines_to_text(&init_lines),
             ));
             self.load.push(format!("{namespace}:__bs/init"));
         }
         for (index, condition) in self.program.predicate_conditions.iter().enumerate() {
             self.files.push(file(
-                &predicate_file_path(namespace, index),
+                &predicate_file_path(namespace, index, self.profile),
                 format!("{condition}\n"),
             ));
         }
@@ -401,7 +352,7 @@ impl NamespaceEmitter<'_> {
     fn append_mined_stat_checks(&mut self, lines: &mut Vec<String>, namespace: &str) {
         self.append_player_stat_checks(lines, namespace);
         for (index, hook) in self.program.hooks.iter().enumerate() {
-            if mined_stat_block(&hook.event).is_none() {
+            if self.profile.hooks.mined(&hook.event).is_none() {
                 continue;
             }
             let stat_objective = format!("bs.{namespace}.mine.{index}");
@@ -421,7 +372,7 @@ impl NamespaceEmitter<'_> {
                 format!("scoreboard players operation @s {prev_objective} = @s {stat_objective}"),
             ];
             self.files.push(file(
-                &format!("data/{namespace}/functions/__bs/hooks/{index}_tick.mcfunction"),
+                &function_file_path(namespace, self.profile, &format!("__bs/hooks/{index}_tick")),
                 lines_to_text(&check_lines),
             ));
             lines.push(format!("execute as @a run function {check}"));
@@ -460,7 +411,7 @@ impl NamespaceEmitter<'_> {
                 ));
             }
             self.files.push(file(
-                &format!("data/{namespace}/functions/__bs/hooks/{index}_stat.mcfunction"),
+                &function_file_path(namespace, self.profile, &format!("__bs/hooks/{index}_stat")),
                 lines_to_text(&check_lines),
             ));
             lines.push(format!("execute as @a run function {check}"));
@@ -498,6 +449,7 @@ impl NamespaceEmitter<'_> {
             &mut next_temp,
             &function.entry().operations,
             optimize,
+            self.profile,
         );
         append_terminator(
             &mut main_lines,
@@ -507,20 +459,25 @@ impl NamespaceEmitter<'_> {
             &mut next_temp,
         );
         self.files.push(file(
-            &function_path(namespace, function),
+            &function_path(namespace, function, self.profile),
             lines_to_text(&main_lines),
         ));
         let mut init = init_lines(objective, has_locals.then_some(vars_objective));
         if has_anchors {
             init.extend(anchor_cleanup_lines(self.program, namespace));
         }
-        init.extend(hook_init_lines(self.program, namespace, vars_objective));
+        init.extend(hook_init_lines(
+            self.program,
+            namespace,
+            vars_objective,
+            self.profile,
+        ));
         self.files.push(file(
-            &format!("data/{namespace}/functions/__bs/init.mcfunction"),
+            &function_file_path(namespace, self.profile, "__bs/init"),
             lines_to_text(&init),
         ));
         self.files.push(file(
-            &format!("data/{namespace}/functions/__bs/runtime.mcfunction"),
+            &function_file_path(namespace, self.profile, "__bs/runtime"),
             lines_to_text(&runtime_lines(function, objective, namespace)),
         ));
         for (index, block) in function.blocks.iter().enumerate().skip(1) {
@@ -534,10 +491,11 @@ impl NamespaceEmitter<'_> {
                 &mut next_temp,
                 &block.operations,
                 optimize,
+                self.profile,
             );
             append_terminator(&mut lines, block, Some(objective), &context, &mut next_temp);
             self.files.push(file(
-                &format!("data/{namespace}/functions/__bs/state/main/{index}.mcfunction"),
+                &function_file_path(namespace, self.profile, &format!("__bs/state/main/{index}")),
                 lines_to_text(&lines),
             ));
         }
@@ -565,10 +523,11 @@ impl NamespaceEmitter<'_> {
             &mut next_temp,
             &function.entry().operations,
             optimize,
+            self.profile,
         );
         append_terminator(&mut lines, function.entry(), None, &context, &mut next_temp);
         self.files.push(file(
-            &function_path(namespace, function),
+            &function_path(namespace, function, self.profile),
             lines_to_text(&lines),
         ));
         for (index, block) in function.blocks.iter().enumerate().skip(1) {
@@ -582,10 +541,11 @@ impl NamespaceEmitter<'_> {
                 &mut next_temp,
                 &block.operations,
                 optimize,
+                self.profile,
             );
             append_terminator(&mut lines, block, None, &context, &mut next_temp);
             self.files.push(file(
-                &block_path(namespace, &function.name, index),
+                &block_path(namespace, &function.name, index, self.profile),
                 lines_to_text(&lines),
             ));
         }
@@ -596,48 +556,17 @@ impl NamespaceEmitter<'_> {
             self.emit_target_hit_hook(index, hook);
             return;
         }
-        let Some((trigger, requires_location)) = (match hook.event.as_str() {
-            "player.hurt" => Some(("minecraft:entity_hurt_player", false)),
-            "player.hurt_entity" => Some(("minecraft:player_hurt_entity", false)),
-            "player.kill_entity" => Some(("minecraft:player_killed_entity", false)),
-            "block.place" => Some(("minecraft:placed_block", true)),
-            "block.interact" => Some(("minecraft:item_used_on_block", true)),
-            "entity.interact" => Some(("minecraft:player_interacted_with_entity", false)),
-            "item.consume" => Some(("minecraft:consume_item", false)),
-            "player.using_item" => Some(("minecraft:using_item", false)),
-            "player.tame_entity" => Some(("minecraft:tame_animal", false)),
-            "player.start_riding" => Some(("minecraft:started_riding", false)),
-            "player.shot_crossbow" => Some(("minecraft:shot_crossbow", false)),
-            "player.inventory_changed" => Some(("minecraft:inventory_changed", false)),
-            "player.changed_dimension" => Some(("minecraft:changed_dimension", false)),
-            "player.item_damaged" => Some(("minecraft:item_durability_changed", false)),
-            "player.used_totem" => Some(("minecraft:used_totem", false)),
-            "player.filled_bucket" => Some(("minecraft:filled_bucket", false)),
-            "player.effects_changed" => Some(("minecraft:effects_changed", false)),
-            "player.used_ender_eye" => Some(("minecraft:used_ender_eye", false)),
-            "block.bee_nest_destroyed" => Some(("minecraft:bee_nest_destroyed", false)),
-            "player.fall_from_height" => Some(("minecraft:fall_from_height", false)),
-            "player.bred_animals" => Some(("minecraft:bred_animals", false)),
-            "player.slept_in_bed" => Some(("minecraft:slept_in_bed", false)),
-            "player.traded_with_villager" => Some(("minecraft:villager_trade", false)),
-            "player.enchanted_item" => Some(("minecraft:enchanted_item", false)),
-            "player.brewed_potion" => Some(("minecraft:brewed_potion", false)),
-            "player.target_hit" => Some(("minecraft:target_hit", false)),
-            "player.constructed_beacon" => Some(("minecraft:construct_beacon", false)),
-            "player.levitation" => Some(("minecraft:levitation", false)),
-            "player.channeled_lightning" => Some(("minecraft:channeled_lightning", false)),
-            "player.ride_entity_in_lava" => Some(("minecraft:ride_entity_in_lava", false)),
-            "player.lightning_strike" => Some(("minecraft:lightning_strike", false)),
-            _ => None,
-        }) else {
+        let Some(provider) = self.profile.hooks.advancement(&hook.event) else {
             return;
         };
+        let trigger = provider.trigger;
+        let requires_location = provider.requires_location;
         let namespace = self.namespace;
         let dispatch_id = format!("{namespace}:__bs/hooks/{index}");
         let handler = function_id(namespace, &hook.function);
         let dispatch = format!("advancement revoke @s only {dispatch_id}\nfunction {handler}\n");
         self.files.push(file(
-            &format!("data/{namespace}/functions/__bs/hooks/{index}.mcfunction"),
+            &function_file_path(namespace, self.profile, &format!("__bs/hooks/{index}")),
             dispatch,
         ));
         let criteria = if requires_location {
@@ -668,7 +597,7 @@ impl NamespaceEmitter<'_> {
             json_string(&dispatch_id)
         );
         self.files.push(file(
-            &format!("data/{namespace}/advancements/__bs/hooks/{index}.json"),
+            &advancement_file_path(namespace, self.profile, &format!("__bs/hooks/{index}")),
             advancement,
         ));
     }
@@ -693,7 +622,11 @@ impl NamespaceEmitter<'_> {
                 function_id(namespace, &hook.function)
             ));
             self.files.push(file(
-                &format!("data/{namespace}/functions/__bs/hooks/{index}_{power}.mcfunction"),
+                &function_file_path(
+                    namespace,
+                    self.profile,
+                    &format!("__bs/hooks/{index}_{power}"),
+                ),
                 lines_to_text(&lines),
             ));
             let advancement = format!(
@@ -701,7 +634,11 @@ impl NamespaceEmitter<'_> {
                 json_string(&dispatch)
             );
             self.files.push(file(
-                &format!("data/{namespace}/advancements/__bs/hooks/{index}_{power}.json"),
+                &advancement_file_path(
+                    namespace,
+                    self.profile,
+                    &format!("__bs/hooks/{index}_{power}"),
+                ),
                 advancement,
             ));
         }
@@ -709,13 +646,27 @@ impl NamespaceEmitter<'_> {
 }
 
 /// Pack-relative path of a function file.
-fn function_path(namespace: &str, function: &Function) -> String {
+fn function_path(namespace: &str, function: &Function, profile: &BackendProfile) -> String {
     let name = if function.name == "main" || function.public {
         function.name.clone()
     } else {
         format!("__bs/internal/{}", function.name)
     };
-    format!("data/{namespace}/functions/{name}.mcfunction")
+    function_file_path(namespace, profile, &name)
+}
+
+fn function_file_path(namespace: &str, profile: &BackendProfile, name: &str) -> String {
+    format!(
+        "data/{namespace}/{}/{name}.mcfunction",
+        profile.layout.functions
+    )
+}
+
+fn advancement_file_path(namespace: &str, profile: &BackendProfile, name: &str) -> String {
+    format!(
+        "data/{namespace}/{}/{name}.json",
+        profile.layout.advancements
+    )
 }
 
 /// Minecraft function id of a function.
@@ -728,10 +679,19 @@ fn function_id(namespace: &str, function: &Function) -> String {
     format!("{namespace}:{name}")
 }
 
-fn pack_meta(namespace: &str) -> String {
-    format!(
-        "{{\n  \"pack\": {{\n    \"pack_format\": {PACK_FORMAT},\n    \"description\": \"{PACK_DESCRIPTION}: {namespace}\"\n  }}\n}}\n"
-    )
+fn pack_meta(namespace: &str, profile: &BackendProfile) -> String {
+    match profile.pack.format {
+        PackFormat::Legacy { data, .. } => format!(
+            "{{\n  \"pack\": {{\n    \"pack_format\": {data},\n    \"description\": \"{PACK_DESCRIPTION}: {namespace}\"\n  }}\n}}\n"
+        ),
+        PackFormat::Versioned {
+            data_major,
+            data_minor,
+            ..
+        } => format!(
+            "{{\n  \"pack\": {{\n    \"min_format\": [{data_major}, {data_minor}],\n    \"max_format\": [{data_major}, {data_minor}],\n    \"description\": \"{PACK_DESCRIPTION}: {namespace}\"\n  }}\n}}\n"
+        ),
+    }
 }
 
 fn tag_json(values: &[String]) -> String {
@@ -889,7 +849,12 @@ fn hook_timer_holder(index: usize) -> String {
     format!("#__bs_hook_{index}.timer")
 }
 
-fn hook_init_lines(program: &Program, namespace: &str, vars_objective: &str) -> Vec<String> {
+fn hook_init_lines(
+    program: &Program,
+    namespace: &str,
+    vars_objective: &str,
+    profile: &BackendProfile,
+) -> Vec<String> {
     let mut lines = Vec::new();
     for (index, hook) in program.hooks.iter().enumerate() {
         for state in &hook.states {
@@ -920,7 +885,8 @@ fn hook_init_lines(program: &Program, namespace: &str, vars_objective: &str) -> 
                 "scoreboard players reset * bs.{namespace}.sstate.{index}"
             ));
         }
-        if let Some(block) = mined_stat_block(&hook.event) {
+        if let Some(provider) = profile.hooks.mined(&hook.event) {
+            let block = provider.criterion;
             lines.push(format!(
                 "scoreboard objectives add bs.{namespace}.mine.{index} minecraft.mined:{block}"
             ));
@@ -951,6 +917,7 @@ fn hook_init_lines(program: &Program, namespace: &str, vars_objective: &str) -> 
 }
 
 #[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 fn append_operations(
     lines: &mut Vec<String>,
     program: &Program,
@@ -959,6 +926,7 @@ fn append_operations(
     next_temp: &mut u32,
     operations: &[Operation],
     optimize: bool,
+    profile: &BackendProfile,
 ) {
     let mut index = 0_usize;
     while index < operations.len() {
@@ -983,10 +951,13 @@ fn append_operations(
         let operation = &operations[index];
         match operation {
             Operation::Tellraw { selector, text } => {
-                lines.push(format!(
-                    "tellraw {selector} {{\"text\":{}}}",
-                    json_string(text)
-                ));
+                let component = match profile.text.encoding {
+                    TextEncoding::Json => format!("{{\"text\":{}}}", json_string(text)),
+                    TextEncoding::Snbt => {
+                        unreachable!("text encoding is checked before emission")
+                    }
+                };
+                lines.push(format!("tellraw {selector} {component}"));
             }
             Operation::TellrawParts { selector, parts } => {
                 append_tellraw_parts(
@@ -998,6 +969,7 @@ fn append_operations(
                     selector,
                     parts,
                     optimize,
+                    profile,
                 );
             }
             Operation::Actionbar { selector, parts } => {
@@ -1010,6 +982,7 @@ fn append_operations(
                     selector,
                     parts,
                     optimize,
+                    profile,
                 );
             }
             Operation::Raw { command } => lines.push(command.clone()),
@@ -1445,8 +1418,11 @@ const fn global_score_holder() -> &'static str {
     "#__bs_global"
 }
 
-fn predicate_file_path(namespace: &str, index: usize) -> String {
-    format!("data/{namespace}/predicates/__bs/predicate_{index}.json")
+fn predicate_file_path(namespace: &str, index: usize, profile: &BackendProfile) -> String {
+    format!(
+        "data/{namespace}/{}/__bs/predicate_{index}.json",
+        profile.layout.predicates
+    )
 }
 
 fn predicate_resource_id(namespace: &str, index: usize) -> String {
@@ -1695,6 +1671,7 @@ fn append_tellraw_parts(
     selector: &str,
     parts: &[AnalyzedTextPart],
     optimize: bool,
+    profile: &BackendProfile,
 ) {
     let components = render_text_components(
         lines,
@@ -1704,6 +1681,7 @@ fn append_tellraw_parts(
         next_temp,
         parts,
         optimize,
+        profile,
     );
     lines.push(format!("tellraw {selector} [{}]", components.join(",")));
 }
@@ -1718,6 +1696,7 @@ fn append_actionbar_parts(
     selector: &str,
     parts: &[AnalyzedTextPart],
     optimize: bool,
+    profile: &BackendProfile,
 ) {
     let components = render_text_components(
         lines,
@@ -1727,6 +1706,7 @@ fn append_actionbar_parts(
         next_temp,
         parts,
         optimize,
+        profile,
     );
     lines.push(format!(
         "title {selector} actionbar [{}]",
@@ -1734,6 +1714,7 @@ fn append_actionbar_parts(
     ));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_text_components(
     lines: &mut Vec<String>,
     program: &Program,
@@ -1742,7 +1723,12 @@ fn render_text_components(
     next_temp: &mut u32,
     parts: &[AnalyzedTextPart],
     optimize: bool,
+    profile: &BackendProfile,
 ) -> Vec<String> {
+    match profile.text.encoding {
+        TextEncoding::Json => {}
+        TextEncoding::Snbt => unreachable!("text encoding is checked before emission"),
+    }
     let mut components = Vec::new();
     for part in parts {
         match part {
@@ -3726,8 +3712,12 @@ fn append_loop_branch(
     }
 }
 
-fn block_path(namespace: &str, function: &str, index: usize) -> String {
-    format!("data/{namespace}/functions/__bs/blocks/{function}/{index}.mcfunction")
+fn block_path(namespace: &str, function: &str, index: usize, profile: &BackendProfile) -> String {
+    function_file_path(
+        namespace,
+        profile,
+        &format!("__bs/blocks/{function}/{index}"),
+    )
 }
 
 fn append_loop_exit_guard(
@@ -3819,4 +3809,66 @@ fn json_string(text: &str) -> String {
     }
     output.push('"');
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        advancement_file_path, block_path, function_file_path, pack_meta, predicate_file_path,
+    };
+    use mc_profile::ProfileId;
+
+    #[test]
+    fn pack_manifest_uses_the_profile_format_era() {
+        let baseline = pack_meta("demo", mc_profile::profile(ProfileId::V1_20_1));
+        assert_eq!(
+            baseline,
+            "{\n  \"pack\": {\n    \"pack_format\": 15,\n    \"description\": \"backslash data pack: demo\"\n  }\n}\n"
+        );
+        let preview = pack_meta("demo", mc_profile::profile(ProfileId::V1_20_3));
+        assert!(preview.contains("\"pack_format\": 26"));
+        let versioned = pack_meta("demo", mc_profile::profile(ProfileId::V1_21_9));
+        assert!(versioned.contains("\"min_format\": [88, 0]"));
+        assert!(versioned.contains("\"max_format\": [88, 0]"));
+        assert!(!versioned.contains("pack_format"));
+    }
+
+    #[test]
+    fn profile_layout_controls_generated_resource_paths() {
+        let baseline = mc_profile::profile(ProfileId::V1_20_1);
+        assert_eq!(
+            function_file_path("demo", baseline, "main"),
+            "data/demo/functions/main.mcfunction"
+        );
+        assert_eq!(
+            predicate_file_path("demo", 0, baseline),
+            "data/demo/predicates/__bs/predicate_0.json"
+        );
+        assert_eq!(
+            advancement_file_path("demo", baseline, "__bs/hooks/0"),
+            "data/demo/advancements/__bs/hooks/0.json"
+        );
+        assert_eq!(
+            block_path("demo", "helper", 2, baseline),
+            "data/demo/functions/__bs/blocks/helper/2.mcfunction"
+        );
+
+        let singular = mc_profile::profile(ProfileId::V1_21);
+        assert_eq!(
+            function_file_path("demo", singular, "main"),
+            "data/demo/function/main.mcfunction"
+        );
+        assert_eq!(
+            predicate_file_path("demo", 0, singular),
+            "data/demo/predicate/__bs/predicate_0.json"
+        );
+        assert_eq!(
+            advancement_file_path("demo", singular, "__bs/hooks/0"),
+            "data/demo/advancement/__bs/hooks/0.json"
+        );
+        assert_eq!(
+            block_path("demo", "helper", 2, singular),
+            "data/demo/function/__bs/blocks/helper/2.mcfunction"
+        );
+    }
 }

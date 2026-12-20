@@ -4,13 +4,23 @@ User-visible changes to the bsc compiler and its editor clients.
 
 # 0.2.0 (Unreleased)
 
+## Bugfix
+
+### 1. [`crates`] [`bsc`] Use the backend configured in backslash.json
+
+`bsc build` now compiles with the `backend` value from `backslash.json` instead of validating it and then using the default 1.20.1 profile. A command-line `--backend` still overrides the configured value.
+
 ## Feature
 
 ### 1. **\[BREAKING!\]** [`crates`] [`bsc`] Install the bsc skill at user level by default
 
 `bsc skill install` now installs the skill in `.agents/skills/bsc` under the user's home directory. Pass `--project` to install `.agents/skills/bsc` in the current directory instead. `bsc skill uninstall` follows the same default and accepts `--project`.
 
-### 2. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
+### 2. [`crates`] [`bsc`] Select preview Minecraft 1.20.3 and 1.20.4 backends
+
+`bsc --backend 1.20.3` and `bsc --backend 1.20.4` now select preview backends that emit pack format 26. The default remains 1.20.1, and its generated output is unchanged. Preview backends use the current command, hook, and text surface; explicit NBT paths, predicate JSON, and command text are sent as written and are not translated between versions. Selecting a preview logs a warning unless logging is disabled. Additional version profiles are registered in the compiler but are not selectable yet.
+
+### 3. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
 
 `const NAME = <compile-time text>;` now binds compile-time strings and JSON text at file or local scope. JSON object and array literals use the explicit `json { ... }` and `json [ ... ]` syntax; their bodies are strict JSON, preserve source formatting, and remain separate from bare NBT literals. Text constants can be supplied as the JSON argument to `predicate_matches`, as complete message or command arguments, and after a string or JSON literal in concatenations. They emit no runtime string storage and reject runtime values. Initializers follow the existing text expression grammar, so concatenations must start with a string or JSON literal.
 

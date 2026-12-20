@@ -17,6 +17,7 @@ colored.workspace = true
 env_logger.workspace = true
 lang-frontend.workspace = true
 log.workspace = true
+mc-profile.workspace = true
 mingling.workspace = true
 serde.workspace = true
 serde_json.workspace = true

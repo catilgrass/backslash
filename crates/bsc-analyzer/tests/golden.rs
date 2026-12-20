@@ -4129,7 +4129,8 @@ fn minecraft_command_wrappers_reject_invalid_inputs() {
 
 #[test]
 fn every_minecraft_command_wrapper_root_compiles() {
-    for root in lang_frontend::commands::COMMAND_ROOTS {
+    let commands = &mc_profile::profile(mc_profile::DEFAULT_PROFILE).commands;
+    for root in commands.exposed_roots {
         let source = format!("namespace wrappercheck; fn main() {{ mc_{root}(); }}");
         let output = compile(&source);
         assert!(

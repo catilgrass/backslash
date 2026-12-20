@@ -1,4 +1,4 @@
-{bsc} <command> [arguments] "Build and check backslash programs for Minecraft Java Edition 1.20.1 data packs"
+{bsc} <command> [arguments] "Build and check backslash programs for Minecraft Java Edition data packs"
 {bsc} <file> [--output <dir>] [--include <file>] "Compile a .bsl or .bslir file"
 ""
 :COMMANDS
@@ -6,7 +6,7 @@
 {build} [source] [options] "Build a data pack or textual IR"
 {skill} <command> "Install or remove the bsc skill for the current user or a project"
 :OPTIONS
-(--backend <version>) "Minecraft backend version (1.20.1)"
+(--backend <version>) "Minecraft backend version: 1.20.1 (default), 1.20.3/1.20.4 (preview)"
 (--optimize|-O) "Enable the aggressive optimizer"
 (--emit-ir) "Write textual IR for build and direct compilation"
 (--no-log) "Disable logs"

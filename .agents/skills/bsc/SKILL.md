@@ -5,7 +5,7 @@ description: Use when working in the bsc repository. Covers the repository map, 
 
 # bsc
 
-`bsc` compiles the backslash language into vanilla Minecraft Java Edition 1.20.1 data packs. Source passes through the language frontend, control-flow IR, and the Minecraft 1.20.1 backend. The CLI, language server, and editor extensions use the analyzed program and generated data-pack artifacts. All design and generated behavior stay within the pure vanilla Java Edition 1.20.1 data-pack platform.
+`bsc` compiles the backslash language into vanilla Minecraft Java Edition data packs for a selected backend profile. Source passes through the language frontend, control-flow IR, and the profile-driven Minecraft backend. The CLI, language server, and editor extensions use the analyzed program and generated data-pack artifacts. All design and generated behavior stay within the pure vanilla Java Edition data-pack platform for the selected target.
 
 This file is the repository-internal bsc skill. The public user-facing skill installed by `bsc skill install` is the repository-root `SKILL.md`.
 
@@ -15,8 +15,9 @@ This file is the repository-internal bsc skill. The public user-facing skill ins
 | --- | --- |
 | `crates/lang-frontend` | Spans, lexer, parser, AST, semantic analysis, compile-time values, diagnostics, selectors, NBT, hooks, and the analyzed program |
 | `crates/ir` | Control-flow IR, the optional IR optimizer, and `.bslir` encoding and decoding |
-| `crates/lang-backend` | Minecraft Java Edition 1.20.1 emission, commands, functions, predicates, tags, runtime resources, hook providers, marker carriers, and the target-level optimizer |
-| `crates/bsc-analyzer` | Compile sessions, diagnostics, in-memory pack artifacts, and read-only document queries |
+| `crates/mc-profile` | Static Minecraft version profiles: accepted versions, pack manifests, layouts, function/text/NBT facts, command roots, hook providers, budgets, and verification status |
+| `crates/lang-backend` | Profile-driven Minecraft emission, commands, functions, predicates, tags, runtime resources, hook providers, marker carriers, and the target-level optimizer |
+| `crates/bsc-analyzer` | Compile sessions with a selected backend profile, diagnostics, in-memory pack artifacts, and read-only document queries |
 | `crates/bsc` | CLI commands, usage documents, pack publication, world installation, and `bsc skill` |
 | `crates/bsc-lsp` | Stdio Language Server Protocol adapter over `bsc-analyzer` |
 | `vscode/` | VS Code extension: check and build commands, generated-pack opening, and the `bsc-lsp` client |
@@ -24,7 +25,7 @@ This file is the repository-internal bsc skill. The public user-facing skill ins
 | `tree-sitter/` | Backslash grammar used by editor syntax highlighting |
 | `res/` | Branding images and the root README's code-shelf source, render script, and PNG |
 | `examples/` | Compiling reference programs |
-| `tests/mc1201/` | Minecraft 1.20.1 probe input and runner |
+| `tests/mc1201/` | Minecraft state-machine probe input and runner; its current log validation is specific to 1.20.1 |
 | `dev/` | Repository task workspace and task shims behind `run.ps1` and `run.sh` |
 | `dev/packaging/` | Windows MSI source and Linux package configuration |
 | `.github/` | GitHub Actions CI and release workflow |
@@ -69,12 +70,34 @@ Before hand-off, run the final gate on the finished tree and report the exact co
 
 ## Compiler flow
 
-1. `lang-frontend` turns source files into an analyzed program and diagnostics.
-2. `ir` lowers analyzed functions into basic blocks and terms with explicit operations and effects.
-3. `lang-backend` emits commands, functions, predicates, tags, and runtime resources for Minecraft Java Edition 1.20.1.
-4. `bsc-analyzer` runs the stages, packages artifacts, and serves document queries to the CLI and `bsc-lsp`.
+1. `mc-profile` supplies the static target record for the selected backend.
+2. `lang-frontend` turns source files into an analyzed program and diagnostics using profile-owned command, hook, vocabulary, and validation facts.
+3. `ir` lowers analyzed functions into basic blocks and terms with explicit operations and effects.
+4. `lang-backend` emits commands, functions, predicates, tags, and runtime resources for the selected profile.
+5. `bsc-analyzer` runs the stages, packages artifacts, and serves document queries to the CLI and `bsc-lsp`.
 
 The workspace version lives in `[workspace.package] version` of `Cargo.toml`. The VS Code extension version lives in `vscode/package.json`.
+
+## Backend profiles
+
+- `crates/mc-profile` is a leaf crate shared by the frontend, backend, analyzer, CLI, and language server. Version facts live in its profile records rather than in scattered conditionals or unioned compatibility tables. IR itself stays target-neutral.
+- A profile has a `ProfileStatus`:
+  - `Planned`: metadata is registered, but the CLI rejects the version.
+  - `Preview`: selectable and statically tested, but the backend is not fully server-verified. The CLI logs a preview warning unless logging is disabled.
+  - `Verified`: selectable with recorded server-probe evidence.
+- 1.20.1 is the default and verified profile. 1.20.3 and 1.20.4 are selectable previews. The remaining registered profiles are planned. `--backend` selects one target per invocation; `backslash.json` accepts `backend`, and the CLI value overrides it. The selected target is recorded in `Pack.profile`.
+- Profile records cover pack manifests, resource layouts, function capabilities, text encoding, NBT/item models, block and sound vocabularies, command roots, hook providers, budgets, and verification metadata. `lang-backend` currently asserts that a target is selectable and that its text encoding is JSON.
+- When adding or promoting a profile:
+  1. Update `crates/mc-profile/src/data.rs`, the profile invariants, and `crates/bsc/usage/*.help`. The usage test checks the selectable backend descriptions and statuses.
+  2. Fill the implemented command roots, hook providers, and vocabulary. Planned profiles intentionally have empty command and hook tables.
+  3. Keep 1.20.1 output byte-identical and update goldens only for intentional target-specific changes.
+  4. Probe runtime behavior on an unmodified vanilla server matching the target. Record server version, pack digest, commands, and logs in `bsc-docs`.
+  5. Keep a profile at `Preview` until verification covers its advertised feature set, then record the probe evidence and promote it.
+- Current protocol limits:
+  - `.bslir` v1 has no target identifier, and IR input skips the frontend's capability checks. Treat IR as compatible only across profiles with matching command and hook capabilities. Current selectable profiles share the 1.20.1 command, hook, and text capability sets; a target with different capabilities needs target metadata or an explicit restriction first.
+  - Block validation is policy-driven but incomplete: 1.20.1 checks block IDs against the builtin block table, while previews accept syntactically valid IDs. Generic block-state syntax is checked inconsistently across call paths, and no profile checks whether a state property belongs to the block. Do not describe compile-time block-state validation as complete.
+  - `bsc-lsp` still uses the default profile for completions and document queries. Active-backend editor selection is not implemented.
+  - `tests/mc1201` validates 1.20.1 server feedback wording. A new target needs a feedback-aware runner or a separate probe runner.
 
 ## CLI and help
 
@@ -107,7 +130,7 @@ A requested behavior that needs a Minecraft command uses a general typed languag
 
 Examples under `examples/` compile through the normal compiler and remain raw-free. Use descriptive names without round numbers.
 
-Runtime behavior that depends on Minecraft commands is verified on an unmodified Minecraft Java Edition 1.20.1 server. Record the server version, pack digest, probe commands, and relevant log output. VS Code editor behavior is verified through the Extension Host runner used by `run.ps1 extension-check --host`.
+Runtime behavior that depends on Minecraft commands is verified on an unmodified Minecraft Java Edition server of the selected target version. Record the server version, pack digest, probe commands, and relevant log output. VS Code editor behavior is verified through the Extension Host runner used by `run.ps1 extension-check --host`.
 
 ## Dependencies and packaging
 

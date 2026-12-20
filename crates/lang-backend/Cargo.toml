@@ -1,6 +1,6 @@
 [package]
 name = "lang-backend"
-description = "Minecraft Java Edition 1.20.1 lowering and data-pack emission"
+description = "Minecraft Java Edition backend lowering and data-pack emission"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 ir.workspace = true
 lang-frontend.workspace = true
+mc-profile.workspace = true
 
 [lints]
 workspace = true

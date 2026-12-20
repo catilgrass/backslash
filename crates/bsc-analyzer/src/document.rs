@@ -920,7 +920,10 @@ impl<'a> Resolver<'a> {
     fn builtin_detail(&self, path: &Path) -> Option<&'static str> {
         if path.segments.len() == 1
             && let Some(root) = lang_frontend::commands::wrapper_root(&path.segments[0].text)
-            && lang_frontend::commands::is_data_pack_command(root)
+            && lang_frontend::commands::is_data_pack_command(
+                &mc_profile::profile(mc_profile::DEFAULT_PROFILE).commands,
+                root,
+            )
         {
             return Some("builtin Minecraft command wrapper");
         }

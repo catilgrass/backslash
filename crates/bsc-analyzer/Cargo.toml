@@ -10,6 +10,7 @@ repository.workspace = true
 lang-frontend.workspace = true
 ir.workspace = true
 lang-backend.workspace = true
+mc-profile.workspace = true
 
 [lints]
 workspace = true

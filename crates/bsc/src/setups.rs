@@ -7,8 +7,8 @@ use mingling::{
 };
 use std::io::Write as _;
 
-/// The only Minecraft backend currently implemented.
-pub const DEFAULT_BACKEND: &str = "1.20.1";
+/// The default Minecraft backend version.
+pub const DEFAULT_BACKEND: &str = mc_profile::DEFAULT_PROFILE.canonical();
 
 /// Global argument selecting the Minecraft backend version.
 const ARG_BACKEND: PickerArg<'static, String> = PickerArg::new(&["backend"], None, false);
@@ -59,9 +59,8 @@ impl ResEmitIrEnabled {
 
 /// Selects `--backend` before command dispatch and stores it as a resource.
 ///
-/// Only `1.20.1` exists today. The value is validated by each compile runner so
-/// an unsupported version becomes a normal usage error instead of failing
-/// during program setup.
+/// The value is validated by each compile runner so an unsupported version
+/// becomes a normal usage error instead of failing during program setup.
 pub struct BackendChooseSetup;
 
 impl<ThisProgram> ProgramSetup<ThisProgram> for BackendChooseSetup
@@ -74,19 +73,13 @@ where
     }
 }
 
-/// Validates one backend version string against the implemented versions.
+/// Resolves one backend version string to a selectable profile.
 ///
 /// # Errors
 ///
-/// Returns a human-readable message naming the unsupported version.
-pub fn validate_backend_value(selected: &str) -> Result<(), String> {
-    if selected == DEFAULT_BACKEND {
-        Ok(())
-    } else {
-        Err(format!(
-            "unsupported Minecraft backend `{selected}`; only `{DEFAULT_BACKEND}` is available"
-        ))
-    }
+/// Returns a human-readable message when the backend is unknown or planned.
+pub fn validate_backend_value(selected: &str) -> Result<mc_profile::ProfileId, String> {
+    mc_profile::resolve_target(selected).map_err(|error| error.to_string())
 }
 
 /// Enables the optional aggressive optimization pipeline before command

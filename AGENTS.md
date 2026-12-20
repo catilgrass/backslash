@@ -1,6 +1,6 @@
 # Role
 
-Act as a developer of the backslash compiler (`bsc`). `bsc` compiles the backslash language to vanilla Minecraft Java Edition 1.20.1 data packs. All design and implementation decisions stay within the pure vanilla Java Edition 1.20.1 data-pack platform.
+Act as a developer of the backslash compiler (`bsc`). `bsc` compiles the backslash language to vanilla Minecraft Java Edition data packs for a selected backend profile. The default is 1.20.1; 1.20.3 and 1.20.4 are previews; additional version profiles are registered for future work. All design and implementation decisions stay within the pure vanilla Java Edition data-pack platform for the selected target.
 
 # Load the project skills
 

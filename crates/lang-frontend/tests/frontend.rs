@@ -7,8 +7,8 @@
 
 use lang_frontend::{
     AnalyzedIntExpr, AnalyzedStmt, ConstExpr, HookCapabilities, Keyword, NbtEntry, NbtExpr,
-    Severity, TokenKind, analyze, analyze_source, analyze_source_with_hook_capabilities, codes,
-    lex, parse,
+    ProfileId, Severity, TokenKind, analyze, analyze_source, analyze_source_with_hook_capabilities,
+    analyze_source_with_profile, codes, lex, parse,
 };
 
 const fn hello_source() -> &'static str {
@@ -2011,5 +2011,96 @@ fn main() {
             "namespace ns; fn main() { execute as @a at target_block(\"minecraft:chest\") { }; }"
         )
         .is_empty()
+    );
+}
+
+#[test]
+fn profile_validation_uses_each_backend_block_vocabulary() {
+    let source = r#"namespace profileblocks;
+use std.exe;
+fn main() {
+    execute at target_block("minecraft:heavy_core") {
+        fill_relative(0, 0, 0, 1, 1, 1, "minecraft:heavy_core");
+    };
+}
+"#;
+    let baseline = analyze_source_with_profile(source, ProfileId::V1_20_1);
+    assert!(
+        baseline
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == codes::INVALID_ARGUMENT),
+        "{:?}",
+        baseline.diagnostics
+    );
+    let preview = analyze_source_with_profile(source, ProfileId::V1_20_3);
+    assert!(preview.diagnostics.is_empty(), "{:?}", preview.diagnostics);
+    assert!(preview.analyzed.is_some());
+}
+
+#[test]
+fn permissive_profile_still_rejects_invalid_block_syntax() {
+    let invalid_name_source = r#"namespace profileblocks;
+use std.exe;
+fn main() {
+    fill_relative(0, 0, 0, 1, 1, 1, "Minecraft:HeavyCore");
+}
+"#;
+    for profile in [ProfileId::V1_20_1, ProfileId::V1_20_3] {
+        let output = analyze_source_with_profile(invalid_name_source, profile);
+        assert!(
+            output
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == codes::INVALID_ARGUMENT),
+            "{profile:?}: {:?}",
+            output.diagnostics
+        );
+    }
+
+    let invalid_state_source = r#"namespace profileblocks;
+use std.exe;
+fn main() {
+    fill_relative(0, 0, 0, 1, 1, 1, "minecraft:heavy_core[axis]");
+}
+"#;
+    let output = analyze_source_with_profile(invalid_state_source, ProfileId::V1_20_3);
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == codes::INVALID_ARGUMENT),
+        "{:?}",
+        output.diagnostics
+    );
+}
+
+#[test]
+fn nbt_paths_accept_double_quoted_component_keys() {
+    let source = r#"namespace nbtpath;
+fn main() {
+    let value = block_nbt_int("components.\"minecraft:custom_data\".foo");
+}
+"#;
+    let output = analyze_source(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    assert!(output.analyzed.is_some());
+}
+
+#[test]
+fn nbt_paths_reject_single_quoted_component_keys() {
+    let source = r#"namespace nbtpath;
+fn main() {
+    let value = block_nbt_int("components.'minecraft:custom_data'.foo");
+}
+"#;
+    let output = analyze_source(source);
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == codes::INVALID_ARGUMENT),
+        "{:?}",
+        output.diagnostics
     );
 }

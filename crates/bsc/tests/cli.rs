@@ -807,6 +807,42 @@ fn build_reads_backslash_json_and_installs_into_a_level() {
 }
 
 #[test]
+fn build_config_backend_selects_the_pack_profile() {
+    let temp = TempDir::new("build-config-backend");
+    fs::create_dir_all(temp.path().join("src")).unwrap();
+    fs::write(
+        temp.path().join("src/main.bsl"),
+        "namespace configprofile;\nfn main() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("backslash.json"),
+        "{\n  \"output\": \"out\",\n  \"backend\": \"1.20.3\"\n}\n",
+    )
+    .unwrap();
+    let built = run_bsc(Some(temp.path()), &["build", "--no-log"], None);
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    let manifest = fs::read_to_string(temp.path().join("out/pack.mcmeta")).unwrap();
+    assert!(manifest.contains("\"pack_format\": 26"));
+
+    let overridden = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "--output",
+            "baseline",
+            "--backend",
+            "1.20.1",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(overridden.status.success(), "{}", text(&overridden.stderr));
+    let baseline = fs::read_to_string(temp.path().join("baseline/pack.mcmeta")).unwrap();
+    assert!(baseline.contains("\"pack_format\": 15"));
+}
+
+#[test]
 fn build_discovers_src_lib_bsl_when_no_config_exists() {
     let temp = TempDir::new("build-lib");
     fs::create_dir_all(temp.path().join("src")).unwrap();
@@ -839,20 +875,53 @@ fn logging_flags_control_stderr_and_verbose_raises_levels() {
 }
 
 #[test]
-fn backend_flag_accepts_only_1_20_1() {
+fn backend_flag_accepts_selectable_profiles_and_rejects_planned_ones() {
     let source = repository_example();
-    let accepted = run_bsc(
-        None,
+    for backend in ["1.20.1", "1.20.3", "1.20.4"] {
+        let accepted = run_bsc(
+            None,
+            &[
+                "check",
+                &argument(&source),
+                "--backend",
+                backend,
+                "--no-log",
+            ],
+            None,
+        );
+        assert!(
+            accepted.status.success(),
+            "{backend}: {}",
+            text(&accepted.stderr)
+        );
+    }
+
+    let temp = TempDir::new("backend-preview");
+    let built = run_bsc(
+        Some(temp.path()),
         &[
-            "check",
+            "build",
             &argument(&source),
             "--backend",
-            "1.20.1",
+            "1.20.4",
+            "--output",
+            "preview-pack",
             "--no-log",
         ],
         None,
     );
-    assert!(accepted.status.success(), "{}", text(&accepted.stderr));
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    let manifest = fs::read_to_string(temp.path().join("preview-pack/pack.mcmeta"))
+        .unwrap_or_else(|error| panic!("missing preview manifest: {error}"));
+    assert!(manifest.contains("\"pack_format\": 26"));
+
+    let preview = run_bsc(
+        None,
+        &["check", &argument(&source), "--backend", "1.20.3"],
+        None,
+    );
+    assert!(preview.status.success(), "{}", text(&preview.stderr));
+    assert!(text(&preview.stderr).contains("[WARN] backend `1.20.3` is preview output"));
 
     let rejected = run_bsc(
         None,

@@ -27,11 +27,13 @@ pub use ast::{
 };
 pub use diagnostic::{Diagnostic, Severity, codes};
 pub use lexer::{Keyword, LexOutput, Token, TokenKind, lex};
+pub use mc_profile::{BackendProfile, DEFAULT_PROFILE, ProfileId, ProfileStatus};
 pub use parser::{ParseOutput, parse};
 pub use semantic::{
     AnalyzeOutput, AnalyzedCondition, AnalyzedDimensionFilter, AnalyzedFunction, AnalyzedHook,
     AnalyzedHookPayloadSlot, AnalyzedIntExpr, AnalyzedProgram, AnalyzedStatHook, AnalyzedState,
     AnalyzedStmt, AnalyzedTextPart, HookCapabilities, analyze, analyze_with_hook_capabilities,
+    analyze_with_profile, hook_capabilities_for_profile,
 };
 pub use span::Span;
 
@@ -56,12 +58,27 @@ pub fn analyze_source_with_hook_capabilities(
     source: &str,
     capabilities: &HookCapabilities,
 ) -> SourceAnalysis {
+    analyze_source_with_semantics(source, |program| {
+        analyze_with_hook_capabilities(program, capabilities)
+    })
+}
+
+/// Runs all frontend stages for one backend profile.
+#[must_use]
+pub fn analyze_source_with_profile(source: &str, profile_id: ProfileId) -> SourceAnalysis {
+    analyze_source_with_semantics(source, |program| analyze_with_profile(program, profile_id))
+}
+
+fn analyze_source_with_semantics(
+    source: &str,
+    analyze_program: impl FnOnce(&Program) -> AnalyzeOutput,
+) -> SourceAnalysis {
     let lexed = lex(source);
     let mut parsed = parse(&lexed.tokens);
     let mut diagnostics = lexed.diagnostics;
     diagnostics.append(&mut parsed.diagnostics);
     let analyzed = if diagnostics.is_empty() {
-        let semantic = analyze_with_hook_capabilities(&parsed.program, capabilities);
+        let semantic = analyze_program(&parsed.program);
         diagnostics = semantic.diagnostics;
         semantic.analyzed
     } else {

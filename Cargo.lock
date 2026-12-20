@@ -104,6 +104,7 @@ dependencies = [
  "env_logger",
  "lang-frontend",
  "log",
+ "mc-profile",
  "mingling",
  "serde",
  "serde_json",
@@ -116,6 +117,7 @@ dependencies = [
  "ir",
  "lang-backend",
  "lang-frontend",
+ "mc-profile",
 ]
 
 [[package]]
@@ -312,12 +314,14 @@ version = "0.2.0"
 dependencies = [
  "ir",
  "lang-frontend",
+ "mc-profile",
 ]
 
 [[package]]
 name = "lang-frontend"
 version = "0.2.0"
 dependencies = [
+ "mc-profile",
  "serde_json",
 ]
 
@@ -326,6 +330,10 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "mc-profile"
+version = "0.2.0"
 
 [[package]]
 name = "memchr"

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/mc-profile",
     "crates/lang-frontend",
     "crates/ir",
     "crates/lang-backend",
@@ -20,6 +21,7 @@ annotate-snippets = "0.12.18"
 colored = "3.1.1"
 env_logger = "0.11.12"
 lang-frontend = { path = "crates/lang-frontend" }
+mc-profile = { path = "crates/mc-profile" }
 log = "0.4.35"
 ir = { path = "crates/ir" }
 lang-backend = { path = "crates/lang-backend" }

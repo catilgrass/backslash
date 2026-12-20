@@ -1,0 +1,10 @@
+[package]
+name = "mc-profile"
+description = "Minecraft Java Edition backend profiles for bsc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

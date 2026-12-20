@@ -1,11 +1,11 @@
 ---
 name: bsc
-description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition 1.20.1 data packs. Covers Rust-like syntax and its differences, compile-time constants and JSON literals, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
+description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition data packs (default backend 1.20.1; 1.20.3 and 1.20.4 previews). Covers Rust-like syntax and its differences, compile-time constants and JSON literals, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
 ---
 
 # bsc
 
-`bsc` compiles the backslash language (`.bsl`) into vanilla Minecraft Java Edition 1.20.1 data packs. Use this guide to write a program, validate it with `bsc check`, and produce a data pack with `bsc build`. This guide is self-contained; treat compiler diagnostics as the final check.
+`bsc` compiles the backslash language (`.bsl`) into vanilla Minecraft Java Edition data packs. The default backend is 1.20.1; 1.20.3 and 1.20.4 are preview backends. Use this guide to write a program, validate it with `bsc check`, and produce a data pack with `bsc build`. This guide is self-contained; treat compiler diagnostics as the final check.
 
 ## Quick start
 
@@ -36,7 +36,15 @@ bsc build hello.bsl
 
 Tick and event hooks start automatically after the pack loads. `main` is required but is not started automatically: call it with `/function hello:main` from the server console or with operator permissions. If `main` contains `await`, it resumes on later ticks after that initial call.
 
-The compiler targets Minecraft Java Edition 1.20.1 only and emits only vanilla data-pack resources. A pack load or `/reload` resets hook state and any in-progress coroutine. Run `bsc --help`, `bsc check --help`, and `bsc build --help` for the full current command-line interface.
+The compiler emits only vanilla data-pack resources; Minecraft ignores bsc's hidden `.bsc-pack.json` ownership marker in the pack root. A pack load or `/reload` resets hook state and any in-progress coroutine. Run `bsc --help`, `bsc check --help`, and `bsc build --help` for the full current command-line interface.
+
+## Backends and version-specific behavior
+
+- The default backend is Minecraft Java Edition 1.20.1. It is verified and emits pack format 15.
+- `--backend 1.20.3` and `--backend 1.20.4` select preview backends for those versions (pack format 26). They compile and are available for testing, but their full feature verification is still in progress. `backslash.json` also accepts `"backend": "<version>"`; an explicit `--backend` overrides the config. Selecting a preview logs a warning unless logging is disabled. Other version profiles are not selectable; an unsupported or planned backend fails as a usage error.
+- The current selectable backends use the same source language, command-wrapper names, hook events, and sound sources described below. For block IDs, the default 1.20.1 backend checks searches, fill, block predicates, and hook filters against a fixed table; the previews accept syntactically valid IDs without checking whether the block exists. No backend checks whether a block-state property belongs to the block, and the 1.20.1 fill and search paths do not reject malformed state syntax; the previews enforce generic `name=value` syntax. Use states valid for the selected Minecraft version.
+- Explicit NBT paths, predicate JSON, and command-wrapper argument text are sent to Minecraft as written. The compiler does not translate them between versions. When using a preview backend, use field names and syntax valid for that version.
+- Textual `.bslir` IR does not record a backend. Recompile it with the intended backend; do not assume IR from one backend is compatible with a backend that has different command or hook support.
 
 ## Rust comparison
 
@@ -279,7 +287,7 @@ Commands are statements. The `std.exe` command functions require `use std.exe;`.
 | `player.health` | `Int` | Current primary player's health snapshot. Only in event hooks or `execute` blocks. |
 | `player.y` | `Int` | Current primary player's Y-coordinate snapshot. Only in event hooks or `execute` blocks. |
 
-`player.health` and `player.y` require a primary player. They are integer snapshots, so do not rely on fractional precision; use NBT predicates when exact fractional health matters. `predicate_matches` takes a compile-time predicate JSON object or array, including one written as a `json` literal or held in a text constant. Its conditions are evaluated by Minecraft, so valid 1.20.1 predicate JSON is required. The query returns 0 or 1.
+`player.health` and `player.y` require a primary player. They are integer snapshots, so do not rely on fractional precision; use NBT predicates when exact fractional health matters. `predicate_matches` takes a compile-time predicate JSON object or array, including one written as a `json` literal or held in a text constant. Its conditions are evaluated by Minecraft, so valid predicate JSON for the selected backend is required (1.20.1 by default). The query returns 0 or 1.
 
 ### Runtime commands
 
@@ -305,7 +313,7 @@ Managed scores use string keys made of lowercase letters, digits, and `_`. `enti
 
 Hooks are top-level event declarations, not functions you can call. They are registered automatically in the generated pack and run after their event occurs.
 
-- `hook tick { ... }` runs every tick. `hook tick(period = <compile-time Int>) { ... }` runs every N ticks; N must be from 1 through 1,000,000. Tick hooks have no primary entity.
+- `hook tick { ... }` runs every tick. `hook tick(period = <compile-time Int>) { ... }` runs every N ticks; N must be from 1 through 1,000,000. Tick hooks begin firing on the first tick after the pack loads; later firings are separated by the period. Tick hooks have no primary entity.
 - `hook stat("<namespace:path>", reaches = <compile-time Int>, player) { ... }` watches a per-player statistic and triggers when it reaches the threshold. Add `rearm = true` before the binding to re-arm after the statistic drops below the threshold: `hook stat("minecraft:time_since_rest", reaches = 72000, rearm = true, player) { ... }`. The default is one-shot. The last parameter is the only binding and is the primary player; use a name or `_`.
 - Other hooks have the form `hook <event>(<primary>, <payload>) { ... }` with exactly two bindings. The first binding is the event's primary player and can be named. The second binding must be `_` because only one event currently exposes a second payload:
   - `hook player.target_hit(player, power)` exposes `power` as a second `Int` binding (the signal strength, 1 through 15).
@@ -372,6 +380,7 @@ NBT queries:
 - `entity_nbt_int("path")` and `entity_nbt_text("path")` read the current entity's NBT at a path. `block_nbt_int("path")` reads the current block entity's NBT.
 - `block_nbt_matches(compound)` returns 1 when the block at the current position matches the compound pattern, otherwise 0.
 - A path string uses ordinary NBT path syntax with compound keys, list indexes, and simple filters, for example `Inventory[{Slot:0b}].id`.
+- Explicit NBT paths are target-specific. The compiler does not rename fields for another version. Use paths valid for the selected backend.
 
 The typed language has no NBT write primitive. To change block, item, or entity data, use the command wrappers, for example `mc_data` or `mc_item`. In a command-wrapper argument, an NBT constant can be appended to an item text token with `+`, for example `"minecraft:diamond_sword" + SWORD_NBT`. The compiler inserts the compound into the command argument.
 
@@ -405,7 +414,7 @@ Every supported Minecraft command root has a function named `mc_<command>`. Thes
 
 - All arguments are compile-time: text, `Int`s, selectors, selector constants, `select(...)`, `self`, and NBT literals or constants. Runtime locals and runtime query results cannot be passed to a wrapper.
 - Text arguments are inserted as plain command tokens, not automatically quoted. Include any quotes the vanilla command needs.
-- The compiler validates the command root and basic token structure, not the full Minecraft command grammar. Use valid Minecraft Java Edition 1.20.1 syntax.
+- The compiler validates the command root and basic token structure, not the full Minecraft command grammar. Use valid syntax for the selected backend (1.20.1 by default).
 - The `mc_` prefix is reserved for function names.
 - For example, these are valid statements inside a function or hook:
 
@@ -432,11 +441,12 @@ Commands that require operator permissions beyond data-pack execution are not av
 
 The common commands are `bsc check <file>` and `bsc build <file>`. The full option list is available through `bsc --help`, `bsc check --help`, and `bsc build --help`.
 
-- `bsc check <file>` accepts a `.bsl` file and reports diagnostics without writing a pack.
+- `bsc check <file>` accepts a `.bsl` or `.bslir` file and reports diagnostics without writing a pack.
 - `bsc build <file>` writes a data pack. The default output is `dist/<namespace>/`. Use `-o <dir>` or `--output <dir>` to choose another directory.
 - `bsc build <file> --level <save-directory-or-level.dat>` installs the pack into a Minecraft save after building.
-- `bsc build <file> -i <other.bsl>` includes another file in the same build. Each included file is a separate namespace program and must have its own `namespace` and `fn main()`.
-- Without a file argument, `bsc build` looks for `backslash.json`, `src/main.bsl`, or `src/lib.bsl`. `backslash.json` accepts `source`, `includes`, `output`, and `level`.
+- `bsc build <file> -i <other.bsl>` or `bsc build <file> --include <other.bsl>` includes another file in the same build. Each included file is a separate namespace program and must have its own `namespace` and `fn main()`.
+- `--backend <version>` selects the target used by check, build, or direct compilation. Without it, the default 1.20.1 is used. A CLI value overrides `backslash.json`.
+- Without a file argument, `bsc build` looks for `backslash.json`, `src/main.bsl`, or `src/lib.bsl`. `backslash.json` accepts `source`, `includes`, `output`, `level`, and `backend`.
 - `--message-format json` on check or build emits JSON Lines for tooling. Run the help commands for the remaining options.
 - `bsc build` exits successfully only when compilation succeeds. Errors include file locations. Fix errors reported by `bsc check` before building.
 

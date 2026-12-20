@@ -8,11 +8,12 @@
 //! The analyzer is the pure compiler-session boundary. It intentionally has no
 //! filesystem or terminal dependencies so the CLI and future clients can share it.
 
-use lang_frontend::{analyze_source_with_hook_capabilities as analyze_frontend, codes};
+use lang_frontend::{analyze_source_with_profile as analyze_frontend, codes};
 use std::collections::BTreeMap;
 
 pub use lang_backend::{Artifact, Pack};
 pub use lang_frontend::{Diagnostic, Severity, Span};
+pub use mc_profile::{BackendProfile, ProfileId, ProfileStatus};
 
 mod document;
 mod formatting;
@@ -50,6 +51,11 @@ pub struct CompileOptions {
     /// functions keep their local writes and block boundaries. The default keeps
     /// the unoptimized IR and emitted pack unchanged.
     pub optimize: bool,
+    /// The backend profile used for validation and emission.
+    ///
+    /// The default profile is Java Edition 1.20.1. Profiles that are not
+    /// selectable are rejected by the CLI before compilation starts.
+    pub profile: ProfileId,
 }
 
 /// One named source snapshot.
@@ -90,19 +96,31 @@ pub struct CompileIrOutput {
     pub namespace: Option<String>,
 }
 
-/// Returns the hook event names supported by the current 1.20.1 backend.
+/// Returns the hook event names supported by the default backend profile.
 #[must_use]
 pub fn supported_hook_events() -> Vec<String> {
-    lang_backend::hook_capabilities()
+    supported_hook_events_for(ProfileId::default())
+}
+
+/// Returns the hook event names supported by one backend profile.
+#[must_use]
+pub fn supported_hook_events_for(profile: ProfileId) -> Vec<String> {
+    lang_frontend::hook_capabilities_for_profile(profile)
         .event_names()
         .map(str::to_owned)
         .collect()
 }
 
-/// Returns the function names of the generated Minecraft command wrappers.
+/// Returns the command wrapper names supported by the default backend profile.
 #[must_use]
 pub fn command_wrapper_names() -> Vec<String> {
-    lang_frontend::commands::wrapper_names().collect()
+    command_wrapper_names_for(ProfileId::default())
+}
+
+/// Returns the command wrapper names supported by one backend profile.
+#[must_use]
+pub fn command_wrapper_names_for(profile: ProfileId) -> Vec<String> {
+    lang_frontend::commands::wrapper_names(&mc_profile::profile(profile).commands).collect()
 }
 
 /// Compiles a complete UTF-8 source snapshot without touching the filesystem.
@@ -155,6 +173,7 @@ pub fn compile_files_with_options(
             &programs,
             lang_backend::EmitOptions {
                 optimize: optimize_emit,
+                profile: options.profile,
             },
         ))
     } else {
@@ -254,6 +273,7 @@ pub fn compile_ir_files_with_options(
             &programs,
             lang_backend::EmitOptions {
                 optimize: optimize_emit,
+                profile: options.profile,
             },
         ))
     } else {
@@ -269,10 +289,9 @@ fn lower_source_files(
     let mut diagnostics = Vec::new();
     let mut programs = Vec::with_capacity(files.len());
     let mut namespaces: BTreeMap<String, String> = BTreeMap::new();
-    let hook_capabilities = lang_backend::hook_capabilities();
 
     for file in files {
-        let frontend = analyze_frontend(&file.source, &hook_capabilities);
+        let frontend = analyze_frontend(&file.source, options.profile);
         if !frontend.diagnostics.is_empty() {
             diagnostics.extend(frontend.diagnostics.into_iter().map(|diagnostic| {
                 SourceDiagnostic {

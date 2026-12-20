@@ -365,6 +365,26 @@ mod tests {
             .replace("\x1b[0m", "")
     }
 
+    fn backend_description() -> String {
+        let mut profiles = Vec::new();
+        for profile in mc_profile::profiles()
+            .iter()
+            .filter(|profile| profile.is_selectable())
+        {
+            let mut label = profile.versions.join("/");
+            if profile.id == mc_profile::DEFAULT_PROFILE {
+                label.push_str(" (default)");
+            }
+            match profile.status {
+                mc_profile::ProfileStatus::Verified => {}
+                mc_profile::ProfileStatus::Preview => label.push_str(" (preview)"),
+                mc_profile::ProfileStatus::Planned => continue,
+            }
+            profiles.push(label);
+        }
+        format!("Minecraft backend version: {}", profiles.join(", "))
+    }
+
     #[test]
     fn embedded_help_documents_are_valid_usage_language() {
         for (name, prefix, source) in HELP_DOCUMENTS {
@@ -375,11 +395,25 @@ mod tests {
     }
 
     #[test]
+    fn help_documents_list_every_selectable_backend_with_its_status() {
+        let expected = backend_description();
+        for (name, prefix, source) in HELP_DOCUMENTS {
+            if !matches!(name, "bsc" | "check" | "build" | "__compile") {
+                continue;
+            }
+            assert!(
+                plain(prefix, source).contains(&expected),
+                "{name}.help does not contain backend description `{expected}`"
+            );
+        }
+    }
+
+    #[test]
     fn top_level_commands_are_entries_not_usage_lines() {
         let text = plain("", HELP_DOCUMENTS[0].2);
         assert_eq!(
             text,
-            r"Build and check backslash programs for Minecraft Java Edition 1.20.1 data packs
+            r"Build and check backslash programs for Minecraft Java Edition data packs
 
 Usage: bsc <COMMAND> [ARGUMENTS]
        bsc <FILE> [--output <DIR>] [--include <FILE>]
@@ -390,7 +424,7 @@ Commands:
   skill <COMMAND>           Install or remove the bsc skill for the current user or a project
 
 Options:
-  --backend <VERSION>       Minecraft backend version (1.20.1)
+  --backend <VERSION>       Minecraft backend version: 1.20.1 (default), 1.20.3/1.20.4 (preview)
   -O, --optimize            Enable the aggressive optimizer
   --emit-ir                 Write textual IR for build and direct compilation
   --no-log                  Disable logs
@@ -411,7 +445,7 @@ Usage: bsc check <SOURCE> [OPTIONS]
 Flags:
   --stdin-filename <PATH>    Logical path for a `-` source on standard input
   --message-format <FORMAT>  Output format: `human` or `json`
-  --backend <VERSION>        Minecraft backend version (1.20.1)
+  --backend <VERSION>        Minecraft backend version: 1.20.1 (default), 1.20.3/1.20.4 (preview)
   -O, --optimize             Enable the aggressive optimizer
   --no-log                   Disable logs
   -v, --verbose              Log at debug and trace levels

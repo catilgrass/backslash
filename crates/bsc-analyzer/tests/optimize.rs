@@ -130,7 +130,13 @@ fn main() {
         .as_ref()
         .unwrap_or_else(|| unreachable!("missing plain pack"));
     let plain_text = all_mcfunction_text(plain_pack);
-    let optimized = compile_with_options(source, CompileOptions { optimize: true });
+    let optimized = compile_with_options(
+        source,
+        CompileOptions {
+            optimize: true,
+            ..CompileOptions::default()
+        },
+    );
     assert!(
         optimized.diagnostics.is_empty(),
         "{:?}",
@@ -170,14 +176,26 @@ fn every_example_compiles_to_a_deterministic_optimized_pack() {
         }
         let source = fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-        let first = compile_with_options(&source, CompileOptions { optimize: true });
+        let first = compile_with_options(
+            &source,
+            CompileOptions {
+                optimize: true,
+                ..CompileOptions::default()
+            },
+        );
         assert!(
             first.diagnostics.is_empty(),
             "{}: {:?}",
             path.display(),
             first.diagnostics
         );
-        let second = compile_with_options(&source, CompileOptions { optimize: true });
+        let second = compile_with_options(
+            &source,
+            CompileOptions {
+                optimize: true,
+                ..CompileOptions::default()
+            },
+        );
         assert_eq!(
             first.pack,
             second.pack,
@@ -210,7 +228,13 @@ fn optimization_removes_unused_functions_and_inlines_single_use_helpers() {
         );
     }
 
-    let optimized = compile_with_options(SOURCE, CompileOptions { optimize: true });
+    let optimized = compile_with_options(
+        SOURCE,
+        CompileOptions {
+            optimize: true,
+            ..CompileOptions::default()
+        },
+    );
     assert!(
         optimized.diagnostics.is_empty(),
         "{:?}",
@@ -239,7 +263,13 @@ fn optimization_removes_unused_functions_and_inlines_single_use_helpers() {
         path: "main.bsl".to_owned(),
         source: SOURCE.to_owned(),
     }];
-    let through_files = compile_files_with_options(&files, CompileOptions { optimize: true });
+    let through_files = compile_files_with_options(
+        &files,
+        CompileOptions {
+            optimize: true,
+            ..CompileOptions::default()
+        },
+    );
     assert_eq!(
         through_files.pack.as_ref(),
         Some(optimized_pack),
@@ -273,7 +303,13 @@ fn main() { mc_function(\"provider:__bs/internal/helper\"); }";
             source: caller.to_owned(),
         },
     ];
-    let output = compile_files_with_options(&files, CompileOptions { optimize: true });
+    let output = compile_files_with_options(
+        &files,
+        CompileOptions {
+            optimize: true,
+            ..CompileOptions::default()
+        },
+    );
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
     let pack = output
         .pack
@@ -301,7 +337,13 @@ fn main() { raw(\"say direct\"); }";
             source: direct.to_owned(),
         },
     ];
-    let output = compile_files_with_options(&files, CompileOptions { optimize: true });
+    let output = compile_files_with_options(
+        &files,
+        CompileOptions {
+            optimize: true,
+            ..CompileOptions::default()
+        },
+    );
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
     let pack = output
         .pack
@@ -333,7 +375,13 @@ fn place() {
 fn main() {
     place();
 }";
-    let output = compile_with_options(source, CompileOptions { optimize: true });
+    let output = compile_with_options(
+        source,
+        CompileOptions {
+            optimize: true,
+            ..CompileOptions::default()
+        },
+    );
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
     let pack = output
         .pack
@@ -368,7 +416,13 @@ fn textual_ir_preserves_optimization_and_can_optimize_ir() {
         source: SOURCE.to_owned(),
     };
     let files = [source];
-    let direct = compile_files_with_options(&files, CompileOptions { optimize: true });
+    let direct = compile_files_with_options(
+        &files,
+        CompileOptions {
+            optimize: true,
+            ..CompileOptions::default()
+        },
+    );
     assert!(direct.diagnostics.is_empty(), "{:?}", direct.diagnostics);
     assert!(direct.pack.is_some());
 
@@ -382,8 +436,13 @@ fn textual_ir_preserves_optimization_and_can_optimize_ir() {
         path: "plain.bslir".to_owned(),
         source: plain_ir.ir.unwrap_or_else(|| unreachable!()),
     };
-    let optimized_from_ir =
-        compile_ir_files_with_options(&[plain_bundle], CompileOptions { optimize: true });
+    let optimized_from_ir = compile_ir_files_with_options(
+        &[plain_bundle],
+        CompileOptions {
+            optimize: true,
+            ..CompileOptions::default()
+        },
+    );
     assert!(
         optimized_from_ir.diagnostics.is_empty(),
         "{:?}",
@@ -391,7 +450,13 @@ fn textual_ir_preserves_optimization_and_can_optimize_ir() {
     );
     assert_eq!(optimized_from_ir.pack, direct.pack);
 
-    let optimized_ir = compile_files_to_ir_with_options(&files, CompileOptions { optimize: true });
+    let optimized_ir = compile_files_to_ir_with_options(
+        &files,
+        CompileOptions {
+            optimize: true,
+            ..CompileOptions::default()
+        },
+    );
     assert!(
         optimized_ir.diagnostics.is_empty(),
         "{:?}",
