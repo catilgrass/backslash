@@ -1069,7 +1069,7 @@ fn direct_compile_emit_ir_roundtrips_through_bslir_input() {
     let ir_dir = temp.path().join("irout");
     let ir_path = ir_dir.join("fine.bslir");
     let ir = fs::read_to_string(&ir_path).unwrap();
-    assert!(ir.starts_with("bslir 1\n"));
+    assert!(ir.starts_with("bslir 2\ntarget=\"1.20.1\"\n"));
     assert!(ir.contains("program \"fine\" {"));
     assert!(ir.contains("tellraw selector=\"@a\" text=\"hi\""));
     assert_eq!(directory_snapshot(&ir_dir).len(), 1);
@@ -1138,6 +1138,114 @@ fn direct_compile_emit_ir_roundtrips_through_bslir_input() {
     );
     assert!(check.status.success(), "{}", text(&check.stderr));
     assert!(text(&check.stdout).contains("Checked irout/fine.bslir"));
+}
+
+#[test]
+fn target_bound_bslir_requires_the_matching_backend() {
+    let temp = TempDir::new("bslir-target");
+    fs::write(
+        temp.path().join("versioned.bsl"),
+        "namespace versionedir;\nuse std.exe;\nfn main() {\n#if BACKEND_1_20_4\n    tellraw(@a, \"four\");\n#else\n    tellraw(@a, \"other\");\n#endif\n}\n",
+    )
+    .unwrap();
+
+    let emitted = run_bsc(
+        Some(temp.path()),
+        &[
+            "versioned.bsl",
+            "--emit-ir",
+            "--backend",
+            "1.20.4",
+            "--output",
+            "ir",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(emitted.status.success(), "{}", text(&emitted.stderr));
+    let ir = fs::read_to_string(temp.path().join("ir/versioned.bslir")).unwrap();
+    assert!(ir.starts_with("bslir 2\ntarget=\"1.20.4\"\n"), "{ir}");
+
+    let mismatch = run_bsc(
+        Some(temp.path()),
+        &[
+            "check",
+            "ir/versioned.bslir",
+            "--backend",
+            "1.20.3",
+            "--message-format",
+            "json",
+            "--no-log",
+        ],
+        None,
+    );
+    assert_eq!(mismatch.status.code(), Some(1));
+    let lines = json_lines(&mismatch.stdout);
+    assert_eq!(lines[0]["kind"], "diagnostic");
+    assert_eq!(lines[0]["code"], "BSL2001");
+    assert_eq!(lines[0]["phase"], "ir");
+    let message = lines[0]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing mismatch message"));
+    assert!(message.contains("1.20.4"), "{message}");
+    assert!(message.contains("1.20.3"), "{message}");
+    assert_eq!(lines.last().unwrap()["ok"], false);
+
+    let build_mismatch = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "ir/versioned.bslir",
+            "--output",
+            "wrong",
+            "--no-log",
+        ],
+        None,
+    );
+    assert_eq!(build_mismatch.status.code(), Some(1));
+    assert!(
+        text(&build_mismatch.stderr).contains("BSL2001"),
+        "{}",
+        text(&build_mismatch.stderr)
+    );
+    assert!(text(&build_mismatch.stderr).contains("1.20.4"));
+    assert!(!temp.path().join("wrong").exists());
+
+    let matching = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "ir/versioned.bslir",
+            "--backend",
+            "1.20.4",
+            "--output",
+            "pack",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(matching.status.success(), "{}", text(&matching.stderr));
+    let manifest = fs::read_to_string(temp.path().join("pack/pack.mcmeta")).unwrap();
+    assert!(manifest.contains("\"pack_format\": 26"));
+    let main = fs::read_to_string(
+        temp.path()
+            .join("pack/data/versionedir/functions/main.mcfunction"),
+    )
+    .unwrap();
+    assert!(main.contains("four"), "{main}");
+
+    fs::write(
+        temp.path().join("backslash.json"),
+        "{\n  \"source\": \"versioned.bsl\",\n  \"output\": \"config-ir\",\n  \"backend\": \"1.20.3\"\n}\n",
+    )
+    .unwrap();
+    let configured = run_bsc(Some(temp.path()), &["build", "--emit-ir", "--no-log"], None);
+    assert!(configured.status.success(), "{}", text(&configured.stderr));
+    let configured_ir = fs::read_to_string(temp.path().join("config-ir/versioned.bslir")).unwrap();
+    assert!(
+        configured_ir.starts_with("bslir 2\ntarget=\"1.20.3\"\n"),
+        "{configured_ir}"
+    );
 }
 
 #[test]
@@ -1291,7 +1399,7 @@ fn malformed_bslir_input_reports_diagnostics() {
     let temp = TempDir::new("bad-bslir");
     fs::write(
         temp.path().join("bad.bslir"),
-        "bslir 1\n\nprogram \"bad\" {\n",
+        "bslir 2\ntarget=\"1.20.1\"\n\nprogram \"bad\" {\n",
     )
     .unwrap();
     let machine = run_bsc(

@@ -1,10 +1,13 @@
 //! Textual `.bslir` encoding and decoding for lowered IR programs.
 //!
-//! The format is line-oriented and deterministic. It contains one `bslir 1`
-//! header followed by one or more `program` blocks. Strings use JSON-style
-//! escapes, call syntax encodes runtime expressions, and block terminators must
-//! be the final line of their block. Source spans are not represented because
-//! they would refer to the original `.bsl` snapshot rather than this file.
+//! The format is line-oriented and deterministic. Version 2 documents contain
+//! one `bslir 2` header, one required `target="<version>"` field naming the
+//! exact backend that selected target-dependent source, and one or more
+//! `program` blocks. Version 1 documents remain readable as legacy targetless
+//! IR. Strings use JSON-style escapes, call syntax encodes runtime expressions,
+//! and block terminators must be the final line of their block. Source spans
+//! are not represented because they would refer to the original `.bsl` snapshot
+//! rather than this file.
 
 use crate::{Block, Function, Hook, HookState, Operation, Program, Terminator};
 use lang_frontend::{
@@ -15,7 +18,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// The `.bslir` format version emitted by [`encode`].
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
+
+const LEGACY_VERSION: u32 = 1;
 
 /// A parse or structural error in a `.bslir` file.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -34,13 +39,134 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Encodes lowered IR programs as one canonical `.bslir` document.
+/// One decoded `.bslir` document.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Document {
+    header: Header,
+    programs: Vec<Program>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Header {
+    Legacy,
+    Targeted { target: String, offset: usize },
+}
+
+/// A `.bslir` document whose recorded target differs from the selected target.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TargetMismatch {
+    /// Exact backend version recorded in the `.bslir` header.
+    pub recorded: String,
+    /// Byte offset of the recorded `target` field.
+    pub offset: usize,
+}
+
+impl std::fmt::Display for TargetMismatch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "recorded target `{}` is incompatible with the selected backend",
+            self.recorded
+        )
+    }
+}
+
+impl std::error::Error for TargetMismatch {}
+
+impl Document {
+    /// Returns the textual format version of this decoded document.
+    #[must_use]
+    pub const fn format_version(&self) -> u32 {
+        match &self.header {
+            Header::Legacy => LEGACY_VERSION,
+            Header::Targeted { .. } => VERSION,
+        }
+    }
+
+    /// Returns the recorded exact target version, or `None` for legacy v1 IR.
+    #[must_use]
+    pub const fn target(&self) -> Option<&str> {
+        match &self.header {
+            Header::Legacy => None,
+            Header::Targeted { target, .. } => Some(target.as_str()),
+        }
+    }
+
+    /// Returns the byte offset of the recorded `target` field, if present.
+    #[must_use]
+    pub const fn target_offset(&self) -> Option<usize> {
+        match &self.header {
+            Header::Legacy => None,
+            Header::Targeted { offset, .. } => Some(*offset),
+        }
+    }
+
+    /// Returns the lowered programs in document order.
+    #[must_use]
+    pub fn programs(&self) -> &[Program] {
+        &self.programs
+    }
+
+    /// Re-encodes this document in its original format version.
+    #[must_use]
+    pub fn encode(&self) -> String {
+        match &self.header {
+            Header::Legacy => encode_programs(LEGACY_VERSION, None, &self.programs),
+            Header::Targeted { target, .. } => {
+                encode_programs(VERSION, Some(target.as_str()), &self.programs)
+            }
+        }
+    }
+
+    /// Consumes the document and returns its programs for one selected target.
+    ///
+    /// Legacy version 1 documents have no target and are accepted as
+    /// targetless input. Version 2 documents require `selected` to equal the
+    /// exact recorded target version.
+    ///
+    /// # Errors
+    ///
+    /// Returns the recorded target and its byte offset when a version 2
+    /// document was emitted for a different target.
+    pub fn into_programs_for_target(self, selected: &str) -> Result<Vec<Program>, TargetMismatch> {
+        let Self { header, programs } = self;
+        match header {
+            Header::Legacy => Ok(programs),
+            Header::Targeted { target, offset } => {
+                if target == selected {
+                    Ok(programs)
+                } else {
+                    Err(TargetMismatch {
+                        recorded: target,
+                        offset,
+                    })
+                }
+            }
+        }
+    }
+}
+
+/// Encodes lowered IR programs as one canonical v2 `.bslir` document.
 ///
-/// The caller is responsible for validating the programs first. Encoding never
-/// fails; it writes the format header even for an empty program list.
+/// `target_version` must be the exact, validated backend version selected for
+/// the source that produced `programs`. This crate does not consult profile
+/// data or validate the version. The caller is responsible for validating the
+/// programs and target first. Encoding never fails; it writes the format header
+/// even for an empty program list.
 #[must_use]
-pub fn encode(programs: &[Program]) -> String {
-    let mut output = format!("bslir {VERSION}\n");
+pub fn encode(programs: &[Program], target_version: &str) -> String {
+    debug_assert!(
+        !target_version.is_empty(),
+        "target version must not be empty"
+    );
+    encode_programs(VERSION, Some(target_version), programs)
+}
+
+fn encode_programs(version: u32, target: Option<&str>, programs: &[Program]) -> String {
+    let mut output = format!("bslir {version}\n");
+    if let Some(target) = target {
+        let _ = writeln!(output, "target={}", quote(target));
+    }
     for program in programs {
         let _ = writeln!(output);
         write_program(&mut output, program);
@@ -487,13 +613,13 @@ fn quote(value: &str) -> String {
     quoted
 }
 
-/// Parses one textual `.bslir` document into its IR programs.
+/// Parses one textual `.bslir` document, including its target metadata.
 ///
 /// # Errors
 ///
-/// Returns the first malformed line, unsupported version, or structurally
-/// invalid IR program with its byte offset.
-pub fn decode(source: &str) -> Result<Vec<Program>, Error> {
+/// Returns the first malformed line, unsupported version, missing or misplaced
+/// target field, or structurally invalid IR program with its byte offset.
+pub fn decode(source: &str) -> Result<Document, Error> {
     let mut parser = Parser::new(source);
     let Some(header) = parser.next() else {
         return Err(Error {
@@ -501,13 +627,38 @@ pub fn decode(source: &str) -> Result<Vec<Program>, Error> {
             message: "missing `bslir` header".to_owned(),
         });
     };
-    parse_document_header(header)?;
+    let version = parse_document_header(header)?;
+    let header = if version == VERSION {
+        let Some(target_line) = parser.next() else {
+            return Err(Error {
+                offset: parser.source_len,
+                message: format!(
+                    "missing `target` field for bslir version {VERSION}; expected `target=\"<backend version>\"` before program blocks"
+                ),
+            });
+        };
+        let target = parse_target_field(target_line)?;
+        Header::Targeted {
+            target,
+            offset: target_line.offset,
+        }
+    } else {
+        Header::Legacy
+    };
     let mut programs = Vec::new();
     while let Some(line) = parser.next() {
         let mut cursor = LineCursor::new(line.text);
         let keyword = cursor
             .parse_identifier()
             .map_err(|message| Parser::error(line.offset, message))?;
+        if keyword == "target" {
+            let message = if version == LEGACY_VERSION {
+                "`target` field is not supported in bslir version 1".to_owned()
+            } else {
+                "`target` field must appear exactly once before program blocks".to_owned()
+            };
+            return Err(Parser::error(line.offset, message));
+        }
         if keyword != "program" {
             return Err(Parser::error(
                 line.offset,
@@ -531,7 +682,7 @@ pub fn decode(source: &str) -> Result<Vec<Program>, Error> {
             message: "expected at least one `program` block".to_owned(),
         });
     }
-    Ok(programs)
+    Ok(Document { header, programs })
 }
 
 #[derive(Debug)]
@@ -556,7 +707,7 @@ struct Parser<'a> {
     source_len: usize,
 }
 
-fn parse_document_header(line: Line<'_>) -> Result<(), Error> {
+fn parse_document_header(line: Line<'_>) -> Result<u32, Error> {
     let error = |message: String| Error {
         offset: line.offset,
         message,
@@ -568,12 +719,36 @@ fn parse_document_header(line: Line<'_>) -> Result<(), Error> {
     }
     let version = cursor.parse_integer().map_err(&error)?;
     cursor.finish().map_err(&error)?;
-    if version != i64::from(VERSION) {
+    if version == i64::from(LEGACY_VERSION) {
+        Ok(LEGACY_VERSION)
+    } else if version == i64::from(VERSION) {
+        Ok(VERSION)
+    } else {
+        Err(error(format!(
+            "unsupported bslir version `{version}`; supported versions are {LEGACY_VERSION} and {VERSION}"
+        )))
+    }
+}
+
+fn parse_target_field(line: Line<'_>) -> Result<String, Error> {
+    let error = |message: String| Error {
+        offset: line.offset,
+        message,
+    };
+    let mut cursor = LineCursor::new(line.text);
+    let keyword = cursor.parse_identifier().map_err(&error)?;
+    if keyword != "target" {
         return Err(error(format!(
-            "unsupported bslir version `{version}`; expected `{VERSION}`"
+            "expected `target` field before program blocks, found `{keyword}`"
         )));
     }
-    Ok(())
+    cursor.expect_char('=').map_err(&error)?;
+    let target = cursor.parse_string().map_err(&error)?;
+    cursor.finish().map_err(&error)?;
+    if target.is_empty() {
+        return Err(error("`target` field must not be empty".to_owned()));
+    }
+    Ok(target)
 }
 
 impl<'a> Parser<'a> {

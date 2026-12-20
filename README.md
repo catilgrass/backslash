@@ -30,7 +30,7 @@
 - **Minecraft-native primitives.** Selectors with predicates, NBT and SNBT, `execute` blocks, command wrappers, runtime anchors, block target searches, and hook declarations are first-class language constructs.
 - **Declarative hooks.** Declare tick, statistic, and gameplay event hooks with optional state and primary entity bindings. The compiler generates the tag, scoreboard, predicate, and advancement wiring those hooks need.
 - **Deterministic per-target output.** Builds emit ordinary data-pack functions, predicates, tags, and commands for the selected backend profile. The 1.20.1 profile keeps byte-for-byte golden output and server-probe coverage; the 1.20.3 and 1.20.4 previews emit their own pack formats from the same supported source surface. Additional version profiles are registered but are not selectable until implemented and verified. Source can select lines for the exact selected version with target-conditional `#if BACKEND_<version>` compilation before lowering.
-- **Optimize or inspect.** An opt-in optimizer simplifies control flow and target-level code. The textual `.bslir` form of the lowered program can be inspected and fed back into the compiler.
+- **Optimize or inspect.** An opt-in optimizer simplifies control flow and target-level code. The version 2 textual `.bslir` form of the lowered program records the exact backend target that resolved its conditionals and is rejected under a different target; legacy targetless version 1 files remain readable.
 - **From terminal to editor.** The CLI checks, builds, emits IR, and installs packs into saves. `bsc-lsp` surfaces diagnostics and language features to the VS Code and Zed extensions.
 
 ## Boundaries

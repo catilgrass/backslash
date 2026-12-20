@@ -3,6 +3,9 @@
 use ir::{Operation, Program, bslir, lower};
 use lang_frontend::analyze_source;
 
+const TARGET: &str = "1.20.1";
+const TARGET_LINE: &str = "target=\"1.20.1\"";
+
 fn lower_source(source: &str) -> Program {
     let result = analyze_source(source);
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
@@ -27,6 +30,10 @@ fn main() {
     )
 }
 
+fn canonical_ir(program: &Program) -> String {
+    bslir::encode(std::slice::from_ref(program), TARGET)
+}
+
 fn decode_error(source: &str) -> bslir::Error {
     match bslir::decode(source) {
         Ok(_) => unreachable!("expected a decode error"),
@@ -49,32 +56,87 @@ fn bslir_roundtrips_strings_and_control_characters() {
     program
         .validate()
         .unwrap_or_else(|error| unreachable!("invalid test IR: {error}"));
-    let encoded = bslir::encode(std::slice::from_ref(&program));
+    let encoded = canonical_ir(&program);
     assert!(encoded.contains("\\u0000"));
-    let decoded = bslir::decode(&encoded).unwrap_or_else(|error| unreachable!("{error}"));
+    assert!(encoded.starts_with("bslir 2\ntarget=\"1.20.1\"\n"));
+    let document = bslir::decode(&encoded).unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(document.format_version(), 2);
+    assert_eq!(document.target(), Some(TARGET));
+    assert_eq!(document.target_offset(), Some("bslir 2\n".len()));
+    assert_eq!(document.encode(), encoded);
+    let decoded = document
+        .into_programs_for_target(TARGET)
+        .unwrap_or_else(|error| unreachable!("{error}"));
     assert_eq!(decoded, vec![program]);
-    assert_eq!(bslir::encode(&decoded), encoded);
 }
 
 #[test]
 fn bslir_accepts_comments_bom_and_crlf() {
     let program = minimal_program();
-    let canonical = bslir::encode(std::slice::from_ref(&program));
+    let canonical = canonical_ir(&program);
     let mut decorated = String::from("\u{feff}// leading comment\r\n");
     for line in canonical.lines() {
         decorated.push_str(line);
         decorated.push_str(" // trailing comment\r\n");
     }
-    let decoded = bslir::decode(&decorated).unwrap_or_else(|error| unreachable!("{error}"));
+    let document = bslir::decode(&decorated).unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(document.target(), Some(TARGET));
+    assert_eq!(document.encode(), canonical);
+    let decoded = document
+        .into_programs_for_target(TARGET)
+        .unwrap_or_else(|error| unreachable!("{error}"));
     assert_eq!(decoded, vec![program]);
-    assert_eq!(bslir::encode(&decoded), canonical);
 }
 
 #[test]
 fn bslir_reports_version_syntax_and_validation_errors() {
-    let canonical = bslir::encode(std::slice::from_ref(&minimal_program()));
-    let version_error = decode_error(&canonical.replacen("bslir 1", "bslir 2", 1));
+    let canonical = canonical_ir(&minimal_program());
+    let version_error = decode_error(&canonical.replacen("bslir 2", "bslir 3", 1));
     assert!(version_error.message.contains("unsupported bslir version"));
+
+    let missing_target = canonical.replacen(&format!("{TARGET_LINE}\n"), "", 1);
+    assert!(
+        decode_error(&missing_target)
+            .message
+            .contains("expected `target` field")
+    );
+    let header_only = decode_error("bslir 2\n");
+    assert!(header_only.message.contains("missing `target` field"));
+
+    let legacy_with_target = canonical.replacen("bslir 2", "bslir 1", 1);
+    assert!(
+        decode_error(&legacy_with_target)
+            .message
+            .contains("not supported in bslir version 1")
+    );
+    let duplicate_target = canonical.replacen(
+        &format!("{TARGET_LINE}\n"),
+        &format!("{TARGET_LINE}\n{TARGET_LINE}\n"),
+        1,
+    );
+    assert!(
+        decode_error(&duplicate_target)
+            .message
+            .contains("must appear exactly once")
+    );
+    let late_target = format!("{canonical}{TARGET_LINE}\n");
+    assert!(
+        decode_error(&late_target)
+            .message
+            .contains("must appear exactly once")
+    );
+    let non_string_target = canonical.replacen(TARGET_LINE, "target=1.20.1", 1);
+    assert!(
+        decode_error(&non_string_target)
+            .message
+            .contains("expected a quoted string")
+    );
+    let empty_target = canonical.replacen(TARGET_LINE, "target=\"\"", 1);
+    assert!(
+        decode_error(&empty_target)
+            .message
+            .contains("must not be empty")
+    );
 
     let unknown_operation = canonical.replacen("tellraw ", "bogus ", 1);
     assert!(
@@ -108,6 +170,37 @@ fn bslir_reports_version_syntax_and_validation_errors() {
 }
 
 #[test]
+fn bslir_accepts_legacy_v1_as_targetless_and_preserves_the_version() {
+    let program = minimal_program();
+    let canonical = canonical_ir(&program);
+    let legacy = canonical.replacen("bslir 2\n", "bslir 1\n", 1).replacen(
+        &format!("{TARGET_LINE}\n"),
+        "",
+        1,
+    );
+    let document = bslir::decode(&legacy).unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(document.format_version(), 1);
+    assert_eq!(document.target(), None);
+    assert_eq!(document.target_offset(), None);
+    assert_eq!(document.encode(), legacy);
+    let decoded = document
+        .into_programs_for_target("1.20.4")
+        .unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(decoded, vec![program]);
+}
+
+#[test]
+fn bslir_reports_target_mismatch_with_the_recorded_target_offset() {
+    let canonical = canonical_ir(&minimal_program());
+    let document = bslir::decode(&canonical).unwrap_or_else(|error| unreachable!("{error}"));
+    let mismatch = document
+        .into_programs_for_target("1.20.4")
+        .expect_err("a different target must be rejected");
+    assert_eq!(mismatch.recorded, TARGET);
+    assert_eq!(mismatch.offset, "bslir 2\n".len());
+}
+
+#[test]
 fn program_validation_covers_hook_functions() {
     let mut program = lower_source(
         "\
@@ -126,10 +219,18 @@ hook tick {}",
 }
 
 #[test]
-fn empty_bslir_documents_are_rejected() {
+fn empty_or_targetless_documents_are_rejected() {
     let error = decode_error("bslir 1\n");
     assert!(
         error
+            .message
+            .contains("expected at least one `program` block")
+    );
+    let v2_error = decode_error("bslir 2\n");
+    assert!(v2_error.message.contains("missing `target` field"));
+    let v2_target_only = decode_error("bslir 2\ntarget=\"1.20.1\"\n");
+    assert!(
+        v2_target_only
             .message
             .contains("expected at least one `program` block")
     );

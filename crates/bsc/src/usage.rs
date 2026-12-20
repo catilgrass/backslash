@@ -409,6 +409,19 @@ mod tests {
     }
 
     #[test]
+    fn bslir_help_documents_name_the_target_requirement() {
+        for (name, prefix, source) in HELP_DOCUMENTS {
+            if !matches!(name, "check" | "build" | "__compile") {
+                continue;
+            }
+            assert!(
+                plain(prefix, source).contains("Version 2 `.bslir` records its target version"),
+                "{name}.help does not document target-bound .bslir"
+            );
+        }
+    }
+
+    #[test]
     fn top_level_commands_are_entries_not_usage_lines() {
         let text = plain("", HELP_DOCUMENTS[0].2);
         assert_eq!(
@@ -452,7 +465,8 @@ Flags:
   -V, --version              Print the bsc version
 
 Use `-` as <source> to read from standard input.
-JSON mode writes JSON Lines to standard output."
+JSON mode writes JSON Lines to standard output.
+Version 2 `.bslir` records its target version; select the same backend when checking it."
         );
     }
 

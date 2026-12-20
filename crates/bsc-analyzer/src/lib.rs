@@ -65,10 +65,12 @@ pub struct CompileOptions {
     /// The default profile is Java Edition 1.20.1. Profiles that are not
     /// selectable are rejected by the CLI before compilation starts.
     pub profile: ProfileId,
-    /// Exact backend version used for target-conditional compilation.
+    /// Exact backend version used for target-conditional compilation and
+    /// recorded in textual IR.
     ///
     /// The version must be one of the selected profile's accepted version
-    /// strings. When absent, the profile's canonical version is used.
+    /// strings. When absent, the profile's canonical version is used. An
+    /// invalid profile/version combination is reported before analysis.
     pub target_version: Option<&'static str>,
 }
 
@@ -180,7 +182,16 @@ pub fn compile_files_with_options(
     files: &[SourceFile],
     options: CompileOptions,
 ) -> CompileFilesOutput {
-    let (diagnostics, programs) = lower_source_files(files, options);
+    let target_version = match selected_target_version(options) {
+        Ok(target_version) => target_version,
+        Err(message) => {
+            return CompileFilesOutput {
+                diagnostics: invalid_target_diagnostics(files, &message),
+                pack: None,
+            };
+        }
+    };
+    let (diagnostics, programs) = lower_source_files(files, options, target_version);
     let pack = if diagnostics.is_empty() {
         let optimize_emit = options.optimize && !programs.iter().any(ir::has_opaque_function_calls);
         Some(lang_backend::emit_many_with_options(
@@ -202,13 +213,24 @@ pub fn compile_files_to_ir(files: &[SourceFile]) -> CompileIrOutput {
     compile_files_to_ir_with_options(files, CompileOptions::default())
 }
 
-/// Compiles all source snapshots only as far as textual IR with explicit options.
+/// Compiles all source snapshots only as far as textual IR with explicit
+/// options. Version 2 IR records the selected exact backend target.
 #[must_use]
 pub fn compile_files_to_ir_with_options(
     files: &[SourceFile],
     options: CompileOptions,
 ) -> CompileIrOutput {
-    let (diagnostics, programs) = lower_source_files(files, options);
+    let target_version = match selected_target_version(options) {
+        Ok(target_version) => target_version,
+        Err(message) => {
+            return CompileIrOutput {
+                diagnostics: invalid_target_diagnostics(files, &message),
+                ir: None,
+                namespace: None,
+            };
+        }
+    };
+    let (diagnostics, programs) = lower_source_files(files, options, target_version);
     if !diagnostics.is_empty() {
         return CompileIrOutput {
             diagnostics,
@@ -217,7 +239,7 @@ pub fn compile_files_to_ir_with_options(
         };
     }
     let namespace = programs.first().map(|program| program.namespace.clone());
-    let ir_text = ir::bslir::encode(&programs);
+    let ir_text = ir::bslir::encode(&programs, target_version);
     CompileIrOutput {
         diagnostics,
         ir: Some(ir_text),
@@ -225,10 +247,12 @@ pub fn compile_files_to_ir_with_options(
     }
 }
 
-/// Compiles textual IR bundles into one pack.
+/// Compiles textual IR bundles into one pack with default options.
 ///
-/// Every input must contain a complete `.bslir` bundle. Namespace collisions
-/// across programs are rejected before optimization and emission.
+/// Version 2 bundles are compiled for the default 1.20.1 backend and reject a
+/// different recorded target; version 1 bundles remain legacy targetless
+/// input. Every input must contain a complete `.bslir` bundle. Namespace
+/// collisions across programs are rejected before optimization and emission.
 #[must_use]
 pub fn compile_ir_files(files: &[SourceFile]) -> CompileFilesOutput {
     compile_ir_files_with_options(files, CompileOptions::default())
@@ -237,19 +261,53 @@ pub fn compile_ir_files(files: &[SourceFile]) -> CompileFilesOutput {
 /// Compiles textual IR bundles into one pack with explicit options.
 ///
 /// A malformed bundle produces a `BSL2001` diagnostic with the byte offset in
-/// the `.bslir` snapshot. Duplicate namespaces use `BSL3007`.
+/// the `.bslir` snapshot. Version 2 bundles must record the selected exact
+/// backend version; a mismatch produces a `BSL2001` diagnostic at the recorded
+/// target and no pack. Version 1 bundles are accepted as legacy targetless
+/// input. Duplicate namespaces use `BSL3007`.
 #[must_use]
 pub fn compile_ir_files_with_options(
     files: &[SourceFile],
     options: CompileOptions,
 ) -> CompileFilesOutput {
+    let selected_target = match selected_target_version(options) {
+        Ok(target_version) => target_version,
+        Err(message) => {
+            return CompileFilesOutput {
+                diagnostics: invalid_target_diagnostics(files, &message),
+                pack: None,
+            };
+        }
+    };
     let mut diagnostics = Vec::new();
     let mut programs: Vec<(String, ir::Program)> = Vec::new();
     let mut namespaces: BTreeMap<String, String> = BTreeMap::new();
     for file in files {
         match ir::bslir::decode(&file.source) {
-            Ok(decoded) => {
-                for program in decoded {
+            Ok(document) => {
+                let programs_for_target = match document.into_programs_for_target(selected_target) {
+                    Ok(programs) => programs,
+                    Err(mismatch) => {
+                        diagnostics.push(SourceDiagnostic {
+                            path: file.path.clone(),
+                            diagnostic: Diagnostic::error(
+                                codes::SYNTAX,
+                                "ir",
+                                Span::point(mismatch.offset.min(file.source.len())),
+                                format!(
+                                    ".bslir target `{}` does not match selected backend `{selected_target}`",
+                                    mismatch.recorded
+                                ),
+                            )
+                            .with_note(format!(
+                                "Pass `--backend {}` to select the recorded target, or regenerate the IR from source for `{selected_target}`.",
+                                mismatch.recorded
+                            )),
+                        });
+                        continue;
+                    }
+                };
+                for program in programs_for_target {
                     if let Some(previous) = namespaces.get(&program.namespace) {
                         diagnostics.push(SourceDiagnostic {
                             path: file.path.clone(),
@@ -299,13 +357,11 @@ pub fn compile_ir_files_with_options(
 fn lower_source_files(
     files: &[SourceFile],
     options: CompileOptions,
+    target_version: &'static str,
 ) -> (Vec<SourceDiagnostic>, Vec<ir::Program>) {
     let mut diagnostics = Vec::new();
     let mut programs = Vec::with_capacity(files.len());
     let mut namespaces: BTreeMap<String, String> = BTreeMap::new();
-    let target_version = options
-        .target_version
-        .unwrap_or_else(|| options.profile.canonical());
 
     for file in files {
         let frontend = analyze_frontend(&file.source, options.profile, target_version);
@@ -363,6 +419,34 @@ fn lower_source_files(
     }
     let programs = optimize_programs(programs, options, &mut diagnostics);
     (diagnostics, programs)
+}
+
+fn selected_target_version(options: CompileOptions) -> Result<&'static str, String> {
+    let target_version = options
+        .target_version
+        .unwrap_or_else(|| options.profile.canonical());
+    if !mc_profile::profile(options.profile).supports_version(target_version) {
+        return Err(format!(
+            "target version `{target_version}` does not belong to backend profile `{:?}`",
+            options.profile
+        ));
+    }
+    Ok(target_version)
+}
+
+fn invalid_target_diagnostics(files: &[SourceFile], message: &str) -> Vec<SourceDiagnostic> {
+    files
+        .iter()
+        .map(|file| SourceDiagnostic {
+            path: file.path.clone(),
+            diagnostic: Diagnostic::error(
+                "BSL9001",
+                "internal",
+                Span::point(0),
+                format!("internal compiler error: {message}"),
+            ),
+        })
+        .collect()
 }
 
 fn optimize_programs(

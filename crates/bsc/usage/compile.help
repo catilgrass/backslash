@@ -11,3 +11,4 @@
 (-v|--verbose) "Log at debug and trace levels"
 :
 "`bsc file.bsl` and `bsc file.bslir` use this command."
+"Version 2 `.bslir` records its target version; select the same backend when compiling it."

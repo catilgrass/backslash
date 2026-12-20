@@ -20,25 +20,29 @@ The tree-sitter grammar no longer gives keyword tokens higher lexical precedence
 
 `bsc skill install` now installs the skill in `.agents/skills/bsc` under the user's home directory. Pass `--project` to install `.agents/skills/bsc` in the current directory instead. `bsc skill uninstall` follows the same default and accepts `--project`.
 
-### 2. [`crates`] [`bsc`] Select preview Minecraft 1.20.3 and 1.20.4 backends
+### 2. **\[BREAKING!\]** [`crates`] [`ir`] [`bsc-analyzer`] [`bsc`] Record the exact backend target in textual IR
+
+Textual `.bslir` version 2 now includes a `target="<version>"` header field naming the exact backend that resolved its target-conditional branches. Checking or building version 2 IR with a different backend is a compile error, including between 1.20.3 and 1.20.4, so IR can no longer be reused across targets by silently carrying another target's branches. Version 1 `.bslir` files without target metadata remain accepted as legacy input. Regenerate IR from source when switching targets, or select the backend recorded in the IR.
+
+### 3. [`crates`] [`bsc`] Select preview Minecraft 1.20.3 and 1.20.4 backends
 
 `bsc --backend 1.20.3` and `bsc --backend 1.20.4` now select preview backends that emit pack format 26. The default remains 1.20.1, and its generated output is unchanged. Preview backends use the current command, hook, and text surface; explicit NBT paths, predicate JSON, and command text are sent as written and are not translated between versions. Selecting a preview logs a warning unless logging is disabled. Additional version profiles are registered in the compiler but are not selectable yet.
 
-### 3. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
+### 4. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
 
 `const NAME = <compile-time text>;` now binds compile-time strings and JSON text at file or local scope. JSON object and array literals use the explicit `json { ... }` and `json [ ... ]` syntax; their bodies are strict JSON, preserve source formatting, and remain separate from bare NBT literals. Text constants can be supplied as the JSON argument to `predicate_matches`, as complete message or command arguments, and after a string or JSON literal in concatenations. They emit no runtime string storage and reject runtime values. Initializers follow the existing text expression grammar, so concatenations must start with a string or JSON literal.
 
-### 4. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version
+### 5. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version
 
 Source files can select lines with `#if`, `#elif`, `#else`, and `#endif` using exact backend version symbols such as `BACKEND_1_20_1`. Conditions support `!`, `&&`, `||`, parentheses, and `true` or `false`. The selected `--backend` or `backslash.json` version chooses the active branch; inactive branches are skipped before lexing, while directive syntax and condition names are still validated.
 
-The compiler reports unknown condition names and malformed directives, and the selected branch is resolved before textual `.bslir` emission. `.bslir` remains without target metadata, so compiling the same IR for another backend does not re-evaluate conditional branches. Programs without conditional directives keep their existing output.
+The compiler reports unknown condition names and malformed directives, and the selected branch is resolved before textual `.bslir` emission and is not re-evaluated from IR. Programs without conditional directives keep their existing output.
 
-### 5. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
+### 6. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
 
 The Backslash grammars now parse JSON objects, NBT compounds, lists, and single-quoted NBT strings. Keys in JSON and NBT objects use the property scope, while string, numeric, and identifier values keep their value scopes. The `json` literal prefix is highlighted as a keyword in both editors.
 
-### 6. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
+### 7. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
 
 VS Code and Zed recognize `#if`, `#elif`, `#else`, and `#endif` directives and highlight them as control keywords. The rest of a condition line is highlighted by each editor's existing rules; Zed's tree-sitter grammar also recognizes `!` as an operator.
 

@@ -41,16 +41,18 @@ The compiler emits only vanilla data-pack resources; Minecraft ignores bsc's hid
 ## Backends and version-specific behavior
 
 - The default backend is Minecraft Java Edition 1.20.1. It is verified and emits pack format 15.
-- `--backend 1.20.3` and `--backend 1.20.4` select preview backends for those versions (pack format 26). They compile and are available for testing, but their full feature verification is still in progress. `backslash.json` also accepts `"backend": "<version>"`; an explicit `--backend` overrides the config. Selecting a preview logs a warning unless logging is disabled. Other version profiles are not selectable; an unsupported or planned backend fails as a usage error.
+- `--backend 1.20.3` and `--backend 1.20.4` select preview backends for those versions (pack format 26). They compile and are available for testing, but their full feature verification is still in progress. `backslash.json` is read only by `bsc build`; it can supply `"backend": "<version>"` when `--backend` is absent, and an explicit `--backend` overrides it. `bsc check` and direct `bsc <file>` compilation ignore the config. Selecting a preview logs a warning unless logging is disabled with `--no-log`. Other version profiles are not selectable; an unsupported or planned backend fails as a usage error.
 - The current selectable backends use the same source language, command-wrapper names, hook events, and sound sources described below. For block IDs, the default 1.20.1 backend checks searches, fill, block predicates, and hook filters against a fixed table; the previews accept syntactically valid IDs without checking whether the block exists. No backend checks whether a block-state property belongs to the block, and the 1.20.1 fill and search paths do not reject malformed state syntax; the previews enforce generic `name=value` syntax. Use states valid for the selected Minecraft version.
 - Explicit NBT paths, predicate JSON, and command-wrapper argument text are sent to Minecraft as written. The compiler does not translate them between versions. When using a preview backend, use field names and syntax valid for that version.
-- Textual `.bslir` IR does not record a backend or target version, and target-conditional branches are already resolved. Produce IR from source for the intended backend; compiling an `.bslir` file for another backend does not re-evaluate conditionals. Do not assume IR from one backend is compatible with a backend that has different command or hook support.
+- Textual `.bslir` version 2 records the exact backend target selected for the compile. Target-conditional branches are already resolved, so checking, building, or directly compiling it with another target is a compile error; select the recorded backend or recompile the source for the target you want. Version 1 `.bslir` files without target metadata remain accepted silently as legacy input but are not target-checked.
 
 ## Target-conditional compilation
 
 `#if`, `#elif`, `#else`, and `#endif` select source lines at compile time. Each directive must be the first non-whitespace text on its line; it applies to that line and cannot share a line with code. Directives can be nested and can appear between declarations, statements, or NBT entries. Conditions may use `BACKEND_<version>` symbols, `true`, `false`, `!`, `&&`, `||`, and parentheses.
 
-A `BACKEND_<version>` condition uses the exact selected backend version with dots replaced by underscores. The selected version comes from `--backend` or `backslash.json` (default 1.20.1). The condition is true only for that exact version: `1.20.3` and `1.20.4` are separate condition names even though they share a backend profile, so cover both with `||`.
+A `BACKEND_<version>` condition uses the exact selected backend version with dots replaced by underscores. The selected version comes from `--backend`; for `bsc build` it can also come from `backslash.json` (default 1.20.1). `bsc check` and direct compilation do not read `backslash.json`. The condition is true only for that exact version: `1.20.3` and `1.20.4` are separate condition names even though they share a backend profile, so cover both with `||`.
+
+Symbols exist for every backend version known to the compiler, including planned versions that cannot be selected yet; a `BACKEND_` symbol for an unknown version is a compile error.
 
 Only the active branch is compiled. Inactive branches are skipped without parsing or type checking. Directive syntax and condition names are still checked inside inactive branches, and an unknown condition name is a compile error.
 
@@ -472,18 +474,22 @@ The common commands are `bsc check <file>` and `bsc build <file>`. The full opti
 
 - `bsc check <file>` accepts a `.bsl` or `.bslir` file and reports diagnostics without writing a pack.
 - `bsc build <file>` writes a data pack. The default output is `dist/<namespace>/`. Use `-o <dir>` or `--output <dir>` to choose another directory.
+- `bsc <file>` is direct compilation of a `.bsl` or `.bslir` file. It writes a pack by default (or textual IR with `--emit-ir`) to the same default or custom output. It accepts `--output`, `--include`, `--backend`, `--optimize`, `--emit-ir`, `--message-format`, and logging options, ignores `backslash.json`, and has no `--level` installation mode.
 - `bsc build <file> --level <save-directory-or-level.dat>` installs the pack into a Minecraft save after building.
 - `bsc build <file> -i <other.bsl>` or `bsc build <file> --include <other.bsl>` includes another file in the same build. Each included file is a separate namespace program and must have its own `namespace` and `fn main()`.
-- `--backend <version>` selects the target used by check, build, or direct compilation. Without it, the default 1.20.1 is used. A CLI value overrides `backslash.json`.
-- Without a file argument, `bsc build` looks for `backslash.json`, `src/main.bsl`, or `src/lib.bsl`. `backslash.json` accepts `source`, `includes`, `output`, `level`, and `backend`.
-- `--message-format json` on check or build emits JSON Lines for tooling. Run the help commands for the remaining options.
-- `bsc build` exits successfully only when compilation succeeds. Errors include file locations. Fix errors reported by `bsc check` before building.
+- `--backend <version>` selects the target used by check, build, or direct compilation. Without it, `bsc build` can take the target from `backslash.json`; all other cases use the default 1.20.1. A CLI value overrides the config.
+- `--emit-ir` writes textual IR to `<output>/<source-stem>.bslir` instead of a data pack for build or direct compilation. It requires a `.bsl` source and cannot be applied to `.bslir` input. Version 2 records the selected exact target; compile it with the same backend.
+- `--no-log` suppresses runtime logging, including preview warnings; diagnostics and errors are still reported.
+- `bsc build` reads `backslash.json` from the working directory whether or not a source argument is given; explicit command-line options override it. Without a source argument, it uses the config's `source`, then `src/main.bsl`, then `src/lib.bsl`. The file accepts `source`, `includes`, `output`, `level`, and `backend`. `bsc check` and direct compilation ignore it.
+- `--message-format json` on check, build, or direct compilation emits JSON Lines for tooling. Run the help commands for the remaining options.
+- `bsc build` and direct compilation exit successfully only when compilation succeeds. Errors include file locations. Fix errors reported by `bsc check` before building.
 
 To run the pack, load it into a world (or use `--level`), run `/reload`, and start `main` with `/function <namespace>:main`. Hooks start automatically after the pack loads.
 
 ## Common errors
 
 - Missing `fn main()`: every file needs exactly one `fn main()` with no parameters and no return value.
+- `.bslir` target mismatch: version 2 `.bslir` records the exact backend target selected for its compile. Check, build, or directly compile it with that target (`--backend <version>`, or `backslash.json` for `bsc build`), or recompile the source for the target you want; legacy v1 IR is accepted without target checks or a warning.
 - `tellraw`, `actionbar`, `play_sound`, `fill_relative`, `translate`, and the `set_*_score` functions are unavailable: add `use std.exe;`.
 - `wait` is unavailable: add `use std.time;`.
 - `if (x > 0)` fails: write `if x > 0`. `if` and `while` conditions take no parentheses.

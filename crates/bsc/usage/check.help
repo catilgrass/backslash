@@ -11,3 +11,4 @@
 :
 "Use `-` as <source> to read from standard input."
 "JSON mode writes JSON Lines to standard output."
+"Version 2 `.bslir` records its target version; select the same backend when checking it."

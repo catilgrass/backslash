@@ -121,26 +121,121 @@ fn source_validation_uses_the_selected_profile_vocabulary() {
 }
 
 #[test]
-fn textual_ir_uses_the_profile_selected_for_emission() {
-    const SOURCE: &str =
-        "namespace profileir;\nuse std.exe;\nfn main() {\n    tellraw(@a, \"hi\");\n}\n";
+fn textual_ir_input_requires_the_recorded_exact_target() {
     let files = [SourceFile {
         path: "<memory>.bsl".to_owned(),
-        source: SOURCE.to_owned(),
+        source: CONDITIONAL_SOURCE.to_owned(),
     }];
     let ir = compile_files_to_ir_with_options(
         &files,
         CompileOptions {
-            profile: ProfileId::V1_20_1,
+            profile: ProfileId::V1_20_3,
+            target_version: Some("1.20.4"),
             ..CompileOptions::default()
         },
     )
     .ir
     .unwrap_or_else(|| unreachable!("IR output"));
+    assert!(ir.starts_with("bslir 2\ntarget=\"1.20.4\"\n"), "{ir}");
+
+    let matching = compile_ir_files_with_options(
+        &[SourceFile {
+            path: "<memory>.bslir".to_owned(),
+            source: ir.clone(),
+        }],
+        CompileOptions {
+            profile: ProfileId::V1_20_3,
+            target_version: Some("1.20.4"),
+            ..CompileOptions::default()
+        },
+    );
+    assert!(
+        matching.diagnostics.is_empty(),
+        "{:?}",
+        matching.diagnostics
+    );
+    let pack = matching.pack.unwrap_or_else(|| unreachable!("IR pack"));
+    assert_eq!(pack.profile, ProfileId::V1_20_3);
+    assert!(
+        artifact_at(&pack, "pack.mcmeta")
+            .unwrap_or_else(|| unreachable!("IR manifest"))
+            .contains("\"pack_format\": 26")
+    );
+    let main = artifact_at(&pack, "data/conditional/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("IR main function"));
+    assert!(main.contains("selected-four"), "{main}");
+
+    let target_offset = ir
+        .find("target=")
+        .unwrap_or_else(|| unreachable!("target field"));
+    for (profile, selected) in [
+        (ProfileId::V1_20_3, "1.20.3"),
+        (ProfileId::V1_20_1, "1.20.1"),
+    ] {
+        let output = compile_ir_files_with_options(
+            &[SourceFile {
+                path: "<memory>.bslir".to_owned(),
+                source: ir.clone(),
+            }],
+            CompileOptions {
+                profile,
+                target_version: Some(selected),
+                ..CompileOptions::default()
+            },
+        );
+        assert!(output.pack.is_none());
+        assert_eq!(output.diagnostics.len(), 1, "{:?}", output.diagnostics);
+        let diagnostic = &output.diagnostics[0].diagnostic;
+        assert_eq!(diagnostic.code, "BSL2001");
+        assert_eq!(diagnostic.phase, "ir");
+        assert_eq!(diagnostic.span.start, target_offset);
+        assert!(
+            diagnostic.message.contains("1.20.4"),
+            "{}",
+            diagnostic.message
+        );
+        assert!(
+            diagnostic.message.contains(selected),
+            "{}",
+            diagnostic.message
+        );
+        assert!(
+            diagnostic
+                .notes
+                .iter()
+                .any(|note| note.contains("--backend 1.20.4")),
+            "{:?}",
+            diagnostic.notes
+        );
+    }
+}
+
+#[test]
+fn legacy_targetless_ir_is_accepted_for_another_target() {
+    const SOURCE: &str =
+        "namespace legacyir;\nuse std.exe;\nfn main() {\n    tellraw(@a, \"legacy\");\n}\n";
+    let files = [SourceFile {
+        path: "<memory>.bsl".to_owned(),
+        source: SOURCE.to_owned(),
+    }];
+    let ir = compile_files_to_ir_with_options(&files, CompileOptions::default())
+        .ir
+        .unwrap_or_else(|| unreachable!("IR output"));
+    assert!(ir.starts_with("bslir 2\ntarget=\"1.20.1\"\n"), "{ir}");
+
+    let mut lines = ir.lines();
+    assert_eq!(lines.next(), Some("bslir 2"));
+    assert_eq!(lines.next(), Some("target=\"1.20.1\""));
+    let mut legacy = String::from("bslir 1\n");
+    for line in lines {
+        legacy.push_str(line);
+        legacy.push('\n');
+    }
+
     let output = compile_ir_files_with_options(
         &[SourceFile {
             path: "<memory>.bslir".to_owned(),
-            source: ir,
+            source: legacy,
         }],
         CompileOptions {
             profile: ProfileId::V1_20_3,
@@ -148,13 +243,88 @@ fn textual_ir_uses_the_profile_selected_for_emission() {
         },
     );
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
-    let pack = output.pack.unwrap_or_else(|| unreachable!("IR pack"));
+    let pack = output
+        .pack
+        .unwrap_or_else(|| unreachable!("legacy IR pack"));
     assert_eq!(pack.profile, ProfileId::V1_20_3);
     assert!(
         artifact_at(&pack, "pack.mcmeta")
-            .unwrap_or_else(|| unreachable!("IR manifest"))
+            .unwrap_or_else(|| unreachable!("legacy IR manifest"))
             .contains("\"pack_format\": 26")
     );
+}
+
+#[test]
+fn recorded_ir_targets_are_checked_without_registry_lookup() {
+    let files = [SourceFile {
+        path: "<memory>.bsl".to_owned(),
+        source: "namespace recordedtarget;\nfn main() {}\n".to_owned(),
+    }];
+    let ir = compile_files_to_ir_with_options(&files, CompileOptions::default())
+        .ir
+        .unwrap_or_else(|| unreachable!("IR output"));
+    for recorded in ["1.21", "9.9"] {
+        let source = ir.replacen("target=\"1.20.1\"", &format!("target=\"{recorded}\""), 1);
+        let output = compile_ir_files_with_options(
+            &[SourceFile {
+                path: "<memory>.bslir".to_owned(),
+                source,
+            }],
+            CompileOptions::default(),
+        );
+        assert!(output.pack.is_none());
+        assert_eq!(output.diagnostics.len(), 1, "{:?}", output.diagnostics);
+        let diagnostic = &output.diagnostics[0].diagnostic;
+        assert_eq!(diagnostic.code, "BSL2001");
+        assert!(
+            diagnostic.message.contains(recorded),
+            "{}",
+            diagnostic.message
+        );
+        assert!(
+            diagnostic.message.contains("1.20.1"),
+            "{}",
+            diagnostic.message
+        );
+    }
+}
+
+#[test]
+fn invalid_profile_target_pair_is_rejected_before_analysis() {
+    let files = [SourceFile {
+        path: "<memory>.bsl".to_owned(),
+        source: "namespace invalidtarget;\nfn main() {}\n".to_owned(),
+    }];
+    let options = CompileOptions {
+        profile: ProfileId::V1_20_1,
+        target_version: Some("1.20.4"),
+        ..CompileOptions::default()
+    };
+    let output = compile_files_with_options(&files, options);
+    assert!(output.pack.is_none());
+    assert_eq!(output.diagnostics.len(), 1, "{:?}", output.diagnostics);
+    let diagnostic = &output.diagnostics[0].diagnostic;
+    assert_eq!(diagnostic.code, "BSL9001");
+    assert_eq!(diagnostic.phase, "internal");
+    assert!(diagnostic.message.contains("1.20.4"));
+    assert!(diagnostic.message.contains("V1_20_1"));
+    let lowered = compile_files_to_ir_with_options(&files, options);
+    assert!(lowered.ir.is_none());
+    assert_eq!(lowered.diagnostics.len(), 1);
+    assert_eq!(lowered.diagnostics[0].diagnostic.code, "BSL9001");
+    let valid_ir = compile_files_to_ir_with_options(&files, CompileOptions::default())
+        .ir
+        .unwrap_or_else(|| unreachable!("IR output"));
+    let ir_output = compile_ir_files_with_options(
+        &[SourceFile {
+            path: "<memory>.bslir".to_owned(),
+            source: valid_ir,
+        }],
+        options,
+    );
+    assert!(ir_output.pack.is_none());
+    assert_eq!(ir_output.diagnostics.len(), 1);
+    assert_eq!(ir_output.diagnostics[0].diagnostic.code, "BSL9001");
 }
 
 #[test]
@@ -217,6 +387,7 @@ fn textual_ir_resolves_conditionals_for_the_selected_target() {
     )
     .ir
     .unwrap_or_else(|| unreachable!("conditional IR output"));
+    assert!(ir.starts_with("bslir 2\ntarget=\"1.20.4\"\n"), "{ir}");
     assert!(ir.contains("selected-four"), "{ir}");
     assert!(!ir.contains("selected-three"), "{ir}");
     assert!(!ir.contains("selected-one"), "{ir}");
