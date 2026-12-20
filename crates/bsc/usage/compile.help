@@ -4,7 +4,7 @@
 (-o|--output <dir>) "Output directory (default: `dist/<namespace>/`)"
 (-i|--include <file>) "Add a BSL file to the same build"
 (--message-format <format>) "Output format: `human` or `json`"
-(--backend <version>) "Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview)"
+(--backend <version>) "Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview)"
 (--optimize|-O) "Enable the aggressive optimizer"
 (--emit-ir) "Write `<output>/<source-stem>.bslir`"
 (--no-log) "Disable logs"

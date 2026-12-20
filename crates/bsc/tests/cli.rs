@@ -840,6 +840,16 @@ fn build_config_backend_selects_the_pack_profile() {
     assert!(overridden.status.success(), "{}", text(&overridden.stderr));
     let baseline = fs::read_to_string(temp.path().join("baseline/pack.mcmeta")).unwrap();
     assert!(baseline.contains("\"pack_format\": 15"));
+
+    fs::write(
+        temp.path().join("backslash.json"),
+        "{\n  \"output\": \"out-1205\",\n  \"backend\": \"1.20.5\"\n}\n",
+    )
+    .unwrap();
+    let built_1205 = run_bsc(Some(temp.path()), &["build", "--no-log"], None);
+    assert!(built_1205.status.success(), "{}", text(&built_1205.stderr));
+    let manifest_1205 = fs::read_to_string(temp.path().join("out-1205/pack.mcmeta")).unwrap();
+    assert!(manifest_1205.contains("\"pack_format\": 41"));
 }
 
 #[test]
@@ -926,7 +936,7 @@ fn logging_flags_control_stderr_and_verbose_raises_levels() {
 #[test]
 fn backend_flag_accepts_selectable_profiles_and_rejects_planned_ones() {
     let source = repository_example();
-    for backend in ["1.20.1", "1.20.2", "1.20.3", "1.20.4"] {
+    for backend in ["1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.20.5", "1.20.6"] {
         let accepted = run_bsc(
             None,
             &[
@@ -1021,6 +1031,40 @@ fn backend_flag_accepts_selectable_profiles_and_rejects_planned_ones() {
     );
     assert_eq!(build_rejected.status.code(), Some(2));
     assert!(text(&build_rejected.stderr).contains("unsupported Minecraft backend `1.21`"));
+}
+
+#[test]
+fn preview_1205_profiles_emit_pack_format_41_and_warn() {
+    let source = repository_example();
+    let temp = TempDir::new("backend-preview-1205");
+    for backend in ["1.20.5", "1.20.6"] {
+        let output = format!("preview-{backend}");
+        let built = run_bsc(
+            Some(temp.path()),
+            &[
+                "build",
+                &argument(&source),
+                "--backend",
+                backend,
+                "--output",
+                &output,
+                "--no-log",
+            ],
+            None,
+        );
+        assert!(built.status.success(), "{}", text(&built.stderr));
+        let manifest =
+            fs::read_to_string(temp.path().join(format!("{output}/pack.mcmeta"))).unwrap();
+        assert!(manifest.contains("\"pack_format\": 41"));
+    }
+
+    let preview = run_bsc(
+        None,
+        &["check", &argument(&source), "--backend", "1.20.5"],
+        None,
+    );
+    assert!(preview.status.success(), "{}", text(&preview.stderr));
+    assert!(text(&preview.stderr).contains("[WARN] backend `1.20.5` is preview output"));
 }
 
 #[test]

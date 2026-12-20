@@ -673,7 +673,7 @@ fn main() {
     assert!(diagnostic_codes(raw_continuation).is_empty());
     assert!(diagnostic_codes(wrapper_continuation).is_empty());
 
-    for profile in [ProfileId::V1_20_2, ProfileId::V1_20_3] {
+    for profile in [ProfileId::V1_20_2, ProfileId::V1_20_3, ProfileId::V1_20_5] {
         assert_eq!(
             diagnostic_codes_for_profile(raw_macro_line, profile),
             vec![codes::INVALID_RAW],
@@ -2104,22 +2104,31 @@ fn main() {
         preview_1202.diagnostics
     );
     assert!(preview_1202.analyzed.is_some());
+    let preview_1205 = analyze_source_with_profile(source, ProfileId::V1_20_5);
+    assert!(
+        preview_1205.diagnostics.is_empty(),
+        "{:?}",
+        preview_1205.diagnostics
+    );
+    assert!(preview_1205.analyzed.is_some());
 }
 
 #[test]
-fn preview_1202_command_surface_stays_on_the_shared_1201_set() {
+fn preview_command_surface_stays_on_the_shared_1201_set() {
     let source = "namespace previewcmd;\nfn main() {\n    mc_random();\n}\n";
-    let output = analyze_source_with_profile(source, ProfileId::V1_20_2);
-    assert!(
-        output.diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == codes::UNKNOWN_CALL
-                && diagnostic
-                    .message
-                    .contains("unknown Minecraft command wrapper")
-        }),
-        "{:?}",
-        output.diagnostics
-    );
+    for profile in [ProfileId::V1_20_2, ProfileId::V1_20_3, ProfileId::V1_20_5] {
+        let output = analyze_source_with_profile(source, profile);
+        assert!(
+            output.diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == codes::UNKNOWN_CALL
+                    && diagnostic
+                        .message
+                        .contains("unknown Minecraft command wrapper")
+            }),
+            "{profile:?}: {:?}",
+            output.diagnostics
+        );
+    }
 }
 
 #[test]
@@ -2130,7 +2139,12 @@ fn main() {
     fill_relative(0, 0, 0, 1, 1, 1, "Minecraft:HeavyCore");
 }
 "#;
-    for profile in [ProfileId::V1_20_1, ProfileId::V1_20_2, ProfileId::V1_20_3] {
+    for profile in [
+        ProfileId::V1_20_1,
+        ProfileId::V1_20_2,
+        ProfileId::V1_20_3,
+        ProfileId::V1_20_5,
+    ] {
         let output = analyze_source_with_profile(invalid_name_source, profile);
         assert!(
             output
@@ -2198,6 +2212,10 @@ fn selected_one() {}
 fn selected_three() {}
 #elif BACKEND_1_20_4
 fn selected_four() {}
+#elif BACKEND_1_20_5
+fn selected_five() {}
+#elif BACKEND_1_20_6
+fn selected_six() {}
 #else
 // inactive: é
 fn selected_other() {}
@@ -2210,6 +2228,8 @@ fn main() {}
         (ProfileId::V1_20_2, "1.20.2", "selected_other"),
         (ProfileId::V1_20_3, "1.20.3", "selected_three"),
         (ProfileId::V1_20_3, "1.20.4", "selected_four"),
+        (ProfileId::V1_20_5, "1.20.5", "selected_five"),
+        (ProfileId::V1_20_5, "1.20.6", "selected_six"),
     ] {
         let names = function_names(analyze_source_with_target(source, profile, version));
         assert_eq!(names, vec![expected, "main"], "{version}");

@@ -224,7 +224,7 @@ pub struct TextProfile {
 /// The item-stack data model of a backend.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ItemStackModel {
-    /// The `Count` and `tag` item fields used through 1.20.6.
+    /// The `Count` and `tag` item fields used through 1.20.4.
     CountAndTag,
     /// The `count` and `components` item fields used from 1.20.5.
     DataComponents,
@@ -501,9 +501,9 @@ mod tests {
     #![allow(clippy::assert_is_empty)]
 
     use super::{
-        BlockVocabulary, DEFAULT_PROFILE, PackFormat, ProfileId, ProfileStatus, SnbtDialect,
-        TargetError, TextEncoding, lookup, matched_version, profile, profiles, resolve_target,
-        selectable_versions,
+        BlockVocabulary, DEFAULT_PROFILE, ItemStackModel, PackFormat, ProfileId, ProfileStatus,
+        SnbtDialect, TargetError, TextEncoding, lookup, matched_version, profile, profiles,
+        resolve_target, selectable_versions,
     };
     use std::collections::BTreeSet;
 
@@ -549,7 +549,10 @@ mod tests {
         assert_eq!(resolve_target("1.20.1"), Ok(DEFAULT_PROFILE));
         assert_eq!(resolve_target("1.20.2"), Ok(ProfileId::V1_20_2));
         assert_eq!(resolve_target("1.20.4"), Ok(ProfileId::V1_20_3));
+        assert_eq!(resolve_target("1.20.5"), Ok(ProfileId::V1_20_5));
+        assert_eq!(resolve_target("1.20.6"), Ok(ProfileId::V1_20_5));
         assert_eq!(lookup("1.20.4"), Some(ProfileId::V1_20_3));
+        assert_eq!(lookup("1.20.6"), Some(ProfileId::V1_20_5));
         assert_eq!(
             resolve_target("1.21.1"),
             Err(TargetError::Planned("1.21.1".to_owned()))
@@ -562,7 +565,7 @@ mod tests {
         assert_eq!(matched_version("1.20"), None);
         assert_eq!(
             selectable_versions().collect::<Vec<_>>(),
-            vec!["1.20.1", "1.20.2", "1.20.3", "1.20.4"]
+            vec!["1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.20.5", "1.20.6"]
         );
     }
 
@@ -572,7 +575,7 @@ mod tests {
         let message = planned.to_string();
         assert!(message.contains("unsupported Minecraft backend `1.21`"));
         assert!(message.contains("planned"));
-        assert!(message.contains("1.20.1, 1.20.2, 1.20.3, 1.20.4"));
+        assert!(message.contains("1.20.1, 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6"));
 
         let unknown = resolve_target("1.99").expect_err("unknown target must be rejected");
         assert!(
@@ -655,6 +658,37 @@ mod tests {
         assert_eq!(preview.hooks.advancements.len(), 31);
         assert_eq!(preview.hooks.mined.len(), 25);
         assert_eq!(preview.budget.fork_limit, Some(65_536));
+    }
+
+    #[test]
+    fn preview_profile_covers_1205_and_1206_boundaries() {
+        let preview = profile(ProfileId::V1_20_5);
+        assert_eq!(preview.status, ProfileStatus::Preview);
+        assert_eq!(preview.versions, &["1.20.5", "1.20.6"]);
+        assert_eq!(
+            preview.pack.format,
+            PackFormat::Legacy {
+                data: 41,
+                resource: 32
+            }
+        );
+        assert_eq!(preview.layout.functions, "functions");
+        assert_eq!(preview.layout.advancements, "advancements");
+        assert!(preview.functions.macros);
+        assert_eq!(preview.text.encoding, TextEncoding::Json);
+        assert_eq!(preview.nbt.item_stack, ItemStackModel::DataComponents);
+        assert_eq!(preview.nbt.snbt, SnbtDialect::Legacy);
+        assert!(preview.nbt.defaulted_item_count);
+        assert!(!preview.nbt.defaulted_health_air);
+        assert_eq!(preview.vocabulary.blocks, BlockVocabulary::Permissive);
+        assert_eq!(
+            preview.commands.exposed_roots,
+            profile(DEFAULT_PROFILE).commands.exposed_roots
+        );
+        assert_eq!(preview.hooks.advancements.len(), 31);
+        assert_eq!(preview.hooks.mined.len(), 25);
+        assert_eq!(preview.verification.min_java, 21);
+        assert_eq!(preview.verification.tested_version, None);
     }
 
     #[test]

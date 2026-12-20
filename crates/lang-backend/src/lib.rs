@@ -3823,6 +3823,8 @@ mod tests {
         assert!(preview.contains("\"pack_format\": 26"));
         let preview_1202 = pack_meta("demo", mc_profile::profile(ProfileId::V1_20_2));
         assert!(preview_1202.contains("\"pack_format\": 18"));
+        let preview_1205 = pack_meta("demo", mc_profile::profile(ProfileId::V1_20_5));
+        assert!(preview_1205.contains("\"pack_format\": 41"));
         let versioned = pack_meta("demo", mc_profile::profile(ProfileId::V1_21_9));
         assert!(versioned.contains("\"min_format\": [88, 0]"));
         assert!(versioned.contains("\"max_format\": [88, 0]"));
