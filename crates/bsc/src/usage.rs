@@ -437,7 +437,7 @@ Commands:
   skill <COMMAND>           Install or remove the bsc skill for the current user or a project
 
 Options:
-  --backend <VERSION>       Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview)
+  --backend <VERSION>       Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview), 1.21/1.21.1 (preview)
   -O, --optimize            Enable the aggressive optimizer
   --emit-ir                 Write textual IR for build and direct compilation
   --no-log                  Disable logs
@@ -458,7 +458,7 @@ Usage: bsc check <SOURCE> [OPTIONS]
 Flags:
   --stdin-filename <PATH>    Logical path for a `-` source on standard input
   --message-format <FORMAT>  Output format: `human` or `json`
-  --backend <VERSION>        Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview)
+  --backend <VERSION>        Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview), 1.21/1.21.1 (preview)
   -O, --optimize             Enable the aggressive optimizer
   --no-log                   Disable logs
   -v, --verbose              Log at debug and trace levels

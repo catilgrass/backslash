@@ -850,6 +850,21 @@ fn build_config_backend_selects_the_pack_profile() {
     assert!(built_1205.status.success(), "{}", text(&built_1205.stderr));
     let manifest_1205 = fs::read_to_string(temp.path().join("out-1205/pack.mcmeta")).unwrap();
     assert!(manifest_1205.contains("\"pack_format\": 41"));
+
+    fs::write(
+        temp.path().join("backslash.json"),
+        "{\n  \"output\": \"out-121\",\n  \"backend\": \"1.21\"\n}\n",
+    )
+    .unwrap();
+    let built_121 = run_bsc(Some(temp.path()), &["build", "--no-log"], None);
+    assert!(built_121.status.success(), "{}", text(&built_121.stderr));
+    let manifest_121 = fs::read_to_string(temp.path().join("out-121/pack.mcmeta")).unwrap();
+    assert!(manifest_121.contains("\"pack_format\": 48"));
+    assert!(
+        temp.path()
+            .join("out-121/data/configprofile/function/main.mcfunction")
+            .is_file()
+    );
 }
 
 #[test]
@@ -936,7 +951,9 @@ fn logging_flags_control_stderr_and_verbose_raises_levels() {
 #[test]
 fn backend_flag_accepts_selectable_profiles_and_rejects_planned_ones() {
     let source = repository_example();
-    for backend in ["1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.20.5", "1.20.6"] {
+    for backend in [
+        "1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.20.5", "1.20.6", "1.21", "1.21.1",
+    ] {
         let accepted = run_bsc(
             None,
             &[
@@ -1015,29 +1032,18 @@ fn backend_flag_accepts_selectable_profiles_and_rejects_planned_ones() {
         "{}",
         text(&preview_1202.stderr)
     );
-
-    let rejected = run_bsc(
-        None,
-        &["check", &argument(&source), "--backend", "1.21", "--no-log"],
-        None,
-    );
-    assert_eq!(rejected.status.code(), Some(2));
-    assert!(text(&rejected.stderr).contains("unsupported Minecraft backend `1.21`"));
-
-    let build_rejected = run_bsc(
-        None,
-        &["build", &argument(&source), "--backend", "1.21", "--no-log"],
-        None,
-    );
-    assert_eq!(build_rejected.status.code(), Some(2));
-    assert!(text(&build_rejected.stderr).contains("unsupported Minecraft backend `1.21`"));
 }
 
 #[test]
-fn preview_1205_profiles_emit_pack_format_41_and_warn() {
+fn preview_profiles_emit_expected_pack_formats_and_warn() {
     let source = repository_example();
-    let temp = TempDir::new("backend-preview-1205");
-    for backend in ["1.20.5", "1.20.6"] {
+    let temp = TempDir::new("backend-preview-selectable");
+    for (backend, pack_format) in [
+        ("1.20.5", "41"),
+        ("1.20.6", "41"),
+        ("1.21", "48"),
+        ("1.21.1", "48"),
+    ] {
         let output = format!("preview-{backend}");
         let built = run_bsc(
             Some(temp.path()),
@@ -1055,38 +1061,48 @@ fn preview_1205_profiles_emit_pack_format_41_and_warn() {
         assert!(built.status.success(), "{}", text(&built.stderr));
         let manifest =
             fs::read_to_string(temp.path().join(format!("{output}/pack.mcmeta"))).unwrap();
-        assert!(manifest.contains("\"pack_format\": 41"));
+        assert!(manifest.contains(&format!("\"pack_format\": {pack_format}")));
     }
+    assert!(
+        temp.path()
+            .join("preview-1.20.5/data/say-some/functions/main.mcfunction")
+            .is_file()
+    );
+    assert!(
+        temp.path()
+            .join("preview-1.21/data/say-some/function/main.mcfunction")
+            .is_file()
+    );
 
     let preview = run_bsc(
         None,
-        &["check", &argument(&source), "--backend", "1.20.5"],
+        &["check", &argument(&source), "--backend", "1.21"],
         None,
     );
     assert!(preview.status.success(), "{}", text(&preview.stderr));
-    assert!(text(&preview.stderr).contains("[WARN] backend `1.20.5` is preview output"));
+    assert!(text(&preview.stderr).contains("[WARN] backend `1.21` is preview output"));
 }
 
 #[test]
-fn snbt_profile_stays_planned_and_is_rejected() {
+fn planned_profiles_are_rejected_at_the_cli() {
     let source = repository_example();
-    let rejected = run_bsc(
-        None,
-        &[
-            "check",
-            &argument(&source),
-            "--backend",
-            "1.21.5",
-            "--no-log",
-        ],
-        None,
-    );
-    assert_eq!(rejected.status.code(), Some(2));
-    assert!(
-        text(&rejected.stderr).contains("unsupported Minecraft backend `1.21.5`"),
-        "{}",
-        text(&rejected.stderr)
-    );
+    let source_arg = argument(&source);
+    for backend in ["1.21.2", "1.21.5"] {
+        for command in ["check", "build"] {
+            let rejected = run_bsc(
+                None,
+                &[command, &source_arg, "--backend", backend, "--no-log"],
+                None,
+            );
+            assert_eq!(rejected.status.code(), Some(2));
+            assert!(
+                text(&rejected.stderr)
+                    .contains(&format!("unsupported Minecraft backend `{backend}`")),
+                "{}",
+                text(&rejected.stderr)
+            );
+        }
+    }
 }
 
 #[test]

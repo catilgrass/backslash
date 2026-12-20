@@ -551,11 +551,13 @@ mod tests {
         assert_eq!(resolve_target("1.20.4"), Ok(ProfileId::V1_20_3));
         assert_eq!(resolve_target("1.20.5"), Ok(ProfileId::V1_20_5));
         assert_eq!(resolve_target("1.20.6"), Ok(ProfileId::V1_20_5));
+        assert_eq!(resolve_target("1.21"), Ok(ProfileId::V1_21));
+        assert_eq!(resolve_target("1.21.1"), Ok(ProfileId::V1_21));
         assert_eq!(lookup("1.20.4"), Some(ProfileId::V1_20_3));
         assert_eq!(lookup("1.20.6"), Some(ProfileId::V1_20_5));
         assert_eq!(
-            resolve_target("1.21.1"),
-            Err(TargetError::Planned("1.21.1".to_owned()))
+            resolve_target("1.21.2"),
+            Err(TargetError::Planned("1.21.2".to_owned()))
         );
         assert!(matches!(
             resolve_target("1.20"),
@@ -565,17 +567,19 @@ mod tests {
         assert_eq!(matched_version("1.20"), None);
         assert_eq!(
             selectable_versions().collect::<Vec<_>>(),
-            vec!["1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.20.5", "1.20.6"]
+            vec![
+                "1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.20.5", "1.20.6", "1.21", "1.21.1"
+            ]
         );
     }
 
     #[test]
     fn target_errors_name_the_requested_version_and_supported_versions() {
-        let planned = resolve_target("1.21").expect_err("planned target must be rejected");
+        let planned = resolve_target("1.21.2").expect_err("planned target must be rejected");
         let message = planned.to_string();
-        assert!(message.contains("unsupported Minecraft backend `1.21`"));
+        assert!(message.contains("unsupported Minecraft backend `1.21.2`"));
         assert!(message.contains("planned"));
-        assert!(message.contains("1.20.1, 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6"));
+        assert!(message.contains("1.20.1, 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, 1.21.1"));
 
         let unknown = resolve_target("1.99").expect_err("unknown target must be rejected");
         assert!(
@@ -684,6 +688,40 @@ mod tests {
         assert_eq!(
             preview.commands.exposed_roots,
             profile(DEFAULT_PROFILE).commands.exposed_roots
+        );
+        assert_eq!(preview.hooks.advancements.len(), 31);
+        assert_eq!(preview.hooks.mined.len(), 25);
+        assert_eq!(preview.verification.min_java, 21);
+        assert_eq!(preview.verification.tested_version, None);
+    }
+
+    #[test]
+    fn preview_profile_covers_121_and_1211_singular_boundaries() {
+        let preview = profile(ProfileId::V1_21);
+        assert_eq!(preview.status, ProfileStatus::Preview);
+        assert_eq!(preview.versions, &["1.21", "1.21.1"]);
+        assert_eq!(
+            preview.pack.format,
+            PackFormat::Legacy {
+                data: 48,
+                resource: 34
+            }
+        );
+        assert_eq!(preview.layout.functions, "function");
+        assert_eq!(preview.layout.function_tags, "tags/function");
+        assert_eq!(preview.layout.advancements, "advancement");
+        assert_eq!(preview.layout.predicates, "predicate");
+        assert!(preview.functions.macros);
+        assert_eq!(preview.text.encoding, TextEncoding::Json);
+        assert_eq!(preview.nbt.item_stack, ItemStackModel::DataComponents);
+        assert_eq!(preview.vocabulary.blocks, BlockVocabulary::Permissive);
+        assert_eq!(
+            preview.commands.exposed_roots,
+            profile(DEFAULT_PROFILE).commands.exposed_roots
+        );
+        assert_eq!(
+            preview.commands.unavailable_roots,
+            profile(DEFAULT_PROFILE).commands.unavailable_roots
         );
         assert_eq!(preview.hooks.advancements.len(), 31);
         assert_eq!(preview.hooks.mined.len(), 25);

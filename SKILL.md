@@ -1,11 +1,11 @@
 ---
 name: bsc
-description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition data packs (default backend 1.20.1; 1.20.2, 1.20.3, 1.20.4, 1.20.5, and 1.20.6 previews). Covers Rust-like syntax and its differences, target-conditional compilation, compile-time constants and JSON literals, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
+description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition data packs (default backend 1.20.1; 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, and 1.21.1 previews). Covers Rust-like syntax and its differences, target-conditional compilation, compile-time constants and JSON literals, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
 ---
 
 # bsc
 
-`bsc` compiles the backslash language (`.bsl`) into vanilla Minecraft Java Edition data packs. The default backend is 1.20.1; 1.20.2, 1.20.3, 1.20.4, 1.20.5, and 1.20.6 are preview backends. Use this guide to write a program, validate it with `bsc check`, and produce a data pack with `bsc build`. This guide is self-contained; treat compiler diagnostics as the final check.
+`bsc` compiles the backslash language (`.bsl`) into vanilla Minecraft Java Edition data packs. The default backend is 1.20.1; 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, and 1.21.1 are preview backends. Use this guide to write a program, validate it with `bsc check`, and produce a data pack with `bsc build`. This guide is self-contained; treat compiler diagnostics as the final check.
 
 ## Quick start
 
@@ -41,17 +41,17 @@ The compiler emits only vanilla data-pack resources; Minecraft ignores bsc's hid
 ## Backends and version-specific behavior
 
 - The default backend is Minecraft Java Edition 1.20.1. It is verified and emits pack format 15.
-- `--backend 1.20.2` selects a preview backend that emits pack format 18. `--backend 1.20.3` and `--backend 1.20.4` select preview backends that emit pack format 26. `--backend 1.20.5` and `--backend 1.20.6` select preview backends that emit pack format 41. Preview backends compile and are available for testing, but their full feature verification is still in progress. `backslash.json` is read only by `bsc build`; it can supply `"backend": "<version>"` when `--backend` is absent, and an explicit `--backend` overrides it. `bsc check` and direct `bsc <file>` compilation ignore the config. Selecting a preview logs a warning unless logging is disabled with `--no-log`. Other version profiles are not selectable; an unsupported or planned backend fails as a usage error.
+- `--backend 1.20.2` selects a preview backend that emits pack format 18. `--backend 1.20.3` and `--backend 1.20.4` select preview backends that emit pack format 26. `--backend 1.20.5` and `--backend 1.20.6` select preview backends that emit pack format 41. `--backend 1.21` and `--backend 1.21.1` select preview backends that emit pack format 48. Preview backends compile and are available for testing, but their full feature verification is still in progress. `backslash.json` is read only by `bsc build`; it can supply `"backend": "<version>"` when `--backend` is absent, and an explicit `--backend` overrides it. `bsc check` and direct `bsc <file>` compilation ignore the config. Selecting a preview logs a warning unless logging is disabled with `--no-log`. Other version profiles are not selectable; an unsupported or planned backend fails as a usage error.
 - The current selectable backends use the same source language, command-wrapper names, hook events, and sound sources described below. Preview backends do not expose commands or hook events added after 1.20.1, and the compiler does not generate function macros. For block IDs, the default 1.20.1 backend checks searches, fill, block predicates, and hook filters against a fixed table; the previews accept syntactically valid IDs without checking whether the block exists. No backend checks whether a block-state property belongs to the block, and the 1.20.1 fill and search paths do not reject malformed state syntax; the previews enforce generic `name=value` syntax. Use states valid for the selected Minecraft version.
-- Explicit NBT paths and values, predicate JSON, and command-wrapper argument text are sent to Minecraft as written. The compiler does not translate them between versions. On the 1.20.5/1.20.6 preview, item stacks and item argument syntax are not converted to data components; use target-valid syntax. When using any preview backend, use field names, NBT values, and syntax valid for that version.
-- The 1.20.2, 1.20.3, 1.20.4, 1.20.5, and 1.20.6 function files recognize macro-line and line-continuation syntax. The compiler rejects command text that would make a generated line start with `$` or end with a backslash.
+- Explicit NBT paths and values, predicate JSON, and command-wrapper argument text are sent to Minecraft as written. The compiler does not translate them between versions. On the 1.20.5, 1.20.6, 1.21, and 1.21.1 previews, item stacks and item argument syntax are not converted to data components; use target-valid syntax. When using any preview backend, use field names, NBT values, and syntax valid for that version.
+- The 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, and 1.21.1 function files recognize macro-line and line-continuation syntax. The compiler rejects command text that would make a generated line start with `$` or end with a backslash.
 - Textual `.bslir` version 2 records the exact backend target selected for the compile. Target-conditional branches are already resolved, so checking, building, or directly compiling it with another target is a compile error; select the recorded backend or recompile the source for the target you want. Version 1 `.bslir` files without target metadata remain accepted silently as legacy input but are not target-checked.
 
 ## Target-conditional compilation
 
 `#if`, `#elif`, `#else`, and `#endif` select source lines at compile time. Each directive must be the first non-whitespace text on its line; it applies to that line and cannot share a line with code. Directives can be nested and can appear between declarations, statements, or NBT entries. Conditions may use `BACKEND_<version>` symbols, `true`, `false`, `!`, `&&`, `||`, and parentheses.
 
-A `BACKEND_<version>` condition uses the exact selected backend version with dots replaced by underscores. The selected version comes from `--backend`; for `bsc build` it can also come from `backslash.json` (default 1.20.1). `bsc check` and direct compilation do not read `backslash.json`. The condition is true only for that exact version: `1.20.3` and `1.20.4` are separate condition names even though they share a backend profile, and `1.20.5` and `1.20.6` are separate condition names for their shared profile; cover both in each pair with `||`.
+A `BACKEND_<version>` condition uses the exact selected backend version with dots replaced by underscores. The selected version comes from `--backend`; for `bsc build` it can also come from `backslash.json` (default 1.20.1). `bsc check` and direct compilation do not read `backslash.json`. The condition is true only for that exact version: `1.20.3` and `1.20.4` are separate condition names even though they share a backend profile, `1.20.5` and `1.20.6` are separate condition names for their shared profile, and `1.21` and `1.21.1` are separate condition names for their shared profile; cover both in each pair with `||`.
 
 Symbols exist for every backend version known to the compiler, including planned versions that cannot be selected yet; a `BACKEND_` symbol for an unknown version is a compile error.
 
@@ -77,6 +77,10 @@ fn main() {
 #elif BACKEND_1_20_5 || BACKEND_1_20_6
 fn main() {
     tellraw(@a, "Running on 1.20.5 or 1.20.6");
+}
+#elif BACKEND_1_21 || BACKEND_1_21_1
+fn main() {
+    tellraw(@a, "Running on 1.21 or 1.21.1");
 }
 #else
 fn main() {
@@ -422,7 +426,7 @@ NBT queries:
 - A path string uses ordinary NBT path syntax with compound keys, list indexes, and simple filters, for example `Inventory[{Slot:0b}].id`.
 - Explicit NBT paths and values are target-specific. The compiler does not rename fields or canonicalize values for another version. Use paths and values valid for the selected backend.
 
-The typed language has no NBT write primitive. To change block, item, or entity data, use the command wrappers, for example `mc_data` or `mc_item`. In a command-wrapper argument, an NBT constant can be appended to an item text token with `+`, for example `"minecraft:diamond_sword" + SWORD_NBT`. The compiler inserts the compound into the command argument. This appends the pre-1.20.5 bare-compound form; the 1.20.5/1.20.6 preview does not convert it to item-component syntax. For item arguments on those previews, write a target-valid literal argument instead.
+The typed language has no NBT write primitive. To change block, item, or entity data, use the command wrappers, for example `mc_data` or `mc_item`. In a command-wrapper argument, an NBT constant can be appended to an item text token with `+`, for example `"minecraft:diamond_sword" + SWORD_NBT`. The compiler inserts the compound into the command argument. This appends the pre-1.20.5 bare-compound form; the 1.20.5, 1.20.6, 1.21, and 1.21.1 previews do not convert it to item-component syntax. For item arguments on those previews, write a target-valid literal argument instead.
 
 Block NBT functions act on the current execution position. Use `execute at target_block("minecraft:chest")` or `execute at nearest_block("minecraft:chest", 5)` to move to the intended block before querying it.
 
@@ -448,7 +452,7 @@ fn main() {}
 
 The block filter limits the hook to chest interactions. Since the event carries no block position, `execute at target_block("minecraft:chest")` positions the query at the chest in the player's view.
 
-The example's `CustomName: '{"text":"diamond"}'` is the 1.20.1 canonical form. Newer versions can store the same simple name differently, for example as the NBT string `"diamond"` in 1.20.5; bsc sends explicit NBT values as written.
+The example's `CustomName: '{"text":"diamond"}'` is the 1.20.1 canonical form. Newer versions can store the same simple name differently, for example as the NBT string `"diamond"` in 1.20.5 and 1.21; bsc sends explicit NBT values as written.
 
 ## Minecraft command wrappers
 

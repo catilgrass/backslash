@@ -619,6 +619,11 @@ const VERIFICATION_PREVIEW_1205: VerificationProfile = VerificationProfile {
     tested_version: None,
 };
 
+const VERIFICATION_PREVIEW_121: VerificationProfile = VerificationProfile {
+    min_java: 21,
+    tested_version: None,
+};
+
 const VERIFICATION_PLANNED_21: VerificationProfile = VerificationProfile {
     min_java: 21,
     tested_version: None,
@@ -646,9 +651,9 @@ const VERSIONS_262: &[&str] = &["26.2"];
 const VERSIONS_263: &[&str] = &["26.3"];
 const VERSIONS_264: &[&str] = &["26.4", "26.4.1"];
 
-// The 1.20.2, 1.20.3, and 1.20.5 previews reuse the 1.20.1 advancement,
-// mined-stat, and command data until the corresponding server probes verify
-// those capabilities.
+// The 1.20.2, 1.20.3, 1.20.5, and 1.21 previews reuse the 1.20.1
+// advancement, mined-stat, and command data until the corresponding server
+// probes verify those capabilities. The 1.21 preview uses singular layout.
 pub static PROFILE_TABLE: [BackendProfile; 16] = [
     BackendProfile {
         id: ProfileId::V1_20_1,
@@ -713,17 +718,17 @@ pub static PROFILE_TABLE: [BackendProfile; 16] = [
     BackendProfile {
         id: ProfileId::V1_21,
         versions: VERSIONS_121,
-        status: ProfileStatus::Planned,
+        status: ProfileStatus::Preview,
         pack: legacy_pack(48, 34, true, true),
         layout: SINGULAR_LAYOUT,
         functions: EXPLICIT_FUNCTIONS,
         text: JSON_TEXT,
         nbt: COMPONENT_NBT,
         vocabulary: PERMISSIVE_VOCABULARY,
-        commands: EMPTY_COMMANDS,
-        hooks: EMPTY_HOOKS,
+        commands: BASE_COMMANDS,
+        hooks: LEGACY_HOOKS,
         budget: LIMITED_OPERATION_BUDGET,
-        verification: VERIFICATION_PLANNED_21,
+        verification: VERIFICATION_PREVIEW_121,
     },
     BackendProfile {
         id: ProfileId::V1_21_2,

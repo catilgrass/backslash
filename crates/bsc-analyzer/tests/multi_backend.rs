@@ -19,6 +19,10 @@ fn main() {
     tellraw(@a, \"selected-five\");
 #elif BACKEND_1_20_6
     tellraw(@a, \"selected-six\");
+#elif BACKEND_1_21
+    tellraw(@a, \"selected-release\");
+#elif BACKEND_1_21_1
+    tellraw(@a, \"selected-patch\");
 #endif
 }
 ";
@@ -240,7 +244,57 @@ fn preview_1205_compiles_with_pack_format_41_and_exact_targets() {
 }
 
 #[test]
-fn preview_1205_hook_and_nbt_predicate_keep_the_generated_shapes() {
+fn preview_121_compiles_with_pack_format_48_and_exact_targets() {
+    const SOURCE: &str =
+        "namespace preview121;\nuse std.exe;\nfn main() {\n    tellraw(@a, \"hi\");\n}\n";
+    let preview = compile_profile(SOURCE, ProfileId::V1_21);
+    assert!(preview.diagnostics.is_empty(), "{:?}", preview.diagnostics);
+    let pack = preview.pack.unwrap_or_else(|| unreachable!("preview pack"));
+    assert_eq!(pack.profile, ProfileId::V1_21);
+    assert!(
+        artifact_at(&pack, "pack.mcmeta")
+            .unwrap_or_else(|| unreachable!("preview manifest"))
+            .contains("\"pack_format\": 48")
+    );
+    assert_eq!(pack.entry, "data/preview121/function/main.mcfunction");
+    assert!(artifact_at(&pack, &pack.entry).is_some());
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|artifact| artifact.path.contains("/functions/")
+                || artifact.path.contains("tags/functions/")),
+        "{:?}",
+        pack.files
+            .iter()
+            .map(|artifact| artifact.path.as_str())
+            .collect::<Vec<_>>()
+    );
+
+    let files = [SourceFile {
+        path: "<memory>.bsl".to_owned(),
+        source: SOURCE.to_owned(),
+    }];
+    for version in ["1.21", "1.21.1"] {
+        let ir = compile_files_to_ir_with_options(
+            &files,
+            CompileOptions {
+                profile: ProfileId::V1_21,
+                target_version: Some(version),
+                ..CompileOptions::default()
+            },
+        )
+        .ir
+        .unwrap_or_else(|| unreachable!("IR output for {version}"));
+        assert!(
+            ir.starts_with(&format!("bslir 2\ntarget=\"{version}\"\n")),
+            "{ir}"
+        );
+    }
+}
+
+#[test]
+fn preview_hook_and_nbt_predicate_keep_the_generated_shapes() {
     const SOURCE: &str = r#"namespace previewhook;
 use std.exe;
 const PATTERN = { CustomName: '"diamond"' };
@@ -251,24 +305,30 @@ hook block.interact("minecraft:chest", player, _) {
 }
 fn main() {}
 "#;
-    let output = compile_profile(SOURCE, ProfileId::V1_20_5);
-    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
-    let pack = output.pack.unwrap_or_else(|| unreachable!("hook pack"));
-    assert!(
-        artifact_at(&pack, "pack.mcmeta")
-            .unwrap_or_else(|| unreachable!("hook manifest"))
-            .contains("\"pack_format\": 41")
-    );
-    assert_eq!(
-        artifact_at(&pack, "data/previewhook/advancements/__bs/hooks/0.json")
-            .unwrap_or_else(|| unreachable!("hook advancement")),
-        "{\"criteria\":{\"event\":{\"trigger\":\"minecraft:item_used_on_block\",\"conditions\":{\"location\":[{\"condition\":\"minecraft:location_check\",\"predicate\":{\"block\":{\"blocks\":[\"minecraft:chest\"]}}}]}}},\"rewards\":{\"function\":\"previewhook:__bs/hooks/0\"}}\n"
-    );
-    assert_eq!(
-        artifact_at(&pack, "data/previewhook/predicates/__bs/predicate_0.json")
-            .unwrap_or_else(|| unreachable!("block predicate")),
-        "{\"condition\":\"minecraft:location_check\",\"predicate\":{\"block\":{\"nbt\":\"{CustomName:'\\\"diamond\\\"'}\"}}}\n"
-    );
+    for (profile, advancement_dir, predicate_dir, pack_format) in [
+        (ProfileId::V1_20_5, "advancements", "predicates", 41),
+        (ProfileId::V1_21, "advancement", "predicate", 48),
+    ] {
+        let output = compile_profile(SOURCE, profile);
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        let pack = output.pack.unwrap_or_else(|| unreachable!("hook pack"));
+        assert!(
+            artifact_at(&pack, "pack.mcmeta")
+                .unwrap_or_else(|| unreachable!("hook manifest"))
+                .contains(&format!("\"pack_format\": {pack_format}"))
+        );
+        let advancement_path = format!("data/previewhook/{advancement_dir}/__bs/hooks/0.json");
+        assert_eq!(
+            artifact_at(&pack, &advancement_path)
+                .unwrap_or_else(|| unreachable!("hook advancement")),
+            "{\"criteria\":{\"event\":{\"trigger\":\"minecraft:item_used_on_block\",\"conditions\":{\"location\":[{\"condition\":\"minecraft:location_check\",\"predicate\":{\"block\":{\"blocks\":[\"minecraft:chest\"]}}}]}}},\"rewards\":{\"function\":\"previewhook:__bs/hooks/0\"}}\n"
+        );
+        let predicate_path = format!("data/previewhook/{predicate_dir}/__bs/predicate_0.json");
+        assert_eq!(
+            artifact_at(&pack, &predicate_path).unwrap_or_else(|| unreachable!("block predicate")),
+            "{\"condition\":\"minecraft:location_check\",\"predicate\":{\"block\":{\"nbt\":\"{CustomName:'\\\"diamond\\\"'}\"}}}\n"
+        );
+    }
 }
 
 #[test]
@@ -294,6 +354,13 @@ fn source_validation_uses_the_selected_profile_vocabulary() {
         preview_1205.diagnostics
     );
     assert!(preview_1205.pack.is_some());
+    let preview_121 = compile_profile(source, ProfileId::V1_21);
+    assert!(
+        preview_121.diagnostics.is_empty(),
+        "{:?}",
+        preview_121.diagnostics
+    );
+    assert!(preview_121.pack.is_some());
 }
 
 #[test]
@@ -519,6 +586,8 @@ fn conditional_compilation_uses_the_exact_target_version() {
         (ProfileId::V1_20_3, "1.20.4", "selected-four"),
         (ProfileId::V1_20_5, "1.20.5", "selected-five"),
         (ProfileId::V1_20_5, "1.20.6", "selected-six"),
+        (ProfileId::V1_21, "1.21", "selected-release"),
+        (ProfileId::V1_21, "1.21.1", "selected-patch"),
     ] {
         let output = compile_target(CONDITIONAL_SOURCE, profile, version);
         assert!(
@@ -529,7 +598,7 @@ fn conditional_compilation_uses_the_exact_target_version() {
         let pack = output
             .pack
             .unwrap_or_else(|| unreachable!("pack for {version}"));
-        let main = artifact_at(&pack, "data/conditional/functions/main.mcfunction")
+        let main = artifact_at(&pack, &pack.entry)
             .unwrap_or_else(|| unreachable!("main function for {version}"));
         assert!(main.contains(selected), "{version}: {main}");
         for other in [
@@ -538,6 +607,8 @@ fn conditional_compilation_uses_the_exact_target_version() {
             "selected-four",
             "selected-five",
             "selected-six",
+            "selected-release",
+            "selected-patch",
         ] {
             if other != selected {
                 assert!(!main.contains(other), "{version}: {main}");
@@ -549,8 +620,8 @@ fn conditional_compilation_uses_the_exact_target_version() {
     let pack = defaulted
         .pack
         .unwrap_or_else(|| unreachable!("canonical profile pack"));
-    let main = artifact_at(&pack, "data/conditional/functions/main.mcfunction")
-        .unwrap_or_else(|| unreachable!("canonical main function"));
+    let main =
+        artifact_at(&pack, &pack.entry).unwrap_or_else(|| unreachable!("canonical main function"));
     assert!(main.contains("selected-three"), "{main}");
     assert!(!main.contains("selected-four"), "{main}");
 }

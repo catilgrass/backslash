@@ -3,7 +3,7 @@
 :FLAGS
 (--stdin-filename <path>) "Logical path for a `-` source on standard input"
 (--message-format <format>) "Output format: `human` or `json`"
-(--backend <version>) "Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview)"
+(--backend <version>) "Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview), 1.21/1.21.1 (preview)"
 (--optimize|-O) "Enable the aggressive optimizer"
 (--no-log) "Disable logs"
 (-v|--verbose) "Log at debug and trace levels"

@@ -1,7 +1,7 @@
 //! Compile-session tests for the opt-in IR optimization pipeline.
 
 use bsc_analyzer::{
-    CompileOptions, Pack, SourceFile, compile, compile_files_to_ir_with_options,
+    CompileOptions, Pack, ProfileId, SourceFile, compile, compile_files_to_ir_with_options,
     compile_files_with_options, compile_ir_files, compile_ir_files_with_options,
     compile_with_options,
 };
@@ -46,9 +46,9 @@ fn count_occurrences(text: &str, needle: &str) -> usize {
     text.match_indices(needle).count()
 }
 
-fn function_id_from_path(path: &str) -> Option<String> {
+fn function_id_from_path(path: &str, functions: &str) -> Option<String> {
     let rest = path.strip_prefix("data/")?;
-    let (namespace, file) = rest.split_once("/functions/")?;
+    let (namespace, file) = rest.split_once(&format!("/{functions}/"))?;
     let relative = file.strip_suffix(".mcfunction")?;
     Some(format!("{namespace}:{relative}"))
 }
@@ -69,10 +69,11 @@ fn parse_call_id(line: &str) -> Option<&str> {
 }
 
 fn validate_optimized_pack(pack: &Pack, strict_generated: bool) {
+    let functions_directory = mc_profile::profile(pack.profile).layout.functions;
     let mut functions: BTreeMap<String, &str> = BTreeMap::new();
     for artifact in &pack.files {
         if artifact.path.ends_with(".mcfunction")
-            && let Some(id) = function_id_from_path(&artifact.path)
+            && let Some(id) = function_id_from_path(&artifact.path, functions_directory)
         {
             functions.insert(id, artifact.contents.as_str());
         }
@@ -158,6 +159,36 @@ fn main() {
             < count_occurrences(&plain_text, "summon minecraft:marker ~ ~ ~"),
         "consecutive position reads should share one marker"
     );
+}
+
+#[test]
+fn optimized_pack_uses_singular_paths_for_121() {
+    let optimized = compile_with_options(
+        SOURCE,
+        CompileOptions {
+            optimize: true,
+            profile: ProfileId::V1_21,
+            ..CompileOptions::default()
+        },
+    );
+    assert!(
+        optimized.diagnostics.is_empty(),
+        "{:?}",
+        optimized.diagnostics
+    );
+    let pack = optimized
+        .pack
+        .as_ref()
+        .unwrap_or_else(|| unreachable!("missing optimized pack"));
+    assert_eq!(pack.profile, ProfileId::V1_21);
+    assert_eq!(pack.entry, "data/optimize/function/main.mcfunction");
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|artifact| artifact.path.contains("/functions/"))
+    );
+    validate_optimized_pack(pack, true);
 }
 
 #[test]

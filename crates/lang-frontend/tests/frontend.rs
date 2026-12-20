@@ -673,7 +673,12 @@ fn main() {
     assert!(diagnostic_codes(raw_continuation).is_empty());
     assert!(diagnostic_codes(wrapper_continuation).is_empty());
 
-    for profile in [ProfileId::V1_20_2, ProfileId::V1_20_3, ProfileId::V1_20_5] {
+    for profile in [
+        ProfileId::V1_20_2,
+        ProfileId::V1_20_3,
+        ProfileId::V1_20_5,
+        ProfileId::V1_21,
+    ] {
         assert_eq!(
             diagnostic_codes_for_profile(raw_macro_line, profile),
             vec![codes::INVALID_RAW],
@@ -2111,12 +2116,24 @@ fn main() {
         preview_1205.diagnostics
     );
     assert!(preview_1205.analyzed.is_some());
+    let preview_121 = analyze_source_with_profile(source, ProfileId::V1_21);
+    assert!(
+        preview_121.diagnostics.is_empty(),
+        "{:?}",
+        preview_121.diagnostics
+    );
+    assert!(preview_121.analyzed.is_some());
 }
 
 #[test]
 fn preview_command_surface_stays_on_the_shared_1201_set() {
     let source = "namespace previewcmd;\nfn main() {\n    mc_random();\n}\n";
-    for profile in [ProfileId::V1_20_2, ProfileId::V1_20_3, ProfileId::V1_20_5] {
+    for profile in [
+        ProfileId::V1_20_2,
+        ProfileId::V1_20_3,
+        ProfileId::V1_20_5,
+        ProfileId::V1_21,
+    ] {
         let output = analyze_source_with_profile(source, profile);
         assert!(
             output.diagnostics.iter().any(|diagnostic| {
@@ -2144,6 +2161,7 @@ fn main() {
         ProfileId::V1_20_2,
         ProfileId::V1_20_3,
         ProfileId::V1_20_5,
+        ProfileId::V1_21,
     ] {
         let output = analyze_source_with_profile(invalid_name_source, profile);
         assert!(
@@ -2216,6 +2234,10 @@ fn selected_four() {}
 fn selected_five() {}
 #elif BACKEND_1_20_6
 fn selected_six() {}
+#elif BACKEND_1_21
+fn selected_121() {}
+#elif BACKEND_1_21_1
+fn selected_1211() {}
 #else
 // inactive: é
 fn selected_other() {}
@@ -2230,6 +2252,8 @@ fn main() {}
         (ProfileId::V1_20_3, "1.20.4", "selected_four"),
         (ProfileId::V1_20_5, "1.20.5", "selected_five"),
         (ProfileId::V1_20_5, "1.20.6", "selected_six"),
+        (ProfileId::V1_21, "1.21", "selected_121"),
+        (ProfileId::V1_21, "1.21.1", "selected_1211"),
     ] {
         let names = function_names(analyze_source_with_target(source, profile, version));
         assert_eq!(names, vec![expected, "main"], "{version}");

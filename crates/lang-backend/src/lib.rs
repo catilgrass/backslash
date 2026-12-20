@@ -3825,6 +3825,8 @@ mod tests {
         assert!(preview_1202.contains("\"pack_format\": 18"));
         let preview_1205 = pack_meta("demo", mc_profile::profile(ProfileId::V1_20_5));
         assert!(preview_1205.contains("\"pack_format\": 41"));
+        let preview_121 = pack_meta("demo", mc_profile::profile(ProfileId::V1_21));
+        assert!(preview_121.contains("\"pack_format\": 48"));
         let versioned = pack_meta("demo", mc_profile::profile(ProfileId::V1_21_9));
         assert!(versioned.contains("\"min_format\": [88, 0]"));
         assert!(versioned.contains("\"max_format\": [88, 0]"));
@@ -3919,6 +3921,68 @@ mod tests {
                 "title @a actionbar [{text:\"hello\"},{nbt:\"Health\",entity:\"@s\",interpret:false}]"
                     .to_owned()
             ]
+        );
+    }
+
+    #[test]
+    fn singular_profile_emits_singular_resource_paths_end_to_end() {
+        let source = r#"namespace singularemit;
+use std.exe;
+const PATTERN = { CustomName: '"diamond"' };
+hook block.interact("minecraft:chest", player, _) {
+    if block_nbt_matches(PATTERN) > 0 {
+        tellraw(self, "matched");
+    };
+}
+fn main() {}
+"#;
+        let analysis = lang_frontend::analyze_source_with_profile(source, ProfileId::V1_21);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let analyzed = analysis
+            .analyzed
+            .unwrap_or_else(|| unreachable!("analyzed program"));
+        let program = ir::lower(&analyzed);
+        let pack = emit_many_with_options(
+            &[program],
+            EmitOptions {
+                optimize: false,
+                profile: ProfileId::V1_21,
+            },
+        );
+        assert_eq!(pack.profile, ProfileId::V1_21);
+        let paths: Vec<&str> = pack
+            .files
+            .iter()
+            .map(|artifact| artifact.path.as_str())
+            .collect();
+        assert!(paths.contains(&"data/singularemit/function/main.mcfunction"));
+        assert!(
+            paths
+                .iter()
+                .any(|path| path.starts_with("data/singularemit/advancement/"))
+        );
+        assert!(
+            paths
+                .iter()
+                .any(|path| path.starts_with("data/singularemit/predicate/"))
+        );
+        assert!(
+            paths
+                .iter()
+                .any(|path| path.starts_with("data/minecraft/tags/function/"))
+        );
+        assert!(
+            !paths.iter().any(|path| {
+                path.contains("/functions/")
+                    || path.contains("/advancements/")
+                    || path.contains("/predicates/")
+                    || path.contains("tags/functions/")
+            }),
+            "{paths:?}"
         );
     }
 
