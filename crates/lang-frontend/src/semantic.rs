@@ -651,6 +651,40 @@ pub fn analyze_with_profile_and_import_plan(
     analyzer.run(program)
 }
 
+/// Checks a linked module program with per-declaration standard-library imports.
+///
+/// The linker has already validated the module graph and source-level top-level
+/// declaration names, so compiler-internal top-level names are accepted.
+/// Program-level `use` declarations are not consulted; the import plan is
+/// authoritative for standard-library availability.
+#[must_use]
+pub fn analyze_linked(program: &Program, declaration_imports: DeclarationImports) -> AnalyzeOutput {
+    let profile = mc_profile::profile(mc_profile::DEFAULT_PROFILE);
+    let mut analyzer = Analyzer::new(profile, HookCapabilities::only_tick());
+    analyzer.declaration_imports = Some(declaration_imports);
+    analyzer.prevalidated_declarations = true;
+    analyzer.run(program)
+}
+
+/// Checks a linked module program for one backend profile.
+///
+/// The linker has already validated the module graph and source-level top-level
+/// declaration names, so compiler-internal top-level names are accepted.
+/// Program-level `use` declarations are not consulted; the import plan is
+/// authoritative for standard-library availability.
+#[must_use]
+pub fn analyze_linked_with_profile(
+    program: &Program,
+    profile_id: ProfileId,
+    declaration_imports: DeclarationImports,
+) -> AnalyzeOutput {
+    let profile = mc_profile::profile(profile_id);
+    let mut analyzer = Analyzer::new(profile, hook_capabilities(profile));
+    analyzer.declaration_imports = Some(declaration_imports);
+    analyzer.prevalidated_declarations = true;
+    analyzer.run(program)
+}
+
 /// Builds the hook gate for one backend profile.
 #[must_use]
 pub fn hook_capabilities_for_profile(profile_id: ProfileId) -> HookCapabilities {
@@ -677,6 +711,7 @@ fn hook_capabilities(profile: &BackendProfile) -> HookCapabilities {
 struct Analyzer {
     imports: BTreeSet<String>,
     declaration_imports: Option<DeclarationImports>,
+    prevalidated_declarations: bool,
     diagnostics: Vec<Diagnostic>,
     local_constants: BTreeMap<String, i32>,
     local_texts: BTreeMap<String, String>,
@@ -1051,11 +1086,69 @@ fn hook_binding_count(event: &str) -> Option<usize> {
     }
 }
 
+/// Validation diagnostic for a source-level top-level function name.
+pub(crate) fn function_name_diagnostic(name: &Name) -> Option<Diagnostic> {
+    let text = &name.text;
+    let mut characters = text.chars();
+    let valid_start = characters
+        .next()
+        .is_some_and(|character| character.is_ascii_lowercase() || character == '_');
+    let valid_rest = characters.all(|character| {
+        character.is_ascii_lowercase()
+            || character.is_ascii_digit()
+            || character == '_'
+            || character == '-'
+    });
+    let reserved = matches!(text.as_str(), "std" | "minecraft" | "bs")
+        || text.starts_with("__bs")
+        || text.starts_with("mc_");
+    if valid_start && valid_rest && !reserved {
+        return None;
+    }
+    let message = if reserved {
+        format!("function name `{text}` is reserved")
+    } else {
+        format!("invalid function name `{text}`")
+    };
+    Some(
+        Diagnostic::error(codes::INVALID_FUNCTION_NAME, "name", name.span, message).with_note(
+            "use lowercase ASCII letters, digits, `_`, or `-`; start with a lowercase letter or `_`, and do not use the reserved `mc_` command-wrapper prefix",
+        ),
+    )
+}
+
+/// Validation diagnostic for a source-level constant name.
+pub(crate) fn constant_name_diagnostic(name: &Name) -> Option<Diagnostic> {
+    let text = &name.text;
+    let mut characters = text.chars();
+    let valid_start = characters
+        .next()
+        .is_some_and(|character| character.is_ascii_alphabetic() || character == '_');
+    let valid_rest = characters
+        .all(|character| character.is_ascii_alphanumeric() || character == '_' || character == '-');
+    let reserved = matches!(text.as_str(), "std" | "minecraft" | "bs") || text.starts_with("__bs");
+    if valid_start && valid_rest && !reserved {
+        return None;
+    }
+    let message = if reserved {
+        format!("constant name `{text}` is reserved")
+    } else {
+        format!("invalid constant name `{text}`")
+    };
+    Some(Diagnostic::error(
+        codes::INVALID_CONSTANT_NAME,
+        "name",
+        name.span,
+        message,
+    ))
+}
+
 impl Analyzer {
     const fn new(profile: &'static BackendProfile, hook_capabilities: HookCapabilities) -> Self {
         Self {
             imports: BTreeSet::new(),
             declaration_imports: None,
+            prevalidated_declarations: false,
             diagnostics: Vec::new(),
             local_constants: BTreeMap::new(),
             local_texts: BTreeMap::new(),
@@ -1365,7 +1458,8 @@ impl Analyzer {
         let mut declared = BTreeMap::new();
         let mut has_main = false;
         for function in functions {
-            let valid_name = self.validate_function_name(&function.name);
+            let valid_name =
+                self.prevalidated_declarations || self.validate_function_name(&function.name);
             if declared.contains_key(&function.name.text) {
                 if function.name.text != "main" {
                     self.error(
@@ -1404,34 +1498,12 @@ impl Analyzer {
     }
 
     fn validate_function_name(&mut self, name: &Name) -> bool {
-        let text = &name.text;
-        let mut characters = text.chars();
-        let valid_start = characters
-            .next()
-            .is_some_and(|character| character.is_ascii_lowercase() || character == '_');
-        let valid_rest = characters.all(|character| {
-            character.is_ascii_lowercase()
-                || character.is_ascii_digit()
-                || character == '_'
-                || character == '-'
-        });
-        let reserved = matches!(text.as_str(), "std" | "minecraft" | "bs")
-            || text.starts_with("__bs")
-            || text.starts_with("mc_");
-        if valid_start && valid_rest && !reserved {
-            return true;
-        }
-        let message = if reserved {
-            format!("function name `{text}` is reserved")
+        if let Some(diagnostic) = function_name_diagnostic(name) {
+            self.diagnostics.push(diagnostic);
+            false
         } else {
-            format!("invalid function name `{text}`")
-        };
-        self.diagnostics.push(
-            Diagnostic::error(codes::INVALID_FUNCTION_NAME, "name", name.span, message).with_note(
-                "use lowercase ASCII letters, digits, `_`, or `-`; start with a lowercase letter or `_`, and do not use the reserved `mc_` command-wrapper prefix",
-            ),
-        );
-        false
+            true
+        }
     }
 
     fn collect_constants(&mut self, constants: &[ConstDecl], functions: &BTreeMap<String, bool>) {
@@ -1448,7 +1520,7 @@ impl Analyzer {
         self.top_nbt_state.clear();
         for declaration in constants {
             let name = declaration.name.text.clone();
-            if !self.validate_constant_name(&declaration.name) {
+            if !self.prevalidated_declarations && !self.validate_constant_name(&declaration.name) {
                 continue;
             }
             if self.top_constants.contains_key(&name)
@@ -1507,26 +1579,12 @@ impl Analyzer {
     }
 
     fn validate_constant_name(&mut self, name: &Name) -> bool {
-        let text = &name.text;
-        let mut characters = text.chars();
-        let valid_start = characters
-            .next()
-            .is_some_and(|character| character.is_ascii_alphabetic() || character == '_');
-        let valid_rest = characters.all(|character| {
-            character.is_ascii_alphanumeric() || character == '_' || character == '-'
-        });
-        let reserved =
-            matches!(text.as_str(), "std" | "minecraft" | "bs") || text.starts_with("__bs");
-        if valid_start && valid_rest && !reserved {
-            return true;
-        }
-        let message = if reserved {
-            format!("constant name `{text}` is reserved")
+        if let Some(diagnostic) = constant_name_diagnostic(name) {
+            self.diagnostics.push(diagnostic);
+            false
         } else {
-            format!("invalid constant name `{text}`")
-        };
-        self.error(codes::INVALID_CONSTANT_NAME, "name", name.span, message);
-        false
+            true
+        }
     }
 
     fn check_local_constant(

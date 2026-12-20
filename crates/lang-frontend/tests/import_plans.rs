@@ -1,7 +1,8 @@
 //! Declaration-scoped standard-library import plan tests.
 
 use lang_frontend::{
-    AnalyzeOutput, DeclarationImports, Program, analyze_with_import_plan, codes, lex, parse,
+    AnalyzeOutput, DeclarationImports, Program, analyze_linked, analyze_with_import_plan, codes,
+    lex, parse,
 };
 use std::collections::BTreeSet;
 
@@ -107,6 +108,35 @@ fn program_use_declarations_are_ignored_under_an_import_plan() {
     let output = analyze_with_import_plan(&program, DeclarationImports::default());
     assert!(
         has(&output, codes::UNKNOWN_CALL),
+        "{:?}",
+        output.diagnostics
+    );
+}
+
+#[test]
+fn linked_analysis_accepts_prevalidated_top_level_names() {
+    let mut program = program("namespace app;\nconst limit = 2;\nfn helper() {}\nfn main() {}\n");
+    for constant in &mut program.constants {
+        if constant.name.text == "limit" {
+            constant.name.text = "__bs_m_app.main.limit".to_owned();
+        }
+    }
+    for function in &mut program.functions {
+        if function.name.text == "helper" {
+            function.name.text = "__bs_m_app.main.helper".to_owned();
+        }
+    }
+    let output = analyze_linked(&program, DeclarationImports::default());
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    assert!(output.analyzed.is_some());
+}
+
+#[test]
+fn linked_analysis_still_validates_local_names() {
+    let program = program("namespace app;\nfn main() { const __bs_local = 1; }\n");
+    let output = analyze_linked(&program, DeclarationImports::default());
+    assert!(
+        has(&output, codes::INVALID_CONSTANT_NAME),
         "{:?}",
         output.diagnostics
     );
