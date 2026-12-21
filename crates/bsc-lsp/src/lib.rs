@@ -9,9 +9,10 @@
 
 use bsc_analyzer::{
     CompletionContext, Diagnostic, DocumentDefinition, DocumentSymbol, DocumentSymbolKind,
-    Severity, Span, analyze_document, command_wrapper_names, comment_folding_spans,
-    completion_context, folding_spans, format_indentation, selection_spans, semantic_tokens,
-    signature_help, supported_hook_events,
+    DocumentTarget, Severity, Span, analyze_document_with_target, command_wrapper_names_for,
+    comment_folding_spans, completion_context_with_target, folding_spans_with_target,
+    format_indentation, selection_spans_with_target, semantic_tokens_with_target,
+    signature_help_with_target, supported_hook_events_for,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,6 +31,9 @@ struct OpenDocument {
 pub struct Server {
     documents: BTreeMap<String, OpenDocument>,
     root: Option<PathBuf>,
+    workspace_folders: Vec<PathBuf>,
+    reported_target_errors: BTreeSet<String>,
+    pending_notifications: Vec<Value>,
     shutdown_requested: bool,
     exit_code: Option<i32>,
 }
@@ -43,11 +47,17 @@ impl Server {
 
     /// Handles one decoded JSON-RPC message and returns outbound messages.
     ///
-    /// Notifications produce publishDiagnostics or no output. Requests always
-    /// produce either a result or a JSON-RPC error response.
+    /// Notifications produce diagnostics, configuration warnings, or no output.
+    /// Requests always produce either a result or a JSON-RPC error response.
     #[must_use]
-    #[allow(clippy::too_many_lines)]
     pub fn handle(&mut self, message: &Value) -> Vec<Value> {
+        let mut output = self.handle_message(message);
+        output.append(&mut self.pending_notifications);
+        output
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn handle_message(&mut self, message: &Value) -> Vec<Value> {
         let Some(method) = message.get("method").and_then(Value::as_str) else {
             return Vec::new();
         };
@@ -56,11 +66,17 @@ impl Server {
         match method {
             "initialize" => {
                 self.root = workspace_root(&params);
+                self.workspace_folders = workspace_folders(&params);
+                self.reported_target_errors.clear();
+                self.pending_notifications.clear();
                 request_result(request_id, &initialize_result())
                     .into_iter()
                     .collect()
             }
-            "initialized" | "$/cancelRequest" | "workspace/didChangeConfiguration" => Vec::new(),
+            "initialized" | "$/cancelRequest" => Vec::new(),
+            "workspace/didChangeConfiguration" | "workspace/didChangeWatchedFiles" => {
+                self.publish_all_diagnostics()
+            }
             "shutdown" => {
                 self.shutdown_requested = true;
                 request_result(request_id, &Value::Null)
@@ -92,12 +108,13 @@ impl Server {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
+                let target = self.request_target(&params);
                 let result = params
                     .pointer("/textDocument/uri")
                     .and_then(Value::as_str)
                     .and_then(|uri| self.documents.get(uri))
                     .map_or_else(Vec::new, |document| {
-                        let analysis = analyze_document(&document.text);
+                        let analysis = analyze_document_with_target(&document.text, target);
                         analysis
                             .symbols
                             .iter()
@@ -110,8 +127,9 @@ impl Server {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
+                let target = self.request_target(&params);
                 let result = self.document_at(&params).map_or(Value::Null, |document| {
-                    hover_result(&document.text, &params)
+                    hover_result(&document.text, &params, target)
                 });
                 vec![response(id, &result)]
             }
@@ -119,8 +137,9 @@ impl Server {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
+                let target = self.request_target(&params);
                 let result = self.document_at(&params).map_or_else(Vec::new, |document| {
-                    definition_result(&document.text, &params)
+                    definition_result(&document.text, &params, target)
                 });
                 vec![response(id, &Value::Array(result))]
             }
@@ -128,8 +147,9 @@ impl Server {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
+                let target = self.request_target(&params);
                 let result = self.document_at(&params).map_or_else(Vec::new, |document| {
-                    references_result(&document.text, &params)
+                    references_result(&document.text, &params, target)
                 });
                 vec![response(id, &Value::Array(result))]
             }
@@ -137,8 +157,9 @@ impl Server {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
+                let target = self.request_target(&params);
                 let result = self.document_at(&params).map_or_else(Vec::new, |document| {
-                    completion_result(&document.text, &params)
+                    completion_result(&document.text, &params, target)
                 });
                 vec![response(
                     id,
@@ -149,8 +170,9 @@ impl Server {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
+                let target = self.request_target(&params);
                 let result = self.document_at(&params).map_or(Value::Null, |document| {
-                    prepare_rename_result(&document.text, &params)
+                    prepare_rename_result(&document.text, &params, target)
                 });
                 vec![response(id, &result)]
             }
@@ -158,8 +180,9 @@ impl Server {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
+                let target = self.request_target(&params);
                 let result = self.document_at(&params).map_or(Value::Null, |document| {
-                    rename_result(&document.text, &params)
+                    rename_result(&document.text, &params, target)
                 });
                 vec![response(id, &result)]
             }
@@ -167,8 +190,9 @@ impl Server {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
+                let target = self.request_target(&params);
                 let result = self.document_at(&params).map_or_else(Vec::new, |document| {
-                    document_highlight_result(&document.text, &params)
+                    document_highlight_result(&document.text, &params, target)
                 });
                 vec![response(id, &Value::Array(result))]
             }
@@ -176,8 +200,9 @@ impl Server {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
+                let target = self.request_target(&params);
                 let result = self.document_at(&params).map_or(Value::Null, |document| {
-                    signature_help_result(&document.text, &params)
+                    signature_help_result(&document.text, &params, target)
                 });
                 vec![response(id, &result)]
             }
@@ -185,17 +210,19 @@ impl Server {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
-                let result = self
-                    .document_at(&params)
-                    .map_or_else(Vec::new, |document| folding_range_result(&document.text));
+                let target = self.request_target(&params);
+                let result = self.document_at(&params).map_or_else(Vec::new, |document| {
+                    folding_range_result(&document.text, target)
+                });
                 vec![response(id, &Value::Array(result))]
             }
             "textDocument/codeAction" => {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
+                let target = self.request_target(&params);
                 let result = self.document_at(&params).map_or_else(Vec::new, |document| {
-                    code_action_result(&document.text, &params)
+                    code_action_result(&document.text, &params, target)
                 });
                 vec![response(id, &Value::Array(result))]
             }
@@ -203,9 +230,10 @@ impl Server {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
+                let target = self.request_target(&params);
                 let result = self.document_at(&params).map_or_else(
                     || json!({"data": []}),
-                    |document| semantic_tokens_result(&document.text),
+                    |document| semantic_tokens_result(&document.text, target),
                 );
                 vec![response(id, &result)]
             }
@@ -228,16 +256,33 @@ impl Server {
                     .unwrap_or("")
                     .to_lowercase();
                 let mut results = Vec::new();
-                for (uri, document) in &self.documents {
-                    collect_workspace_symbols(&document.text, uri, &query, &mut results);
+                let open_uris = self.documents.keys().cloned().collect::<Vec<_>>();
+                for uri in open_uris {
+                    let target = self.target_for_uri(&uri);
+                    if let Some(document) = self.documents.get(&uri) {
+                        collect_workspace_symbols(
+                            &document.text,
+                            &uri,
+                            &query,
+                            target,
+                            &mut results,
+                        );
+                    }
                 }
                 let open_paths = self
                     .documents
                     .keys()
                     .filter_map(|uri| file_uri_to_path(uri))
                     .collect::<BTreeSet<_>>();
-                if let Some(root) = &self.root {
-                    collect_disk_workspace_symbols(root, &query, &open_paths, &mut results);
+                if let Some(root) = self.root.clone() {
+                    let target = self.target_for_uri(&path_to_file_uri(&root));
+                    collect_disk_workspace_symbols(
+                        &root,
+                        &query,
+                        &open_paths,
+                        target,
+                        &mut results,
+                    );
                 }
                 vec![response(id, &Value::Array(results))]
             }
@@ -245,8 +290,9 @@ impl Server {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
+                let target = self.request_target(&params);
                 let result = self.document_at(&params).map_or_else(Vec::new, |document| {
-                    selection_range_result(&document.text, &params)
+                    selection_range_result(&document.text, &params, target)
                 });
                 vec![response(id, &Value::Array(result))]
             }
@@ -305,11 +351,76 @@ impl Server {
             .and_then(|uri| self.documents.get(uri))
     }
 
-    fn publish_diagnostics(&self, uri: &str) -> Value {
+    fn request_target(&mut self, params: &Value) -> DocumentTarget {
+        params
+            .pointer("/textDocument/uri")
+            .and_then(Value::as_str)
+            .map_or_else(DocumentTarget::default, |uri| self.target_for_uri(uri))
+    }
+
+    fn target_for_uri(&mut self, uri: &str) -> DocumentTarget {
+        if let Some(path) = file_uri_to_path(uri)
+            && let Some(directory) = self.workspace_directory_for(&path)
+        {
+            return self.target_for_directory(&directory);
+        }
+        match std::env::current_dir() {
+            Ok(directory) => self.target_for_directory(&directory),
+            Err(error) => {
+                self.report_target_error(&format!(
+                    "cannot determine the current directory for backslash.json: {error}; using the default 1.20.1 target"
+                ));
+                DocumentTarget::default()
+            }
+        }
+    }
+
+    fn workspace_directory_for(&self, path: &Path) -> Option<PathBuf> {
+        self.workspace_folders
+            .iter()
+            .filter(|root| path.starts_with(root))
+            .max_by_key(|root| root.as_os_str().len())
+            .cloned()
+    }
+
+    fn target_for_directory(&mut self, directory: &Path) -> DocumentTarget {
+        match load_document_target(directory) {
+            Ok(target) => target,
+            Err(message) => {
+                self.report_target_error(&format!("{message}; using the default 1.20.1 target"));
+                DocumentTarget::default()
+            }
+        }
+    }
+
+    fn report_target_error(&mut self, message: &str) {
+        if self.reported_target_errors.insert(message.to_owned()) {
+            let text = format!("bsc-lsp: {message}");
+            eprintln!("{text}");
+            self.pending_notifications.push(json!({
+                "jsonrpc": "2.0",
+                "method": "window/showMessage",
+                "params": {"type": 2, "message": text},
+            }));
+        }
+    }
+
+    // The key list must be owned before publishing mutably republishes each
+    // document and can update the target-error cache.
+    #[allow(clippy::needless_collect)]
+    fn publish_all_diagnostics(&mut self) -> Vec<Value> {
+        let uris = self.documents.keys().cloned().collect::<Vec<_>>();
+        uris.into_iter()
+            .map(|uri| self.publish_diagnostics(&uri))
+            .collect()
+    }
+
+    fn publish_diagnostics(&mut self, uri: &str) -> Value {
+        let target = self.target_for_uri(uri);
         let Some(document) = self.documents.get(uri) else {
             return publish_empty(uri);
         };
-        let analysis = analyze_document(&document.text);
+        let analysis = analyze_document_with_target(&document.text, target);
         let diagnostics = analysis
             .diagnostics
             .iter()
@@ -510,11 +621,11 @@ fn offset_from_lsp(source: &str, line: u32, character: u32) -> Option<usize> {
     (units == character).then_some(line_end)
 }
 
-fn hover_result(source: &str, params: &Value) -> Value {
+fn hover_result(source: &str, params: &Value, target: DocumentTarget) -> Value {
     let Some(offset) = cursor_offset(source, params) else {
         return Value::Null;
     };
-    let analysis = analyze_document(source);
+    let analysis = analyze_document_with_target(source, target);
     if let Some(target) = analysis.target_at(offset) {
         return json!({
             "contents": {
@@ -542,20 +653,20 @@ fn location(uri: &str, source: &str, span: Span) -> Value {
     json!({"uri": uri, "range": range_to_lsp(source, span)})
 }
 
-fn definition_result(source: &str, params: &Value) -> Vec<Value> {
+fn definition_result(source: &str, params: &Value, target: DocumentTarget) -> Vec<Value> {
     let Some(offset) = cursor_offset(source, params) else {
         return Vec::new();
     };
     let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
         return Vec::new();
     };
-    let analysis = analyze_document(source);
+    let analysis = analyze_document_with_target(source, target);
     analysis
         .target_at(offset)
         .map_or_else(Vec::new, |target| vec![location(uri, source, target.range)])
 }
 
-fn references_result(source: &str, params: &Value) -> Vec<Value> {
+fn references_result(source: &str, params: &Value, target: DocumentTarget) -> Vec<Value> {
     let Some(offset) = cursor_offset(source, params) else {
         return Vec::new();
     };
@@ -566,7 +677,7 @@ fn references_result(source: &str, params: &Value) -> Vec<Value> {
         .pointer("/context/includeDeclaration")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let analysis = analyze_document(source);
+    let analysis = analyze_document_with_target(source, target);
     let Some(target) = analysis.target_at(offset) else {
         return Vec::new();
     };
@@ -682,14 +793,14 @@ fn completion_item(
     })
 }
 
-fn completion_result(source: &str, params: &Value) -> Vec<Value> {
+fn completion_result(source: &str, params: &Value, target: DocumentTarget) -> Vec<Value> {
     let Some(offset) = cursor_offset(source, params) else {
         return Vec::new();
     };
-    if completion_context(source, offset) != CompletionContext::Code {
+    if completion_context_with_target(source, offset, target) != CompletionContext::Code {
         return Vec::new();
     }
-    let analysis = analyze_document(source);
+    let analysis = analyze_document_with_target(source, target);
     let word_start = completion_word_start(source, offset);
     let edit_range = range_to_lsp(source, Span::new(word_start, offset));
     let before_word = source[..word_start].trim_end();
@@ -711,7 +822,7 @@ fn completion_result(source: &str, params: &Value) -> Vec<Value> {
     }
     let line_start = source[..offset].rfind('\n').map_or(0, |index| index + 1);
     let line = source[line_start..offset].trim_start();
-    if let Some(items) = hook_event_completion(line, &edit_range) {
+    if let Some(items) = hook_event_completion(line, &edit_range, target) {
         return items;
     }
     if line == "use" || line.starts_with("use ") {
@@ -751,7 +862,7 @@ fn completion_result(source: &str, params: &Value) -> Vec<Value> {
     }
     let typed_prefix = &source[word_start..offset];
     if typed_prefix.starts_with("mc") {
-        for label in command_wrapper_names() {
+        for label in command_wrapper_names_for(target.profile()) {
             if !label.starts_with(typed_prefix) || !seen.insert(label.clone()) {
                 continue;
             }
@@ -767,7 +878,11 @@ fn completion_result(source: &str, params: &Value) -> Vec<Value> {
     items
 }
 
-fn hook_event_completion(line: &str, edit_range: &Value) -> Option<Vec<Value>> {
+fn hook_event_completion(
+    line: &str,
+    edit_range: &Value,
+    target: DocumentTarget,
+) -> Option<Vec<Value>> {
     let rest = line
         .strip_prefix("hook before ")
         .or_else(|| line.strip_prefix("hook "))?;
@@ -780,7 +895,7 @@ fn hook_event_completion(line: &str, edit_range: &Value) -> Option<Vec<Value>> {
         .map_or((None, trimmed), |(parent, child)| {
             (Some(parent.trim()), child)
         });
-    let events = supported_hook_events();
+    let events = supported_hook_events_for(target.profile());
     let mut items = Vec::new();
     for event in events {
         let label = if let Some(parent) = parent {
@@ -821,11 +936,11 @@ fn renameable_target(
     Some(target)
 }
 
-fn prepare_rename_result(source: &str, params: &Value) -> Value {
+fn prepare_rename_result(source: &str, params: &Value, target: DocumentTarget) -> Value {
     let Some(offset) = cursor_offset(source, params) else {
         return Value::Null;
     };
-    let analysis = analyze_document(source);
+    let analysis = analyze_document_with_target(source, target);
     let Some(target) = renameable_target(&analysis, offset) else {
         return Value::Null;
     };
@@ -878,7 +993,7 @@ fn valid_rename(name: &str) -> bool {
     )
 }
 
-fn rename_result(source: &str, params: &Value) -> Value {
+fn rename_result(source: &str, params: &Value, target: DocumentTarget) -> Value {
     let Some(offset) = cursor_offset(source, params) else {
         return Value::Null;
     };
@@ -891,7 +1006,7 @@ fn rename_result(source: &str, params: &Value) -> Value {
     let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
         return Value::Null;
     };
-    let analysis = analyze_document(source);
+    let analysis = analyze_document_with_target(source, target);
     let Some(target) = renameable_target(&analysis, offset) else {
         return Value::Null;
     };
@@ -920,11 +1035,11 @@ fn rename_result(source: &str, params: &Value) -> Value {
     json!({"changes": Value::Object(changes)})
 }
 
-fn document_highlight_result(source: &str, params: &Value) -> Vec<Value> {
+fn document_highlight_result(source: &str, params: &Value, target: DocumentTarget) -> Vec<Value> {
     let Some(offset) = cursor_offset(source, params) else {
         return Vec::new();
     };
-    let analysis = analyze_document(source);
+    let analysis = analyze_document_with_target(source, target);
     let Some(target) = analysis.target_at(offset) else {
         return Vec::new();
     };
@@ -945,11 +1060,11 @@ fn document_highlight_result(source: &str, params: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn signature_help_result(source: &str, params: &Value) -> Value {
+fn signature_help_result(source: &str, params: &Value, target: DocumentTarget) -> Value {
     let Some(offset) = cursor_offset(source, params) else {
         return Value::Null;
     };
-    let Some(help) = signature_help(source, offset) else {
+    let Some(help) = signature_help_with_target(source, offset, target) else {
         return Value::Null;
     };
     let parameters = help
@@ -975,10 +1090,10 @@ fn line_number(source: &str, mut byte: usize) -> u32 {
     u32::try_from(source[..byte].bytes().filter(|byte| *byte == b'\n').count()).unwrap_or(u32::MAX)
 }
 
-fn folding_range_result(source: &str) -> Vec<Value> {
+fn folding_range_result(source: &str, target: DocumentTarget) -> Vec<Value> {
     let mut entries = Vec::new();
     for (kind, spans) in [
-        ("region", folding_spans(source)),
+        ("region", folding_spans_with_target(source, target)),
         ("comment", comment_folding_spans(source)),
     ] {
         for span in spans {
@@ -1002,8 +1117,14 @@ fn folding_range_result(source: &str) -> Vec<Value> {
         .collect()
 }
 
-fn collect_workspace_symbols(source: &str, uri: &str, query: &str, results: &mut Vec<Value>) {
-    let analysis = analyze_document(source);
+fn collect_workspace_symbols(
+    source: &str,
+    uri: &str,
+    query: &str,
+    target: DocumentTarget,
+    results: &mut Vec<Value>,
+) {
+    let analysis = analyze_document_with_target(source, target);
     for definition in &analysis.definitions {
         if definition.scope.start != 0
             || !matches!(
@@ -1042,6 +1163,39 @@ fn workspace_root(params: &Value) -> Option<PathBuf> {
                 .and_then(Value::as_str)
                 .map(PathBuf::from)
         })
+}
+
+fn workspace_folders(params: &Value) -> Vec<PathBuf> {
+    let folders = params
+        .get("workspaceFolders")
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |folders| {
+            folders
+                .iter()
+                .filter_map(|folder| folder.get("uri").and_then(Value::as_str))
+                .filter_map(file_uri_to_path)
+                .collect::<Vec<_>>()
+        });
+    if folders.is_empty() {
+        workspace_root(params).into_iter().collect()
+    } else {
+        folders
+    }
+}
+
+fn load_document_target(directory: &Path) -> Result<DocumentTarget, String> {
+    let config = bsc_config::load(directory)?;
+    config.backend.as_deref().map_or_else(
+        || Ok(DocumentTarget::default()),
+        |version| {
+            DocumentTarget::resolve(version).map_err(|error| {
+                format!(
+                    "cannot select backend from `{}`: {error}",
+                    directory.join("backslash.json").display()
+                )
+            })
+        },
+    )
 }
 
 const fn hex_value(byte: u8) -> Option<u8> {
@@ -1143,6 +1297,7 @@ fn collect_disk_workspace_symbols(
     root: &Path,
     query: &str,
     open_paths: &BTreeSet<PathBuf>,
+    target: DocumentTarget,
     results: &mut Vec<Value>,
 ) {
     let mut files = Vec::new();
@@ -1154,11 +1309,11 @@ fn collect_disk_workspace_symbols(
         let Ok(source) = fs::read_to_string(&path) else {
             continue;
         };
-        collect_workspace_symbols(&source, &path_to_file_uri(&path), query, results);
+        collect_workspace_symbols(&source, &path_to_file_uri(&path), query, target, results);
     }
 }
 
-fn selection_range_result(source: &str, params: &Value) -> Vec<Value> {
+fn selection_range_result(source: &str, params: &Value, target: DocumentTarget) -> Vec<Value> {
     let Some(positions) = params.get("positions").and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -1177,7 +1332,10 @@ fn selection_range_result(source: &str, params: &Value) -> Vec<Value> {
                 .unwrap_or(0);
             let offset = offset_from_lsp(source, line, character).unwrap_or(0);
             let mut parent: Option<Value> = None;
-            for span in selection_spans(source, offset).into_iter().rev() {
+            for span in selection_spans_with_target(source, offset, target)
+                .into_iter()
+                .rev()
+            {
                 parent = Some(json!({
                     "range": range_to_lsp(source, span),
                     "parent": parent,
@@ -1199,11 +1357,11 @@ const SEMANTIC_TOKEN_TYPES: [&str; 8] = [
     "number",
 ];
 
-fn semantic_tokens_result(source: &str) -> Value {
+fn semantic_tokens_result(source: &str, target: DocumentTarget) -> Value {
     let mut data = Vec::<u64>::new();
     let mut previous_line = 0_u64;
     let mut previous_character = 0_u64;
-    for token in semantic_tokens(source) {
+    for token in semantic_tokens_with_target(source, target) {
         let start = position_to_lsp(source, token.span.start);
         let end = position_to_lsp(source, token.span.end);
         let Some(line) = start.get("line").and_then(Value::as_u64) else {
@@ -1291,7 +1449,7 @@ fn requested_range_offsets(source: &str, range: &Value) -> Option<(usize, usize)
     ))
 }
 
-fn code_action_result(source: &str, params: &Value) -> Vec<Value> {
+fn code_action_result(source: &str, params: &Value, target: DocumentTarget) -> Vec<Value> {
     let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
         return Vec::new();
     };
@@ -1301,7 +1459,7 @@ fn code_action_result(source: &str, params: &Value) -> Vec<Value> {
     let Some(insertion) = namespace_end_offset(source) else {
         return Vec::new();
     };
-    let analysis = analyze_document(source);
+    let analysis = analyze_document_with_target(source, target);
     let mut actions = Vec::new();
     let mut seen = BTreeSet::new();
     for diagnostic in &analysis.diagnostics {
@@ -1442,6 +1600,42 @@ mod tests {
     use serde_json::{Value, json};
     use std::fs;
     use std::io::Cursor;
+    use std::path::PathBuf;
+
+    struct TempWorkspace {
+        root: PathBuf,
+    }
+
+    impl TempWorkspace {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("bsc-lsp-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            Self { root }
+        }
+
+        fn root_uri(&self) -> String {
+            path_to_file_uri(&self.root)
+        }
+
+        fn document_uri(&self, relative: &str) -> String {
+            path_to_file_uri(&self.root.join(relative))
+        }
+
+        fn backend(&self, backend: &str) {
+            fs::write(
+                self.root.join("backslash.json"),
+                format!(r#"{{"backend": "{backend}"}}"#),
+            )
+            .unwrap();
+        }
+    }
+
+    impl Drop for TempWorkspace {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
 
     fn open(uri: &str, text: &str, version: i64) -> Value {
         json!({
@@ -1455,6 +1649,26 @@ mod tests {
             }},
         })
     }
+
+    const TARGET_SOURCE: &str = "\
+namespace target;
+#if BACKEND_1_20_1
+fn default_symbol() {}
+fn main() { let broken = missing_name; }
+#elif BACKEND_1_20_4
+fn preview_symbol() {}
+fn main() {}
+#endif
+";
+
+    const DEFAULT_SOURCE: &str = "\
+namespace target;
+#if BACKEND_1_20_1
+fn main() {}
+#elif BACKEND_1_20_4
+fn main() { let broken = missing_name; }
+#endif
+";
 
     #[test]
     fn diagnostics_follow_open_change_and_close() {
@@ -2097,6 +2311,119 @@ mod tests {
         assert_eq!(outer["range"]["start"]["line"], 0);
         assert_eq!(outer["range"]["start"]["character"], 0);
         assert_eq!(outer["range"]["end"]["line"], 4);
+    }
+
+    #[test]
+    fn workspace_backslash_json_selects_target_and_refreshes_documents() {
+        let workspace = TempWorkspace::new("target");
+        workspace.backend("1.20.1");
+        let uri = workspace.document_uri("src/main.bsl");
+        let mut server = Server::new();
+        let _ = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"rootUri": workspace.root_uri()},
+        }));
+        let opened = server.handle(&open(&uri, TARGET_SOURCE, 1));
+        assert_ne!(opened[0]["params"]["diagnostics"], json!([]));
+        workspace.backend("1.20.4");
+        let refreshed = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "method": "workspace/didChangeWatchedFiles",
+            "params": {"changes": []},
+        }));
+        let published = refreshed
+            .iter()
+            .find(|message| {
+                message["method"] == "textDocument/publishDiagnostics"
+                    && message["params"]["uri"] == uri
+            })
+            .unwrap_or_else(|| unreachable!("missing refreshed diagnostics"));
+        assert_eq!(published["params"]["diagnostics"], json!([]));
+        let symbols = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/documentSymbol",
+            "params": {"textDocument": {"uri": uri}},
+        }));
+        let symbols = symbols[0]["result"].as_array().unwrap();
+        assert!(
+            symbols
+                .iter()
+                .any(|symbol| symbol["name"] == "preview_symbol"),
+            "{symbols:?}"
+        );
+        assert!(
+            !symbols
+                .iter()
+                .any(|symbol| symbol["name"] == "default_symbol"),
+            "{symbols:?}"
+        );
+    }
+
+    #[test]
+    fn invalid_workspace_backend_falls_back_to_default_target() {
+        let workspace = TempWorkspace::new("invalid-target");
+        workspace.backend("1.21.2");
+        let uri = workspace.document_uri("src/main.bsl");
+        let mut server = Server::new();
+        let _ = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"rootUri": workspace.root_uri()},
+        }));
+        let opened = server.handle(&open(&uri, DEFAULT_SOURCE, 1));
+        assert_eq!(opened[0]["params"]["diagnostics"], json!([]));
+        assert!(opened.iter().any(|message| {
+            message["method"] == "window/showMessage"
+                && message["params"]["type"] == 2
+                && message["params"]["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("cannot select backend"))
+        }));
+    }
+
+    #[test]
+    fn workspace_without_configuration_uses_default_target() {
+        let workspace = TempWorkspace::new("no-config");
+        let uri = workspace.document_uri("src/main.bsl");
+        let mut server = Server::new();
+        let _ = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"rootUri": workspace.root_uri()},
+        }));
+        let opened = server.handle(&open(&uri, DEFAULT_SOURCE, 1));
+        assert_eq!(opened[0]["params"]["diagnostics"], json!([]));
+    }
+
+    #[test]
+    fn multiple_workspace_folders_use_their_own_targets() {
+        let first = TempWorkspace::new("multi-a");
+        let second = TempWorkspace::new("multi-b");
+        first.backend("1.20.1");
+        second.backend("1.20.4");
+        let first_uri = first.document_uri("src/main.bsl");
+        let second_uri = second.document_uri("src/main.bsl");
+        let mut server = Server::new();
+        let _ = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "workspaceFolders": [
+                    {"uri": first.root_uri(), "name": "first"},
+                    {"uri": second.root_uri(), "name": "second"},
+                ],
+            },
+        }));
+        let opened = server.handle(&open(&first_uri, TARGET_SOURCE, 1));
+        assert_ne!(opened[0]["params"]["diagnostics"], json!([]));
+        let opened = server.handle(&open(&second_uri, TARGET_SOURCE, 1));
+        assert_eq!(opened[0]["params"]["diagnostics"], json!([]));
     }
 
     #[test]

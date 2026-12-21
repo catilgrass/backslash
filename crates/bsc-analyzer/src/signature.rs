@@ -1,6 +1,6 @@
 //! Call-site signature help over a recovered syntax tree.
 
-use crate::document_source;
+use crate::{DocumentTarget, document_source_for};
 use lang_frontend::{
     Block, CallArgValue, CallStmt, Condition, ConstExpr, FnDecl, HookDecl, IntExpr, ParamType,
     Path, PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr, SelectorValue, Span,
@@ -43,10 +43,20 @@ const fn param_type_name(ty: ParamType) -> &'static str {
     }
 }
 
-/// Finds the innermost callable signature containing `offset`.
+/// Finds the innermost callable signature containing `offset` for the default target.
 #[must_use]
 pub fn signature_help(source: &str, offset: usize) -> Option<DocumentSignatureHelp> {
-    let source = document_source(source);
+    signature_help_with_target(source, offset, DocumentTarget::default())
+}
+
+/// Finds the innermost callable signature containing `offset` for one backend target.
+#[must_use]
+pub fn signature_help_with_target(
+    source: &str,
+    offset: usize,
+    target: DocumentTarget,
+) -> Option<DocumentSignatureHelp> {
+    let source = document_source_for(source, target);
     let source = source.as_str();
     let lexed = lex(source);
     let parsed = parse(&lexed.tokens);

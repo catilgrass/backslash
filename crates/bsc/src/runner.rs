@@ -4,8 +4,8 @@ use bsc_analyzer::{
     CompileOptions, SourceDiagnostic, SourceFile, compile_ir_files_with_options,
     compile_source_modules_to_ir_with_options, compile_source_modules_with_options,
 };
+use bsc_config::{BackslashConfig, load as load_backslash_config};
 use lang_frontend::{Diagnostic, Severity};
-use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
@@ -19,18 +19,6 @@ use crate::setups;
 struct Input {
     path: String,
     source: String,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BackslashConfig {
-    source: Option<String>,
-    #[serde(default, alias = "include")]
-    includes: Vec<String>,
-    #[serde(default, alias = "out")]
-    output: Option<String>,
-    level: Option<String>,
-    backend: Option<String>,
 }
 
 /// Options for one build-like invocation.
@@ -435,26 +423,21 @@ fn finish_build(
     report
 }
 
-fn load_config(current_dir: &Path) -> Result<BackslashConfig, String> {
-    let path = current_dir.join("backslash.json");
-    if !path.exists() {
-        return Ok(BackslashConfig::default());
-    }
-    let bytes =
-        fs::read(&path).map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
-    let text = String::from_utf8(bytes)
-        .map_err(|error| format!("`{}` is not valid UTF-8: {error}", path.display()))?;
-    let config = serde_json::from_str(&text)
-        .map_err(|error| format!("cannot parse `{}`: {error}", path.display()))?;
-    log::debug!("loaded build options from `{}`", path.display());
-    Ok(config)
-}
-
 fn validate_backend(
     config: &BackslashConfig,
     explicit_backend: Option<&str>,
 ) -> Result<setups::BackendSelection, String> {
     setups::validate_backend_value(selected_backend_value(config, explicit_backend))
+}
+
+fn load_config(current_dir: &Path) -> Result<BackslashConfig, String> {
+    let path = current_dir.join("backslash.json");
+    let existed = path.exists();
+    let config = load_backslash_config(current_dir)?;
+    if existed {
+        log::debug!("loaded build options from `{}`", path.display());
+    }
+    Ok(config)
 }
 
 fn selected_backend_value<'a>(

@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 pub use lang_backend::{Artifact, Pack};
 pub use lang_frontend::{Diagnostic, Severity, Span};
-pub use mc_profile::{BackendProfile, ProfileId, ProfileStatus};
+pub use mc_profile::{BackendProfile, ProfileId, ProfileStatus, TargetError};
 
 mod document;
 mod formatting;
@@ -25,20 +25,65 @@ mod signature;
 
 pub use document::{
     CompletionContext, DocumentAnalysis, DocumentDefinition, DocumentOccurrence, DocumentSymbol,
-    DocumentSymbolKind, analyze_document, comment_folding_spans, completion_context, folding_spans,
+    DocumentSymbolKind, analyze_document, analyze_document_with_target, comment_folding_spans,
+    completion_context, completion_context_with_target, folding_spans, folding_spans_with_target,
 };
 pub use formatting::format_indentation;
-pub use selection::selection_spans;
-pub use semantic_tokens::{SemanticToken, SemanticTokenKind, semantic_tokens};
-pub use signature::{DocumentSignatureHelp, signature_help};
+pub use selection::{selection_spans, selection_spans_with_target};
+pub use semantic_tokens::{
+    SemanticToken, SemanticTokenKind, semantic_tokens, semantic_tokens_with_target,
+};
+pub use signature::{DocumentSignatureHelp, signature_help, signature_help_with_target};
+
+/// Backend profile and exact version used by read-only document queries.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DocumentTarget {
+    profile: ProfileId,
+    version: &'static str,
+}
+
+impl DocumentTarget {
+    /// Resolves one selectable backend version string.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unregistered version or a registered profile that
+    /// is still planned.
+    pub fn resolve(version: &str) -> Result<Self, TargetError> {
+        let version = mc_profile::matched_version(version)
+            .ok_or_else(|| TargetError::Unknown(version.to_owned()))?;
+        let profile = mc_profile::resolve_target(version)?;
+        Ok(Self { profile, version })
+    }
+
+    /// Returns the selected backend profile.
+    #[must_use]
+    pub const fn profile(self) -> ProfileId {
+        self.profile
+    }
+
+    /// Returns the exact selected backend version.
+    #[must_use]
+    pub const fn version(self) -> &'static str {
+        self.version
+    }
+}
+
+impl Default for DocumentTarget {
+    fn default() -> Self {
+        Self {
+            profile: ProfileId::default(),
+            version: ProfileId::default().canonical(),
+        }
+    }
+}
 
 /// Returns the target-filtered source used by read-only document queries.
 ///
-/// Editor clients do not select a backend yet, so document queries use the
-/// default Java Edition 1.20.1 target. Formatting remains target-independent
-/// and works on the full source, including inactive branches.
-pub(crate) fn document_source(source: &str) -> String {
-    lang_frontend::conditional::preprocess(source, mc_profile::DEFAULT_PROFILE.canonical()).source
+/// Formatting remains target-independent and works on the full source,
+/// including inactive branches.
+pub(crate) fn document_source_for(source: &str, target: DocumentTarget) -> String {
+    lang_frontend::conditional::preprocess(source, target.version()).source
 }
 
 /// Result of compiling one source snapshot.

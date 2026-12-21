@@ -11,6 +11,8 @@ import {
   encodeLspMessage,
   lspConfigurationChanged,
   lspCompletionTextEdit,
+  workspaceFileChangeType,
+  type WorkspaceFileChangeKind,
   type LspMessage,
 } from "./lsp";
 import { parseJsonLines, type DiagnosticRecord, type SummaryRecord } from "./protocol";
@@ -344,6 +346,22 @@ function startLsp(context: LspContext): LspHandle | undefined {
   session.onNotification((message: LspMessage) => {
     if (message.method === "textDocument/publishDiagnostics") {
       applyLspDiagnostics(message.params);
+      return;
+    }
+    if (message.method === "window/showMessage") {
+      const params = asRecord(message.params);
+      const text = typeof params?.message === "string" ? params.message : undefined;
+      if (text === undefined) {
+        return;
+      }
+      const type = asNumber(params?.type);
+      if (type === 1) {
+        void vscode.window.showErrorMessage(text);
+      } else if (type === 2) {
+        void vscode.window.showWarningMessage(text);
+      } else if (type === 3) {
+        void vscode.window.showInformationMessage(text);
+      }
     }
   });
   child.stdout.on("data", (chunk: Buffer) => {
@@ -463,6 +481,15 @@ function stopAllLsp(reason: string): void {
     }
     handle.announced.clear();
     handle.process.kill();
+  }
+}
+
+function notifyWorkspaceConfigChange(uri: vscode.Uri, kind: WorkspaceFileChangeKind): void {
+  const type = workspaceFileChangeType(kind);
+  for (const handle of lspHandles.values()) {
+    handle.session.notify("workspace/didChangeWatchedFiles", {
+      changes: [{ uri: uri.toString(), type }],
+    });
   }
 }
 
@@ -1368,6 +1395,13 @@ export function activate(context: vscode.ExtensionContext): void {
         }
       }
     }),
+  );
+  const workspaceConfigWatcher = vscode.workspace.createFileSystemWatcher("**/backslash.json");
+  context.subscriptions.push(
+    workspaceConfigWatcher,
+    workspaceConfigWatcher.onDidCreate((uri) => notifyWorkspaceConfigChange(uri, "created")),
+    workspaceConfigWatcher.onDidChange((uri) => notifyWorkspaceConfigChange(uri, "changed")),
+    workspaceConfigWatcher.onDidDelete((uri) => notifyWorkspaceConfigChange(uri, "deleted")),
   );
   refreshStatus();
   for (const document of vscode.workspace.textDocuments) {

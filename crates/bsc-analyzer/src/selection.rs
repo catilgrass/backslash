@@ -1,9 +1,10 @@
 //! Nested selection spans for editor smart-select support.
 
-use crate::{document_source, folding_spans};
+use crate::{DocumentTarget, document_source_for, folding_spans_with_target};
 use lang_frontend::{Span, TokenKind, lex};
 
-/// Returns an innermost-to-outermost chain of spans containing `offset`.
+/// Returns an innermost-to-outermost chain of spans containing `offset` for the
+/// default target.
 ///
 /// The chain starts with a zero-width cursor range, then includes matched
 /// parentheses/braces/brackets, declaration and control spans, the current
@@ -11,7 +12,18 @@ use lang_frontend::{Span, TokenKind, lex};
 /// so each span strictly contains its predecessor.
 #[must_use]
 pub fn selection_spans(source: &str, offset: usize) -> Vec<Span> {
-    let source = document_source(source);
+    selection_spans_with_target(source, offset, DocumentTarget::default())
+}
+
+/// Returns an innermost-to-outermost chain of spans containing `offset` for one
+/// backend target.
+#[must_use]
+pub fn selection_spans_with_target(
+    source: &str,
+    offset: usize,
+    target: DocumentTarget,
+) -> Vec<Span> {
+    let source = document_source_for(source, target);
     let source = source.as_str();
     let offset = offset.min(source.len());
     let current = Span::point(offset);
@@ -35,7 +47,7 @@ pub fn selection_spans(source: &str, offset: usize) -> Vec<Span> {
         }
     }
     candidates.extend(
-        folding_spans(source)
+        folding_spans_with_target(source, target)
             .into_iter()
             .filter(|span| span.start <= offset && offset <= span.end),
     );

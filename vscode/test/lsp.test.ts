@@ -5,6 +5,7 @@ import {
   encodeLspMessage,
   lspConfigurationChanged,
   lspCompletionTextEdit,
+  workspaceFileChangeType,
   type LspMessage,
 } from "../src/lsp";
 
@@ -67,6 +68,12 @@ describe("LSP framing and session state", () => {
     assert.equal(lspConfigurationChanged(["backslash.lsp.enabled"]), true);
     assert.equal(lspConfigurationChanged(["backslash.bscPath"]), true);
     assert.equal(lspConfigurationChanged(["editor.fontSize", "files.autoSave"]), false);
+  });
+
+  it("maps workspace file change kinds to LSP FileChangeType values", () => {
+    assert.equal(workspaceFileChangeType("created"), 1);
+    assert.equal(workspaceFileChangeType("changed"), 2);
+    assert.equal(workspaceFileChangeType("deleted"), 3);
   });
 
   it("parses safe completion text edits and rejects malformed ranges", () => {

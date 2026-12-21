@@ -3,9 +3,11 @@
 #![allow(clippy::too_many_lines)]
 
 use bsc_analyzer::{
-    CompletionContext, DocumentSymbolKind, SemanticTokenKind, analyze_document,
-    comment_folding_spans, completion_context, folding_spans, format_indentation, selection_spans,
-    semantic_tokens, signature_help, supported_hook_events,
+    CompletionContext, DocumentSymbolKind, DocumentTarget, ProfileId, SemanticTokenKind,
+    TargetError, analyze_document, analyze_document_with_target, comment_folding_spans,
+    completion_context, folding_spans, folding_spans_with_target, format_indentation,
+    selection_spans, semantic_tokens, semantic_tokens_with_target, signature_help,
+    signature_help_with_target, supported_hook_events,
 };
 
 fn nth_offset(source: &str, needle: &str, occurrence: usize) -> usize {
@@ -667,6 +669,82 @@ fn preview_caller() -> Int {
     assert_eq!(active_help.label, "fn active_helper(value: Int) -> Int");
     let inactive_call = source.find("preview_helper(1)").unwrap() + "preview_helper(".len();
     assert!(signature_help(source, inactive_call).is_none());
+}
+
+#[test]
+fn document_queries_use_the_requested_target() {
+    let source = r"namespace requested;
+#if BACKEND_1_20_1
+fn one() -> Int { return 1; }
+#elif BACKEND_1_20_4
+fn four() -> Int { return 4; }
+#endif
+fn main() {
+#if BACKEND_1_20_1
+    let value = one() + 1;
+#elif BACKEND_1_20_4
+    let value = four() + 1;
+#endif
+}
+";
+    let target = DocumentTarget::resolve("1.20.4").unwrap();
+    let analysis = analyze_document_with_target(source, target);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let names: Vec<&str> = analysis
+        .definitions
+        .iter()
+        .map(|definition| definition.name.as_str())
+        .collect();
+    assert!(names.contains(&"four"), "{names:?}");
+    assert!(names.contains(&"main"), "{names:?}");
+    assert!(!names.contains(&"one"), "{names:?}");
+
+    let folds = folding_spans_with_target(source, target);
+    let has_fold = |needle: &str| {
+        folds
+            .iter()
+            .any(|span| source[span.start..span.end].starts_with(needle))
+    };
+    assert!(has_fold("fn four"), "{folds:?}");
+    assert!(has_fold("fn main"), "{folds:?}");
+    assert!(!has_fold("fn one"), "{folds:?}");
+
+    let tokens = semantic_tokens_with_target(source, target);
+    assert!(
+        tokens
+            .iter()
+            .any(|token| &source[token.span.start..token.span.end] == "four")
+    );
+    assert!(
+        !tokens
+            .iter()
+            .any(|token| &source[token.span.start..token.span.end] == "one")
+    );
+
+    let active_call = source.find("four() + 1").unwrap() + "four(".len();
+    let help = signature_help_with_target(source, active_call, target)
+        .unwrap_or_else(|| unreachable!("requested call signature"));
+    assert_eq!(help.label, "fn four() -> Int");
+    let inactive_call = source.find("one() + 1").unwrap() + "one(".len();
+    assert!(signature_help_with_target(source, inactive_call, target).is_none());
+}
+
+#[test]
+fn document_target_rejects_planned_and_unknown_versions() {
+    let target = DocumentTarget::resolve("1.20.4").unwrap();
+    assert_eq!(target.profile(), ProfileId::V1_20_3);
+    assert!(matches!(
+        DocumentTarget::resolve("1.21.2"),
+        Err(TargetError::Planned(_))
+    ));
+    assert!(matches!(
+        DocumentTarget::resolve("9.9.9"),
+        Err(TargetError::Unknown(_))
+    ));
 }
 
 #[test]

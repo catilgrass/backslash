@@ -18,6 +18,13 @@ export function lspConfigurationChanged(touched: readonly string[]): boolean {
   return LSP_CONFIGURATION_KEYS.some((key) => touched.includes(key));
 }
 
+export type WorkspaceFileChangeKind = "created" | "changed" | "deleted";
+
+/** Maps the VS Code watcher event name to the LSP FileChangeType value. */
+export function workspaceFileChangeType(kind: WorkspaceFileChangeKind): number {
+  return kind === "created" ? 1 : kind === "changed" ? 2 : 3;
+}
+
 export interface LspCompletionTextEdit {
   range: {
     start: { line: number; character: number };

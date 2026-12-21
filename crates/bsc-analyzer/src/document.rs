@@ -1,6 +1,8 @@
 //! Read-only document queries for editor clients.
 
-use crate::{CompileOutput, compile, document_source};
+use crate::{
+    CompileOptions, CompileOutput, DocumentTarget, compile_with_options, document_source_for,
+};
 use lang_frontend::{
     Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, ConstExpr, Diagnostic,
     ExecuteStmt, FnDecl, HookDecl, IntExpr, NbtExpr, ParamType, Path, PredicateExpr, Program,
@@ -104,9 +106,22 @@ pub enum CompletionContext {
 }
 
 /// Classifies the lexical context at `offset` without parsing an incomplete file.
+///
+/// This default-target entry point evaluates target-conditional source for the
+/// default Java Edition 1.20.1 target.
 #[must_use]
 pub fn completion_context(source: &str, offset: usize) -> CompletionContext {
-    let source = document_source(source);
+    completion_context_with_target(source, offset, DocumentTarget::default())
+}
+
+/// Classifies the lexical context at `offset` for one backend target.
+#[must_use]
+pub fn completion_context_with_target(
+    source: &str,
+    offset: usize,
+    target: DocumentTarget,
+) -> CompletionContext {
+    let source = document_source_for(source, target);
     let source = source.as_str();
     let offset = offset.min(source.len());
     let lexed = lex(source);
@@ -145,10 +160,16 @@ pub fn completion_context(source: &str, offset: usize) -> CompletionContext {
     CompletionContext::Code
 }
 
-/// Returns multiline declaration and control-block spans suitable for folding.
+/// Returns multiline declaration and control-block spans for the default target.
 #[must_use]
 pub fn folding_spans(source: &str) -> Vec<Span> {
-    let source = document_source(source);
+    folding_spans_with_target(source, DocumentTarget::default())
+}
+
+/// Returns multiline declaration and control-block spans for one backend target.
+#[must_use]
+pub fn folding_spans_with_target(source: &str, target: DocumentTarget) -> Vec<Span> {
+    let source = document_source_for(source, target);
     let source = source.as_str();
     let lexed = lex(source);
     let parsed = parse(&lexed.tokens);
@@ -228,20 +249,37 @@ fn collect_block_folding(block: &Block, spans: &mut Vec<Span>) {
     }
 }
 
-/// Compiles one source snapshot and provides syntax-level editor query data.
+/// Compiles one source snapshot for the default target and provides editor query data.
 ///
 /// The diagnostics and pack are the same compiler result used by the CLI.
 /// Symbols are recovered from the parser output, so an outline remains
 /// available while the document has syntax or semantic errors.
 #[must_use]
 pub fn analyze_document(source: &str) -> DocumentAnalysis {
-    let compile = compile(source);
-    let active_source = document_source(source);
+    analyze_document_with_target(source, DocumentTarget::default())
+}
+
+/// Compiles one source snapshot for one backend target and provides editor query data.
+///
+/// Target-conditional source and diagnostics use the selected profile and exact
+/// backend version.
+#[must_use]
+pub fn analyze_document_with_target(source: &str, target: DocumentTarget) -> DocumentAnalysis {
+    let compile = compile_with_options(
+        source,
+        CompileOptions {
+            profile: target.profile(),
+            target_version: Some(target.version()),
+            ..CompileOptions::default()
+        },
+    );
+    let active_source = document_source_for(source, target);
     let lexed = lex(&active_source);
     let parsed = parse(&lexed.tokens);
     let mut symbols = collect_program(&parsed.program);
     symbols.sort_by_key(|symbol| (symbol.range.start, symbol.range.end));
-    let (definitions, occurrences) = resolve_document(&parsed.program, active_source.as_str());
+    let (definitions, occurrences) =
+        resolve_document(&parsed.program, active_source.as_str(), target);
     DocumentAnalysis {
         diagnostics: compile.diagnostics.clone(),
         symbols,
@@ -497,6 +535,7 @@ enum ValueBucket {
 
 struct Resolver<'a> {
     source: &'a str,
+    target: DocumentTarget,
     imports: BTreeSet<String>,
     definitions: Vec<DocumentDefinition>,
     occurrences: Vec<DocumentOccurrence>,
@@ -511,8 +550,9 @@ struct Resolver<'a> {
 fn resolve_document(
     program: &Program,
     source: &str,
+    target: DocumentTarget,
 ) -> (Vec<DocumentDefinition>, Vec<DocumentOccurrence>) {
-    let mut resolver = Resolver::new(program, source);
+    let mut resolver = Resolver::new(program, source, target);
     resolver.collect_top_level(program);
     for function in &program.functions {
         resolver.walk_function(function);
@@ -524,7 +564,7 @@ fn resolve_document(
 }
 
 impl<'a> Resolver<'a> {
-    fn new(program: &Program, source: &'a str) -> Self {
+    fn new(program: &Program, source: &'a str, target: DocumentTarget) -> Self {
         let imports = program
             .uses
             .iter()
@@ -532,6 +572,7 @@ impl<'a> Resolver<'a> {
             .collect();
         Self {
             source,
+            target,
             imports,
             definitions: Vec::new(),
             occurrences: Vec::new(),
@@ -964,7 +1005,7 @@ impl<'a> Resolver<'a> {
         if path.segments.len() == 1
             && let Some(root) = lang_frontend::commands::wrapper_root(&path.segments[0].text)
             && lang_frontend::commands::is_data_pack_command(
-                &mc_profile::profile(mc_profile::DEFAULT_PROFILE).commands,
+                &mc_profile::profile(self.target.profile()).commands,
                 root,
             )
         {

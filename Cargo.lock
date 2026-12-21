@@ -100,6 +100,7 @@ version = "0.2.0"
 dependencies = [
  "annotate-snippets",
  "bsc-analyzer",
+ "bsc-config",
  "colored",
  "env_logger",
  "lang-frontend",
@@ -121,10 +122,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bsc-config"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bsc-lsp"
 version = "0.2.0"
 dependencies = [
  "bsc-analyzer",
+ "bsc-config",
  "serde_json",
 ]
 

@@ -1,6 +1,8 @@
 //! Semantic token classification for editor highlighting.
 
-use crate::{DocumentSymbolKind, analyze_document, document_source};
+use crate::{
+    DocumentSymbolKind, DocumentTarget, analyze_document_with_target, document_source_for,
+};
 use lang_frontend::{Span, TokenKind, lex};
 use std::collections::BTreeMap;
 
@@ -64,14 +66,22 @@ const fn kind_from_symbol(kind: DocumentSymbolKind) -> SemanticTokenKind {
     }
 }
 
-/// Classifies lexer tokens using resolved definitions and occurrences.
+/// Classifies lexer tokens for the default target using resolved definitions and
+/// occurrences.
 ///
 /// The result is in source order and contains no overlapping token spans.
 /// Unresolved identifiers are intentionally omitted so `TextMate` fallback stays
 /// in charge of unknown or incomplete text.
 #[must_use]
 pub fn semantic_tokens(source: &str) -> Vec<SemanticToken> {
-    let analysis = analyze_document(source);
+    semantic_tokens_with_target(source, DocumentTarget::default())
+}
+
+/// Classifies lexer tokens using resolved definitions and occurrences for one
+/// backend target.
+#[must_use]
+pub fn semantic_tokens_with_target(source: &str, target: DocumentTarget) -> Vec<SemanticToken> {
+    let analysis = analyze_document_with_target(source, target);
     let mut kinds: BTreeMap<(usize, usize), SemanticTokenKind> = BTreeMap::new();
     for definition in &analysis.definitions {
         kinds.insert(
@@ -106,7 +116,7 @@ pub fn semantic_tokens(source: &str) -> Vec<SemanticToken> {
             kinds.insert((occurrence.span.start, occurrence.span.end), kind);
         }
     }
-    let active_source = document_source(source);
+    let active_source = document_source_for(source, target);
     let lexed = lex(&active_source);
     let mut tokens = Vec::new();
     for token in &lexed.tokens {
