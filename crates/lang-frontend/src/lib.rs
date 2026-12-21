@@ -44,6 +44,7 @@ pub use semantic::{
     DeclarationImports, HookCapabilities, analyze, analyze_linked, analyze_linked_with_profile,
     analyze_linked_with_std, analyze_with_hook_capabilities, analyze_with_import_plan,
     analyze_with_profile, analyze_with_profile_and_import_plan, hook_capabilities_for_profile,
+    public_overload_name_for_types, type_identity_key,
 };
 pub use span::Span;
 

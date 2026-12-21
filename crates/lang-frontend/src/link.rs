@@ -197,6 +197,7 @@ pub fn link_modules_with_std(
             program,
             std_imports,
             local_symbols: BTreeMap::new(),
+            function_group_keys: BTreeMap::new(),
             exported_symbols: BTreeMap::new(),
             local_type_symbols: BTreeMap::new(),
             exported_type_symbols: BTreeMap::new(),
@@ -289,6 +290,7 @@ pub fn link_modules_with_std(
                 visible: &module.visible,
                 visible_types: &module.visible_types,
                 std_imports: &module.std_imports,
+                function_group_keys: &module.function_group_keys,
                 public_functions: &public_functions,
                 exports_by_id: &exports_by_id,
                 type_exports_by_id: &type_exports_by_id,
@@ -470,15 +472,34 @@ fn collect_module_symbols(
     display_names: &mut BTreeMap<String, String>,
     diagnostics: &mut Vec<ModuleDiagnostic>,
 ) {
+    let mut function_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for function in &module.program.functions {
+        *function_counts
+            .entry(function.name.text.clone())
+            .or_default() += 1;
+    }
+    let mut function_kinds: BTreeMap<String, SymbolKind> = BTreeMap::new();
     for function in &module.program.functions {
         if let Some(diagnostic) = function_name_diagnostic(&function.name) {
             diagnostics.push(module_diagnostic(&module.path, module.base, diagnostic));
         }
         let template = is_template(function);
-        let canonical = canonical_function_name(&module.id, function, module.preserve_names);
+        let canonical = if function_counts
+            .get(&function.name.text)
+            .copied()
+            .unwrap_or(1)
+            > 1
+        {
+            internal_name(&module.id, &function.name.text)
+        } else {
+            canonical_function_name(&module.id, function, module.preserve_names)
+        };
+        module
+            .function_group_keys
+            .insert(function.name.text.clone(), canonical.clone());
         if canonical != function.name.text {
             display_names
-                .entry(canonical.clone())
+                .entry(canonical)
                 .or_insert_with(|| function.name.text.clone());
         }
         let kind = if template {
@@ -486,19 +507,22 @@ fn collect_module_symbols(
         } else {
             SymbolKind::Function
         };
-        if module.local_symbols.contains_key(&function.name.text) {
-            let diagnostic = Diagnostic::error(
-                codes::DUPLICATE_FUNCTION,
-                "name",
-                function.name.span,
-                format!("duplicate function `{}`", function.name.text),
-            );
-            diagnostics.push(module_diagnostic(&module.path, module.base, diagnostic));
-        } else {
-            module
-                .local_symbols
-                .insert(function.name.text.clone(), SymbolEntry { kind, canonical });
+        let merged = function_kinds
+            .entry(function.name.text.clone())
+            .or_insert(kind);
+        if kind == SymbolKind::Function {
+            *merged = SymbolKind::Function;
         }
+    }
+    for (name, kind) in function_kinds {
+        let canonical = module
+            .function_group_keys
+            .get(&name)
+            .cloned()
+            .unwrap_or_else(|| name.clone());
+        module
+            .local_symbols
+            .insert(name, SymbolEntry { kind, canonical });
     }
     for constant in &module.program.constants {
         if let Some(diagnostic) = constant_name_diagnostic(&constant.name) {
@@ -629,7 +653,7 @@ fn collect_module_symbols(
 
 fn collect_public_functions(
     modules: &[ModuleData],
-    diagnostics: &mut Vec<ModuleDiagnostic>,
+    _diagnostics: &mut Vec<ModuleDiagnostic>,
 ) -> BTreeMap<(String, String), PublicFunction> {
     let mut public: BTreeMap<(String, String), PublicFunction> = BTreeMap::new();
     for module in modules {
@@ -639,28 +663,11 @@ fn collect_public_functions(
             }
             let name = function.name.text.clone();
             let exported = module.exported_symbols.contains_key(&name);
-            let key = (module.id.namespace.clone(), name.clone());
-            if let Some(previous) = public.get(&key) {
-                let diagnostic = Diagnostic::error(
-                    codes::DUPLICATE_FUNCTION,
-                    "name",
-                    function.name.span,
-                    format!("duplicate public function `{name}`"),
-                )
-                .with_note(format!(
-                    "the first public declaration is in module `{}`",
-                    previous.module_id
-                ));
-                diagnostics.push(module_diagnostic(&module.path, module.base, diagnostic));
-            } else {
-                public.insert(
-                    key,
-                    PublicFunction {
-                        module_id: module.id.clone(),
-                        exported,
-                    },
-                );
-            }
+            let key = (module.id.namespace.clone(), name);
+            public.entry(key).or_insert_with(|| PublicFunction {
+                module_id: module.id.clone(),
+                exported,
+            });
         }
     }
     public
@@ -701,7 +708,13 @@ fn build_declaration_imports(
     for module in modules {
         for function in &module.program.functions {
             let template = is_template(function);
-            let canonical = canonical_function_name(&module.id, function, module.preserve_names);
+            let canonical = module
+                .function_group_keys
+                .get(&function.name.text)
+                .cloned()
+                .unwrap_or_else(|| {
+                    canonical_function_name(&module.id, function, module.preserve_names)
+                });
             imports
                 .declaration_traits
                 .insert(canonical.clone(), module.visible_traits.clone());
@@ -783,6 +796,7 @@ struct ModuleData {
     program: Program,
     std_imports: BTreeSet<String>,
     local_symbols: BTreeMap<String, SymbolEntry>,
+    function_group_keys: BTreeMap<String, String>,
     exported_symbols: BTreeMap<String, SymbolEntry>,
     local_type_symbols: BTreeMap<String, String>,
     exported_type_symbols: BTreeMap<String, String>,
@@ -812,6 +826,7 @@ struct RewriteContext<'a> {
     visible: &'a BTreeMap<String, SymbolEntry>,
     visible_types: &'a BTreeMap<String, String>,
     std_imports: &'a BTreeSet<String>,
+    function_group_keys: &'a BTreeMap<String, String>,
     public_functions: &'a BTreeMap<(String, String), PublicFunction>,
     exports_by_id: &'a BTreeMap<ModuleId, BTreeMap<String, SymbolEntry>>,
     type_exports_by_id: &'a BTreeMap<ModuleId, BTreeMap<String, String>>,
@@ -942,7 +957,13 @@ impl RewriteContext<'_> {
 
     fn rewrite_function(&mut self, function: &mut FnDecl) {
         let template = is_template(function);
-        let canonical = canonical_function_name(self.module_id, function, self.preserve_names);
+        let canonical = self
+            .function_group_keys
+            .get(&function.name.text)
+            .cloned()
+            .unwrap_or_else(|| {
+                canonical_function_name(self.module_id, function, self.preserve_names)
+            });
         function.name.text = canonical;
         let saved = std::mem::take(&mut self.type_params);
         self.type_params = function

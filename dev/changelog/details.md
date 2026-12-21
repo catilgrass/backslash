@@ -40,7 +40,15 @@ Textual `.bslir` output is now version 3. A version 3 document keeps the `target
 
 Textual `.bslir` version 2 now includes a `target="<version>"` header field naming the exact backend that resolved its target-conditional branches. Checking or building version 2 IR with a different backend is a compile error, including between 1.20.3 and 1.20.4, so IR can no longer be reused across targets by silently carrying another target's branches. Version 1 `.bslir` files without target metadata remain accepted as legacy input. Regenerate IR from source when switching targets, or select the backend recorded in the IR.
 
-### 5. **\[BREAKING!\]** [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Replace raw calls with raw blocks and proc injection
+### 5. **\[BREAKING!\]** [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] [`bsc-lsp`] Add function, method, and trait method overloading with deterministic public names
+
+Top-level functions, templates, generic functions, inherent methods, associated functions, trait methods, and trait impl methods can now share a name when their parameter signatures differ. Calls resolve by argument count, parameter type and compile-time category, generic type arguments and bounds, and the actual argument values; there are no implicit conversions and the return type never selects an overload. Duplicate signatures and ambiguous calls are compile errors. Module `export` and `use` cover every overload of a function, while same-named imports from different modules still conflict.
+
+`pub` functions keep their unsuffixed Minecraft name when a namespace has one `pub` function with that source name, even when private, template, or generic functions share the name. When two or more `pub` functions in one namespace share a source name, all of them use the deterministic name `<source>__<readable>_<hash16>` derived from the canonical parameter types, and adding a second same-named `pub` overload changes the existing public names. Only non-generic, non-template, synchronous top-level runtime functions may be `pub`.
+
+Textual IR version 3 now records optional `public_name` and `overload_group` fields and round-trips them, while older IR remains readable. Editor completion lists each visible overload separately, signature help shows every overload with the active signature and parameter, and hover, definitions, references, and rename select the matching overload. `pub` function details append `[public: <namespace>:<name>]`.
+
+### 6. **\[BREAKING!\]** [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Replace raw calls with raw blocks and proc injection
 
 `raw` and `proc` are now reserved statement keywords and require no import. `raw { ... };` emits validated backend commands. Command items are separated by `;` outside quoted strings and bracketed structures, may start with an optional `/` that the compiler removes, may span lines, and support compile-time `{{ expression }}` interpolation of `Selector`, `Text`, and `Int` values. A text interpolation uses the selected target's text-component encoding; selectors and integers are rendered as command text. Raw command text keeps the existing empty-command, comment, control-character, `return`/`function` root, and preview macro-line restrictions, and literal `{{` or backslashes use `\{{` and `\\` escaping.
 
@@ -48,7 +56,7 @@ Textual `.bslir` version 2 now includes a `target="<version>"` header field nami
 
 Raw and proc statements are effectful and may appear in any function body. The old `raw("...")` and `std.exe.raw` forms are removed and now fail to parse. Version 2 textual IR records proc content as `proc text="..."` operations.
 
-### 6. **\[BREAKING!\]** [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc`] Support cross-namespace calls, linked standard-library sources, and --no-std
+### 7. **\[BREAKING!\]** [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc`] Support cross-namespace calls, linked standard-library sources, and --no-std
 
 Modules may now declare different namespaces and call exported runtime functions across namespaces with `use` or qualified names. Argument and result slots use the target namespace; public functions in different namespaces may share a source name. The root namespace remains the pack entry, only the root may declare `main` and hooks, and template recursion remains forbidden across the whole linked call graph.
 
@@ -56,13 +64,13 @@ Referenced embedded standard-library source modules are now loaded automatically
 
 Module runtime functions are now pruned at link time. A module function is emitted only when reachable from the root `main`, hooks, `pub` functions, retained root-file functions, or their callees. `export` alone does not keep a function in the pack, and functions referenced only by `proc` content or opaque raw command text are not tracked. Functions called directly by external `/function` commands must be `pub` or otherwise reachable. Unreachable module functions no longer appear in data packs or emitted `.bslir`. Standard runtime functions used from a non-std namespace are instantiated privately once per caller namespace. Bundles now record target namespaces and public names for calls; existing v1 and v2 IR remain readable.
 
-### 7. **\[BREAKING!\]** [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc-lsp`] Add top-level structs with NBT-backed runtime values
+### 8. **\[BREAKING!\]** [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc-lsp`] Add top-level structs with NBT-backed runtime values
 
 Top-level structs are now supported. Declare records with `struct Point { x: Int, y: Int }`, construct them with `Point { x: 1, y: 2 }`, read and assign fields with `p.x` and `p.x = 3;`, and compare equal struct types with `==` and `!=`. Fields may be `Int`, `Bool`, a unit enum, another struct, or an `Array<T>`; struct values copy on assignment. Structs use the type namespace for module export and import and qualified type names such as `ns.file.Point`, and `struct` is now a reserved keyword.
 
 Struct values are runtime locals, compile-time `const` values, and function parameters and return values copied by value. Struct equality is structural over scalar fields and supports only `==` and `!=`; arithmetic and ordered comparisons are compile errors. Textual IR version 3 records struct operations and round-trips through `.bslir` and optimization. `bsc-lsp` reports struct declarations and fields with struct and field symbol kinds, completes the `struct` keyword, and rejects it in rename.
 
-### 8. **\[BREAKING!\]** [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc-lsp`] Add unit enums, explicit as casts, and dual-namespace module types
+### 9. **\[BREAKING!\]** [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc-lsp`] Add unit enums, explicit as casts, and dual-namespace module types
 
 Top-level C-style unit enums are now supported: `enum Color { Red, Green = 5, Blue }`. Variants have no payload, discriminants start at 0, increment in declaration order, may use explicit compile-time `Int` values, and must be unique. `Enum::Variant` is the only variant syntax, and enum values compare only with the same enum type, ordered by discriminant. `enum` is now a reserved keyword.
 
@@ -70,99 +78,97 @@ Top-level C-style unit enums are now supported: `enum Color { Red, Green = 5, Bl
 
 Value and type names now live in separate module namespaces. `export name;` exports that name from both namespaces, `use` imports both while checking conflicts separately, local annotations accept enum types, and qualified references support `ns.file.Type` and `ns.file.Enum::Variant`. Textual IR version 3 records casts as `enum_cast(expr, [...])`, compacting to a literal when the target discriminant is valid. `bsc-lsp` reports enum declarations and variants as `DocumentSymbolKind::Enum` and `EnumMember`, completes the `enum` keyword, and rejects keywords in rename.
 
-### 9. [`crates`] [`bsc`] Select preview Minecraft 1.20.2 through 1.21.1 backends
+### 10. [`crates`] [`bsc`] Select preview Minecraft 1.20.2 through 1.21.1 backends
 
 `bsc --backend 1.20.2`, `--backend 1.20.3`, `--backend 1.20.4`, `--backend 1.20.5`, `--backend 1.20.6`, `--backend 1.21`, and `--backend 1.21.1` now select preview backends. 1.20.2 emits pack format 18; 1.20.3 and 1.20.4 emit pack format 26; 1.20.5 and 1.20.6 emit pack format 41; 1.21 and 1.21.1 emit pack format 48 and use singular `function`, `tags/function`, `advancement`, and `predicate` resource directories. The default remains 1.20.1, and its generated output is unchanged. Preview backends use the current command, hook, and text surface; explicit NBT paths and values, predicate JSON, and command text are sent as written and are not translated between versions. The 1.20.5, 1.20.6, 1.21, and 1.21.1 previews do not convert item stacks or item arguments to data components. Selecting a preview logs a warning unless logging is disabled. Additional version profiles are registered in the compiler but are not selectable yet.
 
-### 10. [`crates`] [`bsc-analyzer`] [`bsc-lsp`] [`vscode`] Analyze project modules in the language server
+### 11. [`crates`] [`bsc-analyzer`] [`bsc-lsp`] [`vscode`] Analyze project modules in the language server
 
 `bsc-lsp` now loads the workspace project's `source` and `includes` from `backslash.json`, or discovers `src/main.bsl` and `src/lib.bsl`, and analyzes open documents as the root or an included module. Included module files are analyzed with their project role instead of as independent roots, and each open document receives diagnostics for its own source in that graph.
 
 Cross-file navigation now works for imported and fully qualified declarations. Hover, definitions, references, rename, completion of imported names, and signature help resolve through the module graph. Hover, completion, and signatures for source-backed standard-library APIs use the embedded source declarations. The VS Code extension watches `backslash.json` and `.bsl` files, and open diagnostics are refreshed when a related module changes.
 
-### 11. [`crates`] [`bsc-analyzer`] [`bsc-lsp`] [`vscode`] Use the workspace target in bsc-lsp
+### 12. [`crates`] [`bsc-analyzer`] [`bsc-lsp`] [`vscode`] Use the workspace target in bsc-lsp
 
 `bsc-lsp` now reads `backend` from the workspace folder's `backslash.json`, or from its process directory when no workspace folder applies, and uses that profile's exact version for diagnostics and target-sensitive document queries. The target controls exact-version conditionals and profile-specific command-wrapper and hook completions. The default remains 1.20.1 when the file or backend is missing. Unreadable, malformed, or unsupported configuration logs to stderr, sends a `window/showMessage` warning, and falls back to 1.20.1.
 
 Configuration is resolved for each request, so later queries observe the current backend. Open diagnostics are republished when a client sends `workspace/didChangeWatchedFiles`; the VS Code extension watches `backslash.json` and sends this notification. In a multi-folder server, a document uses the configuration of the deepest containing workspace folder.
 
-### 12. [`crates`] [`lang-frontend`] Add generated vanilla registry constant modules to the standard library
+### 13. [`crates`] [`lang-backend`] [`bsc-analyzer`] [`bsc`] Report runtime failures with fixed feedback and cleanup
+
+Runtime failures now print one fixed line to chat and the server log, report each root cause once, stop the current synchronous entry (`main`, a hook, or a public function), and clear runtime call frames before later entries run again. The current messages are `[bsc] runtime failure: recursion-limit (max_recursion_depth=<n>)`, `[bsc] runtime failure: array-index`, `[bsc] runtime failure: enum-cast`, and `[bsc] runtime failure: internal`.
+
+Recursion depth overflow, out-of-bounds runtime array reads, writes, and removals, and invalid runtime `Int as Enum` casts now use this shared feedback channel and cleanup path. The generated failure reporters live under internal functions, suppress duplicate reports from propagated failures, and reset state on the next entry.
+
+### 14. [`crates`] [`lang-frontend`] Add generated vanilla registry constant modules to the standard library
 
 The standard library now provides generated `std.minecraft_items`, `std.minecraft_blocks`, `std.minecraft_entities`, `std.minecraft_sounds`, `std.minecraft_particles`, `std.minecraft_effects`, and other `std.minecraft_*` modules. Each module exports both a text constant holding the resource location and a `<PREFIX><NAME>_ID` integer constant holding the selected backend version's numeric vanilla registry protocol ID, such as `std.minecraft_items.ITEMS_DIAMOND_SWORD` (`"minecraft:diamond_sword"`) and `std.minecraft_items.ITEMS_DIAMOND_SWORD_ID`; names that do not exist in the selected backend are omitted through target conditionals and fail with BSL3005 when referenced. The modules embed automatically when present under `crates/lang-frontend/stdlib/` and are disabled with `--no-std`.
 
-### 13. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
+### 15. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
 
 `const NAME = <compile-time text>;` now binds compile-time strings and JSON text at file or local scope. JSON object and array literals use the explicit `json { ... }` and `json [ ... ]` syntax; their bodies are strict JSON, preserve source formatting, and remain separate from bare NBT literals. Text constants can be supplied as the JSON argument to `predicate_matches`, as complete message or command arguments, and after a string or JSON literal in concatenations. They emit no runtime string storage and reject runtime values. Initializers follow the existing text expression grammar, so concatenations must start with a string or JSON literal.
 
-### 14. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version
+### 16. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version
 
 Source files can select lines with `#if`, `#elif`, `#else`, and `#endif` using exact backend version symbols such as `BACKEND_1_20_1`. Conditions support `!`, `&&`, `||`, parentheses, and `true` or `false`. The selected `--backend` or `backslash.json` version chooses the active branch; inactive branches are skipped before lexing, while directive syntax and condition names are still validated.
 
 The compiler reports unknown condition names and malformed directives, and the selected branch is resolved before textual `.bslir` emission and is not re-evaluated from IR. Programs without conditional directives keep their existing output.
 
-### 15. [`crates`] [`lang-frontend`] [`bsc-analyzer`] Add generic types, functions, methods, and impl blocks
+### 17. [`crates`] [`lang-frontend`] [`bsc-analyzer`] Add generic types, functions, methods, and impl blocks
 
 Structs, enums, functions, methods, and inherent `impl` blocks can now declare Rust-like type parameters such as `struct Box<T> { value: T }`, `enum Option<T> { None, Some }`, `fn identity<T>(value: T) -> T`, `impl<T> Box<T> { ... }`, `impl Box<Int> { ... }`, and `fn map<U>(self, value: U) -> Box<U>`. Generic types are nominal and monomorphized per concrete type arguments. Call, method, associated-call, struct-literal, and enum-variant type arguments are inferred from arguments, fields, receivers, and expected types, or written explicitly with turbofish syntax such as `identity::<Int>(1)`, `Box::<Int>::new(1)`, `value.method::<Bool>(false)`, and `Option::<Int>::Some`. Generic types, functions, and methods can be exported and used across modules with `use` or qualified names. Recursion through arrays remains supported for generic structs, including `Array<Tree<T>>`, while direct recursive containment is rejected.
 
-Generic `pub` functions, `main` type parameters, generic templates, expanding recursive generic specializations, and overloading remain unavailable. Document queries, definitions, hover, and signature help now show type parameters and resolve generic type references and generic impl methods.
+Generic `pub` functions, `main` type parameters, generic templates, and expanding recursive generic specializations remain unavailable. Function and method overloading is covered by a separate feature entry. Document queries, definitions, hover, and signature help now show type parameters and resolve generic type references and generic impl methods.
 
-### 16. [`crates`] [`lang-frontend`] [`bsc-analyzer`] Add the std.position module and canonical Bool declaration
+### 18. [`crates`] [`lang-frontend`] [`bsc-analyzer`] Add the std.position module and canonical Bool declaration
 
 The standard library now provides `std.position`, exporting `struct Vector3 { x: Int, y: Int, z: Int }` and `fn position() -> Vector3`. `position()` returns the floor of the current execution position on each axis; use it after `use std.position;` or fully qualified as `std.position.position()`. The language-level `position_int("x" | "y" | "z")` query remains available and requires no import.
 
 `Bool` keeps its built-in unit-enum identity with `False = 0` and `True = 1`, stays available without imports and under `--no-std`, and now has a canonical standard-library declaration backing editor queries and documentation. Redeclaring built-in type names such as `Bool` in source modules, including replacement `std` modules, is rejected as a conflict.
 
-### 17. [`crates`] [`lang-frontend`] [`bsc-analyzer`] Evaluate struct and array constants at compile time
+### 19. [`crates`] [`lang-frontend`] [`bsc-analyzer`] Evaluate struct and array constants at compile time
 
 Constant declarations now accept an optional type annotation, as in `const ORIGIN: Point = Point { x: 0, y: 0 };` and `const SIZES: Array<Int> = [2, 3];`. Annotated constants and constants built from value expressions evaluate struct literals, array literals, field and index reads, `Bool` conditions and comparisons, `as` casts, and the `len()`, `push()`, `concat()`, and `remove()` array methods at compile time. Scalar results of a compile-time aggregate can be read from later constants, such as `ORIGIN.x` and `SIZES[0]`, and scalar fields of struct constants can be read in runtime expressions, such as `ORIGIN.x`, while a whole aggregate constant cannot be used as a runtime value or in raw interpolation. Unannotated `const` initializers starting with `[` or `{` keep their existing NBT literal meaning, and aggregate constants generate no runtime storage or array helpers. Unknown fields, out-of-bounds indexes, type mismatches, and constant cycles are compile errors. Document queries resolve constant annotations and compile-time field and array element types.
 
-### 18. [`crates`] [`lang-frontend`] [`bsc-analyzer`] [`bsc`] Add inherent impl methods and associated functions for structs and enums
+### 20. [`crates`] [`lang-frontend`] [`bsc-analyzer`] [`bsc`] Add inherent impl methods and associated functions for structs and enums
 
 Declared struct and enum types now support top-level inherent `impl Type { ... }` blocks with by-value `self` methods and associated functions. A declaration with `self` as its first parameter is a method called as `value.method(...)`; a declaration without `self` is an associated function called as `Type::name(...)` or `ns.file.Type::name(...)`. Methods can also be called explicitly with the receiver as the first argument, such as `Type::method(value, ...)`. Methods and associated functions follow the function rules: they may contain commands and side effects, return any value type or `Void`, use early `return`, and may recurse within the configured depth limit. An `impl` block may target a declared, imported, or qualified struct or enum type and may appear in any included module once the type is visible.
 
 The `self` receiver is copied by value. Assigning to `self`, its fields, or its nested fields and array elements changes only the method's copy; the caller's value is unchanged. To update the caller's value, return a new value and reassign it, as in `p = p.shifted(2, 3);`. Struct and array arguments and results copy by value through the existing runtime value paths. Inside a method body, `self` is a value expression for the receiver, while selector positions such as `execute as self` and `execute at self` keep their current primary-entity meaning.
 
-Impl methods are private runtime functions and cannot be written `pub`. Built-in types and arrays cannot have inherent impl blocks, method and associated calls are rejected in compile-time constant initializers, compile-time/template method parameters are not supported yet, and duplicate method names on one type are compile errors. Traits, trait impls, associated types, and default methods are covered by a separate feature entry; function and method overloading remain unavailable. Document queries, definitions/references, hover, and signature help now resolve inherent methods and associated functions locally and across module graphs.
+Impl methods are private runtime functions and cannot be written `pub`. Built-in types and arrays cannot have inherent impl blocks, method and associated calls are rejected in compile-time constant initializers, compile-time/template method parameters are not supported yet, and duplicate method signatures on one type are compile errors. Traits, trait impls, associated types, and default methods are covered by a separate feature entry, and function and method overloading is covered by another feature entry. Document queries, definitions/references, hover, and signature help now resolve inherent methods and associated functions locally and across module graphs.
 
-### 19. [`crates`] [`lang-frontend`] [`bsc-analyzer`] [`bsc-lsp`] [`vscode`] [`zed`] Add traits, associated types, default methods, and trait bounds
+### 21. [`crates`] [`lang-frontend`] [`bsc-analyzer`] [`bsc-lsp`] [`vscode`] [`zed`] Add traits, associated types, default methods, and trait bounds
 
 Traits are now top-level items: `trait Show { type Item; fn show(self) -> Self::Item; fn twice(self) -> Self::Item { return self.show(); } }`. Traits support generic parameters, supertraits, associated types, required methods, default methods, and associated functions. Implement a trait with `impl Show for Point { type Item = Int; fn show(self) -> Self::Item { ... } }`, including generic impls such as `impl<T: Show> Show for Box<T>`; trait impls may target declared structs and enums and built-in `Int`, `Bool`, and `Array<T>` types. Associated types can be projected with `Self::Item`, `T::Item`, and `<T as Trait>::Item`. Trait bounds such as `T: Show` and `T: Show + Labeled` apply to generic functions, methods, structs, enums, traits, and impls, and calls dispatch statically per concrete type. Missing members, signature mismatches, extra impl methods, unknown trait bounds, supertrait violations, duplicate or overlapping impls, and inherent/trait method name conflicts are diagnosed.
 
 Traits live in the type namespace and can be exported and imported like other types. Importing an exported trait with `use` enables `.method(...)` calls in that module; qualified trait names are accepted in bounds and impl headers. Explicit associated calls such as `Type::method(value)` continue to resolve through the type's impls. Document queries resolve traits, associated types, trait impl headers and methods, bounds, and projections locally and across module graphs; `bsc-lsp` reports trait declarations and associated types with trait and type-parameter symbol kinds, completes the `trait`, `impl`, and `for` keywords, and rejects the new keywords in rename. Tree-sitter, Zed, and VS Code highlighting classify the new and existing declaration keywords (`trait`, `enum`, `struct`, `impl`, `for`, `raw`, `proc`), `::`, and built-in type names (`Int`, `Bool`, `Void`, `Array`, `Selector`, `Text`, `NbtPath`, `Position`, `Self`). Trait objects, `where` clauses, generic associated types, associated type defaults, and compile-time parameters on trait or impl methods remain unsupported.
 
-### 20. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions
+### 22. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions
 
 Functions can now declare compile-time parameters with the `Selector`, `Text`, and `const Int` types, optionally mixed with runtime parameters of any value type. A function with at least one compile-time parameter is a template: calls specialize its compile-time arguments and inline the body at the call site instead of creating a separate Minecraft function. Templates return any runtime value type or `Void` and can be called from ordinary functions, hooks, and execute blocks.
 
 Compile-time arguments accept selector values, compile-time text values, and compile-time integer expressions; runtime locals and query results are rejected. Templates cannot be `pub`, recursive, or contain `await`, and template calls returning a runtime value are runtime values rather than compile-time constants.
 
-### 21. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime arrays with indexing and non-mutating methods
+### 23. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime arrays with indexing and non-mutating methods
 
 `Array<T>` is now a built-in runtime type with elements of `Int`, `Bool`, a unit enum, a struct, or another array. Array literals use `[value, ...]`, empty literals require an `Array<T>` annotation, index reads use `values[index]`, and indexed assignment writes an existing element with `values[index] = value;` or `bag.items[index] = value;` for a struct array field. `len()` returns the length, while `push(value)`, `concat(other)`, and `remove(index)` return new arrays and never mutate the receiver. Arrays and structs containing arrays compare with structural `==` and `!=`; ordered comparisons are rejected. Structs may declare array fields, array values copy on assignment, and out-of-bounds reads, writes, and removals report a runtime failure that stops the current synchronous entry.
 
 Arrays are runtime locals, compile-time `const` values, and function parameters and return values with an `Array<T>` annotation copied by value; ordinary function-call arguments and unannotated `const` initializers keep the existing NBT list meaning for `[...]`. Nested indexed assignments and field assignment through array elements are not available yet. Textual IR version 3 records arrays as `array(...)`, `array_read`, `array_len`, `value_compare`, `set_index`, and comparison shapes, round-trips through `.bslir`, and generates per-namespace helpers under `__bs/array/` backed by NBT list storage. Document queries resolve `Array<T>` annotations, array element field accesses, and array method occurrences.
 
-### 22. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime Bool locals and compound Bool conditions
+### 24. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime Bool locals and compound Bool conditions
 
 Programs can now declare runtime `Bool` locals with `let flag = expression;` or `let flag: Bool = expression;`; `Int` locals also accept `let name: Int = ...;`. Conditions for `if` and `while` accept `Bool` expressions built from `true`, `false`, comparisons (`<`, `<=`, `>`, `>=`, `==`, `!=`), `!`, `&&`, `||`, and parentheses. Comparisons and boolean locals use the existing scoreboard slots as 0/1 values, and existing comparison conditions remain valid.
 
 There is no implicit conversion between `Int` and `Bool`, so using an `Int` as a condition, a `Bool` in an integer position, or assigning a value of the wrong scalar type is a compile error. Structs, arrays, and traits are not part of this change.
 
-### 23. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Support recursive structs through array fields
+### 25. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Support recursive structs through array fields
 
 A struct can now recurse through an `Array<T>` field, as in `struct Tree { children: Array<Tree>, value: Int }`. Direct or indirect containment through plain struct fields is still rejected. Recursive values are finite trees that copy by value and support `==` and `!=` recursively. Textual IR version 3 records recursive comparison shapes as `shape_named_struct` and `shape_struct_ref`, and generated `__bs/array/` comparison helpers save recursive frames so nested array and struct comparisons remain correct. Document queries resolve fields of recursive struct types.
 
-### 24. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Unify functions and pass structs and arrays by value
+### 26. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Unify functions and pass structs and arrays by value
 
 Functions now use one model: every function can issue commands and side effects, return any runtime value type or no value, and take parameters of any value type (`Int`, `Bool`, a unit enum, a struct, or `Array<T>`). `return` may appear at any depth inside `if` and `while`, and `return;` ends a `Void` function early. Struct and array parameters and results are copied by value across calls, including recursive structs carried through arrays and template runtime parameters; calls pass scalar values through the existing scoreboard slots and aggregate values through typed NBT storage slots, copying results back to the caller. Textual `.bslir` version 3 records parameter types and return types and reads older records with `Int` defaults.
-
-### 25. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
-
-The Backslash grammars now parse JSON objects, NBT compounds, lists, and single-quoted NBT strings. Keys in JSON and NBT objects use the property scope, while string, numeric, and identifier values keep their value scopes. The `json` literal prefix is highlighted as a keyword in both editors.
-
-### 26. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
-
-VS Code and Zed recognize `#if`, `#elif`, `#else`, and `#endif` directives and highlight them as control keywords. The rest of a condition line is highlighted by each editor's existing rules; Zed's tree-sitter grammar also recognizes `!` as an operator.
 
 ### 27. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc-config`] [`bsc`] Allow runtime recursion with a configurable call-depth limit
 
@@ -170,11 +176,13 @@ Runtime functions can now call themselves directly and mutually, including metho
 
 Set the depth limit with `"max_recursion_depth"` in `backslash.json` or `--max-recursion-depth <n>` on `bsc check`, `bsc build`, and direct compilation. Values must be positive integers; the CLI overrides config, config overrides the default 64, and `bsc check` and direct compilation use the CLI value or default. Version 3 `.bslir` records and uses the effective limit unless an explicit CLI or config value overrides it, and generated pack metadata records the effective limits. Recursion uses explicit NBT-backed call frames, preserves aggregate values, works across `execute` blocks, and remains intact under the optimizer.
 
-### 28. [`crates`] [`lang-backend`] [`bsc-analyzer`] [`bsc`] Report runtime failures with fixed feedback and cleanup
+### 28. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
 
-Runtime failures now print one fixed line to chat and the server log, report each root cause once, stop the current synchronous entry (`main`, a hook, or a public function), and clear runtime call frames before later entries run again. The current messages are `[bsc] runtime failure: recursion-limit (max_recursion_depth=<n>)`, `[bsc] runtime failure: array-index`, `[bsc] runtime failure: enum-cast`, and `[bsc] runtime failure: internal`.
+The Backslash grammars now parse JSON objects, NBT compounds, lists, and single-quoted NBT strings. Keys in JSON and NBT objects use the property scope, while string, numeric, and identifier values keep their value scopes. The `json` literal prefix is highlighted as a keyword in both editors.
 
-Recursion depth overflow, out-of-bounds runtime array reads, writes, and removals, and invalid runtime `Int as Enum` casts now use this shared feedback channel and cleanup path. The generated failure reporters live under internal functions, suppress duplicate reports from propagated failures, and reset state on the next entry.
+### 29. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
+
+VS Code and Zed recognize `#if`, `#elif`, `#else`, and `#endif` directives and highlight them as control keywords. The rest of a condition line is highlighted by each editor's existing rules; Zed's tree-sitter grammar also recognizes `!` as an operator.
 
 # 0.1.0 (2026-12-20)
 

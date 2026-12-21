@@ -1129,9 +1129,11 @@ fn completion_result(context: &DocumentContext, params: &Value) -> Vec<Value> {
             .collect();
     }
     let mut seen = BTreeSet::new();
+    let mut seen_definitions = BTreeSet::new();
     let mut items = Vec::new();
     for definition in analysis.visible_definitions(offset) {
-        if !seen.insert(definition.name.clone()) {
+        seen.insert(definition.name.clone());
+        if !seen_definitions.insert((definition.name.clone(), definition.detail.clone())) {
             continue;
         }
         items.push(completion_item(
@@ -1455,17 +1457,24 @@ fn signature_help_result(context: &DocumentContext, params: &Value) -> Value {
     ) else {
         return Value::Null;
     };
-    let parameters = help
-        .parameters
+    let signatures = help
+        .signatures
         .iter()
-        .map(|label| json!({"label": label}))
+        .map(|signature| {
+            let parameters = signature
+                .parameters
+                .iter()
+                .map(|label| json!({"label": label}))
+                .collect::<Vec<_>>();
+            json!({
+                "label": signature.label,
+                "parameters": parameters,
+            })
+        })
         .collect::<Vec<_>>();
     json!({
-        "signatures": [{
-            "label": help.label,
-            "parameters": parameters,
-        }],
-        "activeSignature": 0,
+        "signatures": signatures,
+        "activeSignature": help.active_signature,
         "activeParameter": help.active_parameter,
     })
 }
@@ -2502,6 +2511,199 @@ fn main() { let broken = missing_name; }
             },
         }));
         assert_eq!(outside[0]["result"], Value::Null);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn overloads_drive_hover_definition_references_rename_completion_and_signature_help() {
+        let mut server = Server::new();
+        let uri = "file:///overloads.bsl";
+        let source = "namespace live;\npub fn value(input: Int) -> Int {\n    return input;\n}\npub fn value(input: Bool) -> Int {\n    if input {\n        return 1;\n    }\n    return 0;\n}\nfn choose(input: Int) -> Int {\n    return input;\n}\nfn choose(input: Bool) -> Int {\n    if input {\n        return 1;\n    }\n    return 0;\n}\nfn main() {\n    let a = choose(1);\n    let b = choose(true);\n    let c = value(1);\n}\n";
+        let _ = server.handle(&open(uri, source, 1));
+        let position_at_offset = |offset: usize| {
+            let before = &source[..offset];
+            json!({
+                "line": before.matches('\n').count(),
+                "character": before.rsplit('\n').next().unwrap().len(),
+            })
+        };
+        let hover = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 50,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_at_offset(source.find("choose(true)").unwrap()),
+            },
+        }));
+        assert!(
+            hover[0]["result"]["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("fn choose(input: Bool) -> Int")
+        );
+        let public_hover = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 51,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_at_offset(source.find("value(1)").unwrap()),
+            },
+        }));
+        let public_hover_value = public_hover[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap();
+        assert!(
+            public_hover_value.contains("fn value(input: Int) -> Int"),
+            "{public_hover_value}"
+        );
+        assert!(
+            public_hover_value.contains("[public: live:value__int_"),
+            "{public_hover_value}"
+        );
+
+        let bool_definition = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 52,
+            "method": "textDocument/definition",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_at_offset(source.find("choose(true)").unwrap()),
+            },
+        }));
+        let bool_definition_start =
+            position_at_offset(source.find("fn choose(input: Bool)").unwrap() + "fn ".len());
+        assert_eq!(
+            bool_definition[0]["result"][0]["range"]["start"],
+            bool_definition_start
+        );
+        let int_definition = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 53,
+            "method": "textDocument/definition",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_at_offset(source.find("choose(1)").unwrap()),
+            },
+        }));
+        let int_definition_start =
+            position_at_offset(source.find("fn choose(input: Int)").unwrap() + "fn ".len());
+        assert_eq!(
+            int_definition[0]["result"][0]["range"]["start"],
+            int_definition_start
+        );
+        assert_ne!(bool_definition_start, int_definition_start);
+
+        let references = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 54,
+            "method": "textDocument/references",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_at_offset(source.find("choose(true)").unwrap()),
+                "context": {"includeDeclaration": true},
+            },
+        }));
+        let reference_lines: Vec<u64> = references[0]["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|location| location["range"]["start"]["line"].as_u64().unwrap())
+            .collect();
+        assert_eq!(reference_lines, [13, 21], "{reference_lines:?}");
+
+        let rename = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 55,
+            "method": "textDocument/rename",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_at_offset(source.find("choose(1)").unwrap()),
+                "newName": "pick",
+            },
+        }));
+        let edits = rename[0]["result"]["changes"][uri].as_array().unwrap();
+        let rename_lines: Vec<u64> = edits
+            .iter()
+            .map(|edit| edit["range"]["start"]["line"].as_u64().unwrap())
+            .collect();
+        assert_eq!(rename_lines, [10, 20], "{rename_lines:?}");
+        assert!(
+            edits
+                .iter()
+                .all(|edit| edit["newText"].as_str() == Some("pick"))
+        );
+
+        let completion_offset = source.find("let b = choose(true)").unwrap();
+        let completion = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 56,
+            "method": "textDocument/completion",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_at_offset(completion_offset),
+            },
+        }));
+        let items = completion[0]["result"]["items"].as_array().unwrap();
+        let choose_details: Vec<&str> = items
+            .iter()
+            .filter(|item| item["label"] == "choose")
+            .filter_map(|item| item["detail"].as_str())
+            .collect();
+        assert_eq!(choose_details.len(), 2, "{choose_details:?}");
+        assert!(
+            choose_details
+                .iter()
+                .any(|detail| detail.contains("choose(input: Int)"))
+        );
+        assert!(
+            choose_details
+                .iter()
+                .any(|detail| detail.contains("choose(input: Bool)"))
+        );
+        let value_details: Vec<&str> = items
+            .iter()
+            .filter(|item| item["label"] == "value")
+            .filter_map(|item| item["detail"].as_str())
+            .collect();
+        assert_eq!(value_details.len(), 2, "{value_details:?}");
+        assert!(
+            value_details
+                .iter()
+                .any(|detail| detail.contains("[public: live:value__int_"))
+        );
+        assert!(
+            value_details
+                .iter()
+                .any(|detail| detail.contains("[public: live:value__bool_"))
+        );
+
+        let signature = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 57,
+            "method": "textDocument/signatureHelp",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_at_offset(
+                    source.find("choose(true)").unwrap() + "choose(".len(),
+                ),
+            },
+        }));
+        let signatures = signature[0]["result"]["signatures"].as_array().unwrap();
+        assert_eq!(signatures.len(), 2, "{signatures:?}");
+        assert!(
+            signatures
+                .iter()
+                .any(|item| item["label"] == "fn choose(input: Int) -> Int")
+        );
+        assert!(
+            signatures
+                .iter()
+                .any(|item| item["label"] == "fn choose(input: Bool) -> Int")
+        );
+        assert_eq!(signature[0]["result"]["activeSignature"], 0);
+        assert_eq!(signature[0]["result"]["activeParameter"], 0);
     }
 
     #[test]

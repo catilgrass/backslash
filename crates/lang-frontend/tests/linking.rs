@@ -359,7 +359,7 @@ const limit = 2;
 }
 
 #[test]
-fn duplicate_public_and_private_functions_in_one_module_are_rejected() {
+fn same_name_public_and_private_functions_and_duplicate_signatures() {
     let root = source(
         "main.bsl",
         r#"
@@ -367,7 +367,23 @@ namespace app;
 fn main() {}
 "#,
     );
-    let util = source(
+    let overloads = source(
+        "util.bsl",
+        r#"
+namespace app;
+pub fn helper(value: Int) { let local = value; }
+fn helper(value: Bool) { let local = !value; }
+"#,
+    );
+    let overloaded_link = link(&root, &[overloads]);
+    assert!(
+        link_errors(&overloaded_link).is_empty(),
+        "{:?}",
+        overloaded_link.diagnostics
+    );
+    let output = analyze(&overloaded_link);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let duplicate = source(
         "util.bsl",
         r#"
 namespace app;
@@ -375,16 +391,21 @@ pub fn helper() {}
 fn helper() {}
 "#,
     );
-    let link = link(&root, &[util]);
-    let errors = link_errors(&link);
+    let duplicate_link = link(&root, &[duplicate]);
     assert!(
-        errors
-            .iter()
-            .any(|item| item.diagnostic.code == codes::DUPLICATE_FUNCTION),
+        link_errors(&duplicate_link).is_empty(),
         "{:?}",
-        link.diagnostics
+        duplicate_link.diagnostics
     );
-    assert!(link.linked.is_none());
+    let output = analyze(&duplicate_link);
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == codes::DUPLICATE_FUNCTION),
+        "{:?}",
+        output.diagnostics
+    );
 }
 
 #[test]
@@ -405,15 +426,16 @@ pub fn helper() {}
 "#,
     );
     let link = link(&root, &[util]);
-    let errors = link_errors(&link);
+    assert!(link_errors(&link).is_empty(), "{:?}", link.diagnostics);
+    let output = analyze(&link);
     assert!(
-        errors.iter().any(|item| {
-            item.diagnostic.code == codes::DUPLICATE_FUNCTION && item.path == "util.bsl"
-        }),
+        output
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == codes::DUPLICATE_FUNCTION),
         "{:?}",
-        link.diagnostics
+        output.diagnostics
     );
-    assert!(link.linked.is_none());
 }
 
 #[test]

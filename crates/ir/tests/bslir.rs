@@ -75,6 +75,61 @@ fn bslir_roundtrips_strings_and_control_characters() {
 }
 
 #[test]
+fn bslir_roundtrips_overload_groups_and_public_names() {
+    let program = lower_source(
+        "\
+namespace ns;
+pub fn helper(value: Int) -> Int {
+    return value;
+}
+pub fn helper(value: Bool) -> Int {
+    if value {
+        return 1;
+    }
+    return 0;
+}
+fn main() {
+    let a = helper(1);
+    let b = helper(true);
+}",
+    );
+    let overloaded: Vec<_> = program
+        .functions
+        .iter()
+        .filter(|function| function.overload_group.is_some())
+        .collect();
+    assert_eq!(overloaded.len(), 2);
+    assert!(
+        overloaded
+            .iter()
+            .all(|function| function.overload_group.as_deref() == Some("helper"))
+    );
+    assert!(
+        overloaded
+            .iter()
+            .all(|function| function.public_name.is_some())
+    );
+    let encoded = canonical_ir(&program);
+    assert!(encoded.contains("overload_group=\"helper\""));
+    assert!(encoded.contains("public_name=\"helper__"));
+    let document = bslir::decode(&encoded).unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(document.format_version(), 3);
+    assert_eq!(document.encode(), encoded);
+    let decoded = document
+        .into_programs_for_target(TARGET)
+        .unwrap_or_else(|error| unreachable!("{error}"));
+    let decoded_overloaded: Vec<_> = decoded[0]
+        .functions
+        .iter()
+        .filter(|function| function.overload_group.is_some())
+        .collect();
+    assert_eq!(decoded_overloaded.len(), 2);
+    assert!(decoded_overloaded.iter().all(|function| {
+        function.overload_group.as_deref() == Some("helper") && function.public_name.is_some()
+    }));
+}
+
+#[test]
 fn bslir_accepts_comments_bom_and_crlf() {
     let program = minimal_program();
     let canonical = canonical_ir(&program);

@@ -9,25 +9,61 @@ use lang_frontend::{
     SelectorValue, Span, Stmt, TextExpr, ValueExpr, ValueType, lex, parse_module,
 };
 
-/// One active call signature with parameter labels and the active parameter.
+/// One overload signature exposed by signature help.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DocumentSignatureHelp {
+pub struct DocumentSignature {
     /// Full callable signature shown by the editor.
     pub label: String,
     /// Labels of the individual parameters, in source order.
     pub parameters: Vec<String>,
+}
+
+/// One active call signature with parameter labels and the active parameter.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DocumentSignatureHelp {
+    /// Full label of the active overload.
+    pub label: String,
+    /// Labels of the active overload's parameters, in source order.
+    pub parameters: Vec<String>,
     /// Zero-based parameter containing the cursor.
     pub active_parameter: u32,
+    /// All overloads of the active callable in source order.
+    pub signatures: Vec<DocumentSignature>,
+    /// Index of the active overload in [`Self::signatures`].
+    pub active_signature: u32,
+}
+
+#[derive(Clone)]
+struct SignatureOption {
+    label: String,
+    parameters: Vec<String>,
+    active_offset: usize,
+}
+
+impl SignatureOption {
+    const fn function(label: String, parameters: Vec<String>) -> Self {
+        Self {
+            label,
+            parameters,
+            active_offset: 0,
+        }
+    }
+
+    fn method((label, parameters, active_offset): (String, Vec<String>, usize)) -> Self {
+        Self {
+            label,
+            parameters,
+            active_offset,
+        }
+    }
 }
 
 #[derive(Clone)]
 struct Candidate {
     span: Span,
     callee_end: usize,
-    label: String,
-    parameters: Vec<String>,
+    signatures: Vec<SignatureOption>,
     argument_spans: Vec<Span>,
-    active_offset: usize,
 }
 
 struct SignatureContext<'a> {
@@ -151,22 +187,63 @@ fn signature_help_for_program(
         }
     }
     let candidate = best?;
-    let active = if candidate.parameters.is_empty() {
+    if candidate.signatures.is_empty() {
+        return None;
+    }
+    let argument_index = candidate
+        .argument_spans
+        .iter()
+        .position(|span| offset <= span.end)
+        .unwrap_or(candidate.argument_spans.len());
+    let active_signature = select_active_signature(
+        &candidate.signatures,
+        argument_index,
+        candidate.argument_spans.len(),
+    );
+    let active = &candidate.signatures[active_signature];
+    let active_parameter = active_parameter_index(active, argument_index);
+    Some(DocumentSignatureHelp {
+        label: active.label.clone(),
+        parameters: active.parameters.clone(),
+        active_parameter,
+        signatures: candidate
+            .signatures
+            .iter()
+            .map(|signature| DocumentSignature {
+                label: signature.label.clone(),
+                parameters: signature.parameters.clone(),
+            })
+            .collect(),
+        active_signature: u32::try_from(active_signature).unwrap_or(0),
+    })
+}
+
+fn active_parameter_index(signature: &SignatureOption, argument_index: usize) -> u32 {
+    if signature.parameters.is_empty() {
         0
     } else {
-        let index = candidate
-            .argument_spans
-            .iter()
-            .position(|span| offset <= span.end)
-            .unwrap_or(candidate.argument_spans.len());
-        let index = (index + candidate.active_offset).min(candidate.parameters.len() - 1);
+        let index = (argument_index + signature.active_offset).min(signature.parameters.len() - 1);
         u32::try_from(index).unwrap_or(0)
-    };
-    Some(DocumentSignatureHelp {
-        label: candidate.label.clone(),
-        parameters: candidate.parameters.clone(),
-        active_parameter: active,
-    })
+    }
+}
+
+fn select_active_signature(
+    signatures: &[SignatureOption],
+    argument_index: usize,
+    argument_count: usize,
+) -> usize {
+    if let Some(index) = signatures.iter().position(|signature| {
+        signature.parameters.len() == argument_count + signature.active_offset
+    }) {
+        return index;
+    }
+    if let Some(index) = signatures
+        .iter()
+        .position(|signature| signature.parameters.len() > argument_index + signature.active_offset)
+    {
+        return index;
+    }
+    0
 }
 
 fn collect_program(context: &SignatureContext<'_>, candidates: &mut Vec<Candidate>) {
@@ -220,14 +297,13 @@ fn collect_statement(
         }
         Stmt::State(declaration) => collect_expression(&declaration.value, context, candidates),
         Stmt::Await(await_statement) => {
-            if let Some((label, parameters)) = context.signature_for_path(&await_statement.callee) {
+            let signatures = context.signature_for_path(&await_statement.callee);
+            if !signatures.is_empty() {
                 candidates.push(Candidate {
                     span: await_statement.span,
                     callee_end: await_statement.callee.span.end,
-                    label,
-                    parameters,
+                    signatures,
                     argument_spans: vec![await_statement.ticks.span()],
-                    active_offset: 0,
                 });
             }
             collect_expression(&await_statement.ticks, context, candidates);
@@ -308,41 +384,38 @@ fn collect_call(call: &CallStmt, context: &SignatureContext<'_>, candidates: &mu
                     .zip(type_segments.last())
                     .map_or(call.callee.span, |(first, last)| first.span.join(last.span)),
             };
-            if let Some((label, parameters, active_offset)) =
-                context.associated_signature(&type_path, &name.text)
-            {
+            let signatures = context.associated_signature(&type_path, &name.text);
+            if !signatures.is_empty() {
                 candidates.push(Candidate {
                     span: call.span,
                     callee_end: name.span.end,
-                    label,
-                    parameters,
+                    signatures,
                     argument_spans,
-                    active_offset,
                 });
             }
         }
-    } else if let Some((label, parameters)) = context.signature_for_path(&call.callee) {
-        candidates.push(Candidate {
-            span: call.span,
-            callee_end: call.callee.span.end,
-            label,
-            parameters,
-            argument_spans,
-            active_offset: 0,
-        });
-    } else if call.callee.segments.len() >= 2
-        && let Some(name) = call.callee.segments.last()
-        && let Some((label, parameters, active_offset)) =
-            context.method_signature_by_name(&name.text)
-    {
-        candidates.push(Candidate {
-            span: call.span,
-            callee_end: name.span.end,
-            label,
-            parameters,
-            argument_spans,
-            active_offset,
-        });
+    } else {
+        let signatures = context.signature_for_path(&call.callee);
+        if !signatures.is_empty() {
+            candidates.push(Candidate {
+                span: call.span,
+                callee_end: call.callee.span.end,
+                signatures,
+                argument_spans,
+            });
+        } else if call.callee.segments.len() >= 2
+            && let Some(name) = call.callee.segments.last()
+        {
+            let signatures = context.method_signature_by_name(&name.text);
+            if !signatures.is_empty() {
+                candidates.push(Candidate {
+                    span: call.span,
+                    callee_end: name.span.end,
+                    signatures,
+                    argument_spans,
+                });
+            }
+        }
     }
     for argument in &call.args {
         collect_call_argument(argument, context, candidates);
@@ -423,16 +496,13 @@ fn collect_expression(
             ..
         } => {
             collect_expression(receiver, context, candidates);
-            if let Some((label, parameters, active_offset)) =
-                context.method_signature_by_name(&method.text)
-            {
+            let signatures = context.method_signature_by_name(&method.text);
+            if !signatures.is_empty() {
                 candidates.push(Candidate {
                     span: *span,
                     callee_end: method.span.end,
-                    label,
-                    parameters,
+                    signatures,
                     argument_spans: args.iter().map(ValueExpr::span).collect(),
-                    active_offset,
                 });
             }
             for argument in args {
@@ -460,28 +530,26 @@ fn collect_expression(
             callee, args, span, ..
         } => {
             let argument_spans: Vec<Span> = args.iter().map(|argument| argument.span).collect();
-            if let Some((label, parameters)) = context.signature_for_path(callee) {
+            let signatures = context.signature_for_path(callee);
+            if !signatures.is_empty() {
                 candidates.push(Candidate {
                     span: *span,
                     callee_end: callee.span.end,
-                    label,
-                    parameters,
+                    signatures,
                     argument_spans,
-                    active_offset: 0,
                 });
             } else if callee.segments.len() >= 2
                 && let Some(name) = callee.segments.last()
-                && let Some((label, parameters, active_offset)) =
-                    context.method_signature_by_name(&name.text)
             {
-                candidates.push(Candidate {
-                    span: *span,
-                    callee_end: name.span.end,
-                    label,
-                    parameters,
-                    argument_spans,
-                    active_offset,
-                });
+                let signatures = context.method_signature_by_name(&name.text);
+                if !signatures.is_empty() {
+                    candidates.push(Candidate {
+                        span: *span,
+                        callee_end: name.span.end,
+                        signatures,
+                        argument_spans,
+                    });
+                }
             }
             for argument in args {
                 collect_call_argument(argument, context, candidates);
@@ -494,16 +562,13 @@ fn collect_expression(
             span,
             ..
         } => {
-            if let Some((label, parameters, active_offset)) =
-                context.associated_signature(type_path, &name.text)
-            {
+            let signatures = context.associated_signature(type_path, &name.text);
+            if !signatures.is_empty() {
                 candidates.push(Candidate {
                     span: *span,
                     callee_end: name.span.end,
-                    label,
-                    parameters,
+                    signatures,
                     argument_spans: args.iter().map(|argument| argument.span).collect(),
-                    active_offset,
                 });
             }
             for argument in args {
@@ -604,36 +669,51 @@ fn collect_predicate(
 }
 
 impl SignatureContext<'_> {
-    fn signature_for_path(&self, path: &Path) -> Option<(String, Vec<String>)> {
+    fn signature_for_path(&self, path: &Path) -> Vec<SignatureOption> {
         if self.module_graph.is_some() {
-            if let Some(signature) = self.module_signature(path) {
-                return Some(signature);
+            let module = self.module_signature(path);
+            if !module.is_empty() {
+                return module;
             }
-            if let Some(signature) = self.local_signature(path) {
-                return Some(signature);
+            let local = self.local_signature(path);
+            if !local.is_empty() {
+                return local;
             }
-            return builtin_signature(path);
+            return builtin_signature(path).map_or_else(Vec::new, |(label, parameters)| {
+                vec![SignatureOption::function(label, parameters)]
+            });
         }
-        if let Some(signature) = builtin_signature(path) {
-            return Some(signature);
+        if let Some((label, parameters)) = builtin_signature(path) {
+            return vec![SignatureOption::function(label, parameters)];
         }
         self.local_signature(path)
     }
 
-    fn local_signature(&self, path: &Path) -> Option<(String, Vec<String>)> {
+    fn local_signature(&self, path: &Path) -> Vec<SignatureOption> {
         if path.segments.len() != 1 {
-            return None;
+            return Vec::new();
         }
         self.program
             .functions
             .iter()
-            .find(|function| function.name.text == path.segments[0].text)
-            .map(function_signature)
+            .filter(|function| function.name.text == path.segments[0].text)
+            .map(|function| {
+                let (label, parameters) = function_signature(function);
+                SignatureOption::function(label, parameters)
+            })
+            .collect()
     }
 
-    fn local_method_for_type(&self, type_path: &Path, name: &str) -> Option<(String, &FnDecl)> {
+    fn local_methods_for_type(&self, type_path: &Path, name: &str) -> Vec<SignatureOption> {
         let type_label = type_path.joined();
-        let type_name = type_path.segments.last()?.text.as_str();
+        let Some(type_name) = type_path
+            .segments
+            .last()
+            .map(|segment| segment.text.as_str())
+        else {
+            return Vec::new();
+        };
+        let mut signatures = Vec::new();
         for implementation in &self.program.impls {
             let matches = implementation.target.joined() == type_label
                 || (type_path.segments.len() == 1
@@ -645,38 +725,58 @@ impl SignatureContext<'_> {
             if !matches {
                 continue;
             }
-            if let Some(method) = implementation
+            for method in implementation
                 .methods
                 .iter()
-                .find(|method| method.name.text == name)
+                .filter(|method| method.name.text == name)
             {
-                return Some((impl_method_type_label(implementation), method));
+                signatures.push(SignatureOption::method(method_signature(
+                    &impl_method_type_label(implementation),
+                    method,
+                )));
             }
         }
-        None
+        signatures
     }
 
-    fn associated_signature(
-        &self,
-        type_path: &Path,
-        name: &str,
-    ) -> Option<(String, Vec<String>, usize)> {
+    fn associated_signature(&self, type_path: &Path, name: &str) -> Vec<SignatureOption> {
         let type_label = type_path.joined();
-        if let Some((label, method)) = self.local_method_for_type(type_path, name) {
-            return Some(method_signature(&label, method));
+        let local = self.local_methods_for_type(type_path, name);
+        if !local.is_empty() {
+            return local;
         }
-        if let Some(declaration) = self.program.traits.iter().find(|declaration| {
-            type_path.segments.len() == 1 && declaration.name.text == type_path.segments[0].text
-        }) && let Some(method) = declaration
-            .methods
-            .iter()
-            .find(|method| method.name.text == name)
+        if type_path.segments.len() == 1
+            && let Some(declaration) = self
+                .program
+                .traits
+                .iter()
+                .find(|declaration| declaration.name.text == type_path.segments[0].text)
         {
-            return Some(method_signature(&declaration.name.text, method));
+            let trait_methods: Vec<SignatureOption> = declaration
+                .methods
+                .iter()
+                .filter(|method| method.name.text == name)
+                .map(|method| {
+                    SignatureOption::method(method_signature(&declaration.name.text, method))
+                })
+                .collect();
+            if !trait_methods.is_empty() {
+                return trait_methods;
+            }
         }
-        let graph = self.module_graph?;
-        let current = self.current_module?;
-        let type_name = type_path.segments.last()?.text.as_str();
+        let Some(graph) = self.module_graph else {
+            return Vec::new();
+        };
+        let Some(current) = self.current_module else {
+            return Vec::new();
+        };
+        let Some(type_name) = type_path
+            .segments
+            .last()
+            .map(|segment| segment.text.as_str())
+        else {
+            return Vec::new();
+        };
         let definer = if type_path.segments.len() == 1 {
             if current
                 .program
@@ -688,10 +788,17 @@ impl SignatureContext<'_> {
                     .enums
                     .iter()
                     .any(|enumeration| enumeration.name.text == type_name)
+                || current
+                    .program
+                    .traits
+                    .iter()
+                    .any(|declaration| declaration.name.text == type_name)
             {
                 current.id.clone()
+            } else if let Some(definer) = current.imported_type_names.get(type_name) {
+                definer.clone()
             } else {
-                current.imported_type_names.get(type_name)?.clone()
+                return Vec::new();
             }
         } else if type_path.segments.len() == 3 {
             ModuleId {
@@ -699,61 +806,97 @@ impl SignatureContext<'_> {
                 stem: type_path.segments[1].text.clone(),
             }
         } else {
-            return None;
+            return Vec::new();
         };
-        if let Some((_, method)) = graph.method_declaration(&definer, type_name, name) {
-            return Some(method_signature(&type_label, method));
-        }
-        let (_, method) = graph.trait_method_declaration(&definer, type_name, name)?;
-        Some(method_signature(&type_label, method))
+        let mut signatures: Vec<SignatureOption> = graph
+            .method_declarations(&definer, type_name, name)
+            .into_iter()
+            .map(|(_, method)| SignatureOption::method(method_signature(&type_label, method)))
+            .collect();
+        signatures.extend(
+            graph
+                .trait_method_declarations(&definer, type_name, name)
+                .into_iter()
+                .map(|(_, method)| SignatureOption::method(method_signature(&type_label, method))),
+        );
+        signatures
     }
 
-    fn method_signature_by_name(&self, name: &str) -> Option<(String, Vec<String>, usize)> {
+    fn method_signature_by_name(&self, name: &str) -> Vec<SignatureOption> {
+        let mut signatures = Vec::new();
         for implementation in &self.program.impls {
-            if let Some(method) = implementation
+            for method in implementation
                 .methods
                 .iter()
-                .find(|method| method.name.text == name)
+                .filter(|method| method.name.text == name)
             {
-                return Some(method_signature(
+                signatures.push(SignatureOption::method(method_signature(
                     &impl_method_type_label(implementation),
                     method,
-                ));
+                )));
             }
         }
         for declaration in &self.program.traits {
-            if let Some(method) = declaration
+            for method in declaration
                 .methods
                 .iter()
-                .find(|method| method.name.text == name)
+                .filter(|method| method.name.text == name)
             {
-                return Some(method_signature(&declaration.name.text, method));
+                signatures.push(SignatureOption::method(method_signature(
+                    &declaration.name.text,
+                    method,
+                )));
             }
         }
-        let graph = self.module_graph?;
-        if let Some((_, type_name, method)) = graph.method_by_name(name) {
-            return Some(method_signature(type_name, method));
+        if !signatures.is_empty() {
+            return signatures;
         }
-        let (_, trait_name, method) = graph.trait_method_by_name(name)?;
-        Some(method_signature(trait_name, method))
+        let Some(graph) = self.module_graph else {
+            return signatures;
+        };
+        for (_, type_name, method) in graph.methods_by_name(name) {
+            signatures.push(SignatureOption::method(method_signature(type_name, method)));
+        }
+        for (_, trait_name, method) in graph.trait_methods_by_name(name) {
+            signatures.push(SignatureOption::method(method_signature(
+                trait_name, method,
+            )));
+        }
+        signatures
     }
 
-    fn module_signature(&self, path: &Path) -> Option<(String, Vec<String>)> {
-        let graph = self.module_graph?;
+    fn module_signature(&self, path: &Path) -> Vec<SignatureOption> {
+        let Some(graph) = self.module_graph else {
+            return Vec::new();
+        };
         if path.segments.len() == 1 {
-            let current = self.current_module?;
-            let (_, function) = graph.imported_function(current, &path.segments[0].text)?;
-            return Some(function_signature(function));
+            let Some(current) = self.current_module else {
+                return Vec::new();
+            };
+            return graph
+                .imported_functions(current, &path.segments[0].text)
+                .into_iter()
+                .map(|(_, function)| {
+                    let (label, parameters) = function_signature(function);
+                    SignatureOption::function(label, parameters)
+                })
+                .collect();
         }
         if path.segments.len() == 3 {
             let id = ModuleId {
                 namespace: path.segments[0].text.clone(),
                 stem: path.segments[1].text.clone(),
             };
-            let (_, function) = graph.exported_function(&id, &path.segments[2].text)?;
-            return Some(function_signature(function));
+            return graph
+                .exported_functions(&id, &path.segments[2].text)
+                .into_iter()
+                .map(|(_, function)| {
+                    let (label, parameters) = function_signature(function);
+                    SignatureOption::function(label, parameters)
+                })
+                .collect();
         }
-        None
+        Vec::new()
     }
 }
 

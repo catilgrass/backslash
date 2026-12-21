@@ -9,12 +9,15 @@ use lang_frontend::{
 };
 use std::collections::BTreeMap;
 
+type MethodIndexKey = (ModuleId, String, String);
+type MethodPosition = (usize, usize, usize);
+
 pub struct GraphModules {
     resolution: ModuleResolution,
     by_id: BTreeMap<ModuleId, usize>,
     by_path: BTreeMap<String, usize>,
-    method_index: BTreeMap<(ModuleId, String, String), (usize, usize, usize)>,
-    trait_method_index: BTreeMap<String, (usize, usize, usize)>,
+    method_index: BTreeMap<MethodIndexKey, Vec<MethodPosition>>,
+    trait_method_index: BTreeMap<String, Vec<MethodPosition>>,
 }
 
 impl GraphModules {
@@ -28,8 +31,8 @@ impl GraphModules {
             by_id.insert(module.id.clone(), index);
             by_path.insert(module.path.clone(), index);
         }
-        let mut method_index = BTreeMap::new();
-        let mut trait_method_index = BTreeMap::new();
+        let mut method_index: BTreeMap<MethodIndexKey, Vec<MethodPosition>> = BTreeMap::new();
+        let mut trait_method_index: BTreeMap<String, Vec<MethodPosition>> = BTreeMap::new();
         for (module_index, module) in resolution.modules.iter().enumerate() {
             for (impl_index, implementation) in module.program.impls.iter().enumerate() {
                 let Some((definer, type_name)) =
@@ -38,17 +41,18 @@ impl GraphModules {
                     continue;
                 };
                 for (method_position, method) in implementation.methods.iter().enumerate() {
-                    method_index.insert(
-                        (definer.clone(), type_name.clone(), method.name.text.clone()),
-                        (module_index, impl_index, method_position),
-                    );
+                    method_index
+                        .entry((definer.clone(), type_name.clone(), method.name.text.clone()))
+                        .or_default()
+                        .push((module_index, impl_index, method_position));
                 }
             }
             for (trait_index, declaration) in module.program.traits.iter().enumerate() {
                 for (method_position, method) in declaration.methods.iter().enumerate() {
                     trait_method_index
                         .entry(method.name.text.clone())
-                        .or_insert((module_index, trait_index, method_position));
+                        .or_default()
+                        .push((module_index, trait_index, method_position));
                 }
             }
         }
@@ -59,6 +63,14 @@ impl GraphModules {
             method_index,
             trait_method_index,
         }
+    }
+
+    pub fn modules_in_namespace(&self, namespace: &str) -> Vec<&ResolvedModule> {
+        self.resolution
+            .modules
+            .iter()
+            .filter(|module| module.id.namespace == namespace)
+            .collect()
     }
 
     pub fn module_by_path(&self, path: &str) -> Option<&ResolvedModule> {
@@ -73,21 +85,24 @@ impl GraphModules {
             .and_then(|index| self.resolution.modules.get(*index))
     }
 
-    pub fn exported_function(
-        &self,
-        id: &ModuleId,
-        name: &str,
-    ) -> Option<(&ResolvedModule, &FnDecl)> {
-        let module = self.module_by_id(id)?;
+    fn module_functions(&self, id: &ModuleId, name: &str) -> Vec<(&ResolvedModule, &FnDecl)> {
+        let Some(module) = self.module_by_id(id) else {
+            return Vec::new();
+        };
         if !module.exports.contains(name) {
-            return None;
+            return Vec::new();
         }
         module
             .program
             .functions
             .iter()
-            .find(|function| function.name.text == name)
+            .filter(|function| function.name.text == name)
             .map(|function| (module, function))
+            .collect()
+    }
+
+    pub fn exported_functions(&self, id: &ModuleId, name: &str) -> Vec<(&ResolvedModule, &FnDecl)> {
+        self.module_functions(id, name)
     }
 
     pub fn exported_constant(
@@ -107,13 +122,15 @@ impl GraphModules {
             .map(|constant| (module, constant))
     }
 
-    pub fn imported_function(
+    pub fn imported_functions(
         &self,
         current: &ResolvedModule,
         name: &str,
-    ) -> Option<(&ResolvedModule, &FnDecl)> {
-        let target = current.imported_names.get(name)?;
-        self.exported_function(target, name)
+    ) -> Vec<(&ResolvedModule, &FnDecl)> {
+        let Some(target) = current.imported_names.get(name) else {
+            return Vec::new();
+        };
+        self.exported_functions(target, name)
     }
 
     pub fn imported_constant(
@@ -173,30 +190,51 @@ impl GraphModules {
         self.exported_struct(target, name)
     }
 
-    pub fn method_declaration(
+    fn method_entry(
+        &self,
+        module_index: usize,
+        impl_index: usize,
+        method_position: usize,
+    ) -> Option<(&ResolvedModule, &FnDecl)> {
+        let module = self.resolution.modules.get(module_index)?;
+        let implementation = module.program.impls.get(impl_index)?;
+        let declaration = implementation.methods.get(method_position)?;
+        Some((module, declaration))
+    }
+
+    pub fn method_declarations(
         &self,
         definer: &ModuleId,
         type_name: &str,
         method: &str,
-    ) -> Option<(&ResolvedModule, &FnDecl)> {
-        let &(module_index, impl_index, method_index) =
+    ) -> Vec<(&ResolvedModule, &FnDecl)> {
+        let Some(entries) =
             self.method_index
-                .get(&(definer.clone(), type_name.to_owned(), method.to_owned()))?;
-        let module = self.resolution.modules.get(module_index)?;
-        let implementation = module.program.impls.get(impl_index)?;
-        let declaration = implementation.methods.get(method_index)?;
-        Some((module, declaration))
+                .get(&(definer.clone(), type_name.to_owned(), method.to_owned()))
+        else {
+            return Vec::new();
+        };
+        entries
+            .iter()
+            .filter_map(|&(module_index, impl_index, method_position)| {
+                self.method_entry(module_index, impl_index, method_position)
+            })
+            .collect()
     }
 
-    pub fn method_by_name(&self, method: &str) -> Option<(&ResolvedModule, &str, &FnDecl)> {
-        let ((_, type_name, _), &(module_index, impl_index, method_index)) = self
-            .method_index
+    pub fn methods_by_name(&self, method: &str) -> Vec<(&ResolvedModule, &str, &FnDecl)> {
+        self.method_index
             .iter()
-            .find(|((_, _, candidate), _)| candidate == method)?;
-        let module = self.resolution.modules.get(module_index)?;
-        let implementation = module.program.impls.get(impl_index)?;
-        let declaration = implementation.methods.get(method_index)?;
-        Some((module, type_name.as_str(), declaration))
+            .filter(|((_, _, candidate), _)| candidate == method)
+            .flat_map(|((_, type_name, _), entries)| {
+                entries
+                    .iter()
+                    .filter_map(move |&(module_index, impl_index, method_position)| {
+                        self.method_entry(module_index, impl_index, method_position)
+                            .map(|(module, declaration)| (module, type_name.as_str(), declaration))
+                    })
+            })
+            .collect()
     }
 
     pub fn exported_trait(
@@ -225,26 +263,36 @@ impl GraphModules {
         self.exported_trait(target, name)
     }
 
-    pub fn trait_method_declaration(
+    pub fn trait_method_declarations(
         &self,
         definer: &ModuleId,
         trait_name: &str,
         method: &str,
-    ) -> Option<(&ResolvedModule, &FnDecl)> {
-        let (module, declaration) = self.exported_trait(definer, trait_name)?;
+    ) -> Vec<(&ResolvedModule, &FnDecl)> {
+        let Some((module, declaration)) = self.exported_trait(definer, trait_name) else {
+            return Vec::new();
+        };
         declaration
             .methods
             .iter()
-            .find(|candidate| candidate.name.text == method)
+            .filter(|candidate| candidate.name.text == method)
             .map(|candidate| (module, candidate))
+            .collect()
     }
 
-    pub fn trait_method_by_name(&self, method: &str) -> Option<(&ResolvedModule, &str, &FnDecl)> {
-        let &(module_index, trait_index, method_index) = self.trait_method_index.get(method)?;
-        let module = self.resolution.modules.get(module_index)?;
-        let declaration = module.program.traits.get(trait_index)?;
-        let method = declaration.methods.get(method_index)?;
-        Some((module, declaration.name.text.as_str(), method))
+    pub fn trait_methods_by_name(&self, method: &str) -> Vec<(&ResolvedModule, &str, &FnDecl)> {
+        let Some(entries) = self.trait_method_index.get(method) else {
+            return Vec::new();
+        };
+        entries
+            .iter()
+            .filter_map(|&(module_index, trait_index, method_position)| {
+                let module = self.resolution.modules.get(module_index)?;
+                let declaration = module.program.traits.get(trait_index)?;
+                let method = declaration.methods.get(method_position)?;
+                Some((module, declaration.name.text.as_str(), method))
+            })
+            .collect()
     }
 }
 

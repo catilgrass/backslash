@@ -423,6 +423,9 @@ pub struct Function {
     pub name: String,
     /// Source-level public name when it differs from the canonical name.
     pub public_name: Option<String>,
+    /// Canonical source-level group name when this function is an overload
+    /// member, or `None` for an unoverloaded declaration.
+    pub overload_group: Option<String>,
     /// Whether the backend exports the function as a public Minecraft function.
     ///
     /// Public module functions use `public_name` in their namespace. `main` is
@@ -812,6 +815,7 @@ fn lower_hook(analyzed: &AnalyzedHook, namespace: &str) -> Hook {
         function: Function {
             name: analyzed.function_name.clone(),
             public_name: None,
+            overload_group: None,
             public: false,
             local_count,
             parameter_count: 0,
@@ -830,9 +834,14 @@ fn lower_function(analyzed: &AnalyzedFunction) -> Function {
         builder.blocks[current].terminator = Terminator::Return;
     }
     let local_count = builder.next_slot;
+    let overload_group = analyzed
+        .name
+        .split_once(".__bs_ov_")
+        .map(|(group, _)| group.to_owned());
     Function {
         name: analyzed.name.clone(),
         public_name: analyzed.public_name.clone(),
+        overload_group,
         public: analyzed.public,
         local_count,
         parameter_count: analyzed.parameter_count,

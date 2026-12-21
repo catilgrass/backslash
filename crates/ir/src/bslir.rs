@@ -285,6 +285,13 @@ fn write_function(output: &mut String, indent: usize, function: &Function) {
             &format!("public_name={}", quote(public_name)),
         );
     }
+    if let Some(overload_group) = &function.overload_group {
+        write_line(
+            output,
+            indent + 1,
+            &format!("overload_group={}", quote(overload_group)),
+        );
+    }
     write_line(output, indent + 1, &format!("public={}", function.public));
     write_line(
         output,
@@ -1379,6 +1386,9 @@ impl<'a> Parser<'a> {
             name,
             public_name: fields
                 .take_optional_string_default("public_name")
+                .map_err(|message| Self::error(header_offset, message))?,
+            overload_group: fields
+                .take_optional_string_default("overload_group")
                 .map_err(|message| Self::error(header_offset, message))?,
             public: fields
                 .take_bool("public")

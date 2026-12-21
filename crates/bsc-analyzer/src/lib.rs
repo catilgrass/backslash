@@ -38,7 +38,8 @@ pub use semantic_tokens::{
     semantic_tokens_with_target,
 };
 pub use signature::{
-    DocumentSignatureHelp, signature_help, signature_help_in_graph, signature_help_with_target,
+    DocumentSignature, DocumentSignatureHelp, signature_help, signature_help_in_graph,
+    signature_help_with_target,
 };
 
 /// Backend profile and exact version used by read-only document queries.

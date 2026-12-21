@@ -7,6 +7,7 @@ fn function(name: &str, public: bool) -> Function {
     Function {
         name: name.to_owned(),
         public_name: None,
+        overload_group: None,
         public,
         local_count: 0,
         parameter_count: 0,

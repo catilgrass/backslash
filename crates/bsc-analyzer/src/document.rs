@@ -7,11 +7,12 @@ use crate::{
 };
 use lang_frontend::modules::{ModuleId, ResolvedModule, canonical_bool_source};
 use lang_frontend::{
-    Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, ConstExpr, Diagnostic, EnumDecl,
-    ExecuteStmt, FnDecl, HookDecl, ImplDecl, IntExpr, Name, NbtExpr, ParamType, Path,
-    PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr, SelectorValue, Span,
-    StateDecl, Stmt, StructDecl, TextExpr, TokenKind, TraitDecl, TypeParamDecl, TypeRef, ValueExpr,
-    ValueType, WhileStmt, codes, lex, parse,
+    Block, CallArg, CallArgValue, CallStmt, CheckedType, Condition, ConstDecl, ConstExpr,
+    Diagnostic, EnumDecl, ExecuteStmt, FnDecl, HookDecl, ImplDecl, IntExpr, Name, NbtExpr,
+    ParamType, Path, PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr,
+    SelectorValue, Span, StateDecl, Stmt, StructDecl, TextExpr, TokenKind, TraitDecl,
+    TypeParamDecl, TypeRef, ValueExpr, ValueType, WhileStmt, codes, lex, parse,
+    public_overload_name_for_types, type_identity_key,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -514,7 +515,7 @@ impl DocumentAnalysis {
     /// Returns declarations visible at `offset`, with nearer local names winning.
     #[must_use]
     pub fn visible_definitions(&self, offset: usize) -> Vec<&DocumentDefinition> {
-        let mut visible: BTreeMap<&str, &DocumentDefinition> = BTreeMap::new();
+        let mut visible: BTreeMap<&str, Vec<&DocumentDefinition>> = BTreeMap::new();
         for definition in self
             .imported_definitions
             .iter()
@@ -524,15 +525,21 @@ impl DocumentAnalysis {
                 && offset <= definition.scope.end
                 && definition.visible_from <= offset
             {
-                let replace = visible
-                    .get(definition.name.as_str())
-                    .is_none_or(|current| current.visible_from <= definition.visible_from);
-                if replace {
-                    visible.insert(definition.name.as_str(), definition);
+                let entries = visible.entry(definition.name.as_str()).or_default();
+                match entries.first() {
+                    None => entries.push(definition),
+                    Some(current) if definition.visible_from > current.visible_from => {
+                        entries.clear();
+                        entries.push(definition);
+                    }
+                    Some(current) if definition.visible_from == current.visible_from => {
+                        entries.push(definition);
+                    }
+                    Some(_) => {}
                 }
             }
         }
-        visible.into_values().collect()
+        visible.into_values().flatten().collect()
     }
 }
 
@@ -1020,6 +1027,181 @@ struct MethodReturnInfo {
     enum_type: Option<EnumTypeRef>,
 }
 
+impl MethodReturnInfo {
+    const fn is_empty(&self) -> bool {
+        self.struct_type.is_none() && self.array_element.is_none() && self.enum_type.is_none()
+    }
+}
+
+#[derive(Clone)]
+struct OverloadTarget {
+    span: Span,
+    detail: String,
+    parameters: Vec<ParamType>,
+    has_receiver: bool,
+}
+
+#[derive(Clone, Copy)]
+enum OverloadCallMode {
+    Plain,
+    Method,
+    Associated,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ArgumentKind {
+    Selector,
+    Text,
+    Int,
+    Bool,
+    Unknown,
+}
+
+fn int_expression_argument_kind(expression: &IntExpr) -> ArgumentKind {
+    match expression {
+        IntExpr::BoolLiteral { .. } => ArgumentKind::Bool,
+        IntExpr::Literal { .. }
+        | IntExpr::Neg { .. }
+        | IntExpr::Binary { .. }
+        | IntExpr::EntityNbtInt { .. }
+        | IntExpr::BlockNbtInt { .. }
+        | IntExpr::EntityScore { .. }
+        | IntExpr::EntityCount { .. }
+        | IntExpr::BlockMatches { .. }
+        | IntExpr::PositionInt { .. }
+        | IntExpr::LocationScore { .. }
+        | IntExpr::GlobalScore { .. }
+        | IntExpr::PredicateMatches { .. }
+        | IntExpr::BlockNbtMatches { .. }
+        | IntExpr::GameTime { .. }
+        | IntExpr::GameRule { .. } => ArgumentKind::Int,
+        IntExpr::Group { inner, .. } => int_expression_argument_kind(inner),
+        IntExpr::Cast { ty, .. } => match ty {
+            TypeRef::Int => ArgumentKind::Int,
+            TypeRef::Bool => ArgumentKind::Bool,
+            _ => ArgumentKind::Unknown,
+        },
+        IntExpr::EnumVariant { path, .. } => {
+            if path
+                .segments
+                .last()
+                .is_some_and(|segment| segment.text == "Bool")
+            {
+                ArgumentKind::Bool
+            } else {
+                ArgumentKind::Unknown
+            }
+        }
+        _ => ArgumentKind::Unknown,
+    }
+}
+
+fn call_argument_kind(argument: &CallArg) -> ArgumentKind {
+    match &argument.value {
+        CallArgValue::Selector(_) => ArgumentKind::Selector,
+        CallArgValue::Text(_) | CallArgValue::TextExpr(_) => ArgumentKind::Text,
+        CallArgValue::Bool(_) => ArgumentKind::Bool,
+        CallArgValue::Int(expression) => int_expression_argument_kind(expression),
+        CallArgValue::Select(_) | CallArgValue::Nbt(_) | CallArgValue::SelfValue => {
+            ArgumentKind::Unknown
+        }
+    }
+}
+
+const fn argument_matches_parameter(kind: ArgumentKind, parameter: &ParamType) -> bool {
+    match parameter {
+        ParamType::Selector => matches!(kind, ArgumentKind::Selector | ArgumentKind::Unknown),
+        ParamType::Text => matches!(kind, ArgumentKind::Text | ArgumentKind::Unknown),
+        ParamType::ConstInt => matches!(kind, ArgumentKind::Int | ArgumentKind::Unknown),
+        ParamType::Value(ty) => match ty {
+            TypeRef::Int => matches!(kind, ArgumentKind::Int | ArgumentKind::Unknown),
+            TypeRef::Bool => matches!(kind, ArgumentKind::Bool | ArgumentKind::Unknown),
+            _ => true,
+        },
+    }
+}
+
+const fn overload_target(
+    span: Span,
+    detail: String,
+    parameters: Vec<ParamType>,
+    has_receiver: bool,
+) -> OverloadTarget {
+    OverloadTarget {
+        span,
+        detail,
+        parameters,
+        has_receiver,
+    }
+}
+
+fn function_overload_target(function: &FnDecl, detail: String) -> OverloadTarget {
+    overload_target(
+        function.name.span,
+        detail,
+        function
+            .params
+            .iter()
+            .map(|param| param.ty.clone())
+            .collect(),
+        false,
+    )
+}
+
+fn method_overload_target(method: &FnDecl, detail: String) -> OverloadTarget {
+    overload_target(
+        method.name.span,
+        detail,
+        method.params.iter().map(|param| param.ty.clone()).collect(),
+        method.receiver.is_some(),
+    )
+}
+
+fn overload_offset(target: &OverloadTarget, mode: OverloadCallMode) -> Option<usize> {
+    match mode {
+        OverloadCallMode::Plain => (!target.has_receiver).then_some(0),
+        OverloadCallMode::Method => target.has_receiver.then_some(0),
+        OverloadCallMode::Associated => Some(usize::from(target.has_receiver)),
+    }
+}
+
+fn value_expr_argument_kind(value: &ValueExpr) -> ArgumentKind {
+    match value {
+        ValueExpr::Bool(_) => ArgumentKind::Bool,
+        ValueExpr::Int(expression) => int_expression_argument_kind(expression),
+    }
+}
+
+fn call_argument_kinds(args: &[CallArg]) -> Vec<ArgumentKind> {
+    args.iter().map(call_argument_kind).collect()
+}
+
+fn select_overload_index(
+    targets: &[OverloadTarget],
+    arguments: &[ArgumentKind],
+    mode: OverloadCallMode,
+) -> Option<usize> {
+    let matches = |target: &OverloadTarget, check_types: bool| {
+        let Some(offset) = overload_offset(target, mode) else {
+            return false;
+        };
+        if offset + target.parameters.len() != arguments.len() {
+            return false;
+        }
+        !check_types
+            || target
+                .parameters
+                .iter()
+                .zip(&arguments[offset..])
+                .all(|(parameter, argument)| argument_matches_parameter(*argument, parameter))
+    };
+    targets
+        .iter()
+        .position(|target| matches(target, true))
+        .or_else(|| targets.iter().position(|target| matches(target, false)))
+        .or_else(|| (!targets.is_empty()).then_some(0))
+}
+
 struct Resolver<'a> {
     source: &'a str,
     target: DocumentTarget,
@@ -1029,7 +1211,7 @@ struct Resolver<'a> {
     definitions: Vec<DocumentDefinition>,
     imported_definitions: Vec<DocumentDefinition>,
     occurrences: Vec<DocumentOccurrence>,
-    functions: BTreeMap<String, Span>,
+    functions: BTreeMap<String, Vec<OverloadTarget>>,
     top_constants: BTreeMap<String, Span>,
     enums: BTreeMap<String, Span>,
     enum_variants: BTreeMap<(String, String), Span>,
@@ -1038,12 +1220,12 @@ struct Resolver<'a> {
     struct_field_types: BTreeMap<(String, String), TypeRef>,
     traits: BTreeMap<String, Span>,
     trait_supertraits: BTreeMap<String, Vec<TypeRef>>,
-    trait_methods: BTreeMap<(String, String), (Span, String)>,
+    trait_methods: BTreeMap<(String, String), Vec<OverloadTarget>>,
     trait_associated_types: BTreeMap<(String, String), Span>,
     current_trait: Option<String>,
     current_type_param_bounds: BTreeMap<String, Vec<TypeRef>>,
-    methods: BTreeMap<(String, String), (Span, String)>,
-    method_returns: BTreeMap<(String, String), MethodReturnInfo>,
+    methods: BTreeMap<(String, String), Vec<OverloadTarget>>,
+    method_returns: BTreeMap<(String, String), Vec<MethodReturnInfo>>,
     top_constant_struct_types: BTreeMap<String, StructTypeRef>,
     top_constant_array_element_struct_types: BTreeMap<String, StructTypeRef>,
     scopes: Vec<Scope>,
@@ -1152,6 +1334,34 @@ impl<'a> Resolver<'a> {
         source_snippet(self.source, span)
     }
 
+    fn current_public_names(&self, program: &Program) -> BTreeMap<(usize, usize), String> {
+        match self
+            .module_context
+            .and_then(|context| context.current.map(|current| (context, current)))
+        {
+            Some((context, current)) => {
+                public_names_in_namespace(Some(context.graph), Some(current), program)
+            }
+            None => public_names_in_namespace(None, None, program),
+        }
+    }
+
+    fn module_public_names(&self, module: &ResolvedModule) -> BTreeMap<(usize, usize), String> {
+        let graph = self.module_context.map(|context| context.graph);
+        public_names_in_namespace(graph, Some(module), &module.program)
+    }
+
+    fn external_function_detail_for(&self, module: &ResolvedModule, function: &FnDecl) -> String {
+        let public_names = self.module_public_names(module);
+        external_function_detail(
+            module,
+            function,
+            public_names
+                .get(&span_key(function.name.span))
+                .map(String::as_str),
+        )
+    }
+
     fn collect_imported_definitions(&mut self) {
         let Some(context) = self.module_context else {
             return;
@@ -1197,16 +1407,28 @@ impl<'a> Resolver<'a> {
             }
         }
         for (name, target) in &current.imported_names {
-            if let Some((module, function)) = context.graph.exported_function(target, name) {
-                self.imported_definitions.push(DocumentDefinition {
-                    name: name.clone(),
-                    kind: DocumentSymbolKind::Function,
-                    range: function.name.span,
-                    path: Some(module.path.clone()),
-                    scope,
-                    visible_from: 0,
-                    detail: external_function_detail(module, function),
-                });
+            let functions = context.graph.exported_functions(target, name);
+            if !functions.is_empty() {
+                let mut cached_path = String::new();
+                let mut cached_names = BTreeMap::new();
+                for (module, function) in functions {
+                    if module.path != cached_path {
+                        cached_names = self.module_public_names(module);
+                        cached_path.clone_from(&module.path);
+                    }
+                    let public_name = cached_names
+                        .get(&span_key(function.name.span))
+                        .map(String::as_str);
+                    self.imported_definitions.push(DocumentDefinition {
+                        name: name.clone(),
+                        kind: DocumentSymbolKind::Function,
+                        range: function.name.span,
+                        path: Some(module.path.clone()),
+                        scope,
+                        visible_from: 0,
+                        detail: external_function_detail(module, function, public_name),
+                    });
+                }
             } else if let Some((module, constant)) = context.graph.exported_constant(target, name) {
                 self.imported_definitions.push(DocumentDefinition {
                     name: name.clone(),
@@ -1224,6 +1446,7 @@ impl<'a> Resolver<'a> {
     #[allow(clippy::too_many_lines)]
     fn collect_top_level(&mut self, program: &Program) {
         let file_scope = Span::new(0, self.source.len());
+        let public_names = self.current_public_names(program);
         for declaration in &program.constants {
             let detail = self.const_detail(declaration);
             let range = declaration.name.span;
@@ -1362,14 +1585,19 @@ impl<'a> Resolver<'a> {
                     visible_from: declaration.span.start,
                     detail: detail.clone(),
                 });
-                self.trait_methods.insert(
-                    (declaration.name.text.clone(), method.name.text.clone()),
-                    (method.name.span, detail),
-                );
+                self.trait_methods
+                    .entry((declaration.name.text.clone(), method.name.text.clone()))
+                    .or_default()
+                    .push(method_overload_target(method, detail));
             }
         }
         for function in &program.functions {
-            let detail = function_detail(function);
+            let detail = function_detail(
+                function,
+                public_names
+                    .get(&span_key(function.name.span))
+                    .map(String::as_str),
+            );
             let range = function.name.span;
             self.definitions.push(DocumentDefinition {
                 name: function.name.text.clone(),
@@ -1378,9 +1606,12 @@ impl<'a> Resolver<'a> {
                 path: None,
                 scope: file_scope,
                 visible_from: 0,
-                detail,
+                detail: detail.clone(),
             });
-            self.functions.insert(function.name.text.clone(), range);
+            self.functions
+                .entry(function.name.text.clone())
+                .or_default()
+                .push(function_overload_target(function, detail));
         }
         for implementation in &program.impls {
             self.reference_type_params(&implementation.type_params);
@@ -1424,18 +1655,19 @@ impl<'a> Resolver<'a> {
                     visible_from: implementation.span.start,
                     detail: detail.clone(),
                 });
-                self.methods.insert(
-                    (type_name.clone(), method.name.text.clone()),
-                    (method.name.span, detail),
-                );
-                self.method_returns.insert(
-                    (type_name.clone(), method.name.text.clone()),
-                    MethodReturnInfo {
-                        struct_type: self.return_struct_type(&method.return_type),
-                        array_element: self.return_array_element_struct_type(&method.return_type),
-                        enum_type: self.return_enum_type(&method.return_type),
-                    },
-                );
+                self.methods
+                    .entry((type_name.clone(), method.name.text.clone()))
+                    .or_default()
+                    .push(method_overload_target(method, detail));
+                let return_info = MethodReturnInfo {
+                    struct_type: self.return_struct_type(&method.return_type),
+                    array_element: self.return_array_element_struct_type(&method.return_type),
+                    enum_type: self.return_enum_type(&method.return_type),
+                };
+                self.method_returns
+                    .entry((type_name.clone(), method.name.text.clone()))
+                    .or_default()
+                    .push(return_info);
             }
         }
         for declaration in &program.constants {
@@ -2184,10 +2416,21 @@ impl<'a> Resolver<'a> {
         method: &str,
     ) -> Option<MethodReturnInfo> {
         let context = self.module_context?;
-        let (module, declaration) = context
+        let declarations = context
             .graph
-            .method_declaration(definer, type_name, method)?;
-        Some(self.method_return_from_declaration(module, declaration))
+            .method_declarations(definer, type_name, method);
+        if declarations.is_empty() {
+            return None;
+        }
+        declarations
+            .iter()
+            .map(|(module, declaration)| self.method_return_from_declaration(module, declaration))
+            .find(|info| !info.is_empty())
+            .or_else(|| {
+                declarations.first().map(|(module, declaration)| {
+                    self.method_return_from_declaration(module, declaration)
+                })
+            })
     }
 
     fn method_return_for_named(
@@ -2204,11 +2447,15 @@ impl<'a> Resolver<'a> {
             (Some(_), None) => false,
         };
         if local_eligible
-            && let Some(info) = self
+            && let Some(infos) = self
                 .method_returns
                 .get(&(type_name.to_owned(), method.to_owned()))
         {
-            return Some(info.clone());
+            return infos
+                .iter()
+                .find(|info| !info.is_empty())
+                .or_else(|| infos.first())
+                .cloned();
         }
         self.graph_method_return(&definer?, type_name, method)
     }
@@ -2532,12 +2779,15 @@ impl<'a> Resolver<'a> {
         None
     }
 
+    #[allow(clippy::too_many_lines)]
     fn reference_resolved_method(
         &mut self,
         method: &Name,
         type_label: &str,
         type_name: &str,
         definer: Option<&ModuleId>,
+        arguments: &[ArgumentKind],
+        mode: OverloadCallMode,
     ) {
         let local_eligible = match (definer, self.module_context) {
             (None, None) => true,
@@ -2547,44 +2797,104 @@ impl<'a> Resolver<'a> {
             (None, Some(_)) | (Some(_), None) => false,
         };
         if local_eligible
-            && let Some((span, detail)) = self
+            && let Some(targets) = self
                 .methods
                 .get(&(type_name.to_owned(), method.text.clone()))
-                .cloned()
+            && let Some(index) = select_overload_index(targets, arguments, mode)
         {
-            self.add_occurrence(&method.text, method.span, Some(span), Some(detail));
+            let target = &targets[index];
+            self.add_occurrence(
+                &method.text,
+                method.span,
+                Some(target.span),
+                Some(target.detail.clone()),
+            );
             return;
         }
         if let Some(context) = self.module_context {
-            let method_lookup = || {
-                definer
-                    .and_then(|definer| {
-                        context
-                            .graph
-                            .method_declaration(definer, type_name, &method.text)
-                    })
-                    .map(|(module, declaration)| {
-                        (
+            let mut found: Option<(String, ModuleId, Span, String)> = None;
+            if let Some(definer) = definer {
+                let declarations =
+                    context
+                        .graph
+                        .method_declarations(definer, type_name, &method.text);
+                if !declarations.is_empty() {
+                    let targets: Vec<OverloadTarget> = declarations
+                        .iter()
+                        .map(|(_, declaration)| {
+                            method_overload_target(
+                                declaration,
+                                method_detail(type_label, declaration),
+                            )
+                        })
+                        .collect();
+                    if let Some(index) = select_overload_index(&targets, arguments, mode) {
+                        let (module, declaration) = declarations[index];
+                        found = Some((
                             module.path.clone(),
                             module.id.clone(),
                             declaration.name.span,
                             method_detail(type_label, declaration),
-                        )
-                    })
-                    .or_else(|| {
-                        context.graph.trait_method_by_name(&method.text).map(
-                            |(module, trait_name, declaration)| {
-                                (
-                                    module.path.clone(),
-                                    module.id.clone(),
-                                    declaration.name.span,
-                                    method_detail(trait_name, declaration),
+                        ));
+                    }
+                }
+                if found.is_none() {
+                    let declarations =
+                        context
+                            .graph
+                            .trait_method_declarations(definer, type_name, &method.text);
+                    if !declarations.is_empty() {
+                        let targets: Vec<OverloadTarget> = declarations
+                            .iter()
+                            .map(|(_, declaration)| {
+                                method_overload_target(
+                                    declaration,
+                                    method_detail(type_name, declaration),
                                 )
-                            },
-                        )
-                    })
-            };
-            if let Some((path, module_id, range, detail)) = method_lookup() {
+                            })
+                            .collect();
+                        if let Some(index) = select_overload_index(&targets, arguments, mode) {
+                            let (module, declaration) = declarations[index];
+                            found = Some((
+                                module.path.clone(),
+                                module.id.clone(),
+                                declaration.name.span,
+                                method_detail(type_name, declaration),
+                            ));
+                        }
+                    }
+                }
+            }
+            if found.is_none() {
+                let all = context.graph.trait_methods_by_name(&method.text);
+                let filtered: Vec<_> = all
+                    .iter()
+                    .copied()
+                    .filter(|(_, trait_name, _)| trait_name == &type_name)
+                    .collect();
+                let candidates = if filtered.is_empty() { all } else { filtered };
+                if !candidates.is_empty() {
+                    let targets: Vec<OverloadTarget> = candidates
+                        .iter()
+                        .map(|(_, trait_name, declaration)| {
+                            method_overload_target(
+                                declaration,
+                                method_detail(trait_name, declaration),
+                            )
+                        })
+                        .collect();
+                    if let Some(index) = select_overload_index(&targets, arguments, mode) {
+                        let (module, trait_name, declaration) = candidates[index];
+                        found = Some((
+                            module.path.clone(),
+                            module.id.clone(),
+                            declaration.name.span,
+                            method_detail(trait_name, declaration),
+                        ));
+                    }
+                }
+            }
+            if let Some((path, module_id, range, detail)) = found {
                 if context
                     .current
                     .is_some_and(|current| current.id == module_id)
@@ -2602,14 +2912,20 @@ impl<'a> Resolver<'a> {
                 return;
             }
         }
-        let trait_matches = self
-            .trait_methods
-            .iter()
-            .filter(|((_, candidate), _)| candidate == &method.text)
-            .map(|(_, (span, detail))| (*span, detail.clone()))
-            .collect::<Vec<_>>();
-        if let [(span, detail)] = trait_matches.as_slice() {
-            self.add_occurrence(&method.text, method.span, Some(*span), Some(detail.clone()));
+        let mut trait_targets = Vec::new();
+        for ((_, candidate), targets) in &self.trait_methods {
+            if candidate == &method.text {
+                trait_targets.extend(targets.iter().cloned());
+            }
+        }
+        if let Some(index) = select_overload_index(&trait_targets, arguments, mode) {
+            let target = &trait_targets[index];
+            self.add_occurrence(
+                &method.text,
+                method.span,
+                Some(target.span),
+                Some(target.detail.clone()),
+            );
             return;
         }
         self.add_occurrence(
@@ -2620,24 +2936,37 @@ impl<'a> Resolver<'a> {
         );
     }
 
-    fn reference_associated_method(&mut self, type_path: &Path, method: &Name) {
+    fn reference_associated_method(
+        &mut self,
+        type_path: &Path,
+        method: &Name,
+        arguments: &[ArgumentKind],
+    ) {
         let type_label = type_path.joined();
         let type_name = type_path
             .segments
             .last()
             .map_or_else(String::new, |segment| segment.text.clone());
         let definer = self.resolve_type_definer(type_path);
-        self.reference_resolved_method(method, &type_label, &type_name, definer.as_ref());
+        self.reference_resolved_method(
+            method,
+            &type_label,
+            &type_name,
+            definer.as_ref(),
+            arguments,
+            OverloadCallMode::Associated,
+        );
     }
 
     fn reference_method_by_receiver_type(
         &mut self,
         receiver_type: Option<&StructTypeRef>,
         method: &Name,
+        arguments: &[ArgumentKind],
     ) {
         if receiver_type.is_none()
             && let Some(trait_name) = self.current_trait.clone()
-            && self.reference_trait_method(&trait_name, method)
+            && self.reference_trait_method(&trait_name, method, arguments)
         {
             return;
         }
@@ -2654,10 +2983,22 @@ impl<'a> Resolver<'a> {
             }
             None => ("value".to_owned(), "value".to_owned(), None),
         };
-        self.reference_resolved_method(method, &type_label, &type_name, definer.as_ref());
+        self.reference_resolved_method(
+            method,
+            &type_label,
+            &type_name,
+            definer.as_ref(),
+            arguments,
+            OverloadCallMode::Method,
+        );
     }
 
-    fn reference_method_by_enum_type(&mut self, receiver_type: &EnumTypeRef, method: &Name) {
+    fn reference_method_by_enum_type(
+        &mut self,
+        receiver_type: &EnumTypeRef,
+        method: &Name,
+        arguments: &[ArgumentKind],
+    ) {
         let (type_label, type_name, definer) = match receiver_type {
             EnumTypeRef::Local(name) => (
                 name.clone(),
@@ -2670,13 +3011,37 @@ impl<'a> Resolver<'a> {
                 (name.clone(), name.clone(), Some(module_id.clone()))
             }
         };
-        self.reference_resolved_method(method, &type_label, &type_name, definer.as_ref());
+        self.reference_resolved_method(
+            method,
+            &type_label,
+            &type_name,
+            definer.as_ref(),
+            arguments,
+            OverloadCallMode::Method,
+        );
     }
 
-    fn reference_trait_method(&mut self, trait_name: &str, method: &Name) -> bool {
-        if let Some((span, detail)) = self.lookup_local_trait_method(trait_name, &method.text) {
-            self.add_occurrence(&method.text, method.span, Some(span), Some(detail));
+    fn reference_trait_method(
+        &mut self,
+        trait_name: &str,
+        method: &Name,
+        arguments: &[ArgumentKind],
+    ) -> bool {
+        let local_targets = self.local_trait_method_targets(trait_name, &method.text);
+        if let Some(index) =
+            select_overload_index(&local_targets, arguments, OverloadCallMode::Method)
+        {
+            let target = &local_targets[index];
+            self.add_occurrence(
+                &method.text,
+                method.span,
+                Some(target.span),
+                Some(target.detail.clone()),
+            );
             return true;
+        }
+        if !local_targets.is_empty() {
+            return false;
         }
         let current_id = self
             .module_context
@@ -2685,10 +3050,25 @@ impl<'a> Resolver<'a> {
         let external = self
             .external_trait_by_name(trait_name)
             .and_then(|(module, declaration)| {
-                let trait_method = declaration
+                let methods: Vec<_> = declaration
                     .methods
                     .iter()
-                    .find(|candidate| candidate.name.text == method.text)?;
+                    .filter(|candidate| candidate.name.text == method.text)
+                    .collect();
+                if methods.is_empty() {
+                    return None;
+                }
+                let targets: Vec<OverloadTarget> = methods
+                    .iter()
+                    .map(|candidate| {
+                        method_overload_target(
+                            candidate,
+                            method_detail(&declaration.name.text, candidate),
+                        )
+                    })
+                    .collect();
+                let index = select_overload_index(&targets, arguments, OverloadCallMode::Method)?;
+                let trait_method = methods[index];
                 Some((
                     module.path.clone(),
                     module.id.clone(),
@@ -2713,18 +3093,19 @@ impl<'a> Resolver<'a> {
         true
     }
 
-    fn lookup_local_trait_method(&self, trait_name: &str, method: &str) -> Option<(Span, String)> {
+    fn local_trait_method_targets(&self, trait_name: &str, method: &str) -> Vec<OverloadTarget> {
         let mut stack = vec![trait_name.to_owned()];
         let mut seen = BTreeSet::new();
+        let mut targets = Vec::new();
         while let Some(current) = stack.pop() {
             if !seen.insert(current.clone()) {
                 continue;
             }
-            if let Some((span, detail)) = self
+            if let Some(found) = self
                 .trait_methods
                 .get(&(current.clone(), method.to_owned()))
             {
-                return Some((*span, detail.clone()));
+                targets.extend(found.iter().cloned());
             }
             if let Some(supertraits) = self.trait_supertraits.get(&current) {
                 for supertrait in supertraits {
@@ -2736,10 +3117,10 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
-        None
+        targets
     }
 
-    fn walk_method_callee(&mut self, callee: &Path) -> bool {
+    fn walk_method_callee(&mut self, callee: &Path, args: &[CallArg]) -> bool {
         if callee.segments.len() < 2 {
             return false;
         }
@@ -2768,10 +3149,11 @@ impl<'a> Resolver<'a> {
         } else {
             self.reference_struct_path(&receiver_path);
         }
+        let arguments = call_argument_kinds(args);
         if let Some(receiver_enum) = receiver_enum.as_ref() {
-            self.reference_method_by_enum_type(receiver_enum, method);
+            self.reference_method_by_enum_type(receiver_enum, method, &arguments);
         } else {
-            self.reference_method_by_receiver_type(receiver_type.as_ref(), method);
+            self.reference_method_by_receiver_type(receiver_type.as_ref(), method, &arguments);
         }
         true
     }
@@ -3201,10 +3583,16 @@ impl<'a> Resolver<'a> {
                 self.walk_int_expr(receiver);
                 let receiver_type = self.int_expr_struct_type(receiver);
                 let receiver_enum = self.int_expr_enum_type(receiver);
+                let argument_kinds: Vec<ArgumentKind> =
+                    args.iter().map(value_expr_argument_kind).collect();
                 if receiver_type.is_some() {
-                    self.reference_method_by_receiver_type(receiver_type.as_ref(), method);
+                    self.reference_method_by_receiver_type(
+                        receiver_type.as_ref(),
+                        method,
+                        &argument_kinds,
+                    );
                 } else if let Some(receiver_enum) = receiver_enum.as_ref() {
-                    self.reference_method_by_enum_type(receiver_enum, method);
+                    self.reference_method_by_enum_type(receiver_enum, method, &argument_kinds);
                 } else {
                     match method.text.as_str() {
                         "len" | "push" | "concat" | "remove" => {
@@ -3222,7 +3610,7 @@ impl<'a> Resolver<'a> {
                                 Some(detail.to_owned()),
                             );
                         }
-                        _ => self.reference_method_by_receiver_type(None, method),
+                        _ => self.reference_method_by_receiver_type(None, method, &argument_kinds),
                     }
                 }
                 for argument in args {
@@ -3245,8 +3633,9 @@ impl<'a> Resolver<'a> {
                 self.reference_type_ref(ty);
             }
             IntExpr::Call { callee, args, .. } => {
-                if !self.walk_method_callee(callee) {
-                    self.reference_callee(callee);
+                let argument_kinds = call_argument_kinds(args);
+                if !self.walk_method_callee(callee, args) {
+                    self.reference_callee(callee, &argument_kinds);
                 }
                 for argument in args {
                     self.walk_call_arg(argument, false);
@@ -3259,7 +3648,8 @@ impl<'a> Resolver<'a> {
                 ..
             } => {
                 self.reference_type_path(type_path);
-                self.reference_associated_method(type_path, name);
+                let argument_kinds = call_argument_kinds(args);
+                self.reference_associated_method(type_path, name, &argument_kinds);
                 for argument in args {
                     self.walk_call_arg(argument, false);
                 }
@@ -3274,14 +3664,21 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn reference_callee(&mut self, callee: &Path) {
+    fn reference_callee(&mut self, callee: &Path, arguments: &[ArgumentKind]) {
         if callee.segments.len() == 1
-            && let Some(target) = self.functions.get(&callee.segments[0].text).copied()
+            && let Some(targets) = self.functions.get(&callee.segments[0].text).cloned()
+            && let Some(index) = select_overload_index(&targets, arguments, OverloadCallMode::Plain)
         {
-            self.add_occurrence(&callee.segments[0].text, callee.span, Some(target), None);
+            let target = &targets[index];
+            self.add_occurrence(
+                &callee.segments[0].text,
+                callee.span,
+                Some(target.span),
+                Some(target.detail.clone()),
+            );
             return;
         }
-        if let Some((name, span, target)) = self.resolve_external_function(callee) {
+        if let Some((name, span, target)) = self.resolve_external_function(callee, arguments) {
             self.add_external_occurrence(&name, span, target);
             return;
         }
@@ -3290,8 +3687,43 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn resolve_external_function(&self, path: &Path) -> Option<(String, Span, ExternalTarget)> {
-        let (module, function, name, span) = self.external_function_target(path)?;
+    fn resolve_external_function(
+        &self,
+        path: &Path,
+        arguments: &[ArgumentKind],
+    ) -> Option<(String, Span, ExternalTarget)> {
+        let context = self.module_context?;
+        let (name, span, functions) = if path.segments.len() == 1 {
+            let name = &path.segments[0];
+            let current = context.current?;
+            let functions = context.graph.imported_functions(current, &name.text);
+            (name.text.clone(), name.span, functions)
+        } else if path.segments.len() == 3 {
+            let id = ModuleId {
+                namespace: path.segments[0].text.clone(),
+                stem: path.segments[1].text.clone(),
+            };
+            let name = &path.segments[2];
+            let functions = context.graph.exported_functions(&id, &name.text);
+            (name.text.clone(), name.span, functions)
+        } else {
+            return None;
+        };
+        if functions.is_empty() {
+            return None;
+        }
+        let targets: Vec<OverloadTarget> = functions
+            .iter()
+            .map(|(module, function)| {
+                function_overload_target(
+                    function,
+                    self.external_function_detail_for(module, function),
+                )
+            })
+            .collect();
+        let index = select_overload_index(&targets, arguments, OverloadCallMode::Plain)?;
+        let detail = targets[index].detail.clone();
+        let (module, function) = functions[index];
         Some((
             name,
             span,
@@ -3299,7 +3731,7 @@ impl<'a> Resolver<'a> {
                 path: module.path.clone(),
                 range: function.name.span,
                 kind: DocumentSymbolKind::Function,
-                detail: external_function_detail(module, function),
+                detail,
             },
         ))
     }
@@ -3316,29 +3748,6 @@ impl<'a> Resolver<'a> {
                 detail: external_constant_detail(module, constant),
             },
         ))
-    }
-
-    fn external_function_target(
-        &self,
-        path: &Path,
-    ) -> Option<(&ResolvedModule, &FnDecl, String, Span)> {
-        let context = self.module_context?;
-        if path.segments.len() == 1 {
-            let name = &path.segments[0];
-            let current = context.current?;
-            let (module, function) = context.graph.imported_function(current, &name.text)?;
-            return Some((module, function, name.text.clone(), name.span));
-        }
-        if path.segments.len() == 3 {
-            let id = ModuleId {
-                namespace: path.segments[0].text.clone(),
-                stem: path.segments[1].text.clone(),
-            };
-            let name = &path.segments[2];
-            let (module, function) = context.graph.exported_function(&id, &name.text)?;
-            return Some((module, function, name.text.clone(), name.span));
-        }
-        None
     }
 
     fn external_constant_target(
@@ -3456,7 +3865,8 @@ impl<'a> Resolver<'a> {
                 span: type_span,
             };
             self.reference_type_path(&type_path);
-            self.reference_associated_method(&type_path, name);
+            let argument_kinds = call_argument_kinds(&statement.args);
+            self.reference_associated_method(&type_path, name, &argument_kinds);
             for argument in &statement.args {
                 self.walk_call_arg(argument, false);
             }
@@ -3472,8 +3882,9 @@ impl<'a> Resolver<'a> {
                 None,
                 Some("builtin anchor.destroy(anchor)".to_owned()),
             );
-        } else if !self.walk_method_callee(&statement.callee) {
-            self.reference_callee(&statement.callee);
+        } else if !self.walk_method_callee(&statement.callee, &statement.args) {
+            let argument_kinds = call_argument_kinds(&statement.args);
+            self.reference_callee(&statement.callee, &argument_kinds);
         }
         let is_tellraw = matches!(callee.as_str(), "tellraw" | "std.exe.tellraw")
             && (callee.starts_with("std.") || self.imports.contains("std.exe"));
@@ -3671,7 +4082,7 @@ fn source_snippet(source: &str, span: Span) -> String {
         .join(" ")
 }
 
-fn function_detail(function: &FnDecl) -> String {
+fn function_detail(function: &FnDecl, public_name: Option<&str>) -> String {
     let parameters = function
         .params
         .iter()
@@ -3684,21 +4095,275 @@ fn function_detail(function: &FnDecl) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ");
-    format!(
+    let detail = format!(
         "fn {}{}({parameters}) -> {}",
         function.name.text,
         type_params_suffix(&function.type_params),
         type_name(&function.return_type)
-    )
+    );
+    match public_name {
+        Some(public_name) if function.public => format!("{detail} [public: {public_name}]"),
+        _ => detail,
+    }
 }
 
-fn external_function_detail(module: &ResolvedModule, function: &FnDecl) -> String {
-    let detail = function_detail(function);
+fn external_function_detail(
+    module: &ResolvedModule,
+    function: &FnDecl,
+    public_name: Option<&str>,
+) -> String {
+    let detail = function_detail(function, public_name);
     if module.id.namespace == "std" {
         format!("standard-library {detail}")
     } else {
         detail
     }
+}
+
+fn eligible_public_function(function: &FnDecl) -> bool {
+    function.public
+        && function.type_params.is_empty()
+        && !function
+            .params
+            .iter()
+            .any(|parameter| parameter.ty.is_compile_time())
+}
+
+fn canonical_local_type_name(module: Option<&ResolvedModule>, name: &str) -> String {
+    match module {
+        Some(module) if !module.root => {
+            format!("__bs_m_{}.{}.{name}", module.id.namespace, module.id.stem)
+        }
+        _ => name.to_owned(),
+    }
+}
+
+fn resolve_named_declaration(
+    graph: Option<&GraphModules>,
+    module: Option<&ResolvedModule>,
+    program: &Program,
+    path: &Path,
+) -> Option<(String, bool)> {
+    if path.segments.len() == 1 {
+        let name = path.segments[0].text.as_str();
+        if program.enums.iter().any(|item| item.name.text == name) {
+            return Some((canonical_local_type_name(module, name), true));
+        }
+        if program.structs.iter().any(|item| item.name.text == name) {
+            return Some((canonical_local_type_name(module, name), false));
+        }
+        let target = module?.imported_type_names.get(name)?;
+        let target_module = graph?.module_by_id(target)?;
+        let canonical = if target_module.root {
+            name.to_owned()
+        } else {
+            format!("__bs_m_{}.{}.{name}", target.namespace, target.stem)
+        };
+        return declared_type_kind(target_module, &canonical, name);
+    }
+    if path.segments.len() == 3 {
+        let id = ModuleId {
+            namespace: path.segments[0].text.clone(),
+            stem: path.segments[1].text.clone(),
+        };
+        let name = path.segments[2].text.as_str();
+        let target_module = graph?.module_by_id(&id)?;
+        let canonical = if target_module.root {
+            name.to_owned()
+        } else {
+            format!("__bs_m_{}.{}.{name}", id.namespace, id.stem)
+        };
+        return declared_type_kind(target_module, &canonical, name);
+    }
+    None
+}
+
+fn declared_type_kind(
+    module: &ResolvedModule,
+    canonical: &str,
+    name: &str,
+) -> Option<(String, bool)> {
+    if module
+        .program
+        .enums
+        .iter()
+        .any(|item| item.name.text == name)
+    {
+        return Some((canonical.to_owned(), true));
+    }
+    if module
+        .program
+        .structs
+        .iter()
+        .any(|item| item.name.text == name)
+    {
+        return Some((canonical.to_owned(), false));
+    }
+    None
+}
+
+fn resolve_public_parameter_type(
+    graph: Option<&GraphModules>,
+    module: Option<&ResolvedModule>,
+    program: &Program,
+    ty: &TypeRef,
+) -> Option<CheckedType> {
+    match ty {
+        TypeRef::Int => Some(CheckedType::Int),
+        TypeRef::Bool => Some(CheckedType::Bool),
+        TypeRef::Array(inner) => Some(CheckedType::Array(Box::new(resolve_public_parameter_type(
+            graph, module, program, inner,
+        )?))),
+        TypeRef::Named(path) => {
+            let joined = path.joined();
+            if joined == "Bool" {
+                return Some(CheckedType::Bool);
+            }
+            if joined == "Int" {
+                return Some(CheckedType::Int);
+            }
+            let (canonical, is_enum) = resolve_named_declaration(graph, module, program, path)?;
+            Some(if is_enum {
+                CheckedType::Enum(canonical)
+            } else {
+                CheckedType::Struct(canonical)
+            })
+        }
+        TypeRef::Generic { path, args } => {
+            let (base, is_enum) = resolve_named_declaration(graph, module, program, path)?;
+            let mut resolved = Vec::with_capacity(args.len());
+            for argument in args {
+                resolved.push(resolve_public_parameter_type(
+                    graph, module, program, argument,
+                )?);
+            }
+            let key = format!(
+                "{base}<{}>",
+                resolved
+                    .iter()
+                    .map(type_identity_key)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+            Some(if is_enum {
+                CheckedType::Enum(key)
+            } else {
+                CheckedType::Struct(key)
+            })
+        }
+        TypeRef::Associated { .. } => None,
+    }
+}
+
+fn public_parameters(
+    graph: Option<&GraphModules>,
+    module: Option<&ResolvedModule>,
+    program: &Program,
+    function: &FnDecl,
+) -> Option<Vec<CheckedType>> {
+    let mut parameters = Vec::with_capacity(function.params.len());
+    for parameter in &function.params {
+        let ParamType::Value(ty) = &parameter.ty else {
+            return None;
+        };
+        parameters.push(resolve_public_parameter_type(graph, module, program, ty)?);
+    }
+    Some(parameters)
+}
+
+fn qualified_public_name(namespace: Option<&str>, name: &str) -> String {
+    namespace.map_or_else(
+        || name.to_owned(),
+        |namespace| format!("{namespace}:{name}"),
+    )
+}
+
+fn public_names_in_namespace(
+    graph: Option<&GraphModules>,
+    module: Option<&ResolvedModule>,
+    program: &Program,
+) -> BTreeMap<(usize, usize), String> {
+    struct PublicEntry {
+        path: String,
+        span: (usize, usize),
+        parameters: Option<Vec<CheckedType>>,
+    }
+    let namespace = module
+        .map(|module| module.id.namespace.clone())
+        .or_else(|| {
+            program
+                .namespace
+                .as_ref()
+                .map(|namespace| namespace.text.clone())
+        });
+    let target_path = module.map_or_default(|module| module.path.clone());
+    let mut groups: BTreeMap<String, Vec<PublicEntry>> = BTreeMap::new();
+    if let (Some(graph), Some(module)) = (graph, module) {
+        for candidate in graph.modules_in_namespace(&module.id.namespace) {
+            for function in &candidate.program.functions {
+                if !eligible_public_function(function) {
+                    continue;
+                }
+                let parameters =
+                    public_parameters(Some(graph), Some(candidate), &candidate.program, function);
+                groups
+                    .entry(function.name.text.clone())
+                    .or_default()
+                    .push(PublicEntry {
+                        path: candidate.path.clone(),
+                        span: span_key(function.name.span),
+                        parameters,
+                    });
+            }
+        }
+    } else {
+        for function in &program.functions {
+            if !eligible_public_function(function) {
+                continue;
+            }
+            let parameters = public_parameters(graph, module, program, function);
+            groups
+                .entry(function.name.text.clone())
+                .or_default()
+                .push(PublicEntry {
+                    path: target_path.clone(),
+                    span: span_key(function.name.span),
+                    parameters,
+                });
+        }
+    }
+    let mut names = BTreeMap::new();
+    for (source_name, entries) in groups {
+        if entries.len() < 2 {
+            for entry in entries {
+                if entry.path == target_path {
+                    names.insert(
+                        entry.span,
+                        qualified_public_name(namespace.as_deref(), &source_name),
+                    );
+                }
+            }
+            continue;
+        }
+        for entry in entries {
+            if entry.path != target_path {
+                continue;
+            }
+            let Some(parameters) = entry.parameters else {
+                continue;
+            };
+            let public_name = public_overload_name_for_types(&source_name, &parameters);
+            names.insert(
+                entry.span,
+                qualified_public_name(namespace.as_deref(), &public_name),
+            );
+        }
+    }
+    names
+}
+
+const fn span_key(span: Span) -> (usize, usize) {
+    (span.start, span.end)
 }
 
 fn external_constant_detail(module: &ResolvedModule, constant: &ConstDecl) -> String {
