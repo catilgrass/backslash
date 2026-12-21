@@ -8,6 +8,9 @@ publish = false
 name = "bsc-dev"
 path = "src/main.rs"
 
+[dev-dependencies]
+mc-profile = { path = "../../crates/mc-profile" }
+
 [lints.rust]
 missing_docs = "deny"
 warnings = "deny"

@@ -1,6 +1,7 @@
 /target/
 /dev/target/
 /.cache/
+/eula.txt
 /build/
 *.vsix
 node_modules/
