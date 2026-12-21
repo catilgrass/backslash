@@ -32,17 +32,18 @@ pub const PROVISIONAL_ARRAY_INDEX_FAILURE: &str =
     "tellraw @a {\"text\":\"[bsc] runtime failure: array-index\"}";
 
 pub fn compare_shape_id(shape: &AnalyzedCompareShape) -> String {
-    if matches!(shape, AnalyzedCompareShape::Scalar) {
-        return "scalar".to_owned();
+    match shape {
+        AnalyzedCompareShape::Scalar => "scalar".to_owned(),
+        AnalyzedCompareShape::NamedStruct { name, .. } | AnalyzedCompareShape::StructRef(name) => {
+            format!("r{:016x}", fnv1a64(name.as_bytes()))
+        }
+        AnalyzedCompareShape::Struct(_) => {
+            format!("s{:016x}", fnv1a64(canonical_shape(shape).as_bytes()))
+        }
+        AnalyzedCompareShape::Array(_) => {
+            format!("a{:016x}", fnv1a64(canonical_shape(shape).as_bytes()))
+        }
     }
-    let canonical = canonical_shape(shape);
-    let hash = fnv1a64(canonical.as_bytes());
-    let prefix = match shape {
-        AnalyzedCompareShape::Scalar => "scalar",
-        AnalyzedCompareShape::Struct(_) => "s",
-        AnalyzedCompareShape::Array(_) => "a",
-    };
-    format!("{prefix}{hash:016x}")
 }
 
 pub fn compare_scratch_left(shape_id: &str) -> String {
@@ -55,6 +56,10 @@ pub fn compare_scratch_right(shape_id: &str) -> String {
 
 pub fn compare_result_holder(shape_id: &str) -> String {
     format!("#__bs_cmp_{shape_id}")
+}
+
+fn compare_stack_path(shape_id: &str) -> String {
+    format!("arr.c.{shape_id}.stack")
 }
 
 fn canonical_shape(shape: &AnalyzedCompareShape) -> String {
@@ -71,6 +76,9 @@ fn canonical_shape(shape: &AnalyzedCompareShape) -> String {
                 );
             }
             text
+        }
+        AnalyzedCompareShape::NamedStruct { name, .. } | AnalyzedCompareShape::StructRef(name) => {
+            format!("r{}:{name}", name.len())
         }
         AnalyzedCompareShape::Array(inner) => format!("a[{}]", canonical_shape(inner)),
     }
@@ -323,31 +331,42 @@ fn emit_compare_helper(
             ));
         }
         AnalyzedCompareShape::Struct(fields) => {
+            emit_struct_compare(
+                &mut lines,
+                fields,
+                storage,
+                vars_objective,
+                prefix,
+                &left,
+                &right,
+                &result,
+                None,
+            );
+        }
+        AnalyzedCompareShape::NamedStruct { fields, .. } => {
+            let stack = compare_stack_path(id);
+            emit_stack_guard(&mut lines, storage, &stack);
+            emit_struct_compare(
+                &mut lines,
+                fields,
+                storage,
+                vars_objective,
+                prefix,
+                &left,
+                &right,
+                &result,
+                Some(&stack),
+            );
+        }
+        AnalyzedCompareShape::StructRef(_) => {
             lines.push(format!(
-                "scoreboard players set {result} {vars_objective} 1"
+                "scoreboard players set {result} {vars_objective} 0"
             ));
-            for (name, field_shape) in fields {
-                let child_id = compare_shape_id(field_shape);
-                let child_left = compare_scratch_left(&child_id);
-                let child_right = compare_scratch_right(&child_id);
-                let child_result = compare_result_holder(&child_id);
-                lines.push(format!(
-                    "execute if score {result} {vars_objective} matches 1 run data modify storage {storage} {child_left} set from storage {storage} {left}.{name}"
-                ));
-                lines.push(format!(
-                    "execute if score {result} {vars_objective} matches 1 run data modify storage {storage} {child_right} set from storage {storage} {right}.{name}"
-                ));
-                lines.push(format!(
-                    "execute if score {result} {vars_objective} matches 1 run function {prefix}cmp_{child_id}"
-                ));
-                lines.push(format!(
-                    "execute if score {result} {vars_objective} matches 1 unless score {child_result} {vars_objective} matches 1 run scoreboard players set {result} {vars_objective} 0"
-                ));
-            }
         }
         AnalyzedCompareShape::Array(inner) => {
+            let stack = compare_stack_path(id);
+            emit_stack_guard(&mut lines, storage, &stack);
             let child_id = compare_shape_id(inner);
-            let count = format!("#__bs_cmpn_{id}");
             lines.push(format!(
                 "scoreboard players set {result} {vars_objective} 1"
             ));
@@ -367,15 +386,13 @@ fn emit_compare_helper(
                 "execute unless score {CMP_TEMP_ONE} {vars_objective} = {CMP_TEMP_TWO} {vars_objective} run scoreboard players set {result} {vars_objective} 0"
             ));
             lines.push(format!(
-                "scoreboard players operation {count} {vars_objective} = {CMP_TEMP_ONE} {vars_objective}"
-            ));
-            lines.push(format!(
-                "execute if score {result} {vars_objective} matches 1 if score {count} {vars_objective} matches 1.. run function {prefix}cmp_{id}_loop"
+                "execute if score {result} {vars_objective} matches 1 if data storage {storage} {left}[0] run function {prefix}cmp_{id}_loop"
             ));
             let mut loop_lines = Vec::new();
             let child_left = compare_scratch_left(&child_id);
             let child_right = compare_scratch_right(&child_id);
             let child_result = compare_result_holder(&child_id);
+            emit_push_compare_frame(&mut loop_lines, storage, &stack, &left, &right);
             loop_lines.push(format!(
                 "data modify storage {storage} {child_left} set from storage {storage} {left}[0]"
             ));
@@ -383,21 +400,98 @@ fn emit_compare_helper(
                 "data modify storage {storage} {child_right} set from storage {storage} {right}[0]"
             ));
             loop_lines.push(format!("function {prefix}cmp_{child_id}"));
+            emit_pop_compare_frame(&mut loop_lines, storage, &stack, &left, &right);
             loop_lines.push(format!(
                 "execute unless score {child_result} {vars_objective} matches 1 run scoreboard players set {result} {vars_objective} 0"
             ));
             loop_lines.push(format!("data remove storage {storage} {left}[0]"));
             loop_lines.push(format!("data remove storage {storage} {right}[0]"));
             loop_lines.push(format!(
-                "scoreboard players remove {count} {vars_objective} 1"
-            ));
-            loop_lines.push(format!(
-                "execute if score {result} {vars_objective} matches 1 if score {count} {vars_objective} matches 1.. run function {prefix}cmp_{id}_loop"
+                "execute if score {result} {vars_objective} matches 1 if data storage {storage} {left}[0] run function {prefix}cmp_{id}_loop"
             ));
             push(&format!("cmp_{id}_loop"), loop_lines);
         }
     }
     push(&format!("cmp_{id}"), lines);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_struct_compare(
+    lines: &mut Vec<String>,
+    fields: &[(String, AnalyzedCompareShape)],
+    storage: &str,
+    vars_objective: &str,
+    prefix: &str,
+    left: &str,
+    right: &str,
+    result: &str,
+    stack: Option<&str>,
+) {
+    lines.push(format!(
+        "scoreboard players set {result} {vars_objective} 1"
+    ));
+    for (name, field_shape) in fields {
+        let child_id = compare_shape_id(field_shape);
+        let child_left = compare_scratch_left(&child_id);
+        let child_right = compare_scratch_right(&child_id);
+        let child_result = compare_result_holder(&child_id);
+        if let Some(stack) = stack {
+            emit_push_compare_frame(lines, storage, stack, left, right);
+        }
+        lines.push(format!(
+            "execute if score {result} {vars_objective} matches 1 run data modify storage {storage} {child_left} set from storage {storage} {left}.{name}"
+        ));
+        lines.push(format!(
+            "execute if score {result} {vars_objective} matches 1 run data modify storage {storage} {child_right} set from storage {storage} {right}.{name}"
+        ));
+        lines.push(format!(
+            "execute if score {result} {vars_objective} matches 1 run function {prefix}cmp_{child_id}"
+        ));
+        if let Some(stack) = stack {
+            emit_pop_compare_frame(lines, storage, stack, left, right);
+        }
+        lines.push(format!(
+            "execute if score {result} {vars_objective} matches 1 unless score {child_result} {vars_objective} matches 1 run scoreboard players set {result} {vars_objective} 0"
+        ));
+    }
+}
+
+fn emit_stack_guard(lines: &mut Vec<String>, storage: &str, stack: &str) {
+    lines.push(format!(
+        "execute unless data storage {storage} {stack} run data modify storage {storage} {stack} set value []"
+    ));
+}
+
+fn emit_push_compare_frame(
+    lines: &mut Vec<String>,
+    storage: &str,
+    stack: &str,
+    left: &str,
+    right: &str,
+) {
+    lines.push(format!(
+        "data modify storage {storage} {stack} insert 0 from storage {storage} {right}"
+    ));
+    lines.push(format!(
+        "data modify storage {storage} {stack} insert 0 from storage {storage} {left}"
+    ));
+}
+
+fn emit_pop_compare_frame(
+    lines: &mut Vec<String>,
+    storage: &str,
+    stack: &str,
+    left: &str,
+    right: &str,
+) {
+    lines.push(format!(
+        "data modify storage {storage} {left} set from storage {storage} {stack}[0]"
+    ));
+    lines.push(format!("data remove storage {storage} {stack}[0]"));
+    lines.push(format!(
+        "data modify storage {storage} {right} set from storage {storage} {stack}[0]"
+    ));
+    lines.push(format!("data remove storage {storage} {stack}[0]"));
 }
 
 fn lines_to_text(lines: &[String]) -> String {
@@ -476,10 +570,13 @@ fn scan_terminator(
 
 fn insert_shape(shape: &AnalyzedCompareShape, shapes: &mut BTreeMap<String, AnalyzedCompareShape>) {
     let id = compare_shape_id(shape);
+    if shapes.contains_key(&id) {
+        return;
+    }
     shapes.insert(id, shape.clone());
     match shape {
-        AnalyzedCompareShape::Scalar => {}
-        AnalyzedCompareShape::Struct(fields) => {
+        AnalyzedCompareShape::Scalar | AnalyzedCompareShape::StructRef(_) => {}
+        AnalyzedCompareShape::Struct(fields) | AnalyzedCompareShape::NamedStruct { fields, .. } => {
             for (_, field_shape) in fields {
                 insert_shape(field_shape, shapes);
             }

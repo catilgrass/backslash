@@ -58,7 +58,7 @@ Module runtime functions are now pruned at link time. A module function is emitt
 
 ### 7. **\[BREAKING!\]** [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc-lsp`] Add top-level structs with NBT-backed runtime values
 
-Top-level structs are now supported. Declare records with `struct Point { x: Int, y: Int }`, construct them with `Point { x: 1, y: 2 }`, read and assign fields with `p.x` and `p.x = 3;`, and compare equal struct types with `==` and `!=`. Fields may be `Int`, `Bool`, a unit enum, or another struct; struct values copy on assignment; recursive structs are rejected until arrays exist. Structs use the type namespace for module export and import and qualified type names such as `ns.file.Point`, and `struct` is now a reserved keyword.
+Top-level structs are now supported. Declare records with `struct Point { x: Int, y: Int }`, construct them with `Point { x: 1, y: 2 }`, read and assign fields with `p.x` and `p.x = 3;`, and compare equal struct types with `==` and `!=`. Fields may be `Int`, `Bool`, a unit enum, another struct, or an `Array<T>`; struct values copy on assignment. Structs use the type namespace for module export and import and qualified type names such as `ns.file.Point`, and `struct` is now a reserved keyword.
 
 Struct values are runtime locals only: they cannot appear in `const` initializers, function parameters, or return types. Struct equality is structural over scalar fields and supports only `==` and `!=`; arithmetic and ordered comparisons are compile errors. Textual IR version 3 records struct operations and round-trips through `.bslir` and optimization. `bsc-lsp` reports struct declarations and fields with struct and field symbol kinds, completes the `struct` keyword, and rejects it in rename.
 
@@ -110,7 +110,7 @@ Compile-time arguments accept selector values, compile-time text values, and com
 
 `Array<T>` is now a built-in runtime type with elements of `Int`, `Bool`, a unit enum, a struct, or another array. Array literals use `[value, ...]`, empty literals require an `Array<T>` annotation, index reads use `values[index]`, and indexed assignment writes an existing element with `values[index] = value;` or `bag.items[index] = value;` for a struct array field. `len()` returns the length, while `push(value)`, `concat(other)`, and `remove(index)` return new arrays and never mutate the receiver. Arrays and structs containing arrays compare with structural `==` and `!=`; ordered comparisons are rejected. Structs may declare array fields, array values copy on assignment, and out-of-bounds reads, writes, and removals report a provisional runtime failure.
 
-Arrays are runtime-only locals: `const` initializers and ordinary function-call arguments keep the existing NBT list meaning for `[...]`; compile-time arrays, function parameters, return types, nested indexed assignments, and field assignment through array elements are not available yet, and recursive structs through arrays remain rejected. Textual IR version 3 records arrays as `array(...)`, `array_read`, `array_len`, `value_compare`, `set_index`, and comparison shapes, round-trips through `.bslir`, and generates per-namespace helpers under `__bs/array/` backed by NBT list storage. Document queries resolve `Array<T>` annotations, array element field accesses, and array method occurrences.
+Arrays are runtime-only locals: `const` initializers and ordinary function-call arguments keep the existing NBT list meaning for `[...]`; compile-time arrays, function parameters, return types, nested indexed assignments, and field assignment through array elements are not available yet. Textual IR version 3 records arrays as `array(...)`, `array_read`, `array_len`, `value_compare`, `set_index`, and comparison shapes, round-trips through `.bslir`, and generates per-namespace helpers under `__bs/array/` backed by NBT list storage. Document queries resolve `Array<T>` annotations, array element field accesses, and array method occurrences.
 
 ### 17. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime Bool locals and compound Bool conditions
 
@@ -118,11 +118,15 @@ Programs can now declare runtime `Bool` locals with `let flag = expression;` or 
 
 There is no implicit conversion between `Int` and `Bool`, so using an `Int` as a condition, a `Bool` in an integer position, or assigning a value of the wrong scalar type is a compile error. `Bool` function parameters and return types, structs, arrays, and traits are not part of this change.
 
-### 18. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
+### 18. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Support recursive structs through array fields
+
+A struct can now recurse through an `Array<T>` field, as in `struct Tree { children: Array<Tree>, value: Int }`. Direct or indirect containment through plain struct fields is still rejected. Recursive values are finite trees that copy by value and support `==` and `!=` recursively. Textual IR version 3 records recursive comparison shapes as `shape_named_struct` and `shape_struct_ref`, and generated `__bs/array/` comparison helpers save recursive frames so nested array and struct comparisons remain correct. Document queries resolve fields of recursive struct types.
+
+### 19. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
 
 The Backslash grammars now parse JSON objects, NBT compounds, lists, and single-quoted NBT strings. Keys in JSON and NBT objects use the property scope, while string, numeric, and identifier values keep their value scopes. The `json` literal prefix is highlighted as a keyword in both editors.
 
-### 19. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
+### 20. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
 
 VS Code and Zed recognize `#if`, `#elif`, `#else`, and `#endif` directives and highlight them as control keywords. The rest of a condition line is highlighted by each editor's existing rules; Zed's tree-sitter grammar also recognizes `!` as an operator.
 

@@ -19,6 +19,11 @@ struct ProbeBag {
     tags: Array<Int>,
 }
 
+struct ProbeTree {
+    children: Array<ProbeTree>,
+    value: Int,
+}
+
 fn identity_value(n: Int) -> Int {
     return n;
 }
@@ -116,6 +121,26 @@ fn array_probe_value() -> Int {
     return result;
 }
 
+fn tree_probe_value() -> Int {
+    let leaf = ProbeTree { children: [], value: 2 };
+    let middle = ProbeTree { children: [leaf], value: 5 };
+    let root = ProbeTree { children: [middle, leaf], value: 9 };
+    let copy = root;
+    copy.children[0] = ProbeTree { children: [], value: 7 };
+    let same = root == ProbeTree { children: [middle, leaf], value: 9 };
+    let different = copy != root;
+    let deep = root == ProbeTree { children: [ProbeTree { children: [leaf], value: 6 }, leaf], value: 9 };
+    let first = root.children[0];
+    let grand = first.children[0];
+    let count = root.children.len();
+    let unchanged = first.value == 5 && grand.value == 2 && root.children[1].value == 2;
+    let result = 0;
+    if same && different && !deep && unchanged && count == 2 {
+        result = root.value * 10 + first.value + grand.value + copy.children[0].value;
+    };
+    return result;
+}
+
 fn main() {
     raw {
         scoreboard objectives add bsc.probe dummy;
@@ -162,5 +187,10 @@ fn main() {
     set_global_score("array_probe_result", array_computed);
     raw {
         execute store result score #array_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.array_probe_result;
+    };
+    let tree_computed = tree_probe_value();
+    set_global_score("tree_probe_result", tree_computed);
+    raw {
+        execute store result score #tree_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.tree_probe_result;
     };
 }

@@ -175,11 +175,14 @@ fn invalid_array_operations_are_rejected() {
 }
 
 #[test]
-fn recursive_structs_through_arrays_are_rejected_until_phase_two() {
+fn recursive_structs_through_arrays_compile_and_direct_recursion_is_rejected() {
     let result =
         analyze_source("namespace s; struct Tree { children: Array<Tree> } fn main() {}\n");
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    assert!(result.analyzed.is_some());
+    let direct = analyze_source("namespace s; struct Node { next: Node } fn main() {}\n");
     assert!(
-        result
+        direct
             .diagnostics
             .iter()
             .any(|diagnostic| diagnostic.code == codes::INVALID_ARGUMENT)

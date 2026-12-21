@@ -59,6 +59,55 @@ fn main() {
 }
 
 #[test]
+fn recursive_structs_through_arrays_compile() {
+    assert_ok(
+        "\
+namespace recursive;
+struct Tree {
+    children: Array<Tree>,
+    value: Int,
+}
+struct Forest {
+    trees: Array<Tree>,
+}
+fn main() {
+    let leaf = Tree { children: [], value: 1 };
+    let middle = Tree { children: [leaf], value: 2 };
+    let root = Tree { children: [middle, leaf], value: 3 };
+    let copy = root;
+    copy.children[0] = Tree { children: [], value: 4 };
+    let same = root == Tree { children: [middle, leaf], value: 3 };
+    let different = copy != root;
+    let deep = root != Tree { children: [Tree { children: [leaf], value: 9 }, leaf], value: 3 };
+    let first = root.children[0];
+    let grand = first.children[0];
+    let ok = same && different && deep && first.value == 2 && grand.value == 1;
+    let forest = Forest { trees: [root, copy] };
+    let same_forest = forest == Forest { trees: [root, copy] };
+}
+",
+    );
+    assert_ok(
+        "\
+namespace mutual;
+struct A {
+    b: B,
+    value: Int,
+}
+struct B {
+    items: Array<A>,
+}
+fn main() {
+    let a = A { b: B { items: [] }, value: 1 };
+    let b = B { items: [a] };
+    let same = b == B { items: [a] };
+    let changed = b != B { items: [] };
+}
+",
+    );
+}
+
+#[test]
 fn invalid_struct_declarations_are_rejected() {
     assert!(
         codes_for("namespace s; struct Point { x: Int, x: Int } fn main() {}\n")

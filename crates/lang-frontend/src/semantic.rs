@@ -560,6 +560,15 @@ pub enum AnalyzedCompareShape {
     Scalar,
     /// A struct compared field by field in declaration order.
     Struct(Vec<(String, Self)>),
+    /// A recursive struct declaration compared field by field.
+    NamedStruct {
+        /// Canonical struct type name.
+        name: String,
+        /// Fields compared in declaration order.
+        fields: Vec<(String, Self)>,
+    },
+    /// A back-reference to a recursive struct declaration in the same shape.
+    StructRef(String),
     /// An array compared by length and element order.
     Array(Box<Self>),
 }
@@ -2177,8 +2186,7 @@ impl Analyzer {
         }
         let struct_names: Vec<String> = self.structs.keys().cloned().collect();
         for name in struct_names {
-            let mut stack = vec![name.clone()];
-            if self.struct_contains_cycle(&name, &mut stack)
+            if self.struct_reaches_itself(&name, false)
                 && let Some(declaration) = declarations
                     .iter()
                     .find(|declaration| declaration.name.text == name)
@@ -2187,7 +2195,9 @@ impl Analyzer {
                     codes::INVALID_ARGUMENT,
                     "type",
                     declaration.name.span,
-                    format!("recursive struct type `{name}` is not supported yet"),
+                    format!(
+                        "struct `{name}` recursively contains itself without an `Array<T>` field"
+                    ),
                 );
             }
         }
@@ -2197,31 +2207,50 @@ impl Analyzer {
         self.resolve_type_ref(ty)
     }
 
-    fn struct_contains_cycle(&self, name: &str, stack: &mut Vec<String>) -> bool {
-        let Some(info) = self.structs.get(name) else {
-            return false;
-        };
-        for field in &info.fields {
-            if self.type_contains_cycle(&field.ty, stack) {
-                return true;
-            }
-        }
-        false
+    fn struct_reaches_itself(&self, name: &str, through_arrays: bool) -> bool {
+        let mut visited = BTreeSet::new();
+        visited.insert(name.to_owned());
+        self.struct_fields_reach(name, name, through_arrays, &mut visited)
     }
 
-    fn type_contains_cycle(&self, ty: &CheckedType, stack: &mut Vec<String>) -> bool {
+    fn struct_fields_reach(
+        &self,
+        current: &str,
+        target: &str,
+        through_arrays: bool,
+        visited: &mut BTreeSet<String>,
+    ) -> bool {
+        let Some(info) = self.structs.get(current) else {
+            return false;
+        };
+        info.fields
+            .iter()
+            .any(|field| self.type_reaches_struct(&field.ty, target, through_arrays, visited))
+    }
+
+    fn type_reaches_struct(
+        &self,
+        ty: &CheckedType,
+        target: &str,
+        through_arrays: bool,
+        visited: &mut BTreeSet<String>,
+    ) -> bool {
         match ty {
             CheckedType::Struct(child) => {
-                if stack.contains(child) {
+                if child == target {
                     return true;
                 }
-                stack.push(child.clone());
-                let cyclic = self.struct_contains_cycle(child, stack);
-                stack.pop();
-                cyclic
+                if !visited.insert(child.clone()) {
+                    return false;
+                }
+                self.struct_fields_reach(child, target, through_arrays, visited)
             }
-            CheckedType::Array(inner) => self.type_contains_cycle(inner, stack),
-            CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) => false,
+            CheckedType::Array(inner) if through_arrays => {
+                self.type_reaches_struct(inner, target, through_arrays, visited)
+            }
+            CheckedType::Array(_) | CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) => {
+                false
+            }
         }
     }
 
@@ -2252,20 +2281,46 @@ impl Analyzer {
     }
 
     fn compare_shape(&self, ty: &CheckedType) -> Option<AnalyzedCompareShape> {
+        self.compare_shape_with_stack(ty, &mut Vec::new())
+    }
+
+    fn compare_shape_with_stack(
+        &self,
+        ty: &CheckedType,
+        stack: &mut Vec<String>,
+    ) -> Option<AnalyzedCompareShape> {
         match ty {
             CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) => {
                 Some(AnalyzedCompareShape::Scalar)
             }
             CheckedType::Struct(name) => {
+                if stack.contains(name) {
+                    return Some(AnalyzedCompareShape::StructRef(name.clone()));
+                }
                 let info = self.structs.get(name)?;
+                let recursive = self.struct_reaches_itself(name, true);
+                if recursive {
+                    stack.push(name.clone());
+                }
                 let mut fields = Vec::with_capacity(info.fields.len());
                 for field in &info.fields {
-                    fields.push((field.name.clone(), self.compare_shape(&field.ty)?));
+                    fields.push((
+                        field.name.clone(),
+                        self.compare_shape_with_stack(&field.ty, stack)?,
+                    ));
                 }
-                Some(AnalyzedCompareShape::Struct(fields))
+                if recursive {
+                    stack.pop();
+                    Some(AnalyzedCompareShape::NamedStruct {
+                        name: name.clone(),
+                        fields,
+                    })
+                } else {
+                    Some(AnalyzedCompareShape::Struct(fields))
+                }
             }
             CheckedType::Array(inner) => Some(AnalyzedCompareShape::Array(Box::new(
-                self.compare_shape(inner)?,
+                self.compare_shape_with_stack(inner, stack)?,
             ))),
         }
     }
@@ -2273,10 +2328,11 @@ impl Analyzer {
     fn compare_shape_has_array(shape: &AnalyzedCompareShape) -> bool {
         match shape {
             AnalyzedCompareShape::Scalar => false,
-            AnalyzedCompareShape::Struct(fields) => fields
+            AnalyzedCompareShape::Struct(fields)
+            | AnalyzedCompareShape::NamedStruct { fields, .. } => fields
                 .iter()
                 .any(|(_, field)| Self::compare_shape_has_array(field)),
-            AnalyzedCompareShape::Array(_) => true,
+            AnalyzedCompareShape::StructRef(_) | AnalyzedCompareShape::Array(_) => true,
         }
     }
 

@@ -768,15 +768,24 @@ fn format_shape(shape: &AnalyzedCompareShape) -> String {
     match shape {
         AnalyzedCompareShape::Scalar => "shape_scalar()".to_owned(),
         AnalyzedCompareShape::Struct(fields) => {
-            let fields = fields
-                .iter()
-                .map(|(name, shape)| format!("field({}, {})", quote(name), format_shape(shape)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("shape_struct([{fields}])")
+            format!("shape_struct([{}])", format_shape_fields(fields))
         }
+        AnalyzedCompareShape::NamedStruct { name, fields } => format!(
+            "shape_named_struct({}, [{}])",
+            quote(name),
+            format_shape_fields(fields)
+        ),
+        AnalyzedCompareShape::StructRef(name) => format!("shape_struct_ref({})", quote(name)),
         AnalyzedCompareShape::Array(inner) => format!("shape_array({})", format_shape(inner)),
     }
+}
+
+fn format_shape_fields(fields: &[(String, AnalyzedCompareShape)]) -> String {
+    fields
+        .iter()
+        .map(|(name, shape)| format!("field({}, {})", quote(name), format_shape(shape)))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn format_struct_expr(expression: &AnalyzedStructExpr) -> String {
@@ -2099,43 +2108,85 @@ fn shape_value(value: Value, context: &str) -> Result<AnalyzedCompareShape, Stri
                     "`shape_struct` expects one field list in {context}, found {argument_count}"
                 ));
             }
-            let field_values = list_value(
+            let fields = shape_fields(
                 arguments
                     .next()
                     .ok_or_else(|| "missing struct shape fields".to_owned())?,
                 context,
             )?;
-            let mut fields = Vec::with_capacity(field_values.len());
-            for field_value in field_values {
-                let Value::Call {
-                    name: field_name,
-                    arguments: field_arguments,
-                } = field_value
-                else {
-                    return Err(format!("expected a struct shape field in {context}"));
-                };
-                if field_name != "field" || field_arguments.len() != 2 {
-                    return Err(format!("expected `field(name, shape)` in {context}"));
-                }
-                let mut field_arguments = field_arguments.into_iter();
-                let name = string_value(
-                    field_arguments
-                        .next()
-                        .ok_or_else(|| "missing shape field name".to_owned())?,
-                    context,
-                )?;
-                let shape = shape_value(
-                    field_arguments
-                        .next()
-                        .ok_or_else(|| "missing shape field value".to_owned())?,
-                    context,
-                )?;
-                fields.push((name, shape));
-            }
             Ok(AnalyzedCompareShape::Struct(fields))
+        }
+        "shape_named_struct" => {
+            if argument_count != 2 {
+                return Err(format!(
+                    "`shape_named_struct` expects a name and field list in {context}, found {argument_count}"
+                ));
+            }
+            let name = string_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing named struct shape name".to_owned())?,
+                context,
+            )?;
+            let fields = shape_fields(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing named struct shape fields".to_owned())?,
+                context,
+            )?;
+            Ok(AnalyzedCompareShape::NamedStruct { name, fields })
+        }
+        "shape_struct_ref" => {
+            if argument_count != 1 {
+                return Err(format!(
+                    "`shape_struct_ref` expects one struct name in {context}, found {argument_count}"
+                ));
+            }
+            let name = string_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing struct shape reference name".to_owned())?,
+                context,
+            )?;
+            Ok(AnalyzedCompareShape::StructRef(name))
         }
         _ => Err(format!("unknown comparison shape `{name}` in {context}")),
     }
+}
+
+fn shape_fields(
+    value: Value,
+    context: &str,
+) -> Result<Vec<(String, AnalyzedCompareShape)>, String> {
+    let field_values = list_value(value, context)?;
+    let mut fields = Vec::with_capacity(field_values.len());
+    for field_value in field_values {
+        let Value::Call {
+            name: field_name,
+            arguments: field_arguments,
+        } = field_value
+        else {
+            return Err(format!("expected a struct shape field in {context}"));
+        };
+        if field_name != "field" || field_arguments.len() != 2 {
+            return Err(format!("expected `field(name, shape)` in {context}"));
+        }
+        let mut field_arguments = field_arguments.into_iter();
+        let name = string_value(
+            field_arguments
+                .next()
+                .ok_or_else(|| "missing shape field name".to_owned())?,
+            context,
+        )?;
+        let shape = shape_value(
+            field_arguments
+                .next()
+                .ok_or_else(|| "missing shape field value".to_owned())?,
+            context,
+        )?;
+        fields.push((name, shape));
+    }
+    Ok(fields)
 }
 
 #[allow(clippy::too_many_lines)]

@@ -29,8 +29,9 @@ User-visible changes to the bsc compiler and its editor clients.
 15. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions. [See details](dev/changelog/details.md#15-crates-lang-frontend-ir-bsc-analyzer-add-compile-time-template-functions)
 16. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime arrays with indexing and non-mutating methods. [See details](dev/changelog/details.md#16-crates-lang-frontend-ir-lang-backend-bsc-analyzer-add-runtime-arrays-with-indexing-and-non-mutating-methods)
 17. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime Bool locals and compound Bool conditions. [See details](dev/changelog/details.md#17-crates-lang-frontend-ir-lang-backend-bsc-analyzer-add-runtime-bool-locals-and-compound-bool-conditions)
-18. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting. [See details](dev/changelog/details.md#18-vscode-zed-distinguish-json-and-nbt-keys-from-values-in-editor-highlighting)
-19. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed. [See details](dev/changelog/details.md#19-vscode-zed-highlight-target-conditional-directives-in-vs-code-and-zed)
+18. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Support recursive structs through array fields. [See details](dev/changelog/details.md#18-crates-lang-frontend-ir-lang-backend-bsc-analyzer-support-recursive-structs-through-array-fields)
+19. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting. [See details](dev/changelog/details.md#19-vscode-zed-distinguish-json-and-nbt-keys-from-values-in-editor-highlighting)
+20. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed. [See details](dev/changelog/details.md#20-vscode-zed-highlight-target-conditional-directives-in-vs-code-and-zed)
 
 # 0.1.0 (2026-12-20)
 
