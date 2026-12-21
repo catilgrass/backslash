@@ -1,8 +1,9 @@
 //! Unit enum, `as`, and dual-namespace module tests.
 
 use lang_frontend::link::link_modules;
-use lang_frontend::modules::ModuleSource;
+use lang_frontend::modules::{ModuleSource, canonical_bool_source};
 use lang_frontend::{ProfileId, analyze_linked, analyze_source, codes};
+use lang_frontend::{lex, parse_module};
 
 fn source(path: &str, text: &str) -> ModuleSource {
     ModuleSource {
@@ -48,6 +49,52 @@ fn main() {
     if same && number == 11 {
         let ok = Bool::True == true;
     };
+}
+",
+    );
+}
+
+#[test]
+fn canonical_bool_source_matches_compiler_discriminants() {
+    let source = canonical_bool_source();
+    let lexed = lex(source);
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    let parsed = parse_module(&lexed.tokens);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let declaration = parsed
+        .program
+        .enums
+        .iter()
+        .find(|enumeration| enumeration.name.text == "Bool")
+        .unwrap_or_else(|| panic!("canonical Bool declaration missing"));
+    let variants: Vec<(&str, i32)> = declaration
+        .variants
+        .iter()
+        .map(|variant| {
+            let value = match &variant.discriminant {
+                Some(lang_frontend::IntExpr::Literal { value, .. }) => *value,
+                other => panic!("Bool variant discriminant must be a literal: {other:?}"),
+            };
+            (variant.name.text.as_str(), value)
+        })
+        .collect();
+    assert_eq!(variants, vec![("False", 0), ("True", 1)]);
+    assert!(
+        parsed
+            .program
+            .exports
+            .iter()
+            .any(|export| export.name.text == "Bool")
+    );
+    assert_ok(
+        "\
+namespace boolcheck;
+const FALSE_INT = Bool::False as Int;
+const TRUE_INT = Bool::True as Int;
+fn main() {
+    if false && TRUE_INT == 1 && FALSE_INT == 0 { };
+    let flag: Bool = true;
+    let from_bool = Bool::False == flag;
 }
 ",
     );

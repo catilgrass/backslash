@@ -306,6 +306,50 @@ fn main() {
 }
 
 #[test]
+fn position_module_compiles_runtime_coordinates_and_round_trips_ir() {
+    let root = source(
+        "main.bsl",
+        r#"
+namespace app;
+use std.exe;
+use std.position;
+fn main() {
+    let here = position();
+    let sum = here.x + here.y + here.z;
+    let west = position_int("x");
+    set_global_score("sum", sum + west);
+}
+"#,
+    );
+    let output = compile_source_modules(&root, &[]);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.as_ref().expect("pack should be emitted");
+    assert!(
+        !pack
+            .files
+            .iter()
+            .any(|artifact| artifact.path.starts_with("data/std/"))
+    );
+    let all = pack
+        .files
+        .iter()
+        .map(|artifact| artifact.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(all.contains("bs:__values"), "{all}");
+    assert!(all.contains("store result score"), "{all}");
+
+    let ir = compile_source_modules_to_ir(&root, &[]);
+    assert!(ir.diagnostics.is_empty(), "{:?}", ir.diagnostics);
+    let rebuilt = compile_ir_files(&[SourceFile {
+        path: "bundle.bslir".to_owned(),
+        source: ir.ir.expect("position IR bundle"),
+    }]);
+    assert!(rebuilt.diagnostics.is_empty(), "{:?}", rebuilt.diagnostics);
+    assert_eq!(rebuilt.pack, output.pack);
+}
+
+#[test]
 fn no_std_disables_builtins_and_accepts_source_replacements() {
     let builtin = source(
         "main.bsl",

@@ -54,6 +54,7 @@ EXPECTED_SCORES = {
     "void_marker": 1,
     "method_result": 144,
     "touch_marker": 2,
+    "position_result": 1,
 }
 ERROR_MARKERS = (
     "Failed to load",

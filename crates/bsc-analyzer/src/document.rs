@@ -5,7 +5,7 @@ use crate::{
     CompileFilesOutput, CompileOptions, CompileOutput, DocumentTarget, SourceFile,
     compile_source_modules_with_options, compile_with_options, document_source_for,
 };
-use lang_frontend::modules::{ModuleId, ResolvedModule};
+use lang_frontend::modules::{ModuleId, ResolvedModule, canonical_bool_source};
 use lang_frontend::{
     Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, ConstExpr, Diagnostic, EnumDecl,
     ExecuteStmt, FnDecl, HookDecl, ImplDecl, IntExpr, Name, NbtExpr, ParamType, Path,
@@ -909,6 +909,7 @@ struct Resolver<'a> {
     source: &'a str,
     target: DocumentTarget,
     module_context: Option<ModuleDocumentContext<'a>>,
+    canonical_bool: Option<CanonicalBool>,
     imports: BTreeSet<String>,
     definitions: Vec<DocumentDefinition>,
     imported_definitions: Vec<DocumentDefinition>,
@@ -928,6 +929,23 @@ struct Resolver<'a> {
     hook_bindings: BTreeMap<String, Span>,
     hook_primary: Option<Span>,
     execute_depth: usize,
+}
+
+struct CanonicalBool {
+    path: String,
+    enumeration: EnumDecl,
+}
+
+fn canonical_bool_declaration(target: DocumentTarget) -> Option<CanonicalBool> {
+    let program = parse_module_source(canonical_bool_source(), target);
+    let enumeration = program
+        .enums
+        .into_iter()
+        .find(|enumeration| enumeration.name.text == "Bool")?;
+    Some(CanonicalBool {
+        path: "<std>/bool.bsl".to_owned(),
+        enumeration,
+    })
 }
 
 fn resolve_document(
@@ -968,10 +986,12 @@ impl<'a> Resolver<'a> {
             .iter()
             .map(|usage| usage.path.joined())
             .collect();
+        let canonical_bool = canonical_bool_declaration(target);
         let mut resolver = Self {
             source,
             target,
             module_context,
+            canonical_bool,
             imports,
             definitions: Vec::new(),
             imported_definitions: Vec::new(),
@@ -2438,6 +2458,18 @@ impl<'a> Resolver<'a> {
                 self.add_occurrence(&segment.text, path.span, Some(target), None);
                 return;
             }
+            if segment.text == "Bool"
+                && let Some(canonical) = &self.canonical_bool
+            {
+                let target = ExternalTarget {
+                    path: canonical.path.clone(),
+                    range: canonical.enumeration.name.span,
+                    kind: DocumentSymbolKind::Enum,
+                    detail: "standard-library enum Bool".to_owned(),
+                };
+                self.add_external_occurrence(&segment.text, path.span, target);
+                return;
+            }
         }
         if let Some((module, enumeration, name, span)) = self.external_enum_target(path) {
             let target = ExternalTarget {
@@ -2488,6 +2520,23 @@ impl<'a> Resolver<'a> {
                 range: definition.name.span,
                 kind: DocumentSymbolKind::EnumMember,
                 detail: format!("enum variant {name}::{}", variant.text),
+            };
+            self.add_external_occurrence(&variant.text, variant.span, target);
+            return;
+        }
+        if path.joined() == "Bool"
+            && let Some(canonical) = &self.canonical_bool
+            && let Some(definition) = canonical
+                .enumeration
+                .variants
+                .iter()
+                .find(|candidate| candidate.name.text == variant.text)
+        {
+            let target = ExternalTarget {
+                path: canonical.path.clone(),
+                range: definition.name.span,
+                kind: DocumentSymbolKind::EnumMember,
+                detail: format!("standard-library enum variant Bool::{}", variant.text),
             };
             self.add_external_occurrence(&variant.text, variant.span, target);
             return;

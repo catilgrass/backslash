@@ -21,6 +21,7 @@ fn main() {
     let entries = fs::read_dir(&stdlib)
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", stdlib.display()));
     let mut modules: Vec<(String, PathBuf)> = Vec::new();
+    let mut canonical_bool: Option<PathBuf> = None;
     for entry in entries {
         let entry =
             entry.unwrap_or_else(|error| panic!("cannot read {}: {error}", stdlib.display()));
@@ -32,6 +33,10 @@ fn main() {
         let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
             continue;
         };
+        if stem == "bool" {
+            canonical_bool = Some(path);
+            continue;
+        }
         modules.push((stem.to_owned(), path));
     }
     modules.sort();
@@ -50,6 +55,10 @@ fn main() {
         .expect("writing to String cannot fail");
     }
     generated.push_str("]\n");
+    assert!(
+        canonical_bool.is_some(),
+        "stdlib/bool.bsl must contain the canonical Bool declaration"
+    );
 
     let out_dir = PathBuf::from(
         env::var_os("OUT_DIR").unwrap_or_else(|| panic!("OUT_DIR is not set for lang-frontend")),

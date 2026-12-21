@@ -189,6 +189,118 @@ fn replacement_standard_modules_forbid_pub_functions() {
 }
 
 #[test]
+fn replacement_standard_modules_cannot_redeclare_builtin_types() {
+    let root = source("main.bsl", "namespace app;\nfn main() {}\n");
+    let conflicting = source(
+        "position.bsl",
+        "namespace std;\nexport Vector3;\nexport position;\nenum Bool { False = 0, True = 1 }\nconst position = 0;\n",
+    );
+    let resolution = resolve_modules_with_std("1.20.1", &root, &[conflicting], false);
+    assert!(
+        resolution.diagnostics.iter().any(|diagnostic| {
+            diagnostic.diagnostic.code == codes::INVALID_ARGUMENT
+                && diagnostic
+                    .diagnostic
+                    .message
+                    .contains("built-in type `Bool`")
+        }),
+        "{:?}",
+        resolution.diagnostics
+    );
+
+    let no_std_bool = source(
+        "main.bsl",
+        "namespace app;\nfn main() { let flag: Bool = Bool::True; if flag && false || true { }; let value = flag as Int; }\n",
+    );
+    let linked = link_modules_with_std("1.20.1", &no_std_bool, &[], false);
+    assert!(
+        linked
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.diagnostic.severity != Severity::Error),
+        "{:?}",
+        linked.diagnostics
+    );
+    let program = linked.linked.expect("linking should succeed");
+    let analyzed = analyze_linked(&program.program, program.declaration_imports.clone());
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn position_module_exports_vector3_and_runtime_position() {
+    let root = source(
+        "main.bsl",
+        r#"
+namespace app;
+use std.position;
+fn main() {
+    let here = position();
+    let copy: Vector3 = here;
+    let sum = copy.x + copy.y + copy.z;
+    let west = position_int("x");
+}
+"#,
+    );
+    let resolution = resolve_modules("1.20.1", &root, &[]);
+    assert!(
+        resolution.diagnostics.is_empty(),
+        "{:?}",
+        resolution.diagnostics
+    );
+    assert!(module_ids(&resolution).contains(&"std.position".to_owned()));
+    let module = resolution
+        .modules
+        .iter()
+        .find(|module| module.id.to_string() == "std.position")
+        .unwrap_or_else(|| panic!("std.position must be loaded"));
+    assert!(module.exports.contains("position"));
+    assert!(module.type_exports.contains("Vector3"));
+
+    let linked = link_modules("1.20.1", &root, &[]);
+    assert!(
+        linked
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.diagnostic.severity != Severity::Error),
+        "{:?}",
+        linked.diagnostics
+    );
+    let program = linked.linked.as_ref().expect("linking should succeed");
+    let analyzed = analyze_linked(&program.program, program.declaration_imports.clone());
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(analyzed.analyzed.is_some());
+
+    let qualified = source(
+        "main.bsl",
+        "namespace app;\nfn main() { let here: std.position.Vector3 = std.position.position(); let z = here.z; }\n",
+    );
+    let linked = link_modules("1.20.1", &qualified, &[]);
+    assert!(
+        linked
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.diagnostic.severity != Severity::Error),
+        "{:?}",
+        linked.diagnostics
+    );
+    let program = linked.linked.as_ref().expect("linking should succeed");
+    let analyzed = analyze_linked(&program.program, program.declaration_imports.clone());
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
 fn linked_standard_templates_can_use_private_intrinsics() {
     let root = source(
         "main.bsl",

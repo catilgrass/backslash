@@ -1,5 +1,6 @@
 namespace probe;
 use std.exe;
+use std.position;
 
 enum ProbeColor { Red, Green = 5, Blue }
 
@@ -247,6 +248,17 @@ fn method_probe_value() -> Int {
     return result;
 }
 
+fn position_probe_value() -> Int {
+    let here = position();
+    let x = position_int("x");
+    let y = position_int("y");
+    let z = position_int("z");
+    if here.x == x && here.y == y && here.z == z {
+        return 1;
+    };
+    return 0;
+}
+
 fn unified_probe_value() -> Int {
     let early = side_effect_probe_value(5);
     void_probe(1);
@@ -341,5 +353,10 @@ fn main() {
     raw {
         execute store result score #method_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.method_probe_result;
         execute store result score #touch_marker bsc.probe run scoreboard players get #__bs_global bs.probe.g.method_touch_marker;
+    };
+    let position_computed = position_probe_value();
+    set_global_score("position_probe_result", position_computed);
+    raw {
+        execute store result score #position_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.position_probe_result;
     };
 }

@@ -25,6 +25,17 @@ pub(crate) const BUILTIN_STANDARD_MODULES: [&str; 1] = ["std.anchor"];
 pub(crate) const EMBEDDED_STANDARD_SOURCES: &[(&str, &str)] =
     include!(concat!(env!("OUT_DIR"), "/embedded_standard_sources.rs"));
 
+/// Returns the compiler-owned canonical `Bool` declaration source.
+///
+/// The declaration is not an importable standard module; the compiler treats
+/// `Bool` as a built-in unit enum and uses this source only for tooling and
+/// documentation. `Bool` remains available without imports and under
+/// `--no-std`.
+#[must_use]
+pub const fn canonical_bool_source() -> &'static str {
+    include_str!("../stdlib/bool.bsl")
+}
+
 /// One source file supplied to the module resolver.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModuleSource {
@@ -311,9 +322,31 @@ pub fn resolve_modules_with_std(
         }
         let mut type_names = BTreeSet::new();
         for enumeration in &module.program.enums {
+            if is_builtin_type_name(&enumeration.name.text) {
+                file_diagnostics[index].push(Diagnostic::error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    enumeration.name.span,
+                    format!(
+                        "the built-in type `{}` cannot be redeclared as an enum",
+                        enumeration.name.text
+                    ),
+                ));
+            }
             type_names.insert(enumeration.name.text.clone());
         }
         for structure in &module.program.structs {
+            if is_builtin_type_name(&structure.name.text) {
+                file_diagnostics[index].push(Diagnostic::error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    structure.name.span,
+                    format!(
+                        "the built-in type `{}` cannot be redeclared as a struct",
+                        structure.name.text
+                    ),
+                ));
+            }
             type_names.insert(structure.name.text.clone());
         }
         let namespace_span = module
@@ -614,6 +647,13 @@ fn module_file_stem(path: &str) -> Result<String, &'static str> {
         );
     }
     Ok(stem.to_owned())
+}
+
+fn is_builtin_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Int" | "Bool" | "Void" | "Selector" | "Text" | "Array"
+    )
 }
 
 fn valid_module_segment(text: &str) -> bool {

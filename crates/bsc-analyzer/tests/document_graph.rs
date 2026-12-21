@@ -184,6 +184,98 @@ fn helper() {
 }
 
 #[test]
+fn bool_variants_resolve_to_canonical_standard_declaration() {
+    let source = "\
+namespace app;
+fn main() {
+    let yes = Bool::True;
+    let no = Bool::False;
+    if yes && !no { };
+}
+";
+    let graph = DocumentGraph::new(file("src/main.bsl", source), Vec::new());
+    let analysis = analyze_document_in_graph(&graph, "src/main.bsl", DocumentTarget::default())
+        .unwrap_or_else(|| unreachable!("missing root analysis"));
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let bool_type = analysis
+        .occurrences
+        .iter()
+        .find(|occurrence| occurrence.name == "Bool")
+        .unwrap_or_else(|| unreachable!("missing Bool type occurrence"));
+    assert_eq!(bool_type.target_path.as_deref(), Some("<std>/bool.bsl"));
+    assert_eq!(bool_type.target_kind, Some(DocumentSymbolKind::Enum));
+    assert_eq!(
+        bool_type.detail.as_deref(),
+        Some("standard-library enum Bool")
+    );
+    let true_variant = analysis
+        .occurrences
+        .iter()
+        .find(|occurrence| occurrence.name == "True")
+        .unwrap_or_else(|| unreachable!("missing True variant occurrence"));
+    assert_eq!(true_variant.target_path.as_deref(), Some("<std>/bool.bsl"));
+    assert_eq!(
+        true_variant.target_kind,
+        Some(DocumentSymbolKind::EnumMember)
+    );
+    assert_eq!(
+        true_variant.detail.as_deref(),
+        Some("standard-library enum variant Bool::True")
+    );
+}
+
+#[test]
+fn position_module_derives_source_backed_type_and_function_queries() {
+    let source = "\
+namespace app;
+use std.position;
+fn main() {
+    let here: Vector3 = position();
+    let x = here.x;
+}
+";
+    let graph = DocumentGraph::new(file("src/main.bsl", source), Vec::new());
+    let target = DocumentTarget::default();
+    let analysis = analyze_document_in_graph(&graph, "src/main.bsl", target)
+        .unwrap_or_else(|| unreachable!("missing root analysis"));
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let call = analysis
+        .occurrences
+        .iter()
+        .find(|occurrence| occurrence.name == "position")
+        .unwrap_or_else(|| unreachable!("missing position call"));
+    assert_eq!(call.target_path.as_deref(), Some("<std>/position.bsl"));
+    assert_eq!(call.target_kind, Some(DocumentSymbolKind::Function));
+    assert!(
+        call.detail
+            .as_deref()
+            .is_some_and(|detail| detail.starts_with("standard-library fn position() -> Vector3")),
+        "{:?}",
+        call.detail
+    );
+    let imported_type = analysis
+        .imported_definitions
+        .iter()
+        .find(|definition| definition.name == "Vector3")
+        .unwrap_or_else(|| unreachable!("missing imported Vector3"));
+    assert_eq!(imported_type.path.as_deref(), Some("<std>/position.bsl"));
+    assert_eq!(imported_type.kind, DocumentSymbolKind::Struct);
+    let call_offset = source.find("position(").unwrap_or(0) + "position(".len();
+    let help = signature_help_in_graph(&graph, "src/main.bsl", call_offset, target)
+        .unwrap_or_else(|| unreachable!("missing position signature"));
+    assert_eq!(help.label, "fn position() -> Vector3");
+    assert_eq!(help.parameters, Vec::<String>::new());
+}
+
+#[test]
 fn module_graph_derives_source_backed_standard_library_documents() {
     let source = "\
 namespace app;

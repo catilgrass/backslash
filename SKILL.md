@@ -120,12 +120,12 @@ Important differences from Rust:
 - User-defined methods and associated functions come from inherent `impl Type { ... }` blocks on declared struct and enum types, called as `value.method(...)` and `Type::name(...)`. Built-in types and arrays cannot have `impl` blocks; the built-in array methods `len`, `push`, `concat`, and `remove` are the only methods on arrays. There are no closures, macros, or `format!`. `select(@a, p => ...)` is a selector predicate, not a general closure.
 - `await` is only `await wait(<compile-time ticks>)` or `await std.time.wait(<compile-time ticks>)` inside `main`; there are no async functions.
 - `self` has two meanings. In selector positions (`execute as self`, `execute at self`, `select(self, ...)`) and template selector arguments inside `execute` blocks or event hooks, it is the current primary Minecraft entity. As the first parameter of an `impl` method, `self` is the by-value receiver value; inside the method body, value expressions use `self` for that receiver. Inside a method, use a real selector such as `@s` when you mean the executing entity.
-- `use` imports standard-library modules (`std.exe`, `std.time`, `std.anchor`, and the generated `std.minecraft_*` constant modules) and user modules supplied with includes. Standard modules load automatically when referenced through `use` or a fully qualified name. `use ns.file;` imports every exported value and type name from a module; `ns.file.name` and `ns.file.Type` are fully qualified references. There are no selective imports, aliases, wildcards, or re-exports. See Source modules. `pub fn` exports a Minecraft function in its module's namespace; module visibility uses `export name;`, which exports that name from both the value and type namespaces.
+- `use` imports standard-library modules (`std.exe`, `std.time`, `std.position`, `std.anchor`, and the generated `std.minecraft_*` constant modules) and user modules supplied with includes. Standard modules load automatically when referenced through `use` or a fully qualified name. `use ns.file;` imports every exported value and type name from a module; `ns.file.name` and `ns.file.Type` are fully qualified references. There are no selective imports, aliases, wildcards, or re-exports. See Source modules. `pub fn` exports a Minecraft function in its module's namespace; module visibility uses `export name;`, which exports that name from both the value and type namespaces.
 
 ## Program structure
 
 - A source file begins with one `namespace` declaration. Namespaces use lowercase letters, digits, `_`, or `-` and start with a lowercase letter or `_`. The namespace becomes the data-pack namespace for that file's declarations and the prefix in `/function <namespace>:name`. Different modules in one compilation may use different namespaces; the root namespace remains the pack entry.
-- `use` declarations come before the `const`, `enum`, `struct`, `impl`, `fn`, `pub fn`, and `hook` items. They can import `std.exe`, `std.time`, `std.anchor`, a generated `std.minecraft_*` module, or any included user module, including one in another namespace. See Source modules.
+- `use` declarations come before the `const`, `enum`, `struct`, `impl`, `fn`, `pub fn`, and `hook` items. They can import `std.exe`, `std.time`, `std.position`, `std.anchor`, a generated `std.minecraft_*` module, or any included user module, including one in another namespace. See Source modules.
 - Then come any number of `const`, `enum`, `struct`, `impl`, `fn`, `pub fn`, and `hook` items. `export name;` statements can appear anywhere among top-level items, including before `use`. `hook` is allowed only in the root source. Declaration order does not matter after the imports.
 - Exactly one `fn main()` is required in the root source. It has no parameters and no return value. It can be empty. Included module files must not declare `main`.
 - `fn`, `enum`, `struct`, `impl`, `export`, and `hook` are top-level items and cannot be nested. User functions can call functions in the same file and, through imports or fully qualified names, functions exported by other included modules, including modules in other namespaces. Included files are modules, not separate programs.
@@ -156,6 +156,21 @@ An exported name can also be referenced without `use`. Values use `ns.file.name`
 Imported value names conflict with local top-level value declarations and with each other (BSL3026); imported type names similarly conflict in the type namespace. Unknown modules are BSL3002, duplicate module identities are BSL3025, and invalid module file names are BSL3027. Two public functions with the same name in one namespace are BSL3009; the same public name in different namespaces is allowed. As with any visible top-level name, local variables, parameters, local constants, hook bindings, and hook state cannot shadow imported names. Import cycles are allowed, but function and template recursion remain forbidden across all namespaces.
 
 Standard-library imports are file-local. An included module that uses `tellraw` or another `std.exe` name unqualified needs its own `use std.exe;`; it does not inherit the root's imports. Fully qualified standard names need no import. Referenced standard modules are loaded automatically for that file. The names that `std.exe` exports are imported by `use std.exe`; local declarations and bindings cannot reuse those names.
+
+### Position module
+
+`std.position` exports `struct Vector3 { x: Int, y: Int, z: Int }` and `fn position() -> Vector3`, which returns the floor of the current execution position on each axis. Use it after `use std.position;`:
+
+```bsl
+use std.position;
+fn main() {
+    let here: Vector3 = position();
+    let copy = Vector3 { x: here.x, y: here.y, z: here.z };
+    let sum = copy.x + copy.y + copy.z;
+}
+```
+
+Without the import, write the qualified names directly: `let here: std.position.Vector3 = std.position.position();`. The `position_int("x" | "y" | "z")` query remains available as a language-level expression and needs no import.
 
 ### Vanilla constant modules
 
@@ -637,23 +652,23 @@ Commands are statements. The `std.exe` command functions require `use std.exe;` 
 
 ### Queries
 
-| Expression                                                    | Result | Meaning                                                                                  |
-| ------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------------------- |
-| `entity_count(selector)`                                      | `Int`  | Number of entities matched by the selector.                                              |
-| `entity_score("key")`                                         | `Int`  | Managed score for the current entity (`@s`).                                             |
-| `location_score("key")`                                       | `Int`  | Managed score for the current execution position.                                        |
-| `global_score("key")`                                         | `Int`  | Managed global score.                                                                    |
-| `entity_nbt_int("path")`                                      | `Int`  | Integer NBT at `path` on the current entity; missing paths read 0.                       |
-| `entity_nbt_text("path")`                                     | text   | Text NBT at `path` on the current entity; usable in message expressions.                 |
-| `block_nbt_int("path")`                                       | `Int`  | Integer NBT in the block at the current position.                                        |
-| `block_nbt_matches(compound)`                                 | `Int`  | 1 if the block at the current position matches the NBT compound, otherwise 0.            |
-| `block_matches("block[state]")`                               | `Int`  | 1 if the block at the current position matches, otherwise 0.                             |
-| `position_int("x")`, `position_int("y")`, `position_int("z")` | `Int`  | Floor of the current execution position on that axis.                                    |
-| `predicate_matches(predicate)`                                | `Int`  | 1 if the compile-time Minecraft predicate JSON matches, otherwise 0.                     |
-| `game_time()`                                                 | `Int`  | Current game time in ticks.                                                              |
-| `gamerule_int("rule")`                                        | `Int`  | Current value of a numeric game rule.                                                    |
-| `player.health`                                               | `Int`  | Current primary player's health snapshot. Only in event hooks or `execute` blocks.       |
-| `player.y`                                                    | `Int`  | Current primary player's Y-coordinate snapshot. Only in event hooks or `execute` blocks. |
+| Expression                                                    | Result | Meaning                                                                                                                         |
+| ------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `entity_count(selector)`                                      | `Int`  | Number of entities matched by the selector.                                                                                     |
+| `entity_score("key")`                                         | `Int`  | Managed score for the current entity (`@s`).                                                                                    |
+| `location_score("key")`                                       | `Int`  | Managed score for the current execution position.                                                                               |
+| `global_score("key")`                                         | `Int`  | Managed global score.                                                                                                           |
+| `entity_nbt_int("path")`                                      | `Int`  | Integer NBT at `path` on the current entity; missing paths read 0.                                                              |
+| `entity_nbt_text("path")`                                     | text   | Text NBT at `path` on the current entity; usable in message expressions.                                                        |
+| `block_nbt_int("path")`                                       | `Int`  | Integer NBT in the block at the current position.                                                                               |
+| `block_nbt_matches(compound)`                                 | `Int`  | 1 if the block at the current position matches the NBT compound, otherwise 0.                                                   |
+| `block_matches("block[state]")`                               | `Int`  | 1 if the block at the current position matches, otherwise 0.                                                                    |
+| `position_int("x")`, `position_int("y")`, `position_int("z")` | `Int`  | Floor of the current execution position on that axis. `std.position.position()` returns the three axes together as a `Vector3`. |
+| `predicate_matches(predicate)`                                | `Int`  | 1 if the compile-time Minecraft predicate JSON matches, otherwise 0.                                                            |
+| `game_time()`                                                 | `Int`  | Current game time in ticks.                                                                                                     |
+| `gamerule_int("rule")`                                        | `Int`  | Current value of a numeric game rule.                                                                                           |
+| `player.health`                                               | `Int`  | Current primary player's health snapshot. Only in event hooks or `execute` blocks.                                              |
+| `player.y`                                                    | `Int`  | Current primary player's Y-coordinate snapshot. Only in event hooks or `execute` blocks.                                        |
 
 `player.health` and `player.y` require a primary player. They are integer snapshots, so do not rely on fractional precision; use NBT predicates when exact fractional health matters. `predicate_matches` takes a compile-time predicate JSON object or array, including one written as a `json` literal or held in a text constant. Its conditions are evaluated by Minecraft, so valid predicate JSON for the selected backend is required (1.20.1 by default). The query returns 0 or 1.
 
