@@ -8,11 +8,11 @@ use crate::{
 use lang_frontend::modules::{ModuleId, ResolvedModule, canonical_bool_source};
 use lang_frontend::{
     Block, CallArg, CallArgValue, CallStmt, CheckedType, Condition, ConstDecl, ConstExpr,
-    Diagnostic, EnumDecl, ExecuteStmt, FnDecl, HookDecl, ImplDecl, IntExpr, Name, NbtExpr,
-    ParamType, Path, PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr,
-    SelectorValue, Span, StateDecl, Stmt, StructDecl, TextExpr, TokenKind, TraitDecl,
-    TypeParamDecl, TypeRef, ValueExpr, ValueType, WhileStmt, codes, lex, parse,
-    public_overload_name_for_types, type_identity_key,
+    Diagnostic, EnumDecl, ExecuteClause, ExecuteStmt, FnDecl, HookDecl, ImplDecl, IntExpr, Name,
+    NbtExpr, ParamType, Path, PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr,
+    SelectorOperand, SelectorValue, Span, StateDecl, Stmt, StructDecl, TextExpr, TextOperand,
+    TokenKind, TraitDecl, TypeParamDecl, TypeRef, ValueExpr, ValueType, WhileStmt, codes, lex,
+    parse, public_overload_name_for_types, type_identity_key,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -2008,28 +2008,57 @@ impl<'a> Resolver<'a> {
     }
 
     fn walk_execute(&mut self, statement: &ExecuteStmt) {
-        if let Some(selector) = &statement.selector {
-            self.walk_selector(selector);
-        }
-        if let Some(position) = &statement.position {
-            for coordinate in position {
-                self.walk_int_expr(coordinate);
-            }
-        }
-        if let Some(target) = &statement.at {
-            match target {
-                SelectorValue::Binding(name) if self.lookup_anchor(&name.text).is_some() => {
-                    self.reference_anchor(&name.text, name.span);
+        for clause in &statement.clauses {
+            match clause {
+                ExecuteClause::As(operand) => self.walk_selector_operand(operand),
+                ExecuteClause::In(operand) => self.walk_text_operand(operand),
+                ExecuteClause::Positioned { coordinates, .. } => {
+                    for coordinate in coordinates {
+                        self.walk_int_expr(coordinate);
+                    }
                 }
-                _ => self.walk_selector(target),
+                ExecuteClause::At(operand) => match operand {
+                    SelectorOperand::Single(SelectorValue::Binding(name))
+                        if self.lookup_anchor(&name.text).is_some() =>
+                    {
+                        self.reference_anchor(&name.text, name.span);
+                    }
+                    SelectorOperand::Single(value) => self.walk_selector(value),
+                    SelectorOperand::List { elements, .. } => {
+                        for value in elements {
+                            self.walk_selector(value);
+                        }
+                    }
+                },
+                ExecuteClause::AtNearestBlock(target) | ExecuteClause::AtEachBlock(target) => {
+                    self.walk_text_operand(&target.block);
+                    self.walk_int_expr(&target.radius);
+                }
+                ExecuteClause::AtTargetBlock(target) => self.walk_text_operand(&target.block),
             }
-        }
-        if let Some(target) = &statement.at_nearest {
-            self.walk_int_expr(&target.radius);
         }
         self.execute_depth += 1;
         self.walk_block(&statement.body);
         self.execute_depth -= 1;
+    }
+
+    fn walk_selector_operand(&mut self, operand: &SelectorOperand) {
+        match operand {
+            SelectorOperand::Single(value) => self.walk_selector(value),
+            SelectorOperand::List { elements, .. } => {
+                for value in elements {
+                    self.walk_selector(value);
+                }
+            }
+        }
+    }
+
+    fn walk_text_operand(&mut self, operand: &TextOperand) {
+        if let TextOperand::List { elements, .. } = operand {
+            for expression in elements {
+                self.walk_text_expr(expression);
+            }
+        }
     }
 
     fn define_value(

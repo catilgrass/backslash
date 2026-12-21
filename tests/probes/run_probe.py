@@ -71,6 +71,15 @@ RECURSION_EXPECTED_SCORES = {
     "recursion_struct": 5,
     "recursion_execute": 10,
 }
+MATRIX_EXPECTED_SCORES = {
+    "matrix_pos_seq": 342391,
+    "matrix_dim_total": 2,
+    "matrix_dim_overworld": 1,
+    "matrix_as_seq": 13,
+    "matrix_empty": 0,
+    "matrix_each_seq": 6,
+    "matrix_near_seq": 22,
+}
 FAILURE_LIMIT = 8
 RUNTIME_FAILURE_PREFIX = "[bsc] runtime failure: "
 FRAMES_EMPTY_TEXT = "Storage bs:__frames has the following contents: {}"
@@ -278,6 +287,20 @@ SUITES: dict[str, dict[str, object]] = {
                 "commands": ["function probe:main"],
                 "settle": 0.8,
                 "expected_scores": RECURSION_EXPECTED_SCORES,
+                "expected_failures": [],
+            }
+        ],
+    },
+    "matrix": {
+        "source": "probe_matrix.bsl",
+        "build_args": [],
+        "objective": "bsc.probe",
+        "steps": [
+            {
+                "name": "matrix",
+                "commands": ["function probe:main"],
+                "settle": 0.8,
+                "expected_scores": MATRIX_EXPECTED_SCORES,
                 "expected_failures": [],
             }
         ],

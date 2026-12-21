@@ -15,6 +15,9 @@ const ARG_BACKEND: PickerArg<'static, String> = PickerArg::new(&["backend"], Non
 /// Global option selecting the maximum runtime call-frame depth.
 const ARG_MAX_RECURSION_DEPTH: PickerArg<'static, String> =
     PickerArg::new(&["max-recursion-depth"], None, false);
+/// Global option selecting the maximum compile-time execute-matrix expansion.
+const ARG_MAX_MATRIX_EXPANSION: PickerArg<'static, String> =
+    PickerArg::new(&["max-matrix-expansion"], None, false);
 /// Global flag that silences the runtime logger.
 const ARG_NO_LOG: PickerArg<'static, Flag> = PickerArg::new(&["no-log"], None, false);
 /// Global flag that raises logging to debug and trace records.
@@ -53,6 +56,18 @@ pub struct ResMaxRecursionDepth(Option<String>);
 
 impl ResMaxRecursionDepth {
     /// Returns the raw depth value explicitly selected on the command line.
+    #[must_use]
+    pub fn explicit(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+}
+
+/// Explicit maximum execute-matrix expansion captured from the command line.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Grouped, Wrap)]
+pub struct ResMaxMatrixExpansion(Option<String>);
+
+impl ResMaxMatrixExpansion {
+    /// Returns the raw expansion value explicitly selected on the command line.
     #[must_use]
     pub fn explicit(&self) -> Option<&str> {
         self.0.as_deref()
@@ -134,6 +149,19 @@ pub fn validate_backend_value(selected: &str) -> Result<BackendSelection, String
     let version = mc_profile::matched_version(selected)
         .ok_or_else(|| format!("backend `{selected}` is not a registered version"))?;
     Ok(BackendSelection { profile, version })
+}
+
+/// Selects `--max-matrix-expansion` before command dispatch.
+pub struct MaxMatrixExpansionSetup;
+
+impl<ThisProgram> ProgramSetup<ThisProgram> for MaxMatrixExpansionSetup
+where
+    ThisProgram: ProgramCollect<Enum = ThisProgram>,
+{
+    fn setup(self, program: &mut mingling::Program<ThisProgram>) {
+        let expansion = program.pick_argument(&ARG_MAX_MATRIX_EXPANSION);
+        program.with_resource(ResMaxMatrixExpansion(expansion));
+    }
 }
 
 /// Selects `--no-std` before command dispatch.

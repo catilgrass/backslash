@@ -6,9 +6,10 @@
 //! declarations, and preserves enough source mapping for later diagnostics.
 
 use crate::ast::{
-    Block, CallArg, CallArgValue, CallStmt, Condition, ConstExpr, ExecuteStmt, FnDecl, HookDecl,
-    IntExpr, Name, NbtExpr, ParamType, Path, PredicateExpr, Program, RawBlockItem, RawCommandPart,
-    SelectExpr, SelectorValue, Stmt, TextExpr, TypeRef, ValueExpr, ValueType,
+    Block, CallArg, CallArgValue, CallStmt, Condition, ConstExpr, ExecuteClause, ExecuteStmt,
+    FnDecl, HookDecl, IntExpr, Name, NbtExpr, ParamType, Path, PredicateExpr, Program,
+    RawBlockItem, RawCommandPart, SelectExpr, SelectorOperand, SelectorValue, Stmt, TextExpr,
+    TextOperand, TypeRef, ValueExpr, ValueType,
 };
 use crate::commands;
 use crate::conditional;
@@ -1144,24 +1145,52 @@ impl RewriteContext<'_> {
     }
 
     fn rewrite_execute(&mut self, execute: &mut ExecuteStmt) {
-        if let Some(selector) = &mut execute.selector {
-            self.rewrite_selector(selector, false);
-        }
-        if let Some(position) = &mut execute.position {
-            for coordinate in position {
-                self.rewrite_int_expr(coordinate, false);
+        for clause in &mut execute.clauses {
+            match clause {
+                ExecuteClause::As(operand) | ExecuteClause::At(operand) => {
+                    self.rewrite_selector_operand(operand, false);
+                }
+                ExecuteClause::In(operand) => self.rewrite_text_operand(operand, false),
+                ExecuteClause::Positioned { coordinates, .. } => {
+                    for coordinate in coordinates {
+                        self.rewrite_int_expr(coordinate, false);
+                    }
+                }
+                ExecuteClause::AtNearestBlock(target) | ExecuteClause::AtEachBlock(target) => {
+                    self.rewrite_text_operand(&mut target.block, false);
+                    self.rewrite_int_expr(&mut target.radius, false);
+                }
+                ExecuteClause::AtTargetBlock(target) => {
+                    self.rewrite_text_operand(&mut target.block, false);
+                }
             }
         }
-        if let Some(at) = &mut execute.at {
-            self.rewrite_selector(at, false);
-        }
-        if let Some(nearest) = &mut execute.at_nearest {
-            self.rewrite_int_expr(&mut nearest.radius, false);
-        }
-        if let Some(each) = &mut execute.at_each_block {
-            self.rewrite_int_expr(&mut each.radius, false);
-        }
         self.rewrite_block(&mut execute.body);
+    }
+
+    fn rewrite_selector_operand(
+        &mut self,
+        operand: &mut SelectorOperand,
+        allow_std_constants: bool,
+    ) {
+        match operand {
+            SelectorOperand::Single(value) => {
+                self.rewrite_selector(value, allow_std_constants);
+            }
+            SelectorOperand::List { elements, .. } => {
+                for value in elements {
+                    self.rewrite_selector(value, allow_std_constants);
+                }
+            }
+        }
+    }
+
+    fn rewrite_text_operand(&mut self, operand: &mut TextOperand, allow_std_constants: bool) {
+        if let TextOperand::List { elements, .. } = operand {
+            for expression in elements {
+                self.rewrite_text_expr(expression, allow_std_constants);
+            }
+        }
     }
 
     fn rewrite_value_expr(&mut self, expression: &mut ValueExpr, allow_std_constants: bool) {

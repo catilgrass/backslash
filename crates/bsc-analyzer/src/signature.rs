@@ -4,9 +4,10 @@ use crate::graph::{GraphModules, parse_module_source};
 use crate::{DocumentGraph, DocumentTarget, document_source_for};
 use lang_frontend::modules::{ModuleId, ResolvedModule};
 use lang_frontend::{
-    Block, CallArg, CallArgValue, CallStmt, Condition, ConstExpr, FnDecl, HookDecl, IntExpr,
-    ParamType, Path, PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr,
-    SelectorValue, Span, Stmt, TextExpr, ValueExpr, ValueType, lex, parse_module,
+    Block, CallArg, CallArgValue, CallStmt, Condition, ConstExpr, ExecuteClause, FnDecl, HookDecl,
+    IntExpr, ParamType, Path, PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr,
+    SelectorOperand, SelectorValue, Span, Stmt, TextExpr, TextOperand, ValueExpr, ValueType, lex,
+    parse_module,
 };
 
 /// One overload signature exposed by signature help.
@@ -326,16 +327,27 @@ fn collect_statement(
             }
         }
         Stmt::Execute(statement) => {
-            if let Some(selector) = &statement.selector {
-                collect_selector(selector, context, candidates);
-            }
-            if let Some(position) = &statement.position {
-                for coordinate in position {
-                    collect_expression(coordinate, context, candidates);
+            for clause in &statement.clauses {
+                match clause {
+                    ExecuteClause::As(operand) | ExecuteClause::At(operand) => {
+                        collect_selector_operand(operand, context, candidates);
+                    }
+                    ExecuteClause::In(operand) => {
+                        collect_text_operand(operand, context, candidates);
+                    }
+                    ExecuteClause::Positioned { coordinates, .. } => {
+                        for coordinate in coordinates {
+                            collect_expression(coordinate, context, candidates);
+                        }
+                    }
+                    ExecuteClause::AtNearestBlock(target) | ExecuteClause::AtEachBlock(target) => {
+                        collect_text_operand(&target.block, context, candidates);
+                        collect_expression(&target.radius, context, candidates);
+                    }
+                    ExecuteClause::AtTargetBlock(target) => {
+                        collect_text_operand(&target.block, context, candidates);
+                    }
                 }
-            }
-            if let Some(target) = &statement.at_nearest {
-                collect_expression(&target.radius, context, candidates);
             }
             collect_block(&statement.body, context, candidates);
         }
@@ -618,6 +630,33 @@ fn collect_selector(
 ) {
     if let SelectorValue::Select(select) = value {
         collect_select(select, context, candidates);
+    }
+}
+
+fn collect_selector_operand(
+    operand: &SelectorOperand,
+    context: &SignatureContext<'_>,
+    candidates: &mut Vec<Candidate>,
+) {
+    match operand {
+        SelectorOperand::Single(value) => collect_selector(value, context, candidates),
+        SelectorOperand::List { elements, .. } => {
+            for value in elements {
+                collect_selector(value, context, candidates);
+            }
+        }
+    }
+}
+
+fn collect_text_operand(
+    operand: &TextOperand,
+    context: &SignatureContext<'_>,
+    candidates: &mut Vec<Candidate>,
+) {
+    if let TextOperand::List { elements, .. } = operand {
+        for expression in elements {
+            collect_text_expression(expression, context, candidates);
+        }
     }
 }
 

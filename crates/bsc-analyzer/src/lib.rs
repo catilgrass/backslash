@@ -8,9 +8,9 @@
 //! The analyzer is the pure compiler-session boundary. It intentionally has no
 //! filesystem or terminal dependencies so the CLI and future clients can share it.
 
+use lang_frontend::codes;
 use lang_frontend::link::{ModuleLink, link_modules_with_std};
 use lang_frontend::modules::{ModuleDiagnostic, ModuleSource};
-use lang_frontend::{analyze_source_with_target as analyze_frontend, codes};
 use std::collections::BTreeMap;
 
 pub use lang_backend::{Artifact, Pack};
@@ -131,12 +131,22 @@ pub struct CompileOptions {
     /// Explicit positive maximum active call-frame depth, or `None` to use
     /// the recorded `.bslir` limit or the default of 64.
     pub max_recursion_depth: Option<u32>,
+    /// Explicit positive maximum number of results produced by one `execute`
+    /// matrix, or `None` to use the recorded `.bslir` limit or the default of
+    /// 4096.
+    pub max_matrix_expansion: Option<u32>,
 }
 
 fn effective_source_limits(options: CompileOptions) -> ir::Limits {
     let mut limits = ir::Limits::default();
     if let Some(depth) = options.max_recursion_depth.filter(|depth| *depth > 0) {
         limits.max_recursion_depth = depth;
+    }
+    if let Some(expansion) = options
+        .max_matrix_expansion
+        .filter(|expansion| *expansion > 0)
+    {
+        limits.max_matrix_expansion = expansion;
     }
     limits
 }
@@ -145,6 +155,12 @@ fn effective_recorded_limits(recorded: Option<ir::Limits>, options: CompileOptio
     let mut limits = recorded.unwrap_or_default();
     if let Some(depth) = options.max_recursion_depth.filter(|depth| *depth > 0) {
         limits.max_recursion_depth = depth;
+    }
+    if let Some(expansion) = options
+        .max_matrix_expansion
+        .filter(|expansion| *expansion > 0)
+    {
+        limits.max_matrix_expansion = expansion;
     }
     limits
 }
@@ -446,6 +462,7 @@ pub fn compile_ir_files(files: &[SourceFile]) -> CompileFilesOutput {
 /// recorded target and no pack. Version 1 bundles are accepted as legacy
 /// targetless input. Duplicate namespaces use `BSL3007`.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn compile_ir_files_with_options(
     files: &[SourceFile],
     options: CompileOptions,
@@ -491,7 +508,23 @@ pub fn compile_ir_files_with_options(
                         continue;
                     }
                 };
+                let effective_limits = effective_recorded_limits(recorded_limits, options);
                 for program in programs_for_target {
+                    if let Err(message) = ir::validate_matrix_expansion(
+                        std::slice::from_ref(&program),
+                        effective_limits.max_matrix_expansion,
+                    ) {
+                        diagnostics.push(SourceDiagnostic {
+                            path: file.path.clone(),
+                            diagnostic: Diagnostic::error(
+                                codes::INVALID_ARGUMENT,
+                                "ir",
+                                Span::point(0),
+                                message,
+                            ),
+                        });
+                        continue;
+                    }
                     if let Some(previous) = namespaces.get(&program.namespace) {
                         diagnostics.push(SourceDiagnostic {
                             path: file.path.clone(),
@@ -574,11 +607,12 @@ fn lower_source_modules(
     let lang_frontend::AnalyzeOutput {
         analyzed,
         diagnostics: analyzer_diagnostics,
-    } = lang_frontend::analyze_linked_with_std(
+    } = lang_frontend::analyze_linked_with_std_and_limits(
         &linked.program,
         options.profile,
         linked.declaration_imports.clone(),
         !options.no_std,
+        effective_source_limits(options).max_matrix_expansion,
     );
     for mut diagnostic in analyzer_diagnostics {
         apply_display_names(&mut diagnostic, &linked.display_names);
@@ -657,8 +691,14 @@ fn lower_source_files(
     let mut programs = Vec::with_capacity(files.len());
     let mut namespaces: BTreeMap<String, String> = BTreeMap::new();
 
+    let max_matrix_expansion = effective_source_limits(options).max_matrix_expansion;
     for file in files {
-        let frontend = analyze_frontend(&file.source, options.profile, target_version);
+        let frontend = lang_frontend::analyze_source_with_target_and_limits(
+            &file.source,
+            options.profile,
+            target_version,
+            max_matrix_expansion,
+        );
         if !frontend.diagnostics.is_empty() {
             diagnostics.extend(frontend.diagnostics.into_iter().map(|diagnostic| {
                 SourceDiagnostic {

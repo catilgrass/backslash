@@ -23,14 +23,14 @@ pub mod span;
 mod vanilla_blocks;
 
 pub use ast::{
-    AssignStmt, AssociatedTypeImplDecl, AwaitStmt, Block, CallArg, CallArgValue, CallStmt,
-    CompareOp, Condition, ConstDecl, ConstExpr, EnumDecl, EnumVariantDecl, ExecuteStmt, ExportDecl,
-    FnDecl, HookBinding, HookDecl, IfStmt, ImplDecl, IntExpr, IntOp, LetStmt, LetTextStmt, Name,
-    NbtEntry, NbtExpr, Param, ParamType, Path, PredicateExpr, ProcStmt, Program, RawBlock,
-    RawBlockItem, RawCommand, RawCommandPart, ReturnStmt, SelectExpr, SelectorValue, StatHookSpec,
-    StateDecl, Stmt, StructDecl, StructFieldDecl, StructFieldInit, TargetBlockTarget, TextExpr,
-    TraitAssociatedTypeDecl, TraitDecl, TypeParamDecl, TypeRef, UseDecl, ValueExpr, ValueType,
-    WhileStmt,
+    AssignStmt, AssociatedTypeImplDecl, AwaitStmt, Block, BlockSearchTarget, CallArg, CallArgValue,
+    CallStmt, CompareOp, Condition, ConstDecl, ConstExpr, EnumDecl, EnumVariantDecl, ExecuteClause,
+    ExecuteStmt, ExportDecl, FnDecl, HookBinding, HookDecl, IfStmt, ImplDecl, IntExpr, IntOp,
+    LetStmt, LetTextStmt, Name, NbtEntry, NbtExpr, Param, ParamType, Path, PredicateExpr, ProcStmt,
+    Program, RawBlock, RawBlockItem, RawCommand, RawCommandPart, ReturnStmt, SelectExpr,
+    SelectorOperand, SelectorValue, StatHookSpec, StateDecl, Stmt, StructDecl, StructFieldDecl,
+    StructFieldInit, TargetBlockTarget, TextExpr, TextOperand, TraitAssociatedTypeDecl, TraitDecl,
+    TypeParamDecl, TypeRef, UseDecl, ValueExpr, ValueType, WhileStmt,
 };
 pub use diagnostic::{Diagnostic, Severity, codes};
 pub use lexer::{Keyword, LexOutput, Token, TokenKind, lex};
@@ -38,18 +38,23 @@ pub use mc_profile::{BackendProfile, DEFAULT_PROFILE, ProfileId, ProfileStatus};
 pub use parser::{ParseOutput, parse, parse_module};
 pub use semantic::{
     AnalyzeOutput, AnalyzedArrayExpr, AnalyzedCompareShape, AnalyzedCondition,
-    AnalyzedDimensionFilter, AnalyzedFunction, AnalyzedHook, AnalyzedHookPayloadSlot,
-    AnalyzedIntExpr, AnalyzedProgram, AnalyzedStatHook, AnalyzedState, AnalyzedStmt,
-    AnalyzedStructExpr, AnalyzedStructField, AnalyzedTextPart, AnalyzedValueExpr, CheckedType,
-    DeclarationImports, HookCapabilities, analyze, analyze_linked, analyze_linked_with_profile,
-    analyze_linked_with_std, analyze_with_hook_capabilities, analyze_with_import_plan,
-    analyze_with_profile, analyze_with_profile_and_import_plan, hook_capabilities_for_profile,
-    public_overload_name_for_types, type_identity_key,
+    AnalyzedDimensionFilter, AnalyzedExecuteBranch, AnalyzedFunction, AnalyzedHook,
+    AnalyzedHookPayloadSlot, AnalyzedIntExpr, AnalyzedNearestBlock, AnalyzedProgram,
+    AnalyzedStatHook, AnalyzedState, AnalyzedStmt, AnalyzedStructExpr, AnalyzedStructField,
+    AnalyzedTargetBlock, AnalyzedTextPart, AnalyzedValueExpr, CheckedType, DeclarationImports,
+    HookCapabilities, analyze, analyze_linked, analyze_linked_with_profile,
+    analyze_linked_with_std, analyze_linked_with_std_and_limits, analyze_with_hook_capabilities,
+    analyze_with_import_plan, analyze_with_profile, analyze_with_profile_and_import_plan,
+    analyze_with_profile_and_limits, hook_capabilities_for_profile, public_overload_name_for_types,
+    type_identity_key,
 };
 pub use span::Span;
 
 /// Prefix used for compiler-generated template specialization function names.
 pub const TEMPLATE_FUNCTION_PREFIX: &str = "__bs_tpl_";
+
+/// Default maximum number of results produced by one `execute` matrix.
+pub const DEFAULT_MAX_MATRIX_EXPANSION: u32 = 4096;
 
 /// Result of lexing, parsing, and checking one source snapshot.
 #[derive(Clone, Debug, Default)]
@@ -96,12 +101,28 @@ pub fn analyze_source_with_target(
     profile_id: ProfileId,
     target_version: &str,
 ) -> SourceAnalysis {
+    analyze_source_with_target_and_limits(
+        source,
+        profile_id,
+        target_version,
+        DEFAULT_MAX_MATRIX_EXPANSION,
+    )
+}
+
+/// Runs all frontend stages for one exact backend version and matrix limit.
+#[must_use]
+pub fn analyze_source_with_target_and_limits(
+    source: &str,
+    profile_id: ProfileId,
+    target_version: &str,
+    max_matrix_expansion: u32,
+) -> SourceAnalysis {
     debug_assert!(
         mc_profile::profile(profile_id).supports_version(target_version),
         "target version `{target_version}` does not belong to backend profile {profile_id:?}"
     );
     analyze_source_with_semantics(source, target_version, |program| {
-        analyze_with_profile(program, profile_id)
+        analyze_with_profile_and_limits(program, profile_id, max_matrix_expansion)
     })
 }
 

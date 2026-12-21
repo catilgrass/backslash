@@ -790,6 +790,7 @@ fn collect_operation_calls(
             }
         }
         Operation::ExecuteBlock { function, .. }
+        | Operation::ExecuteMatrix { function, .. }
         | Operation::ExecuteAtNearestBlock { function, .. }
         | Operation::ExecuteAtEachBlock { function, .. }
         | Operation::ExecuteAtTargetBlock { function, .. } => {

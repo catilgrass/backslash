@@ -1,14 +1,15 @@
 //! Recursive-descent parser for backslash v0.1.
 
 use crate::ast::{
-    AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    ConstExpr, EnumDecl, EnumVariantDecl, ExecuteStmt, ExportDecl, FnDecl, HookBinding,
-    HookBlockFilter, HookDecl, HookDimensionFilter, HookTextFilter, IfStmt, ImplDecl, IntExpr,
-    IntOp, LetStmt, LetTextStmt, Name, NbtEntry, NbtExpr, NearestBlockTarget, Param, ParamType,
-    Path, PredicateExpr, ProcStmt, Program, RawBlock, RawBlockItem, RawCommand, RawCommandPart,
-    ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, StructDecl,
-    StructFieldDecl, StructFieldInit, TargetBlockTarget, TextExpr, TraitAssociatedTypeDecl,
-    TraitDecl, TypeParamDecl, TypeRef, UseDecl, ValueExpr, ValueType, WhileStmt,
+    AssignStmt, AwaitStmt, Block, BlockSearchTarget, CallArg, CallArgValue, CallStmt, CompareOp,
+    Condition, ConstDecl, ConstExpr, EnumDecl, EnumVariantDecl, ExecuteClause, ExecuteStmt,
+    ExportDecl, FnDecl, HookBinding, HookBlockFilter, HookDecl, HookDimensionFilter,
+    HookTextFilter, IfStmt, ImplDecl, IntExpr, IntOp, LetStmt, LetTextStmt, Name, NbtEntry,
+    NbtExpr, Param, ParamType, Path, PredicateExpr, ProcStmt, Program, RawBlock, RawBlockItem,
+    RawCommand, RawCommandPart, ReturnStmt, SelectExpr, SelectorOperand, SelectorValue,
+    StatHookSpec, StateDecl, Stmt, StructDecl, StructFieldDecl, StructFieldInit, TargetBlockTarget,
+    TextExpr, TextOperand, TraitAssociatedTypeDecl, TraitDecl, TypeParamDecl, TypeRef, UseDecl,
+    ValueExpr, ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{
@@ -2344,13 +2345,14 @@ impl<'tokens> Parser<'tokens> {
     fn parse_execute(&mut self) -> Option<ExecuteStmt> {
         let start = self.current().span;
         self.bump();
-        let mut selector = None;
-        let mut position = None;
-        let mut at = None;
-        let mut dimension = None;
-        let mut at_nearest = None;
-        let mut at_each_block = None;
-        let mut at_target_block = None;
+        let mut clauses = Vec::new();
+        let mut selector_seen = false;
+        let mut position_seen = false;
+        let mut at_seen = false;
+        let mut dimension_seen = false;
+        let mut nearest_seen = false;
+        let mut each_seen = false;
+        let mut target_seen = false;
         while !self.check_kind(&TokenKind::LBrace) {
             if self.at_eof() {
                 let span = self.current().span;
@@ -2359,7 +2361,7 @@ impl<'tokens> Parser<'tokens> {
             }
             if self.check_keyword(Keyword::As) {
                 self.bump();
-                if selector.is_some() {
+                if selector_seen {
                     let span = self.current().span;
                     self.error(
                         codes::SYNTAX,
@@ -2369,7 +2371,7 @@ impl<'tokens> Parser<'tokens> {
                     self.skip_statement();
                     return None;
                 }
-                if at_nearest.is_some() {
+                if nearest_seen {
                     let span = self.current().span;
                     self.error(
                         codes::SYNTAX,
@@ -2379,14 +2381,16 @@ impl<'tokens> Parser<'tokens> {
                     self.skip_statement();
                     return None;
                 }
-                let Some(value) = self.parse_selector_value() else {
+                let Some(operand) = self.parse_selector_operand() else {
                     self.skip_statement();
                     return None;
                 };
-                selector = Some(value);
+                clauses.push(ExecuteClause::As(operand));
+                selector_seen = true;
             } else if self.check_keyword(Keyword::Positioned) {
+                let clause_start = self.current().span;
                 self.bump();
-                if position.is_some() {
+                if position_seen {
                     let span = self.current().span;
                     self.error(
                         codes::SYNTAX,
@@ -2396,7 +2400,7 @@ impl<'tokens> Parser<'tokens> {
                     self.skip_statement();
                     return None;
                 }
-                if at.is_some() || at_nearest.is_some() || at_target_block.is_some() {
+                if at_seen || nearest_seen || target_seen {
                     let span = self.current().span;
                     self.error(
                         codes::SYNTAX,
@@ -2414,11 +2418,16 @@ impl<'tokens> Parser<'tokens> {
                     };
                     coordinates.push(coordinate);
                 }
-                position = Some([
-                    coordinates.remove(0),
-                    coordinates.remove(0),
-                    coordinates.remove(0),
-                ]);
+                let span = clause_start.join(self.previous_span());
+                clauses.push(ExecuteClause::Positioned {
+                    coordinates: Box::new([
+                        coordinates.remove(0),
+                        coordinates.remove(0),
+                        coordinates.remove(0),
+                    ]),
+                    span,
+                });
+                position_seen = true;
             } else if self.check_keyword(Keyword::At) {
                 let search = if self.is_nearest_block_call_start() {
                     Some("nearest_block")
@@ -2430,11 +2439,7 @@ impl<'tokens> Parser<'tokens> {
                     None
                 };
                 if let Some(name) = search {
-                    if at.is_some()
-                        || at_nearest.is_some()
-                        || at_each_block.is_some()
-                        || at_target_block.is_some()
-                    {
+                    if at_seen || nearest_seen || each_seen || target_seen {
                         let span = self.current().span;
                         self.error(
                             codes::SYNTAX,
@@ -2444,7 +2449,7 @@ impl<'tokens> Parser<'tokens> {
                         self.skip_statement();
                         return None;
                     }
-                    if position.is_some() {
+                    if position_seen {
                         let span = self.current().span;
                         self.error(
                             codes::SYNTAX,
@@ -2454,7 +2459,7 @@ impl<'tokens> Parser<'tokens> {
                         self.skip_statement();
                         return None;
                     }
-                    if selector.is_some() {
+                    if selector_seen {
                         let span = self.current().span;
                         self.error(
                             codes::SYNTAX,
@@ -2464,7 +2469,7 @@ impl<'tokens> Parser<'tokens> {
                         self.skip_statement();
                         return None;
                     }
-                    if dimension.is_some() {
+                    if dimension_seen {
                         let span = self.current().span;
                         self.error(
                             codes::SYNTAX,
@@ -2479,22 +2484,22 @@ impl<'tokens> Parser<'tokens> {
                             self.skip_statement();
                             return None;
                         };
-                        at_target_block = Some(target);
+                        clauses.push(ExecuteClause::AtTargetBlock(target));
+                        target_seen = true;
                     } else {
                         let Some(target) = self.parse_at_block_search_clause(name) else {
                             self.skip_statement();
                             return None;
                         };
                         if name == "nearest_block" {
-                            at_nearest = Some(target);
+                            clauses.push(ExecuteClause::AtNearestBlock(target));
+                            nearest_seen = true;
                         } else {
-                            at_each_block = Some(target);
+                            clauses.push(ExecuteClause::AtEachBlock(target));
+                            each_seen = true;
                         }
                     }
-                } else if at_nearest.is_some()
-                    || at_each_block.is_some()
-                    || at_target_block.is_some()
-                {
+                } else if nearest_seen || each_seen || target_seen {
                     let span = self.current().span;
                     self.error(
                         codes::SYNTAX,
@@ -2503,13 +2508,38 @@ impl<'tokens> Parser<'tokens> {
                     );
                     self.skip_statement();
                     return None;
-                } else if !self.parse_at_clause(&mut at, position.is_some()) {
-                    self.skip_statement();
-                    return None;
+                } else {
+                    let _ = self.bump();
+                    if at_seen {
+                        let span = self.current().span;
+                        self.error(
+                            codes::SYNTAX,
+                            span,
+                            "duplicate `at` clause in execute block",
+                        );
+                        self.skip_statement();
+                        return None;
+                    }
+                    if position_seen {
+                        let span = self.current().span;
+                        self.error(
+                            codes::SYNTAX,
+                            span,
+                            "`at` and `positioned` cannot be combined in one execute block",
+                        );
+                        self.skip_statement();
+                        return None;
+                    }
+                    let Some(operand) = self.parse_selector_operand() else {
+                        self.skip_statement();
+                        return None;
+                    };
+                    clauses.push(ExecuteClause::At(operand));
+                    at_seen = true;
                 }
             } else if self.check_keyword(Keyword::In) {
                 self.bump();
-                if dimension.is_some() {
+                if dimension_seen {
                     let span = self.current().span;
                     self.error(
                         codes::SYNTAX,
@@ -2519,11 +2549,12 @@ impl<'tokens> Parser<'tokens> {
                     self.skip_statement();
                     return None;
                 }
-                let Some((value, _value_span)) = self.parse_text_literal() else {
+                let Some(operand) = self.parse_text_operand() else {
                     self.skip_statement();
                     return None;
                 };
-                dimension = Some(value);
+                clauses.push(ExecuteClause::In(operand));
+                dimension_seen = true;
             } else {
                 let span = self.current().span;
                 self.error(
@@ -2539,13 +2570,7 @@ impl<'tokens> Parser<'tokens> {
         let end = self.previous_span();
         self.expect_semicolon("after the execute block");
         Some(ExecuteStmt {
-            selector,
-            position,
-            at,
-            dimension,
-            at_nearest,
-            at_each_block,
-            at_target_block,
+            clauses,
             body,
             span: start.join(end),
         })
@@ -2581,14 +2606,14 @@ impl<'tokens> Parser<'tokens> {
             )
     }
 
-    fn parse_at_block_search_clause(&mut self, name: &str) -> Option<NearestBlockTarget> {
+    fn parse_at_block_search_clause(&mut self, name: &str) -> Option<BlockSearchTarget> {
         let start = self.current().span;
         self.bump();
         self.bump();
         if !self.expect_kind(&TokenKind::LParen, &format!("`(` after `{name}`")) {
             return None;
         }
-        let (block, _block_span) = self.parse_text_literal()?;
+        let block = self.parse_text_operand()?;
         if !self.expect_kind(&TokenKind::Comma, &format!("`,` after the {name} block id")) {
             return None;
         }
@@ -2600,7 +2625,7 @@ impl<'tokens> Parser<'tokens> {
             return None;
         }
         let span = start.join(self.previous_span());
-        Some(NearestBlockTarget {
+        Some(BlockSearchTarget {
             block,
             radius,
             span,
@@ -2614,7 +2639,7 @@ impl<'tokens> Parser<'tokens> {
         if !self.expect_kind(&TokenKind::LParen, "`(` after `target_block`") {
             return None;
         }
-        let (block, _block_span) = self.parse_text_literal()?;
+        let block = self.parse_text_operand()?;
         if !self.expect_kind(&TokenKind::RParen, "`)` after the target_block block id") {
             return None;
         }
@@ -2622,31 +2647,81 @@ impl<'tokens> Parser<'tokens> {
         Some(TargetBlockTarget { block, span })
     }
 
-    fn parse_at_clause(&mut self, at: &mut Option<SelectorValue>, has_position: bool) -> bool {
+    fn parse_selector_operand(&mut self) -> Option<SelectorOperand> {
+        if !self.check_kind(&TokenKind::LBracket) {
+            return self.parse_selector_value().map(SelectorOperand::Single);
+        }
+        let start = self.current().span;
         self.bump();
-        if at.is_some() {
+        let mut elements = Vec::new();
+        loop {
+            if self.at_eof() {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "unclosed selector list; expected `]`");
+                return None;
+            }
+            if self.eat_kind(&TokenKind::RBracket) {
+                break;
+            }
+            elements.push(self.parse_selector_value()?);
+            if self.eat_kind(&TokenKind::Comma) {
+                if self.eat_kind(&TokenKind::RBracket) {
+                    break;
+                }
+                continue;
+            }
+            if self.eat_kind(&TokenKind::RBracket) {
+                break;
+            }
             let span = self.current().span;
             self.error(
                 codes::SYNTAX,
                 span,
-                "duplicate `at` clause in execute block",
+                "expected `,` or `]` after the selector list element",
             );
-            return false;
+            return None;
         }
-        if has_position {
+        let span = start.join(self.previous_span());
+        Some(SelectorOperand::List { elements, span })
+    }
+
+    fn parse_text_operand(&mut self) -> Option<TextOperand> {
+        if !self.check_kind(&TokenKind::LBracket) {
+            let (value, span) = self.parse_text_literal()?;
+            return Some(TextOperand::Single { value, span });
+        }
+        let start = self.current().span;
+        self.bump();
+        let mut elements = Vec::new();
+        loop {
+            if self.at_eof() {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "unclosed text list; expected `]`");
+                return None;
+            }
+            if self.eat_kind(&TokenKind::RBracket) {
+                break;
+            }
+            elements.push(self.parse_text_expr()?);
+            if self.eat_kind(&TokenKind::Comma) {
+                if self.eat_kind(&TokenKind::RBracket) {
+                    break;
+                }
+                continue;
+            }
+            if self.eat_kind(&TokenKind::RBracket) {
+                break;
+            }
             let span = self.current().span;
             self.error(
                 codes::SYNTAX,
                 span,
-                "`at` and `positioned` cannot be combined in one execute block",
+                "expected `,` or `]` after the text list element",
             );
-            return false;
+            return None;
         }
-        let Some(value) = self.parse_selector_value() else {
-            return false;
-        };
-        *at = Some(value);
-        true
+        let span = start.join(self.previous_span());
+        Some(TextOperand::List { elements, span })
     }
 
     fn parse_selector_value(&mut self) -> Option<SelectorValue> {
@@ -2958,6 +3033,9 @@ impl<'tokens> Parser<'tokens> {
     }
 
     fn parse_coordinate(&mut self) -> Option<IntExpr> {
+        if self.check_kind(&TokenKind::LBracket) {
+            return self.parse_array_literal();
+        }
         let start = self.current().span;
         let negative = self.eat_kind(&TokenKind::Minus);
         let token = self.current().clone();

@@ -3,11 +3,11 @@
 use crate::TEMPLATE_FUNCTION_PREFIX;
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    ConstExpr, ExecuteStmt, FnDecl, HookDecl, IfStmt, ImplDecl, IntExpr, IntOp, LetStmt,
-    LetTextStmt, Name, NbtExpr, ParamType, Path, PredicateExpr, ProcStmt, Program, RawBlock,
-    RawBlockItem, RawCommand, RawCommandPart, ReturnStmt, SelectExpr, SelectorValue, StateDecl,
-    Stmt, StructDecl, StructFieldInit, TextExpr, TraitDecl, TypeParamDecl, TypeRef, ValueExpr,
-    ValueType, WhileStmt,
+    ConstExpr, ExecuteClause, ExecuteStmt, FnDecl, HookDecl, IfStmt, ImplDecl, IntExpr, IntOp,
+    LetStmt, LetTextStmt, Name, NbtExpr, ParamType, Path, PredicateExpr, ProcStmt, Program,
+    RawBlock, RawBlockItem, RawCommand, RawCommandPart, ReturnStmt, SelectExpr, SelectorOperand,
+    SelectorValue, StateDecl, Stmt, StructDecl, StructFieldInit, TextExpr, TextOperand, TraitDecl,
+    TypeParamDecl, TypeRef, ValueExpr, ValueType, WhileStmt,
 };
 use crate::commands;
 use crate::diagnostic::{Diagnostic, codes};
@@ -136,6 +136,141 @@ pub struct AnalyzedNearestBlock {
 pub struct AnalyzedTargetBlock {
     /// Block id to find along the current executor's view ray.
     pub block: String,
+}
+
+/// One checked branch produced by a compile-time execute matrix.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AnalyzedExecuteBranch {
+    /// An execute block selector/position/dimension/at context.
+    Block {
+        /// Optional selector for `execute as`.
+        selector: Option<String>,
+        /// Optional coordinates for `execute positioned`.
+        position: Option<[i32; 3]>,
+        /// Optional dimension id for `execute in`.
+        dimension: Option<String>,
+        /// Optional local anchor slot for `execute at`.
+        at_anchor: Option<u32>,
+        /// Optional entity selector for `execute at`.
+        at_selector: Option<String>,
+    },
+    /// A nearest-block search branch.
+    AtNearestBlock {
+        /// Block id or block tag to find.
+        block: String,
+        /// Search radius in blocks.
+        radius: i32,
+    },
+    /// An all-block search branch.
+    AtEachBlock {
+        /// Block id or block tag to find.
+        block: String,
+        /// Search radius in blocks.
+        radius: i32,
+    },
+    /// A view-ray search branch.
+    AtTargetBlock {
+        /// Block id or block tag to find.
+        block: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+enum ExecuteAxisValue {
+    Selector(String),
+    AtSelector(String),
+    AtAnchor(u32),
+    Position(usize, i32),
+    Dimension(String),
+    NearestBlock(String),
+    NearestRadius(i32),
+    EachBlock(String),
+    EachRadius(i32),
+    TargetBlock(String),
+}
+
+#[derive(Clone, Debug, Default)]
+struct ExecuteCombinationFields {
+    selector: Option<String>,
+    position: [Option<i32>; 3],
+    dimension: Option<String>,
+    at_anchor: Option<u32>,
+    at_selector: Option<String>,
+    nearest_block: Option<String>,
+    nearest_radius: Option<i32>,
+    each_block: Option<String>,
+    each_radius: Option<i32>,
+    target_block: Option<String>,
+}
+
+impl ExecuteCombinationFields {
+    fn from_values(values: &[ExecuteAxisValue]) -> Self {
+        let mut fields = Self::default();
+        for value in values {
+            match value {
+                ExecuteAxisValue::Selector(value) => fields.selector = Some(value.clone()),
+                ExecuteAxisValue::AtSelector(value) => fields.at_selector = Some(value.clone()),
+                ExecuteAxisValue::AtAnchor(slot) => fields.at_anchor = Some(*slot),
+                ExecuteAxisValue::Position(index, value) => {
+                    fields.position[*index] = Some(*value);
+                }
+                ExecuteAxisValue::Dimension(value) => fields.dimension = Some(value.clone()),
+                ExecuteAxisValue::NearestBlock(value) => fields.nearest_block = Some(value.clone()),
+                ExecuteAxisValue::NearestRadius(value) => fields.nearest_radius = Some(*value),
+                ExecuteAxisValue::EachBlock(value) => fields.each_block = Some(value.clone()),
+                ExecuteAxisValue::EachRadius(value) => fields.each_radius = Some(*value),
+                ExecuteAxisValue::TargetBlock(value) => fields.target_block = Some(value.clone()),
+            }
+        }
+        fields
+    }
+
+    fn position(&self) -> Option<[i32; 3]> {
+        Some([self.position[0]?, self.position[1]?, self.position[2]?])
+    }
+
+    fn branch(&self) -> Option<AnalyzedExecuteBranch> {
+        if self.nearest_block.is_some() || self.nearest_radius.is_some() {
+            return Some(AnalyzedExecuteBranch::AtNearestBlock {
+                block: self.nearest_block.clone()?,
+                radius: self.nearest_radius?,
+            });
+        }
+        if self.each_block.is_some() || self.each_radius.is_some() {
+            return Some(AnalyzedExecuteBranch::AtEachBlock {
+                block: self.each_block.clone()?,
+                radius: self.each_radius?,
+            });
+        }
+        if let Some(block) = &self.target_block {
+            return Some(AnalyzedExecuteBranch::AtTargetBlock {
+                block: block.clone(),
+            });
+        }
+        Some(AnalyzedExecuteBranch::Block {
+            selector: self.selector.clone(),
+            position: self.position(),
+            dimension: self.dimension.clone(),
+            at_anchor: self.at_anchor,
+            at_selector: self.at_selector.clone(),
+        })
+    }
+}
+
+fn execute_axis_product(axes: &[Vec<ExecuteAxisValue>]) -> Vec<Vec<ExecuteAxisValue>> {
+    let mut combinations = vec![Vec::new()];
+    for axis in axes {
+        let mut next = Vec::with_capacity(combinations.len().saturating_mul(axis.len()));
+        for combination in &combinations {
+            for value in axis {
+                let mut extended = combination.clone();
+                extended.push(value.clone());
+                next.push(extended);
+            }
+        }
+        combinations = next;
+    }
+    combinations
 }
 
 /// One checked function and its compile-time choices.
@@ -406,6 +541,16 @@ pub enum AnalyzedStmt {
         /// Source span.
         span: Span,
     },
+    /// Invoke a separately generated execute-context block function once for
+    /// each compile-time matrix expansion branch.
+    ExecuteMatrix {
+        /// Expanded branches in deterministic chain order.
+        branches: Vec<AnalyzedExecuteBranch>,
+        /// Generated block function name.
+        function: String,
+        /// Source span.
+        span: Span,
+    },
     /// Spawn a runtime position anchor at compile-time coordinates.
     AnchorSpawn {
         /// Anchor slot within the function.
@@ -453,6 +598,7 @@ impl AnalyzedStmt {
             | Self::While { span, .. }
             | Self::Return { span, .. }
             | Self::Execute { span, .. }
+            | Self::ExecuteMatrix { span, .. }
             | Self::AnchorSpawn { span, .. }
             | Self::AnchorDestroy { span, .. } => *span,
         }
@@ -896,8 +1042,19 @@ pub fn analyze_with_hook_capabilities(
 /// Checks a parsed program for one backend profile.
 #[must_use]
 pub fn analyze_with_profile(program: &Program, profile_id: ProfileId) -> AnalyzeOutput {
+    analyze_with_profile_and_limits(program, profile_id, crate::DEFAULT_MAX_MATRIX_EXPANSION)
+}
+
+/// Checks a parsed program for one backend profile and matrix expansion limit.
+#[must_use]
+pub fn analyze_with_profile_and_limits(
+    program: &Program,
+    profile_id: ProfileId,
+    max_matrix_expansion: u32,
+) -> AnalyzeOutput {
     let profile = mc_profile::profile(profile_id);
     let mut analyzer = Analyzer::new(profile, hook_capabilities(profile));
+    analyzer.max_matrix_expansion = max_matrix_expansion.max(1);
     analyzer.run(program)
 }
 
@@ -977,11 +1134,31 @@ pub fn analyze_linked_with_std(
     declaration_imports: DeclarationImports,
     allow_builtin_std: bool,
 ) -> AnalyzeOutput {
+    analyze_linked_with_std_and_limits(
+        program,
+        profile_id,
+        declaration_imports,
+        allow_builtin_std,
+        crate::DEFAULT_MAX_MATRIX_EXPANSION,
+    )
+}
+
+/// Checks a linked module program with explicit standard-library policy and
+/// matrix expansion limit.
+#[must_use]
+pub fn analyze_linked_with_std_and_limits(
+    program: &Program,
+    profile_id: ProfileId,
+    declaration_imports: DeclarationImports,
+    allow_builtin_std: bool,
+    max_matrix_expansion: u32,
+) -> AnalyzeOutput {
     let profile = mc_profile::profile(profile_id);
     let mut analyzer = Analyzer::new(profile, hook_capabilities(profile));
     analyzer.declaration_imports = Some(declaration_imports);
     analyzer.prevalidated_declarations = true;
     analyzer.allow_builtin_std = allow_builtin_std;
+    analyzer.max_matrix_expansion = max_matrix_expansion.max(1);
     analyzer.run(program)
 }
 
@@ -1087,6 +1264,7 @@ struct Analyzer {
     global_score_keys: BTreeSet<String>,
     predicate_conditions: Vec<String>,
     predicate_indices: BTreeMap<String, usize>,
+    max_matrix_expansion: u32,
 }
 
 /// Returns the canonical identity key for a runtime value type.
@@ -2249,16 +2427,24 @@ impl<'a> TemplateBodyScan<'a> {
             }
             Stmt::State(declaration) => self.scan_int_expr(&declaration.value),
             Stmt::Execute(statement) => {
-                if let Some(position) = &statement.position {
-                    for coordinate in position {
-                        self.scan_int_expr(coordinate);
+                for clause in &statement.clauses {
+                    match clause {
+                        ExecuteClause::As(_) | ExecuteClause::At(_) => {}
+                        ExecuteClause::In(operand) => self.scan_text_operand(operand),
+                        ExecuteClause::Positioned { coordinates, .. } => {
+                            for coordinate in coordinates {
+                                self.scan_int_expr(coordinate);
+                            }
+                        }
+                        ExecuteClause::AtNearestBlock(target)
+                        | ExecuteClause::AtEachBlock(target) => {
+                            self.scan_text_operand(&target.block);
+                            self.scan_int_expr(&target.radius);
+                        }
+                        ExecuteClause::AtTargetBlock(target) => {
+                            self.scan_text_operand(&target.block);
+                        }
                     }
-                }
-                if let Some(target) = &statement.at_nearest {
-                    self.scan_int_expr(&target.radius);
-                }
-                if let Some(target) = &statement.at_each_block {
-                    self.scan_int_expr(&target.radius);
                 }
                 self.scan_block(&statement.body);
             }
@@ -2325,6 +2511,14 @@ impl<'a> TemplateBodyScan<'a> {
             | CallArgValue::SelfValue
             | CallArgValue::Select(_)
             | CallArgValue::Nbt(_) => {}
+        }
+    }
+
+    fn scan_text_operand(&mut self, operand: &TextOperand) {
+        if let TextOperand::List { elements, .. } = operand {
+            for expression in elements {
+                self.scan_text_expr(expression);
+            }
         }
     }
 
@@ -2723,6 +2917,7 @@ impl Analyzer {
             global_score_keys: BTreeSet::new(),
             predicate_conditions: Vec::new(),
             predicate_indices: BTreeMap::new(),
+            max_matrix_expansion: crate::DEFAULT_MAX_MATRIX_EXPANSION,
         }
     }
 
@@ -6494,156 +6689,223 @@ impl Analyzer {
         statement: &ExecuteStmt,
         declared: &BTreeMap<String, bool>,
     ) -> Option<AnalyzedStmt> {
-        let selector = match &statement.selector {
-            Some(value) => Some(self.resolve_selector(value)?),
-            None => None,
-        };
-        let position = if let Some([x, y, z]) = &statement.position {
-            Some([self.evaluate(x)?, self.evaluate(y)?, self.evaluate(z)?])
-        } else {
-            None
-        };
-        let dimension = if let Some(dimension) = &statement.dimension {
-            if !is_valid_resource_location(dimension) {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "type",
-                    statement.span,
-                    "dimension id must be a lowercase `namespace:path` resource location",
-                );
-                return None;
-            }
-            Some(dimension.clone())
-        } else {
-            None
-        };
-        let mut at_anchor = None;
-        let mut at_selector = None;
-        if let Some(target) = &statement.at {
-            match target {
-                SelectorValue::Binding(name) if self.anchors.contains_key(&name.text) => {
-                    at_anchor = self.anchors.get(&name.text).copied();
+        let selector_clause = statement.clauses.iter().find_map(|clause| match clause {
+            ExecuteClause::As(operand) => Some(operand),
+            _ => None,
+        });
+        let position_clause = statement.clauses.iter().find_map(|clause| match clause {
+            ExecuteClause::Positioned { coordinates, .. } => Some(coordinates),
+            _ => None,
+        });
+        let at_clause = statement.clauses.iter().find_map(|clause| match clause {
+            ExecuteClause::At(operand) => Some(operand),
+            _ => None,
+        });
+        let in_clause = statement.clauses.iter().find_map(|clause| match clause {
+            ExecuteClause::In(operand) => Some(operand),
+            _ => None,
+        });
+        let nearest_clause = statement.clauses.iter().find_map(|clause| match clause {
+            ExecuteClause::AtNearestBlock(target) => Some(target),
+            _ => None,
+        });
+        let each_clause = statement.clauses.iter().find_map(|clause| match clause {
+            ExecuteClause::AtEachBlock(target) => Some(target),
+            _ => None,
+        });
+        let target_clause = statement.clauses.iter().find_map(|clause| match clause {
+            ExecuteClause::AtTargetBlock(target) => Some(target),
+            _ => None,
+        });
+        if let Some(target) = nearest_clause
+            && (selector_clause.is_some()
+                || position_clause.is_some()
+                || in_clause.is_some()
+                || at_clause.is_some()
+                || target_clause.is_some()
+                || each_clause.is_some())
+        {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                target.span,
+                "`at nearest_block` cannot be combined with `in`, `as`, `positioned`, or another `at` clause",
+            );
+            return None;
+        }
+        if let Some(target) = each_clause
+            && (selector_clause.is_some()
+                || position_clause.is_some()
+                || in_clause.is_some()
+                || at_clause.is_some()
+                || target_clause.is_some()
+                || nearest_clause.is_some())
+        {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                target.span,
+                "`at each_block` cannot be combined with `in`, `as`, `positioned`, or another `at` clause",
+            );
+            return None;
+        }
+        if let Some(target) = target_clause
+            && (selector_clause.is_some()
+                || position_clause.is_some()
+                || in_clause.is_some()
+                || at_clause.is_some()
+                || nearest_clause.is_some()
+                || each_clause.is_some())
+        {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                target.span,
+                "`at target_block` cannot be combined with `in`, `as`, `positioned`, or another `at` clause",
+            );
+            return None;
+        }
+
+        let mut axes = Vec::new();
+        let mut is_matrix = false;
+        for clause in &statement.clauses {
+            match clause {
+                ExecuteClause::As(operand) => {
+                    let (values, matrix) = self.evaluate_selector_axis(operand)?;
+                    is_matrix |= matrix;
+                    axes.push(values.into_iter().map(ExecuteAxisValue::Selector).collect());
                 }
-                _ => {
-                    at_selector = Some(self.resolve_selector(target)?);
+                ExecuteClause::Positioned { coordinates, .. } => {
+                    for (index, coordinate) in coordinates.iter().enumerate() {
+                        let (values, matrix) =
+                            self.evaluate_int_matrix_operand(coordinate, "`positioned`")?;
+                        is_matrix |= matrix;
+                        axes.push(
+                            values
+                                .into_iter()
+                                .map(|value| ExecuteAxisValue::Position(index, value))
+                                .collect(),
+                        );
+                    }
+                }
+                ExecuteClause::At(operand) => {
+                    if let SelectorOperand::Single(SelectorValue::Binding(name)) = operand
+                        && let Some(slot) = self.anchors.get(&name.text).copied()
+                    {
+                        axes.push(vec![ExecuteAxisValue::AtAnchor(slot)]);
+                    } else {
+                        let (values, matrix) = self.evaluate_selector_axis(operand)?;
+                        is_matrix |= matrix;
+                        axes.push(
+                            values
+                                .into_iter()
+                                .map(ExecuteAxisValue::AtSelector)
+                                .collect(),
+                        );
+                    }
+                }
+                ExecuteClause::In(operand) => {
+                    let (values, matrix) = self.evaluate_text_axis(operand)?;
+                    for dimension in &values {
+                        if !is_valid_resource_location(dimension) {
+                            self.error(
+                                codes::INVALID_ARGUMENT,
+                                "type",
+                                operand.span(),
+                                "dimension id must be a lowercase `namespace:path` resource location",
+                            );
+                            return None;
+                        }
+                    }
+                    is_matrix |= matrix;
+                    axes.push(
+                        values
+                            .into_iter()
+                            .map(ExecuteAxisValue::Dimension)
+                            .collect(),
+                    );
+                }
+                ExecuteClause::AtNearestBlock(target) => {
+                    let (blocks, block_matrix) = self.evaluate_block_search_axis(&target.block)?;
+                    let (radii, radius_matrix) =
+                        self.evaluate_block_radius_axis(&target.radius, "nearest_block")?;
+                    is_matrix |= block_matrix || radius_matrix;
+                    axes.push(
+                        blocks
+                            .into_iter()
+                            .map(ExecuteAxisValue::NearestBlock)
+                            .collect(),
+                    );
+                    axes.push(
+                        radii
+                            .into_iter()
+                            .map(ExecuteAxisValue::NearestRadius)
+                            .collect(),
+                    );
+                }
+                ExecuteClause::AtEachBlock(target) => {
+                    let (blocks, block_matrix) = self.evaluate_block_search_axis(&target.block)?;
+                    let (radii, radius_matrix) =
+                        self.evaluate_block_radius_axis(&target.radius, "each_block")?;
+                    is_matrix |= block_matrix || radius_matrix;
+                    axes.push(
+                        blocks
+                            .into_iter()
+                            .map(ExecuteAxisValue::EachBlock)
+                            .collect(),
+                    );
+                    axes.push(
+                        radii
+                            .into_iter()
+                            .map(ExecuteAxisValue::EachRadius)
+                            .collect(),
+                    );
+                }
+                ExecuteClause::AtTargetBlock(target) => {
+                    let (blocks, matrix) = self.evaluate_block_search_axis(&target.block)?;
+                    is_matrix |= matrix;
+                    axes.push(
+                        blocks
+                            .into_iter()
+                            .map(ExecuteAxisValue::TargetBlock)
+                            .collect(),
+                    );
                 }
             }
         }
-        let at_nearest = if let Some(target) = &statement.at_nearest {
-            if selector.is_some()
-                || position.is_some()
-                || dimension.is_some()
-                || statement.at.is_some()
-                || statement.at_target_block.is_some()
-                || statement.at_each_block.is_some()
-            {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "type",
-                    target.span,
-                    "`at nearest_block` cannot be combined with `in`, `as`, `positioned`, or another `at` clause",
-                );
-                return None;
-            }
-            if !is_valid_block_search_target(&target.block, self.profile) {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "type",
-                    target.span,
-                    format!("invalid block id or block tag `{}`", target.block),
-                );
-                return None;
-            }
-            let radius = self.evaluate(&target.radius)?;
-            if !(1..=16).contains(&radius) {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "const",
-                    target.radius.span(),
-                    "nearest_block radius must be an integer from 1 through 16",
-                );
-                return None;
-            }
-            Some(AnalyzedNearestBlock {
-                block: target.block.clone(),
-                radius,
-            })
+        let limit = self.max_matrix_expansion;
+        let limit_u64 = u64::from(limit);
+        let total = if axes.iter().any(Vec::is_empty) {
+            Some(0)
         } else {
-            None
+            let mut total = 1_u64;
+            let mut exceeded = false;
+            for axis in &axes {
+                match total.checked_mul(axis.len() as u64) {
+                    Some(next) if next <= limit_u64 => total = next,
+                    _ => {
+                        exceeded = true;
+                        break;
+                    }
+                }
+            }
+            (!exceeded).then_some(total)
         };
-        let at_each_block = if let Some(target) = &statement.at_each_block {
-            if selector.is_some()
-                || position.is_some()
-                || dimension.is_some()
-                || statement.at.is_some()
-                || statement.at_target_block.is_some()
-                || at_nearest.is_some()
-            {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "type",
-                    target.span,
-                    "`at each_block` cannot be combined with `in`, `as`, `positioned`, or another `at` clause",
-                );
-                return None;
-            }
-            if !is_valid_block_search_target(&target.block, self.profile) {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "type",
-                    target.span,
-                    format!("invalid block id or block tag `{}`", target.block),
-                );
-                return None;
-            }
-            let radius = self.evaluate(&target.radius)?;
-            if !(1..=16).contains(&radius) {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "const",
-                    target.radius.span(),
-                    "each_block radius must be an integer from 1 through 16",
-                );
-                return None;
-            }
-            Some(AnalyzedNearestBlock {
-                block: target.block.clone(),
-                radius,
-            })
+        if total.is_none_or(|total| total > limit_u64) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "const",
+                statement.span,
+                format!("execute matrix expansion exceeds max_matrix_expansion={limit}"),
+            );
+            return None;
+        }
+        let combinations = if total == Some(0) {
+            Vec::new()
         } else {
-            None
+            execute_axis_product(&axes)
         };
-        let at_target_block = if let Some(target) = &statement.at_target_block {
-            if selector.is_some()
-                || position.is_some()
-                || dimension.is_some()
-                || statement.at.is_some()
-                || at_nearest.is_some()
-                || at_each_block.is_some()
-            {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "type",
-                    target.span,
-                    "`at target_block` cannot be combined with `in`, `as`, `positioned`, or another `at` clause",
-                );
-                return None;
-            }
-            if !is_valid_block_search_target(&target.block, self.profile) {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "type",
-                    target.span,
-                    format!("invalid block id or block tag `{}`", target.block),
-                );
-                return None;
-            }
-            Some(AnalyzedTargetBlock {
-                block: target.block.clone(),
-            })
-        } else {
-            None
-        };
+
         let function = format!("__bs_block_{}", self.block_counter);
         self.block_counter += 1;
         let saved_variables = self.variables.clone();
@@ -6694,18 +6956,246 @@ impl Analyzer {
         self.return_type = saved_return_type;
         self.control_depth = saved_control_depth;
         self.in_execute_block = saved_in_execute_block;
+
+        if is_matrix {
+            let mut branches = Vec::with_capacity(combinations.len());
+            for combination in &combinations {
+                let fields = ExecuteCombinationFields::from_values(combination);
+                branches.push(fields.branch()?);
+            }
+            return Some(AnalyzedStmt::ExecuteMatrix {
+                branches,
+                function,
+                span: statement.span,
+            });
+        }
+        let fields = combinations
+            .first()
+            .map_or_else(ExecuteCombinationFields::default, |values| {
+                ExecuteCombinationFields::from_values(values)
+            });
+        let position = fields.position();
+        let at_nearest = fields
+            .nearest_block
+            .clone()
+            .zip(fields.nearest_radius)
+            .map(|(block, radius)| AnalyzedNearestBlock { block, radius });
+        let at_each_block = fields
+            .each_block
+            .clone()
+            .zip(fields.each_radius)
+            .map(|(block, radius)| AnalyzedNearestBlock { block, radius });
+        let at_target_block = fields
+            .target_block
+            .clone()
+            .map(|block| AnalyzedTargetBlock { block });
         Some(AnalyzedStmt::Execute {
-            selector,
+            selector: fields.selector,
             position,
-            dimension,
-            at_anchor,
-            at_selector,
+            dimension: fields.dimension,
+            at_anchor: fields.at_anchor,
+            at_selector: fields.at_selector,
             at_nearest,
             at_each_block,
             at_target_block,
             function,
             span: statement.span,
         })
+    }
+
+    fn evaluate_selector_axis(&mut self, operand: &SelectorOperand) -> Option<(Vec<String>, bool)> {
+        match operand {
+            SelectorOperand::Single(value) => Some((vec![self.resolve_selector(value)?], false)),
+            SelectorOperand::List { elements, .. } => {
+                let mut values = Vec::with_capacity(elements.len());
+                for element in elements {
+                    values.push(self.resolve_selector(element)?);
+                }
+                values.sort();
+                values.dedup();
+                Some((values, true))
+            }
+        }
+    }
+
+    fn evaluate_text_axis(&mut self, operand: &TextOperand) -> Option<(Vec<String>, bool)> {
+        match operand {
+            TextOperand::Single { value, .. } => Some((vec![value.clone()], false)),
+            TextOperand::List { elements, .. } => {
+                let mut values = Vec::with_capacity(elements.len());
+                for expression in elements {
+                    values.push(self.evaluate_text_expr(expression)?);
+                }
+                values.sort();
+                values.dedup();
+                Some((values, true))
+            }
+        }
+    }
+
+    fn evaluate_block_search_axis(&mut self, operand: &TextOperand) -> Option<(Vec<String>, bool)> {
+        let (values, matrix) = self.evaluate_text_axis(operand)?;
+        for block in &values {
+            if !is_valid_block_search_target(block, self.profile) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    operand.span(),
+                    format!("invalid block id or block tag `{block}`"),
+                );
+                return None;
+            }
+        }
+        Some((values, matrix))
+    }
+
+    fn evaluate_block_radius_axis(
+        &mut self,
+        expression: &IntExpr,
+        clause: &str,
+    ) -> Option<(Vec<i32>, bool)> {
+        let (values, matrix) =
+            self.evaluate_int_matrix_operand(expression, &format!("`{clause}` radius"))?;
+        if values.iter().any(|radius| !(1..=16).contains(radius)) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "const",
+                expression.span(),
+                format!("{clause} radius must be an integer from 1 through 16"),
+            );
+            return None;
+        }
+        Some((values, matrix))
+    }
+
+    fn evaluate_int_matrix_operand(
+        &mut self,
+        expression: &IntExpr,
+        operand: &str,
+    ) -> Option<(Vec<i32>, bool)> {
+        if matches!(expression, IntExpr::ArrayLiteral { elements, .. } if elements.is_empty()) {
+            return Some((Vec::new(), true));
+        }
+        if let Some((name, span)) = self.runtime_matrix_local_in_int(expression) {
+            self.report_runtime_matrix_local(&name, span, operand);
+            return None;
+        }
+        let value = self.evaluate_int_compile_time(expression, None)?;
+        match value {
+            ConstValue::Scalar(ScalarConstant {
+                value,
+                ty: CheckedType::Int,
+            }) => Some((vec![value], false)),
+            ConstValue::Array {
+                element: CheckedType::Int,
+                elements,
+            } => {
+                let mut values = Vec::with_capacity(elements.len());
+                for element in elements {
+                    let ConstValue::Scalar(ScalarConstant {
+                        value,
+                        ty: CheckedType::Int,
+                    }) = element
+                    else {
+                        return None;
+                    };
+                    values.push(value);
+                }
+                values.sort_unstable();
+                values.dedup();
+                Some((values, true))
+            }
+            other => {
+                let ty = other.ty();
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    expression.span(),
+                    format!(
+                        "expected a compile-time `Int` or `Array<Int>` for {operand}, found `{}`",
+                        ty.display()
+                    ),
+                );
+                None
+            }
+        }
+    }
+
+    fn runtime_matrix_local_in_int(&self, expression: &IntExpr) -> Option<(String, Span)> {
+        match expression {
+            IntExpr::Constant(path) if path.segments.len() == 1 => {
+                let name = &path.segments[0].text;
+                self.variables
+                    .contains_key(name)
+                    .then(|| (name.clone(), path.span))
+            }
+            IntExpr::ArrayLiteral { elements, .. } => elements
+                .iter()
+                .find_map(|element| self.runtime_matrix_local_in_value(element)),
+            IntExpr::Index { base, index, .. } => self
+                .runtime_matrix_local_in_int(base)
+                .or_else(|| self.runtime_matrix_local_in_int(index)),
+            IntExpr::Field { base, .. } => self.runtime_matrix_local_in_int(base),
+            IntExpr::MethodCall { receiver, args, .. } => {
+                self.runtime_matrix_local_in_int(receiver).or_else(|| {
+                    args.iter()
+                        .find_map(|argument| self.runtime_matrix_local_in_value(argument))
+                })
+            }
+            IntExpr::Cast { value, .. } => self.runtime_matrix_local_in_int(value),
+            IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
+                self.runtime_matrix_local_in_int(operand)
+            }
+            IntExpr::Binary { left, right, .. } => self
+                .runtime_matrix_local_in_int(left)
+                .or_else(|| self.runtime_matrix_local_in_int(right)),
+            _ => None,
+        }
+    }
+
+    fn runtime_matrix_local_in_value(&self, value: &ValueExpr) -> Option<(String, Span)> {
+        match value {
+            ValueExpr::Int(expression) => self.runtime_matrix_local_in_int(expression),
+            ValueExpr::Bool(condition) => self.runtime_matrix_local_in_condition(condition),
+        }
+    }
+
+    fn runtime_matrix_local_in_condition(&self, condition: &Condition) -> Option<(String, Span)> {
+        match condition {
+            Condition::Bool { .. } => None,
+            Condition::Compare { left, right, .. } => self
+                .runtime_matrix_local_in_int(left)
+                .or_else(|| self.runtime_matrix_local_in_int(right)),
+            Condition::Value { expression, .. } => self.runtime_matrix_local_in_int(expression),
+            Condition::Not { operand, .. } => self.runtime_matrix_local_in_condition(operand),
+            Condition::And { left, right, .. } | Condition::Or { left, right, .. } => self
+                .runtime_matrix_local_in_condition(left)
+                .or_else(|| self.runtime_matrix_local_in_condition(right)),
+        }
+    }
+
+    fn report_runtime_matrix_local(&mut self, name: &str, span: Span, operand: &str) {
+        let is_array = self
+            .variables
+            .get(name)
+            .is_some_and(|local| matches!(local.ty, CheckedType::Array(_)));
+        if is_array {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                span,
+                format!(
+                    "runtime array `{name}` cannot be used as an execute matrix; use a compile-time `const Array<Int>`"
+                ),
+            );
+        } else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                span,
+                format!("runtime local `{name}` is not a compile-time {operand} value"),
+            );
+        }
     }
 
     fn resolve_selector(&mut self, value: &SelectorValue) -> Option<String> {
@@ -6736,6 +7226,27 @@ impl Analyzer {
             return Some(selector.clone());
         }
         if self.top_selectors.contains_key(&name.text) {
+            return None;
+        }
+        if let Some(local) = self.variables.get(&name.text) {
+            if matches!(local.ty, CheckedType::Array(_)) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    name.span,
+                    format!("runtime array `{}` cannot be used as a selector", name.text),
+                );
+            } else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    name.span,
+                    format!(
+                        "runtime local `{}` is not a compile-time selector value",
+                        name.text
+                    ),
+                );
+            }
             return None;
         }
         if self.local_nbt.contains_key(&name.text) || self.top_nbt.contains_key(&name.text) {

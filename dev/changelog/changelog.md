@@ -38,9 +38,10 @@ User-visible changes to the bsc compiler and its editor clients.
 24. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime Bool locals and compound Bool conditions. [See details](dev/changelog/details.md#24-crates-lang-frontend-ir-lang-backend-bsc-analyzer-add-runtime-bool-locals-and-compound-bool-conditions)
 25. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Support recursive structs through array fields. [See details](dev/changelog/details.md#25-crates-lang-frontend-ir-lang-backend-bsc-analyzer-support-recursive-structs-through-array-fields)
 26. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Unify functions and pass structs and arrays by value. [See details](dev/changelog/details.md#26-crates-lang-frontend-ir-lang-backend-bsc-analyzer-unify-functions-and-pass-structs-and-arrays-by-value)
-27. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc-config`] [`bsc`] Allow runtime recursion with a configurable call-depth limit. [See details](dev/changelog/details.md#27-crates-lang-frontend-ir-lang-backend-bsc-analyzer-bsc-config-bsc-allow-runtime-recursion-with-a-configurable-call-depth-limit)
-28. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting. [See details](dev/changelog/details.md#28-vscode-zed-distinguish-json-and-nbt-keys-from-values-in-editor-highlighting)
-29. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed. [See details](dev/changelog/details.md#29-vscode-zed-highlight-target-conditional-directives-in-vs-code-and-zed)
+27. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc-config`] [`bsc`] Add compile-time execute matrices with configurable expansion limits. [See details](dev/changelog/details.md#27-crates-lang-frontend-ir-lang-backend-bsc-analyzer-bsc-config-bsc-add-compile-time-execute-matrices-with-configurable-expansion-limits)
+28. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc-config`] [`bsc`] Allow runtime recursion with a configurable call-depth limit. [See details](dev/changelog/details.md#28-crates-lang-frontend-ir-lang-backend-bsc-analyzer-bsc-config-bsc-allow-runtime-recursion-with-a-configurable-call-depth-limit)
+29. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting. [See details](dev/changelog/details.md#29-vscode-zed-distinguish-json-and-nbt-keys-from-values-in-editor-highlighting)
+30. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed. [See details](dev/changelog/details.md#30-vscode-zed-highlight-target-conditional-directives-in-vs-code-and-zed)
 
 # 0.1.0 (2026-12-20)
 

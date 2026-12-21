@@ -451,19 +451,20 @@ Usage: bsc <COMMAND> [ARGUMENTS]
        bsc <FILE> [--output <DIR>] [--include <FILE>]
 
 Commands:
-  check <SOURCE> [OPTIONS]   Check a .bsl or .bslir source
-  build [SOURCE] [OPTIONS]   Build a data pack or textual IR
-  skill <COMMAND>            Install or remove the bsc skill for the current user or a project
+  check <SOURCE> [OPTIONS]    Check a .bsl or .bslir source
+  build [SOURCE] [OPTIONS]    Build a data pack or textual IR
+  skill <COMMAND>             Install or remove the bsc skill for the current user or a project
 
 Options:
-  --backend <VERSION>        Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview), 1.21/1.21.1 (preview)
-  --max-recursion-depth <N>  Maximum active call-frame depth per call chain (default: 64)
-  --no-std                   Disable embedded and built-in standard-library APIs; supply std replacements with --include
-  -O, --optimize             Enable the aggressive optimizer
-  --emit-ir                  Write textual IR for build and direct compilation
-  --no-log                   Disable logs
-  -v, --verbose              Log at debug and trace levels
-  -V, --version              Print the bsc version"
+  --backend <VERSION>         Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview), 1.21/1.21.1 (preview)
+  --max-recursion-depth <N>   Maximum active call-frame depth per call chain (default: 64)
+  --max-matrix-expansion <N>  Maximum results produced by one execute matrix (default: 4096)
+  --no-std                    Disable embedded and built-in standard-library APIs; supply std replacements with --include
+  -O, --optimize              Enable the aggressive optimizer
+  --emit-ir                   Write textual IR for build and direct compilation
+  --no-log                    Disable logs
+  -v, --verbose               Log at debug and trace levels
+  -V, --version               Print the bsc version"
         );
     }
 
@@ -477,16 +478,17 @@ Options:
 Usage: bsc check <SOURCE> [OPTIONS]
 
 Flags:
-  --stdin-filename <PATH>    Logical path for a `-` source on standard input
-  --message-format <FORMAT>  Output format: `human` or `json`
-  -i, --include <FILE>       Add a BSL module file to the check
-  --no-std                   Disable embedded and built-in standard-library APIs; supply std replacements with --include
-  --max-recursion-depth <N>  Maximum active call-frame depth per call chain (default: 64)
-  --backend <VERSION>        Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview), 1.21/1.21.1 (preview)
-  -O, --optimize             Enable the aggressive optimizer
-  --no-log                   Disable logs
-  -v, --verbose              Log at debug and trace levels
-  -V, --version              Print the bsc version
+  --stdin-filename <PATH>     Logical path for a `-` source on standard input
+  --message-format <FORMAT>   Output format: `human` or `json`
+  -i, --include <FILE>        Add a BSL module file to the check
+  --no-std                    Disable embedded and built-in standard-library APIs; supply std replacements with --include
+  --max-recursion-depth <N>   Maximum active call-frame depth per call chain (default: 64)
+  --max-matrix-expansion <N>  Maximum results produced by one execute matrix (default: 4096)
+  --backend <VERSION>         Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview), 1.21/1.21.1 (preview)
+  -O, --optimize              Enable the aggressive optimizer
+  --no-log                    Disable logs
+  -v, --verbose               Log at debug and trace levels
+  -V, --version               Print the bsc version
 
 Use `-` as <source> to read from standard input.
 JSON mode writes JSON Lines to standard output.

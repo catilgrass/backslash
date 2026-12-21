@@ -12,8 +12,8 @@
 
 use ir::{Block, Function, Limits, Operation, Program, Terminator};
 use lang_frontend::{
-    AnalyzedArrayExpr, AnalyzedCompareShape, AnalyzedCondition, AnalyzedIntExpr,
-    AnalyzedStructExpr, AnalyzedTextPart, AnalyzedValueExpr, CompareOp, IntOp,
+    AnalyzedArrayExpr, AnalyzedCompareShape, AnalyzedCondition, AnalyzedExecuteBranch,
+    AnalyzedIntExpr, AnalyzedStructExpr, AnalyzedTextPart, AnalyzedValueExpr, CompareOp, IntOp,
 };
 use mc_profile::{BackendProfile, PackFormat, ProfileId};
 use std::collections::BTreeSet;
@@ -1452,6 +1452,10 @@ fn append_operations(
                 callee,
                 context,
             ),
+            Operation::ExecuteMatrix {
+                branches,
+                function: callee,
+            } => append_execute_matrix(lines, program, function, branches, callee, context),
             Operation::ExecuteAtNearestBlock {
                 block,
                 radius,
@@ -1960,36 +1964,104 @@ fn append_execute_block(
     else {
         return;
     };
+    let body = execute_block_lines(
+        program,
+        function,
+        selector,
+        position,
+        dimension,
+        at_anchor,
+        at_selector,
+        target,
+    );
+    append_execute_invocation(lines, program, target, body, context);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_block_lines(
+    program: &Program,
+    function: &Function,
+    selector: Option<&str>,
+    position: Option<[i32; 3]>,
+    dimension: Option<&str>,
+    at_anchor: Option<u32>,
+    at_selector: Option<&str>,
+    target: &Function,
+) -> Vec<String> {
     let target_id = function_id(&program.namespace, target);
-    let mut body = Vec::new();
     if selector.is_none()
         && position.is_none()
         && dimension.is_none()
         && at_anchor.is_none()
         && at_selector.is_none()
     {
-        body.push(format!("function {target_id}"));
-    } else {
-        let mut prefix = String::from("execute");
-        if let Some(dimension) = dimension {
-            let _ = write!(prefix, " in {dimension}");
-        }
-        if let Some(selector) = selector {
-            let _ = write!(prefix, " as {selector}");
-        }
-        if let Some([x, y, z]) = position {
-            let _ = write!(prefix, " positioned {x} {y} {z}");
-        }
-        if let Some(slot) = at_anchor {
-            let tag = anchor_tag(&program.namespace, &function.name, slot);
-            let _ = write!(prefix, " at {}", anchor_selector(&tag));
-        }
-        if let Some(at_selector) = at_selector {
-            let _ = write!(prefix, " at {at_selector}");
-        }
-        body.push(format!("{prefix} run function {target_id}"));
+        return vec![format!("function {target_id}")];
     }
-    append_execute_invocation(lines, program, target, body, context);
+    let mut prefix = String::from("execute");
+    if let Some(dimension) = dimension {
+        let _ = write!(prefix, " in {dimension}");
+    }
+    if let Some(selector) = selector {
+        let _ = write!(prefix, " as {selector}");
+    }
+    if let Some([x, y, z]) = position {
+        let _ = write!(prefix, " positioned {x} {y} {z}");
+    }
+    if let Some(slot) = at_anchor {
+        let tag = anchor_tag(&program.namespace, &function.name, slot);
+        let _ = write!(prefix, " at {}", anchor_selector(&tag));
+    }
+    if let Some(at_selector) = at_selector {
+        let _ = write!(prefix, " at {at_selector}");
+    }
+    vec![format!("{prefix} run function {target_id}")]
+}
+
+fn append_execute_matrix(
+    lines: &mut Vec<String>,
+    program: &Program,
+    function: &Function,
+    branches: &[AnalyzedExecuteBranch],
+    callee: &str,
+    context: &EmitContext<'_>,
+) {
+    let Some(target) = program
+        .functions
+        .iter()
+        .find(|candidate| candidate.name == callee)
+    else {
+        return;
+    };
+    for branch in branches {
+        let body = match branch {
+            AnalyzedExecuteBranch::Block {
+                selector,
+                position,
+                dimension,
+                at_anchor,
+                at_selector,
+            } => execute_block_lines(
+                program,
+                function,
+                selector.as_deref(),
+                *position,
+                dimension.as_deref(),
+                *at_anchor,
+                at_selector.as_deref(),
+                target,
+            ),
+            AnalyzedExecuteBranch::AtNearestBlock { block, radius } => {
+                execute_at_nearest_block_lines(program, target, block, *radius)
+            }
+            AnalyzedExecuteBranch::AtEachBlock { block, radius } => {
+                execute_at_each_block_lines(program, target, block, *radius)
+            }
+            AnalyzedExecuteBranch::AtTargetBlock { block } => {
+                execute_at_target_block_lines(program, target, block)
+            }
+        };
+        append_execute_invocation(lines, program, target, body, context);
+    }
 }
 
 fn relative_coordinate(value: i32) -> String {
@@ -2177,6 +2249,16 @@ fn append_execute_at_nearest_block(
     else {
         return;
     };
+    let body = execute_at_nearest_block_lines(program, target, block, radius);
+    append_execute_invocation(lines, program, target, body, context);
+}
+
+fn execute_at_nearest_block_lines(
+    program: &Program,
+    target: &Function,
+    block: &str,
+    radius: i32,
+) -> Vec<String> {
     let tag = nearest_block_tag(&program.namespace, &target.name);
     let mut body = vec![format!("kill @e[type=minecraft:marker,tag={tag}]")];
     for (x, y, z) in nearest_block_offsets(radius) {
@@ -2192,7 +2274,7 @@ fn append_execute_at_nearest_block(
         function_id(&program.namespace, target)
     ));
     body.push(format!("kill @e[type=minecraft:marker,tag={tag}]"));
-    append_execute_invocation(lines, program, target, body, context);
+    body
 }
 
 fn append_execute_at_each_block(
@@ -2210,6 +2292,16 @@ fn append_execute_at_each_block(
     else {
         return;
     };
+    let body = execute_at_each_block_lines(program, target, block, radius);
+    append_execute_invocation(lines, program, target, body, context);
+}
+
+fn execute_at_each_block_lines(
+    program: &Program,
+    target: &Function,
+    block: &str,
+    radius: i32,
+) -> Vec<String> {
     let target_id = function_id(&program.namespace, target);
     let mut body = Vec::new();
     for (x, y, z) in nearest_block_offsets(radius) {
@@ -2220,7 +2312,7 @@ fn append_execute_at_each_block(
             relative_coordinate(z),
         ));
     }
-    append_execute_invocation(lines, program, target, body, context);
+    body
 }
 
 fn append_execute_at_target_block(
@@ -2237,6 +2329,11 @@ fn append_execute_at_target_block(
     else {
         return;
     };
+    let body = execute_at_target_block_lines(program, target, block);
+    append_execute_invocation(lines, program, target, body, context);
+}
+
+fn execute_at_target_block_lines(program: &Program, target: &Function, block: &str) -> Vec<String> {
     let tag = target_block_tag(&program.namespace, &target.name);
     let mut body = vec![format!("kill @e[type=minecraft:marker,tag={tag}]")];
     // Markers sit on the eye ray, so sorting from the eye selects the first
@@ -2253,7 +2350,7 @@ fn append_execute_at_target_block(
         function_id(&program.namespace, target)
     ));
     body.push(format!("kill @e[type=minecraft:marker,tag={tag}]"));
-    append_execute_invocation(lines, program, target, body, context);
+    body
 }
 
 const TARGET_BLOCK_STEP_HUNDREDTHS: u32 = 5;

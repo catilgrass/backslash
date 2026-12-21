@@ -2029,3 +2029,224 @@ fn invalid_max_recursion_depth_values_are_rejected() {
         text(&configured.stderr)
     );
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn max_matrix_expansion_flows_through_config_cli_ir_and_manifest() {
+    let temp = TempDir::new("matrix-expansion");
+    fs::write(
+        temp.path().join("matrix.bsl"),
+        "namespace matrixcli;\nfn main() {\n    execute as [@e, @a] positioned [0, 1] 0 0 { raw { say hi; }; };\n}\n",
+    )
+    .unwrap();
+
+    let emitted = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "matrix.bsl",
+            "--max-matrix-expansion",
+            "4",
+            "--emit-ir",
+            "--output",
+            "ir",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(emitted.status.success(), "{}", text(&emitted.stderr));
+    let ir = fs::read_to_string(temp.path().join("ir/matrix.bslir")).unwrap();
+    assert!(
+        ir.contains(
+            "limits max_recursion_depth=64 max_concurrent_tasks=64 max_matrix_expansion=4\n"
+        ),
+        "{ir}"
+    );
+    assert!(ir.contains("execute_matrix "), "{ir}");
+
+    let built = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "matrix.bsl",
+            "--max-matrix-expansion",
+            "4",
+            "--output",
+            "pack",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(temp.path().join("pack/.bsc-pack.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["limits"]["max_matrix_expansion"], 4);
+    assert_eq!(manifest["limits"]["max_recursion_depth"], 64);
+
+    fs::write(
+        temp.path().join("backslash.json"),
+        "{\n  \"source\": \"matrix.bsl\",\n  \"output\": \"configured\",\n  \"max_matrix_expansion\": 5\n}\n",
+    )
+    .unwrap();
+    let configured = run_bsc(Some(temp.path()), &["build", "--no-log"], None);
+    assert!(configured.status.success(), "{}", text(&configured.stderr));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(temp.path().join("configured/.bsc-pack.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["limits"]["max_matrix_expansion"], 5);
+
+    let overridden = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "matrix.bsl",
+            "--max-matrix-expansion",
+            "6",
+            "--output",
+            "override",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(overridden.status.success(), "{}", text(&overridden.stderr));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(temp.path().join("override/.bsc-pack.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["limits"]["max_matrix_expansion"], 6);
+
+    let limited = run_bsc(
+        Some(temp.path()),
+        &[
+            "check",
+            "matrix.bsl",
+            "--max-matrix-expansion",
+            "3",
+            "--no-log",
+        ],
+        None,
+    );
+    assert_eq!(limited.status.code(), Some(1));
+    let stderr = text(&limited.stderr);
+    assert!(stderr.contains("error[BSL3102]"), "{stderr}");
+    assert!(stderr.contains("max_matrix_expansion=3"), "{stderr}");
+
+    fs::remove_file(temp.path().join("backslash.json")).unwrap();
+    let from_ir = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "ir/matrix.bslir",
+            "--output",
+            "from-ir",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(from_ir.status.success(), "{}", text(&from_ir.stderr));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(temp.path().join("from-ir/.bsc-pack.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["limits"]["max_matrix_expansion"], 4);
+
+    let overridden_ir = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "ir/matrix.bslir",
+            "--max-matrix-expansion",
+            "5",
+            "--output",
+            "from-ir-override",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(
+        overridden_ir.status.success(),
+        "{}",
+        text(&overridden_ir.stderr)
+    );
+    let manifest: Value = serde_json::from_slice(
+        &fs::read(temp.path().join("from-ir-override/.bsc-pack.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(manifest["limits"]["max_matrix_expansion"], 5);
+
+    let limited_ir = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "ir/matrix.bslir",
+            "--max-matrix-expansion",
+            "3",
+            "--output",
+            "from-ir-limited",
+            "--no-log",
+        ],
+        None,
+    );
+    assert_eq!(limited_ir.status.code(), Some(1));
+    let stderr = text(&limited_ir.stderr);
+    assert!(stderr.contains("error[BSL3102]"), "{stderr}");
+    assert!(stderr.contains("max_matrix_expansion=3"), "{stderr}");
+}
+
+#[test]
+fn invalid_max_matrix_expansion_values_are_rejected() {
+    let temp = TempDir::new("matrix-expansion-invalid");
+    fs::write(
+        temp.path().join("matrix.bsl"),
+        "namespace matrixbad;\nfn main() {}\n",
+    )
+    .unwrap();
+    for value in ["0", "abc", "1.5"] {
+        let build = run_bsc(
+            Some(temp.path()),
+            &[
+                "build",
+                "matrix.bsl",
+                "--max-matrix-expansion",
+                value,
+                "--no-log",
+            ],
+            None,
+        );
+        assert_eq!(build.status.code(), Some(2), "{value}");
+        let stderr = text(&build.stderr);
+        assert!(
+            stderr.contains("`--max-matrix-expansion` expects a positive integer"),
+            "{stderr}"
+        );
+        let check = run_bsc(
+            Some(temp.path()),
+            &[
+                "check",
+                "matrix.bsl",
+                "--max-matrix-expansion",
+                value,
+                "--no-log",
+            ],
+            None,
+        );
+        assert_eq!(check.status.code(), Some(2), "{value}");
+        let direct = run_bsc(
+            Some(temp.path()),
+            &["matrix.bsl", "--max-matrix-expansion", value, "--no-log"],
+            None,
+        );
+        assert_eq!(direct.status.code(), Some(2), "{value}");
+    }
+    fs::write(
+        temp.path().join("backslash.json"),
+        "{\n  \"source\": \"matrix.bsl\",\n  \"max_matrix_expansion\": 0\n}\n",
+    )
+    .unwrap();
+    let configured = run_bsc(Some(temp.path()), &["build", "--no-log"], None);
+    assert_eq!(configured.status.code(), Some(2));
+    assert!(
+        text(&configured.stderr).contains("`max_matrix_expansion` must be a positive integer"),
+        "{}",
+        text(&configured.stderr)
+    );
+}

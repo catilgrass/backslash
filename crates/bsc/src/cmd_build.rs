@@ -17,7 +17,8 @@ use crate::args::{
 };
 use crate::runner::{BuildOptions, run_build, usage_error};
 use crate::setups::{
-    ResEmitIrEnabled, ResMaxRecursionDepth, ResNoStdEnabled, ResOptimizeEnabled, ResSelectedBackend,
+    ResEmitIrEnabled, ResMaxMatrixExpansion, ResMaxRecursionDepth, ResNoStdEnabled,
+    ResOptimizeEnabled, ResSelectedBackend,
 };
 use crate::usage;
 
@@ -113,6 +114,7 @@ pub fn handle_build(
     emit_ir: &ResEmitIrEnabled,
     backend: &ResSelectedBackend,
     max_recursion_depth: &ResMaxRecursionDepth,
+    max_matrix_expansion: &ResMaxMatrixExpansion,
     no_std: &ResNoStdEnabled,
 ) -> Next {
     let StateBuild {
@@ -133,6 +135,7 @@ pub fn handle_build(
         level: level.as_deref(),
         backend: backend.explicit(),
         max_recursion_depth: max_recursion_depth.explicit(),
+        max_matrix_expansion: max_matrix_expansion.explicit(),
         optimize: optimize.enabled(),
         emit_ir: emit_ir.enabled(),
         json_output,

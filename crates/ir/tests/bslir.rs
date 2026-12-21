@@ -414,6 +414,65 @@ fn empty_or_targetless_documents_are_rejected() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
+fn bslir_roundtrips_execute_matrices() {
+    let program = lower_source(
+        "\
+namespace matrix;
+use std.exe;
+use std.anchor;
+fn main() {
+    let place = anchor.spawn(1, 2, 3);
+    execute as [@e, @a] positioned [1, 0] [2, 2] 3 in [\"minecraft:overworld\", \"minecraft:overworld\"] {
+        raw { say block; };
+    };
+    execute as [@e] at place {
+        raw { say anchor; };
+    };
+    execute at [@e, @a] {
+        raw { say at; };
+    };
+    execute at nearest_block([\"minecraft:stone\", \"minecraft:dirt\"], [2, 1]) {
+        raw { say near; };
+    };
+    execute at each_block([\"minecraft:stone\", \"minecraft:dirt\"], 1) {
+        raw { say each; };
+    };
+    execute at target_block([\"minecraft:stone\", \"minecraft:dirt\"]) {
+        raw { say target; };
+    };
+    execute as [] {
+        raw { say empty; };
+    };
+}",
+    );
+    let encoded = canonical_ir(&program);
+    assert!(encoded.contains("execute_matrix function="), "{encoded}");
+    assert!(encoded.contains("execute_block_branch("), "{encoded}");
+    assert!(
+        encoded.contains("execute_at_nearest_block_branch("),
+        "{encoded}"
+    );
+    assert!(
+        encoded.contains("execute_at_each_block_branch("),
+        "{encoded}"
+    );
+    assert!(
+        encoded.contains("execute_at_target_block_branch("),
+        "{encoded}"
+    );
+    assert!(encoded.contains("branches=[]"), "{encoded}");
+    let document = bslir::decode(&encoded).unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(document.format_version(), 3);
+    assert_eq!(document.encode(), encoded);
+    let decoded = document
+        .into_programs_for_target(TARGET)
+        .unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(decoded, vec![program]);
+    assert_eq!(bslir::encode(&decoded, TARGET), encoded);
+}
+
+#[test]
 fn bslir_roundtrips_recursive_call_cycles() {
     let program = lower_source(
         "\

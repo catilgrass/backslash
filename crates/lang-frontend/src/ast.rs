@@ -694,32 +694,112 @@ pub struct ProcStmt {
 /// An execute-context block that is lowered to its own function.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecuteStmt {
-    /// Optional selector expression for `execute as`.
-    pub selector: Option<SelectorValue>,
-    /// Optional compile-time coordinates for `execute positioned`.
-    pub position: Option<[IntExpr; 3]>,
-    /// Optional anchor variable or entity selector for `execute at`.
-    pub at: Option<SelectorValue>,
-    /// Optional compile-time dimension id for `execute in`.
-    pub dimension: Option<String>,
-    /// Optional nearest-block search target for `execute at nearest_block(...)`.
-    pub at_nearest: Option<NearestBlockTarget>,
-    /// Optional all-block search target for `execute at each_block(...)`.
-    pub at_each_block: Option<NearestBlockTarget>,
-    /// Optional view-ray target for `execute at target_block(...)`.
-    pub at_target_block: Option<TargetBlockTarget>,
+    /// Clauses in source order.
+    pub clauses: Vec<ExecuteClause>,
     /// Block body.
     pub body: Block,
     /// Span of the whole statement.
     pub span: Span,
 }
 
-/// A nearest-block search target for an execute block.
+/// One execute clause in source order.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NearestBlockTarget {
-    /// Block id to find.
-    pub block: String,
-    /// Search radius in blocks.
+pub enum ExecuteClause {
+    /// `as` selector operand.
+    As(SelectorOperand),
+    /// `in` dimension operand.
+    In(TextOperand),
+    /// `positioned` coordinate operands.
+    Positioned {
+        /// Coordinate operands in x, y, z order.
+        coordinates: Box<[IntExpr; 3]>,
+        /// Span of the clause.
+        span: Span,
+    },
+    /// `at` selector or anchor operand.
+    At(SelectorOperand),
+    /// `at nearest_block(...)` search operand.
+    AtNearestBlock(BlockSearchTarget),
+    /// `at each_block(...)` search operand.
+    AtEachBlock(BlockSearchTarget),
+    /// `at target_block(...)` search operand.
+    AtTargetBlock(TargetBlockTarget),
+}
+
+impl ExecuteClause {
+    /// Returns the source span of the clause.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::As(operand) | Self::At(operand) => operand.span(),
+            Self::In(operand) => operand.span(),
+            Self::Positioned { span, .. } => *span,
+            Self::AtNearestBlock(target) | Self::AtEachBlock(target) => target.span,
+            Self::AtTargetBlock(target) => target.span,
+        }
+    }
+}
+
+/// A selector operand for `execute as` or `execute at`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SelectorOperand {
+    /// A single selector value.
+    Single(SelectorValue),
+    /// A compile-time matrix list of selector values.
+    List {
+        /// Selector elements in source order.
+        elements: Vec<SelectorValue>,
+        /// Span including the brackets.
+        span: Span,
+    },
+}
+
+impl SelectorOperand {
+    /// Returns the source span of the operand.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Single(value) => value.span(),
+            Self::List { span, .. } => *span,
+        }
+    }
+}
+
+/// A compile-time text operand for `in` and block-search clauses.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TextOperand {
+    /// A single string literal.
+    Single {
+        /// Decoded string value.
+        value: String,
+        /// Source span of the literal.
+        span: Span,
+    },
+    /// A compile-time matrix list of text expressions.
+    List {
+        /// Text expressions in source order.
+        elements: Vec<TextExpr>,
+        /// Span including the brackets.
+        span: Span,
+    },
+}
+
+impl TextOperand {
+    /// Returns the source span of the operand.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Single { span, .. } | Self::List { span, .. } => *span,
+        }
+    }
+}
+
+/// A nearest-block or all-block search target for an execute block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BlockSearchTarget {
+    /// Block id or block tag operand.
+    pub block: TextOperand,
+    /// Search radius operand.
     pub radius: IntExpr,
     /// Span of the whole clause.
     pub span: Span,
@@ -728,8 +808,8 @@ pub struct NearestBlockTarget {
 /// A view-ray block target for an execute block.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TargetBlockTarget {
-    /// Block id to find.
-    pub block: String,
+    /// Block id or block tag operand.
+    pub block: TextOperand,
     /// Span of the whole clause.
     pub span: Span,
 }

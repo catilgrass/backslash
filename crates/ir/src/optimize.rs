@@ -2,8 +2,9 @@
 
 use crate::{Block, Function, Operation, Program, Terminator};
 use lang_frontend::{
-    AnalyzedArrayExpr, AnalyzedCondition, AnalyzedIntExpr, AnalyzedStructExpr, AnalyzedTextPart,
-    AnalyzedValueExpr, CheckedType, CompareOp, IntOp, TEMPLATE_FUNCTION_PREFIX,
+    AnalyzedArrayExpr, AnalyzedCondition, AnalyzedExecuteBranch, AnalyzedIntExpr,
+    AnalyzedStructExpr, AnalyzedTextPart, AnalyzedValueExpr, CheckedType, CompareOp, IntOp,
+    TEMPLATE_FUNCTION_PREFIX,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -1151,7 +1152,8 @@ fn collect_operation_references(
         Operation::ExecuteAtNearestBlock { function, .. }
         | Operation::ExecuteAtEachBlock { function, .. }
         | Operation::ExecuteAtTargetBlock { function, .. }
-        | Operation::ExecuteBlock { function, .. } => {
+        | Operation::ExecuteBlock { function, .. }
+        | Operation::ExecuteMatrix { function, .. } => {
             references.push(FunctionReference {
                 callee: function.clone(),
                 kind: ReferenceKind::Other,
@@ -1888,6 +1890,17 @@ fn remap_operation(operation: &mut Operation, local_base: u32, anchor_base: u32)
             at_anchor: Some(slot),
             ..
         } => *slot += anchor_base,
+        Operation::ExecuteMatrix { branches, .. } => {
+            for branch in branches {
+                if let AnalyzedExecuteBranch::Block {
+                    at_anchor: Some(slot),
+                    ..
+                } = branch
+                {
+                    *slot += anchor_base;
+                }
+            }
+        }
         Operation::AnchorSpawn { slot, .. } | Operation::AnchorDestroy { slot, .. } => {
             *slot += anchor_base;
         }

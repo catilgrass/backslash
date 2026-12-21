@@ -2226,6 +2226,45 @@ fn main() { let broken = missing_name; }
     }
 
     #[test]
+    fn execute_matrix_operands_support_diagnostics_and_definition() {
+        let mut server = Server::new();
+        let uri = "file:///matrix.bsl";
+        let source = "namespace live;\nuse std.exe;\nconst DIM = \"minecraft:overworld\";\nconst LIMIT = 2;\nfn main() {\n    execute as [select(@a, p => p.scores.count >= LIMIT), @a] in [DIM, \"minecraft:the_nether\"] {\n        tellraw(@s, \"ok\");\n    };\n}\n";
+        let out = server.handle(&open(uri, source, 1));
+        assert_eq!(out[0]["method"], "textDocument/publishDiagnostics");
+        assert_eq!(out[0]["params"]["diagnostics"], json!([]));
+        let dim_offset = source.find("in [DIM").unwrap() + 4;
+        let definition = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "textDocument/definition",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position(source, dim_offset),
+            },
+        }));
+        let locations = definition[0]["result"]
+            .as_array()
+            .unwrap_or_else(|| panic!("missing definitions: {definition:?}"));
+        assert_eq!(locations.len(), 1);
+        assert_eq!(locations[0]["range"]["start"]["line"], 2);
+        let limit_offset = source.find(">= LIMIT").unwrap() + 3;
+        let hover = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position(source, limit_offset),
+            },
+        }));
+        let hover_value = hover[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing hover: {hover:?}"));
+        assert!(hover_value.contains("const LIMIT = 2"), "{hover_value}");
+    }
+
+    #[test]
     fn hover_definition_references_and_completion_use_analyzer_scopes() {
         let mut server = Server::new();
         let uri = "file:///queries.bsl";

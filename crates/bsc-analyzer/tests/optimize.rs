@@ -498,6 +498,53 @@ fn main() {
 }
 
 #[test]
+fn inlining_remaps_execute_matrix_anchors() {
+    let source = "\
+namespace matrixinline;
+use std.exe;
+use std.anchor;
+fn place() {
+    let spot = anchor.spawn(1, 64, -2);
+    execute as [@e, @a] at spot {
+        set_global_score(\"anchor\", 1);
+    };
+    anchor.destroy(spot);
+}
+
+fn main() {
+    place();
+}";
+    let output = compile_with_options(
+        source,
+        CompileOptions {
+            optimize: true,
+            ..CompileOptions::default()
+        },
+    );
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output
+        .pack
+        .as_ref()
+        .unwrap_or_else(|| unreachable!("missing pack"));
+    assert!(
+        artifact(
+            pack,
+            "data/matrixinline/functions/__bs/internal/place.mcfunction"
+        )
+        .is_none()
+    );
+    let main = artifact(pack, "data/matrixinline/functions/main.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing main"));
+    assert!(main.contains("bs.matrixinline.main.a0"));
+    assert!(!main.contains("bs.matrixinline.place.a0"));
+    assert!(
+        pack.files
+            .iter()
+            .any(|file| file.path.contains("__bs_block_0.mcfunction"))
+    );
+}
+
+#[test]
 fn textual_ir_preserves_optimization_and_can_optimize_ir() {
     let source = SourceFile {
         path: "main.bsl".to_owned(),

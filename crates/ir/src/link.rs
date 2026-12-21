@@ -508,6 +508,7 @@ fn rewrite_calls(function: &mut Function, names: &BTreeMap<String, String>) {
                     }
                 }
                 Operation::ExecuteBlock { function, .. }
+                | Operation::ExecuteMatrix { function, .. }
                 | Operation::ExecuteAtNearestBlock { function, .. }
                 | Operation::ExecuteAtEachBlock { function, .. }
                 | Operation::ExecuteAtTargetBlock { function, .. } => {
@@ -792,6 +793,7 @@ fn collect_calls(function: &Function) -> BTreeSet<String> {
                     }
                 }
                 Operation::ExecuteBlock { function, .. }
+                | Operation::ExecuteMatrix { function, .. }
                 | Operation::ExecuteAtNearestBlock { function, .. }
                 | Operation::ExecuteAtEachBlock { function, .. }
                 | Operation::ExecuteAtTargetBlock { function, .. } => {

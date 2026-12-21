@@ -10,9 +10,9 @@
 //! its own block list; only `main` may suspend in v0.1.
 
 use lang_frontend::{
-    AnalyzedCondition, AnalyzedDimensionFilter, AnalyzedFunction, AnalyzedHook,
-    AnalyzedHookPayloadSlot, AnalyzedIntExpr, AnalyzedProgram, AnalyzedStatHook, AnalyzedStmt,
-    AnalyzedTextPart, AnalyzedValueExpr, CheckedType,
+    AnalyzedCondition, AnalyzedDimensionFilter, AnalyzedExecuteBranch, AnalyzedFunction,
+    AnalyzedHook, AnalyzedHookPayloadSlot, AnalyzedIntExpr, AnalyzedProgram, AnalyzedStatHook,
+    AnalyzedStmt, AnalyzedTextPart, AnalyzedValueExpr, CheckedType,
 };
 use std::collections::BTreeSet;
 
@@ -78,6 +78,42 @@ impl Limits {
         }
         Ok(())
     }
+}
+
+/// Checks that every lowered execute matrix fits the effective expansion limit.
+///
+/// # Errors
+///
+/// Returns a human-readable message naming the first program, function, and
+/// expansion count that exceeds `max_matrix_expansion`.
+pub fn validate_matrix_expansion(
+    programs: &[Program],
+    max_matrix_expansion: u32,
+) -> Result<(), String> {
+    let limit = max_matrix_expansion as usize;
+    for program in programs {
+        for function in program
+            .functions
+            .iter()
+            .chain(program.hooks.iter().map(|hook| &hook.function))
+        {
+            for block in &function.blocks {
+                for operation in &block.operations {
+                    if let Operation::ExecuteMatrix { branches, .. } = operation
+                        && branches.len() > limit
+                    {
+                        return Err(format!(
+                            "execute matrix in `{}.{}` expands to {} branches, exceeding max_matrix_expansion={max_matrix_expansion}",
+                            program.namespace,
+                            function.name,
+                            branches.len()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Target-independent namespace program ready for backend lowering.
@@ -311,6 +347,7 @@ impl Program {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)]
     fn validate_operation(
         &self,
         function: &Function,
@@ -351,6 +388,41 @@ impl Program {
                     function.name
                 ),
             });
+        }
+        if let Operation::ExecuteMatrix {
+            function: callee,
+            branches,
+        } = operation
+        {
+            if !self
+                .functions
+                .iter()
+                .any(|candidate| &candidate.name == callee)
+            {
+                return Err(ValidationError {
+                    block: block_index,
+                    message: format!(
+                        "execute matrix in `{}` names unknown function `{callee}`",
+                        function.name
+                    ),
+                });
+            }
+            for branch in branches {
+                if let AnalyzedExecuteBranch::Block {
+                    at_anchor: Some(slot),
+                    ..
+                } = branch
+                    && *slot >= function.anchor_count
+                {
+                    return Err(ValidationError {
+                        block: block_index,
+                        message: format!(
+                            "anchor slot {slot} in `{}` is outside its {} slots",
+                            function.name, function.anchor_count
+                        ),
+                    });
+                }
+            }
         }
         if let Operation::ExecuteAtNearestBlock {
             function: callee, ..
@@ -631,6 +703,14 @@ pub enum Operation {
         at_anchor: Option<u32>,
         /// Optional entity selector for `execute at`.
         at_selector: Option<String>,
+        /// Generated block function name.
+        function: String,
+    },
+    /// Invoke one generated execute block function once per expanded matrix
+    /// branch in deterministic chain order.
+    ExecuteMatrix {
+        /// Expanded execute branches in chain order.
+        branches: Vec<AnalyzedExecuteBranch>,
         /// Generated block function name.
         function: String,
     },
@@ -1037,6 +1117,16 @@ impl BlockBuilder {
                                 function: function.clone(),
                             });
                     }
+                }
+                AnalyzedStmt::ExecuteMatrix {
+                    branches, function, ..
+                } => {
+                    self.blocks[current]
+                        .operations
+                        .push(Operation::ExecuteMatrix {
+                            branches: branches.clone(),
+                            function: function.clone(),
+                        });
                 }
                 AnalyzedStmt::AnchorSpawn { slot, position, .. } => {
                     self.blocks[current]

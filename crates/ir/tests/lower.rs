@@ -5,7 +5,7 @@
 #![allow(clippy::assert_is_empty)]
 
 use ir::{Operation, Terminator, lower};
-use lang_frontend::CheckedType;
+use lang_frontend::{AnalyzedExecuteBranch, CheckedType};
 
 fn analyze(source: &str) -> lang_frontend::AnalyzedProgram {
     let result = lang_frontend::analyze_source(source);
@@ -303,6 +303,46 @@ fn main() {
             text: "hi".to_owned(),
         }]
     );
+}
+
+#[test]
+fn lowers_execute_matrix_to_one_operation_and_generated_block() {
+    let analyzed = analyze(
+        "\
+namespace matrix;
+use std.exe;
+fn main() {
+    execute positioned [2, 0, 2] 0 0 {
+        tellraw(self, \"hi\");
+    };
+    execute at nearest_block([\"minecraft:stone\", \"minecraft:dirt\"], [2, 1]) {
+    };
+}",
+    );
+    let program = lower(&analyzed);
+    assert!(program.validate().is_ok());
+    assert_eq!(program.functions.len(), 3);
+    let main = program.main_function();
+    assert!(matches!(
+        &main.entry().operations[0],
+        Operation::ExecuteMatrix {
+            branches,
+            function,
+        } if function == "__bs_block_0" && branches.len() == 2
+            && branches.iter().all(|branch| matches!(branch, AnalyzedExecuteBranch::Block { .. }))
+    ));
+    assert!(matches!(
+        &main.entry().operations[1],
+        Operation::ExecuteMatrix {
+            branches,
+            function,
+        } if function == "__bs_block_1" && branches.len() == 4
+            && branches.iter().all(|branch| matches!(branch, AnalyzedExecuteBranch::AtNearestBlock { .. }))
+    ));
+    assert!(ir::validate_matrix_expansion(std::slice::from_ref(&program), 4).is_ok());
+    let error = ir::validate_matrix_expansion(&[program], 3)
+        .expect_err("four branches must exceed a limit of three");
+    assert!(error.contains("max_matrix_expansion=3"), "{error}");
 }
 
 #[test]

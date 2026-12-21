@@ -34,7 +34,7 @@ Modules can expose top-level functions, templates, and constants with `export na
 
 ### 3. **\[BREAKING!\]** [`crates`] [`ir`] [`bsc-analyzer`] [`bsc`] Emit textual IR as version 3 with compile limits metadata
 
-Textual `.bslir` output is now version 3. A version 3 document keeps the `target="<version>"` header field and adds a `limits` line recording `max_recursion_depth`, `max_concurrent_tasks`, and `max_matrix_expansion`; source compilation records the current defaults `64`, `64`, and `4096`. Version 2 targeted input and version 1 targetless input remain readable and re-encode in their original format, but they do not carry limits metadata; regenerate version 2 files from source to obtain version 3 output. The limits are recorded as compile metadata and configure generated packs where the corresponding feature is implemented; `max_recursion_depth` now drives runtime recursion guards and failure feedback.
+Textual `.bslir` output is now version 3. A version 3 document keeps the `target="<version>"` header field and adds a `limits` line recording `max_recursion_depth`, `max_concurrent_tasks`, and `max_matrix_expansion`; source compilation records the current defaults `64`, `64`, and `4096`. Version 2 targeted input and version 1 targetless input remain readable and re-encode in their original format, but they do not carry limits metadata; regenerate version 2 files from source to obtain version 3 output. `max_recursion_depth` drives runtime recursion guards and failure feedback, and `max_matrix_expansion` bounds compile-time execute matrix expansion in source and `.bslir` input.
 
 ### 4. **\[BREAKING!\]** [`crates`] [`ir`] [`bsc-analyzer`] [`bsc`] Record the exact backend target in textual IR
 
@@ -170,17 +170,25 @@ A struct can now recurse through an `Array<T>` field, as in `struct Tree { child
 
 Functions now use one model: every function can issue commands and side effects, return any runtime value type or no value, and take parameters of any value type (`Int`, `Bool`, a unit enum, a struct, or `Array<T>`). `return` may appear at any depth inside `if` and `while`, and `return;` ends a `Void` function early. Struct and array parameters and results are copied by value across calls, including recursive structs carried through arrays and template runtime parameters; calls pass scalar values through the existing scoreboard slots and aggregate values through typed NBT storage slots, copying results back to the caller. Textual `.bslir` version 3 records parameter types and return types and reads older records with `Int` defaults.
 
-### 27. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc-config`] [`bsc`] Allow runtime recursion with a configurable call-depth limit
+### 27. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc-config`] [`bsc`] Add compile-time execute matrices with configurable expansion limits
+
+Execute statements now accept compile-time list operands for `as`, `at`, `in`, each `positioned` coordinate, and the block and radius arguments of `nearest_block`, `each_block`, and `target_block`. Selector lists hold selectors, selector constants, `self`, or `select(...)` expressions; text lists hold compile-time text expressions; integer lists hold compile-time `Int` expressions, inline integer lists, or `const Array<Int>` constants. Runtime arrays, runtime locals, and non-`Int` arrays remain compile errors.
+
+Each matrix list is sorted and deduplicated before expansion: integers sort numerically and resolved selectors, dimensions, and block IDs sort by code point order. Multiple list operands expand as a Cartesian product in written clause order from outside to inside, with the `positioned` coordinates acting as separate x, y, and z axes and block searches using block then radius. Sorting and deduplication apply only to matrix consumption, so ordinary `const` and runtime arrays keep their order. Empty lists expand to zero invocations, while expansion above the configured limit reports BSL3102 instead of truncating silently.
+
+Set the limit with `"max_matrix_expansion"` in `backslash.json` or `--max-matrix-expansion <n>` on `bsc check`, `bsc build`, and direct compilation. Values must be positive integers; the default is 4096, and CLI values override config, which overrides the default or recorded `.bslir` value. Version 3 `.bslir` records `execute_matrix` operations with ordered branches and round-trips them, and compiling `.bslir` checks the effective limit. Generated packs emit each matrix branch as an independent execute invocation with its own depth and failure guard in expansion order, so a runtime failure in one branch stops later branches, and non-matrix execute output is unchanged. The effective limit is published in the pack manifest `limits` object.
+
+### 28. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc-config`] [`bsc`] Allow runtime recursion with a configurable call-depth limit
 
 Runtime functions can now call themselves directly and mutually, including methods, associated functions, generic specializations, and trait methods, within a configured maximum active call-frame depth. Template functions and compile-time evaluation still reject recursion, and a recursive generic specialization that keeps creating new type arguments remains a compile error (BSL3010).
 
 Set the depth limit with `"max_recursion_depth"` in `backslash.json` or `--max-recursion-depth <n>` on `bsc check`, `bsc build`, and direct compilation. Values must be positive integers; the CLI overrides config, config overrides the default 64, and `bsc check` and direct compilation use the CLI value or default. Version 3 `.bslir` records and uses the effective limit unless an explicit CLI or config value overrides it, and generated pack metadata records the effective limits. Recursion uses explicit NBT-backed call frames, preserves aggregate values, works across `execute` blocks, and remains intact under the optimizer.
 
-### 28. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
+### 29. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
 
 The Backslash grammars now parse JSON objects, NBT compounds, lists, and single-quoted NBT strings. Keys in JSON and NBT objects use the property scope, while string, numeric, and identifier values keep their value scopes. The `json` literal prefix is highlighted as a keyword in both editors.
 
-### 29. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
+### 30. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
 
 VS Code and Zed recognize `#if`, `#elif`, `#else`, and `#endif` directives and highlight them as control keywords. The rest of a condition line is highlighted by each editor's existing rules; Zed's tree-sitter grammar also recognizes `!` as an operator.
 

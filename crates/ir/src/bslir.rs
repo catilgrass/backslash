@@ -16,8 +16,9 @@
 use crate::{Block, Function, Hook, HookState, Limits, Operation, Program, Terminator};
 use lang_frontend::{
     AnalyzedArrayExpr, AnalyzedCompareShape, AnalyzedCondition, AnalyzedDimensionFilter,
-    AnalyzedHookPayloadSlot, AnalyzedIntExpr, AnalyzedStatHook, AnalyzedStructExpr,
-    AnalyzedStructField, AnalyzedTextPart, AnalyzedValueExpr, CheckedType, CompareOp, IntOp, Span,
+    AnalyzedExecuteBranch, AnalyzedHookPayloadSlot, AnalyzedIntExpr, AnalyzedStatHook,
+    AnalyzedStructExpr, AnalyzedStructField, AnalyzedTextPart, AnalyzedValueExpr, CheckedType,
+    CompareOp, IntOp, Span,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -498,6 +499,17 @@ fn format_operation(operation: &Operation) -> String {
             option_string(at_selector.as_deref()),
             quote(function)
         ),
+        Operation::ExecuteMatrix { branches, function } => {
+            let branches = branches
+                .iter()
+                .map(format_execute_branch)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "execute_matrix function={} branches=[{branches}]",
+                quote(function)
+            )
+        }
         Operation::AnchorSpawn { slot, position } => format!(
             "anchor_spawn slot={slot} position={}",
             format_position(position)
@@ -745,6 +757,35 @@ fn format_value_list(values: &[AnalyzedValueExpr]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!("[{items}]")
+}
+
+fn format_execute_branch(branch: &AnalyzedExecuteBranch) -> String {
+    match branch {
+        AnalyzedExecuteBranch::Block {
+            selector,
+            position,
+            dimension,
+            at_anchor,
+            at_selector,
+        } => format!(
+            "execute_block_branch({}, {}, {}, {}, {})",
+            option_string(selector.as_deref()),
+            option_position(*position),
+            option_string(dimension.as_deref()),
+            at_anchor.map_or_else(|| "none".to_owned(), |slot| slot.to_string()),
+            option_string(at_selector.as_deref())
+        ),
+        AnalyzedExecuteBranch::AtNearestBlock { block, radius } => format!(
+            "execute_at_nearest_block_branch({}, {radius})",
+            quote(block)
+        ),
+        AnalyzedExecuteBranch::AtEachBlock { block, radius } => {
+            format!("execute_at_each_block_branch({}, {radius})", quote(block))
+        }
+        AnalyzedExecuteBranch::AtTargetBlock { block } => {
+            format!("execute_at_target_block_branch({})", quote(block))
+        }
+    }
 }
 
 fn format_checked_type(ty: &CheckedType) -> String {
@@ -1998,6 +2039,79 @@ fn string_value(value: Value, context: &str) -> Result<String, String> {
     }
 }
 
+fn execute_branch_list_value(
+    value: Value,
+    context: &str,
+) -> Result<Vec<AnalyzedExecuteBranch>, String> {
+    list_value(value, context)?
+        .into_iter()
+        .map(|item| execute_branch_value(item, context))
+        .collect()
+}
+
+fn execute_branch_value(value: Value, context: &str) -> Result<AnalyzedExecuteBranch, String> {
+    let Value::Call { name, arguments } = value else {
+        return Err(format!("expected an execute branch for {context}"));
+    };
+    let argument_count = arguments.len();
+    let mut arguments = arguments.into_iter();
+    match name.as_str() {
+        "execute_block_branch" => {
+            if argument_count != 5 {
+                return Err(format!(
+                    "`execute_block_branch` expects five arguments in {context}, found {argument_count}"
+                ));
+            }
+            Ok(AnalyzedExecuteBranch::Block {
+                selector: optional_string_value(arguments.next().unwrap_or(Value::None), context)?,
+                position: optional_position_value(
+                    arguments.next().unwrap_or(Value::None),
+                    context,
+                )?,
+                dimension: optional_string_value(arguments.next().unwrap_or(Value::None), context)?,
+                at_anchor: optional_u32_value(arguments.next().unwrap_or(Value::None), context)?,
+                at_selector: optional_string_value(
+                    arguments.next().unwrap_or(Value::None),
+                    context,
+                )?,
+            })
+        }
+        "execute_at_nearest_block_branch" => {
+            if argument_count != 2 {
+                return Err(format!(
+                    "`execute_at_nearest_block_branch` expects two arguments in {context}, found {argument_count}"
+                ));
+            }
+            Ok(AnalyzedExecuteBranch::AtNearestBlock {
+                block: string_value(arguments.next().unwrap_or(Value::None), context)?,
+                radius: i32_value(arguments.next().unwrap_or(Value::None), context)?,
+            })
+        }
+        "execute_at_each_block_branch" => {
+            if argument_count != 2 {
+                return Err(format!(
+                    "`execute_at_each_block_branch` expects two arguments in {context}, found {argument_count}"
+                ));
+            }
+            Ok(AnalyzedExecuteBranch::AtEachBlock {
+                block: string_value(arguments.next().unwrap_or(Value::None), context)?,
+                radius: i32_value(arguments.next().unwrap_or(Value::None), context)?,
+            })
+        }
+        "execute_at_target_block_branch" => {
+            if argument_count != 1 {
+                return Err(format!(
+                    "`execute_at_target_block_branch` expects one argument in {context}, found {argument_count}"
+                ));
+            }
+            Ok(AnalyzedExecuteBranch::AtTargetBlock {
+                block: string_value(arguments.next().unwrap_or(Value::None), context)?,
+            })
+        }
+        _ => Err(format!("unknown execute branch `{name}` in {context}")),
+    }
+}
+
 fn string_list_value(value: Value, context: &str) -> Result<Vec<String>, String> {
     list_value(value, context)?
         .into_iter()
@@ -2646,6 +2760,10 @@ fn operation_from(name: &str, mut fields: Fields) -> Result<Operation, String> {
             at_anchor: optional_u32_value(fields.take("at_anchor")?, "field `at_anchor`")?,
             at_selector: optional_string_value(fields.take("at_selector")?, "field `at_selector`")?,
             function: fields.take_string("function")?,
+        },
+        "execute_matrix" => Operation::ExecuteMatrix {
+            function: fields.take_string("function")?,
+            branches: execute_branch_list_value(fields.take("branches")?, "field `branches`")?,
         },
         "anchor_spawn" => Operation::AnchorSpawn {
             slot: u32_value(fields.take("slot")?, "field `slot`")?,
