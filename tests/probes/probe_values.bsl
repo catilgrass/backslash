@@ -259,6 +259,45 @@ fn position_probe_value() -> Int {
     return 0;
 }
 
+struct ProbeBox<T> {
+    value: T,
+}
+
+impl<T> ProbeBox<T> {
+    fn wrap(value: T) -> ProbeBox<T> {
+        return ProbeBox { value: value };
+    }
+    fn get(self) -> T {
+        return self.value;
+    }
+}
+
+impl ProbeBox<Int> {
+    fn doubled(self) -> ProbeBox<Int> {
+        return ProbeBox { value: self.value * 2 };
+    }
+    fn map<U>(self, value: U) -> ProbeBox<U> {
+        return ProbeBox { value: value };
+    }
+}
+
+fn generic_identity<T>(value: T) -> T {
+    return value;
+}
+
+fn generic_probe_value() -> Int {
+    let boxed: ProbeBox<Int> = ProbeBox::wrap(4);
+    let doubled = boxed.doubled();
+    let mapped = boxed.map(true);
+    let identity = generic_identity(3);
+    let explicit = generic_identity::<Bool>(true);
+    let result = 0;
+    if doubled.get() == 8 && mapped.get() && identity == 3 && explicit {
+        result = 1;
+    };
+    return result;
+}
+
 fn unified_probe_value() -> Int {
     let early = side_effect_probe_value(5);
     void_probe(1);
@@ -358,5 +397,10 @@ fn main() {
     set_global_score("position_probe_result", position_computed);
     raw {
         execute store result score #position_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.position_probe_result;
+    };
+    let generic_computed = generic_probe_value();
+    set_global_score("generic_probe_result", generic_computed);
+    raw {
+        execute store result score #generic_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.generic_probe_result;
     };
 }

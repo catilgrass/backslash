@@ -1,6 +1,6 @@
 ---
 name: bsc
-description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition data packs (default backend 1.20.1; 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, and 1.21.1 previews). Covers Rust-like syntax and its differences, source modules, unit enums, structs, inherent impl methods, and casts, target-conditional compilation, compile-time constants and JSON literals, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
+description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition data packs (default backend 1.20.1; 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, and 1.21.1 previews). Covers Rust-like syntax and its differences, source modules, unit enums, structs, inherent impl methods, generics, and casts, target-conditional compilation, compile-time constants and JSON literals, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
 ---
 
 # bsc
@@ -101,13 +101,13 @@ Rust-shaped forms:
 - Integer expressions with `+`, `-`, `*`, `/`, `%`, parentheses, and comparisons.
 - Top-level `const`, `enum`, `struct`, `impl`, and `use` declarations. Unit enums look like `enum Color { Red, Green = 5, Blue }`.
 - Structs look like `struct Point { x: Int, y: Int }` with literals `Point { x: 1, y: 2 }`, field access `p.x`, field assignment `p.x = 3;`, and equality `p == q`.
-- Inherent `impl Point { ... }` blocks with by-value `self` methods and associated functions: `fn shifted(self, dx: Int) -> Point { ... }` is called as `p.shifted(2)`, and `fn origin() -> Point { ... }` is called as `Point::origin()`. There are no traits, trait impls, or generics.
+- Inherent `impl Point { ... }` blocks with by-value `self` methods and associated functions: `fn shifted(self, dx: Int) -> Point { ... }` is called as `p.shifted(2)`, and `fn origin() -> Point { ... }` is called as `Point::origin()`. Generic structs, enums, functions, methods, and impl blocks use Rust-like type parameters such as `struct Box<T> { value: T }`, `impl<T> Box<T> { ... }`, and `fn identity<T>(value: T) -> T`. There are no traits or trait impls yet.
 - Arrays look like `Array<Int>`, with literals `[1, 2, 3]`, indexing `values[0]`, index assignment `values[0] = 9;`, and the non-mutating methods `len()`, `push(value)`, `concat(other)`, and `remove(index)`.
 
 Important differences from Rust:
 
 - The root source file starts with `namespace <name>;`, then its `use` declarations, then items. Exactly one `fn main()` is required in the root source; it has no parameters and no return value. Included module files must not declare `main`; see Source modules.
-- Function parameters and return types are explicit and can be any value type: `Int`, `Bool`, a unit enum type, a struct type, or an `Array<T>`. Write `-> Type` to return a value and omit it for a `Void` function. Template parameter types can also be `Selector`, `Text`, and `const Int`. Runtime locals use the same value types. There is no `String`, float, tuple, slice, reference, lifetime, ownership or borrowing system, `trait`, trait impl, associated type, default method, generic type parameter, or function/method overloading. Inherent `impl` blocks exist only for declared struct and enum types and take `self` by value. Enums are unit-only: variants have no payloads, and an enum is a distinct nominal type, not an `Int` alias. Structs are plain records; recursive struct types are allowed only through `Array<T>` fields, while direct recursive containment is rejected. Arrays have only the built-in methods and cannot have user `impl` blocks. Templates use compile-time value parameters, not Rust-style type generics.
+- Function parameters and return types are explicit and can be any value type: `Int`, `Bool`, a unit enum type, a struct type, or an `Array<T>`. Write `-> Type` to return a value and omit it for a `Void` function. Template parameter types can also be `Selector`, `Text`, and `const Int`. Runtime locals use the same value types. There is no `String`, float, tuple, slice, reference, lifetime, ownership or borrowing system, `trait`, trait impl, associated type, default method, or function/method overloading. Generic type parameters are supported on structs, enums, functions, methods, and impl blocks, with explicit arguments or inference; there are no trait bounds, `where` clauses, associated types, or defaults yet. Inherent `impl` blocks exist only for declared struct and enum types and take `self` by value. Enums are unit-only: variants have no payloads, and an enum is a distinct nominal type, not an `Int` alias. Structs are plain records; recursive struct types are allowed only through `Array<T>` fields, while direct recursive containment is rejected. Arrays have only the built-in methods and cannot have user `impl` blocks. Templates use compile-time value parameters and cannot be mixed with type generics.
 - `if` and `while` conditions are `Bool` expressions. Comparisons from `<`, `<=`, `>`, `>=`, `==`, and `!=` produce `Bool`; combine them with `!`, `&&`, `||`, and parentheses. Selector predicates use `&&` and are a separate form.
 - `if` and `while` are statements, not expressions. There is no `match`, `for`, `loop`, `break`, or `continue`. A `while` stops after 1000 iterations per entry.
 - `return` is allowed in any function and inside any nested `if` or `while` block. In a function with a declared return type, `return value;` must match that type; in a `Void` function, use `return;`. Functions may perform commands and side effects and still return a value. Recursion is rejected.
@@ -117,7 +117,7 @@ Important differences from Rust:
 - A JSON object or array literal is written `json { ... }` or `json [ ... ]`. The `json` prefix is required; a bare `{ ... }` or `[ ... ]` is an NBT literal. JSON literal bodies use strict JSON, including `true`, `false`, and `null`.
 - String literals allow only `\"` and `\\` escapes. Comments are `//` only. Integer literals are decimal and do not take underscores.
 - `Int` is signed 32-bit. Arithmetic wraps, and `/` and `%` use floor semantics: `-7 / 2` is `-4`, and `-7 % 3` is `2`.
-- User-defined methods and associated functions come from inherent `impl Type { ... }` blocks on declared struct and enum types, called as `value.method(...)` and `Type::name(...)`. Built-in types and arrays cannot have `impl` blocks; the built-in array methods `len`, `push`, `concat`, and `remove` are the only methods on arrays. There are no closures, macros, or `format!`. `select(@a, p => ...)` is a selector predicate, not a general closure.
+- User-defined methods and associated functions come from inherent `impl Type { ... }` blocks on declared struct and enum types, including generic types and generic methods, called as `value.method(...)` and `Type::name(...)`; explicit type arguments use turbofish syntax such as `value.method::<Bool>(...)` and `Type::<Int>::name(...)`. Built-in types and arrays cannot have `impl` blocks; the built-in array methods `len`, `push`, `concat`, and `remove` are the only methods on arrays. There are no closures, macros, or `format!`. `select(@a, p => ...)` is a selector predicate, not a general closure.
 - `await` is only `await wait(<compile-time ticks>)` or `await std.time.wait(<compile-time ticks>)` inside `main`; there are no async functions.
 - `self` has two meanings. In selector positions (`execute as self`, `execute at self`, `select(self, ...)`) and template selector arguments inside `execute` blocks or event hooks, it is the current primary Minecraft entity. As the first parameter of an `impl` method, `self` is the by-value receiver value; inside the method body, value expressions use `self` for that receiver. Inside a method, use a real selector such as `@s` when you mean the executing entity.
 - `use` imports standard-library modules (`std.exe`, `std.time`, `std.position`, `std.anchor`, and the generated `std.minecraft_*` constant modules) and user modules supplied with includes. Standard modules load automatically when referenced through `use` or a fully qualified name. `use ns.file;` imports every exported value and type name from a module; `ns.file.name` and `ns.file.Type` are fully qualified references. There are no selective imports, aliases, wildcards, or re-exports. See Source modules. `pub fn` exports a Minecraft function in its module's namespace; module visibility uses `export name;`, which exports that name from both the value and type namespaces.
@@ -147,11 +147,11 @@ export LIMIT;
 export Color;
 ```
 
-Only functions, templates, constants, enum types, and struct types can be exported; `main`, hooks, and impl blocks cannot be exported by name. Methods and associated functions become available with their type once that type is visible; there are no per-member visibility modifiers. The compiler keeps value and type namespaces separate: a constant or function and an enum or struct type may share the same name. `export name;` exports that name from both namespaces, and `use` imports both. Exporting the same name twice is a warning (BSL3024) and is deduplicated. `export` controls source-module visibility only. `pub fn` still controls whether a function is emitted as the Minecraft function `<namespace>:<name>`; a `pub fn` is not available to another source module unless it is also exported.
+Only functions, templates, constants, enum types, and struct types can be exported; `main`, hooks, and impl blocks cannot be exported by name. Generic struct types, enum types, and functions are exported the same way. Methods and associated functions become available with their type once that type is visible; there are no per-member visibility modifiers. The compiler keeps value and type namespaces separate: a constant or function and an enum or struct type may share the same name. `export name;` exports that name from both namespaces, and `use` imports both. Exporting the same name twice is a warning (BSL3024) and is deduplicated. `export` controls source-module visibility only. `pub fn` still controls whether a function is emitted as the Minecraft function `<namespace>:<name>`; a `pub fn` is not available to another source module unless it is also exported.
 
 `use ns.file;` at the top of a file imports every name exported by that module, so you can use the names unqualified. There are no selective imports, aliases, wildcard imports, or re-exports. User modules must already be loaded in the compilation with `--include` or build includes; standard modules are loaded automatically. The root is also a module with identity `<namespace>.<root file stem>`; included files can import exported root names the same way, including across namespaces.
 
-An exported name can also be referenced without `use`. Values use `ns.file.name`, types use `ns.file.Type`, and enum variants use `Enum::Variant` or `ns.file.Enum::Variant`. Value references work for functions, templates, constants, and selector constants wherever that kind of name is accepted, including selector positions such as `execute as`, `execute at`, and `entity_count`. Type references work in local type annotations, struct field types and struct literals, `impl` targets, and `as` casts. Associated functions use `Type::name(...)` or `ns.file.Type::name(...)`; method calls use the receiver value and are available once the receiver's type is visible.
+An exported name can also be referenced without `use`. Values use `ns.file.name`, types use `ns.file.Type`, and enum variants use `Enum::Variant` or `ns.file.Enum::Variant`. Value references work for functions, templates, constants, and selector constants wherever that kind of name is accepted, including selector positions such as `execute as`, `execute at`, and `entity_count`. Type references work in local type annotations, struct field types and struct literals, `impl` targets, generic type arguments, and `as` casts. Generic types, functions, and associated calls use qualified names such as `ns.file.Box<Int>`, `ns.file.wrap_box(1)`, and `ns.file.Box::<Int>::new(1)`. Associated functions use `Type::name(...)` or `ns.file.Type::name(...)`; method calls use the receiver value and are available once the receiver's type is visible.
 
 Imported value names conflict with local top-level value declarations and with each other (BSL3026); imported type names similarly conflict in the type namespace. Unknown modules are BSL3002, duplicate module identities are BSL3025, and invalid module file names are BSL3027. Two public functions with the same name in one namespace are BSL3009; the same public name in different namespaces is allowed. As with any visible top-level name, local variables, parameters, local constants, hook bindings, and hook state cannot shadow imported names. Import cycles are allowed, but function and template recursion remain forbidden across all namespaces.
 
@@ -286,7 +286,7 @@ fn main() {
 }
 ```
 
-- An enum variant has no payload. Discriminants start at 0 and increment in declaration order; `Green = 5` sets an explicit compile-time `Int` discriminant, so `Blue` is 6. Variant names and discriminant values must be unique. A trailing comma is allowed.
+- An enum variant has no payload. Discriminants start at 0 and increment in declaration order; `Green = 5` sets an explicit compile-time `Int` discriminant, so `Blue` is 6. Variant names and discriminant values must be unique. A trailing comma is allowed. An enum declaration may declare generic type parameters such as `enum Option<T> { None, Some }`; see Generics.
 - An enum is a nominal type, not an `Int` alias. Variants are accessed only as `Enum::Variant`; importing a module does not make variant names available unqualified. Enum values compare only with the same enum type, using `==`, `!=`, `<`, `<=`, `>`, or `>=` ordered by discriminant. Arithmetic and unary `-` require `Int`; cast with `as Int` first.
 - `as` is the only cast syntax and converts only between `Int` and a unit enum. `enumValue as Int` is always valid. `intValue as Enum` is valid only for a declared discriminant: a compile-time invalid literal, including one in a `let` initializer, is a compile error, while an invalid runtime value reports a runtime failure. Identity casts such as `Int as Int` and direct enum-to-enum casts, including `Color as Color` or `Bool as Bool`, are rejected; convert between enum types through `Int`.
 - `Bool` is a built-in unit enum with `Bool::False = 0` and `Bool::True = 1`. `true` and `false` are equivalent to `Bool::True` and `Bool::False`, and both spellings work without any import, including under `--no-std`. The same cast rules apply: `true as Int` is 1 and `0 as Bool` is `false`.
@@ -324,8 +324,8 @@ fn main() {
 }
 ```
 
-- A struct value is created with `Name { field: value, ... }`. Every field must appear exactly once; missing, unknown, and duplicate fields are compile errors, and field value types must match the declared field types. Fields may be `Int`, `Bool`, a unit enum type, another struct type, or an `Array<T>` type.
-- Structs are nominal. A struct that directly or indirectly contains itself through plain struct fields is rejected because its value would be infinite; recursion through `Array<T>` fields is supported, for example `struct Tree { children: Array<Tree>, value: Int }`. Recursive values are finite trees that copy by value and compare recursively with `==` and `!=`.
+- A struct value is created with `Name { field: value, ... }`. Every field must appear exactly once; missing, unknown, and duplicate fields are compile errors, and field value types must match the declared field types. Fields may be `Int`, `Bool`, a unit enum type, another struct type, or an `Array<T>` type. A struct declaration may declare generic type parameters such as `struct Box<T> { value: T }`; a generic struct literal can write explicit arguments as `Box::<Int> { value: 1 }` or infer them, as described in Generics.
+- Structs are nominal. A struct that directly or indirectly contains itself through plain struct fields is rejected because its value would be infinite; recursion through `Array<T>` fields is supported, for example `struct Tree { children: Array<Tree>, value: Int }` and `struct Tree<T> { children: Array<Tree<T>>, value: T }`. Recursive values are finite trees that copy by value and compare recursively with `==` and `!=`.
 - Field access uses dot paths such as `p.x` and `segment.start.x`. A path ending at a struct field is a struct value; a path ending at a scalar field is a scalar value usable where that scalar type is accepted.
 - `let q = p;` copies a struct value, and `q = p;` copies a struct value into an existing struct local; later field assignments to `q` do not change `p`. Assign fields with `p.x = value;`, nested fields with `pair.left.y = value;`, and a whole nested struct with `pair.left = point;`. Field assignments require the same field type.
 - Struct equality supports only `==` and `!=` between two values of the same struct type. Equality compares every field, including nested struct fields and array fields; ordered comparisons (`<`, `<=`, `>`, `>=`), arithmetic, and mixing a struct with a scalar are compile errors.
@@ -389,13 +389,76 @@ fn main() {
 }
 ```
 
-- `impl Type { ... }` may target a declared struct or enum, including an imported or qualified type such as `impl lib.util.Point { ... }`. Built-in types (`Int`, `Bool`, `Array<T>`) cannot be implemented. Traits, trait impls, generic parameters, associated types, default methods, and overloading are not supported.
+- `impl Type { ... }` may target a declared struct or enum, including an imported or qualified type such as `impl lib.util.Point { ... }`. Built-in types (`Int`, `Bool`, `Array<T>`) cannot be implemented. Generic targets use `impl<T> Box<T> { ... }` for all instantiations of a generic type or `impl Box<Int> { ... }` for one concrete instantiation; see Generics. Traits, trait impls, trait bounds, associated types, default methods, and overloading are not supported.
 - Inside the block, declarations use the normal `fn` syntax. A method has `self` as its first parameter, written without a type annotation and without `&`, `mut`, or a reference. A declaration without `self` is an associated function.
 - Methods are called with `value.method(argument, ...)`; associated functions are called with `Type::name(argument, ...)` or `ns.file.Type::name(argument, ...)`. A method can also be called explicitly as a function with the receiver as the first argument, such as `Point::shifted(p, 2, 3)`.
 - `self` is passed by value. Methods and functions copy struct and array values, so modifying `self` or its fields only changes the method's copy; the caller's value is unchanged. To update a caller's value, return a new value and assign it, as in `p = p.shifted(2, 3);` or `p = moved.shifted(1, 0);`. Commands and other side effects inside a method still run normally, including in a `Void` method.
 - Inside a method body, use `self.field`, `self.field = value;`, `self.values[index] = value;`, `self.nested.field = value;`, `self.other_method(...)`, and `self` as a value argument or return value. `self` is only available inside methods that declare a `self` receiver; using it in an associated function, ordinary function, or `main` is an error.
-- Methods and associated functions follow the same function rules as ordinary functions: any value return type or `Void`, early `return`, no recursion yet, and no use in compile-time constant initializers. Method names must be lowercase ASCII, cannot be language keywords, and cannot be `main`, `mc_*`, or `__bs*`. Declarations inside `impl` cannot be `pub`; duplicate method names on the same type are errors. There are no traits, generics, or overloads yet.
+- Methods and associated functions follow the same function rules as ordinary functions: any value return type or `Void`, early `return`, no recursion yet, and no use in compile-time constant initializers. Method names must be lowercase ASCII, cannot be language keywords, and cannot be `main`, `mc_*`, or `__bs*`. Declarations inside `impl` cannot be `pub`; duplicate method names on the same type are errors, including between generic and concrete impls. A method may declare its own type parameters in addition to the impl's, as in `fn map<U>(self, value: U) -> Box<U>`, but cannot shadow them. There are no traits or overloads yet.
 - Calling an associated function with method syntax (`p.origin()`) or a method with associated-call syntax without the receiver argument is diagnosed. Arrays keep their built-in `len`, `push`, `concat`, and `remove` methods and cannot have `impl` blocks.
+
+### Generics
+
+Structs, enums, functions, methods, and `impl` blocks may declare type parameters with Rust-like angle brackets:
+
+```bsl
+namespace generics;
+
+struct Box<T> {
+    value: T,
+}
+
+impl<T> Box<T> {
+    fn new(value: T) -> Box<T> {
+        return Box { value: value };
+    }
+
+    fn get(self) -> T {
+        return self.value;
+    }
+}
+
+impl Box<Int> {
+    fn map<U>(self, value: U) -> Box<U> {
+        return Box { value: value };
+    }
+}
+
+enum Option<T> {
+    None,
+    Some,
+}
+
+fn identity<T>(value: T) -> T {
+    return value;
+}
+
+fn no_option<T>() -> Option<T> {
+    return Option::None;
+}
+
+fn main() {
+    let boxed = Box::new(4);
+    let explicit = Box::<Int>::new(7);
+    let mapped = boxed.map(true);
+    let explicit_map = boxed.map::<Bool>(false);
+    let value = identity(3);
+    let flag = identity::<Bool>(true);
+    let some: Option<Int> = Option::Some;
+    let none: Option<Bool> = no_option();
+    if boxed.get() == 4 && explicit.value == 7 && mapped.value && !explicit_map.value && value == 3 && flag && some == Option::Some && none == Option::<Bool>::None {
+        let ok = 1;
+    };
+}
+```
+
+- Type arguments can be any value type, including nested applications such as `Box<Array<Int>>` or `Option<Point>`. `Name<Arg, ...>` is required wherever a generic type is named; a bare `Box` is an error. `Array<T>` is the built-in generic array type; user generic types use the same type syntax but are nominal and compile-time specialized.
+- Generic types are monomorphic per concrete type arguments: `Box<Int>` and `Box<Bool>` are distinct types, and values of different instantiations cannot be assigned or compared. A generic struct's fields substitute the type parameters. Recursion through `Array<T>` fields works, as in `struct Tree<T> { children: Array<Tree<T>>, value: T }`, while direct containment such as `struct Node<T> { next: Node<T> }` is rejected. Generic enums remain unit enums: variants have no payloads, and comparisons and `as` casts follow the normal unit-enum rules for each concrete instantiation.
+- A generic function or method may use its type parameters in parameters, return types, locals, struct literals, and enum types. The compiler specializes it automatically for each distinct set of concrete type arguments; there is no runtime type parameter or type reflection. Generic functions, methods, and associated functions follow the unified function model: they may contain commands, return any value type or `Void`, and copy struct and array arguments and results by value.
+- Type arguments are inferred from call arguments, struct literal fields, the receiver's type for method calls, and an expected type supplied by an annotated local, a comparison with a known type, a function parameter, or a return type. If a type parameter cannot be inferred, write it explicitly with a turbofish: `identity::<Int>(1)`, `Box::<Int>::new(7)`, `boxed.map::<Bool>(false)`, or `Point::wrap::<Bool>(point, true)`. Generic struct literals and enum variants accept explicit arguments as `Box::<Int> { value: 7 }` and `Option::<Int>::Some`; otherwise their type arguments are inferred from the struct literal's field values or from the expected type, as in `let boxed = Box { value: 7 };`, `let some: Option<Int> = Option::Some;`, and `let none: Option<Bool> = no_option();`.
+- An `impl<T> Box<T> { ... }` block specializes its methods for every matching instantiation; a concrete `impl Box<Int> { ... }` block adds methods only to that instantiation. Every impl type parameter must appear in the impl target, type parameters cannot be added to an impl for a non-generic type, and method type parameters cannot shadow impl type parameters. A method name can be declared only once per generic type, across both generic and concrete impls; there is no overloading yet.
+- Generic structs, enums, and functions can be exported with `export name;`, imported with `use`, or referenced with qualified names such as `lib.util.Box<Int>`, `lib.util.wrap_box(1)`, and `lib.util.Box::<Int>::new(1)`. Generic `impl` blocks may live in any included module where their target type is visible.
+- Restrictions: type parameters must be unique on a declaration and cannot reuse built-in type names (`Int`, `Bool`, `Void`, `Selector`, `Text`, `Array`). Generic functions cannot be `pub`, `main` cannot declare type parameters, and generic functions and methods cannot mix with template parameters (`Selector`, `Text`, `const Int`). Trait bounds such as `T: Show`, `where` clauses, traits, associated types, and defaults are not supported yet. Recursion rules are unchanged: recursive calls, including through generic specialization, are rejected for now. Generic functions and methods cannot be used in compile-time constant initializers.
 
 ### Arrays
 
@@ -476,7 +539,7 @@ fn main() {
 - `fn name(parameter: Type, ...) -> Type { ... }` defines a function that returns a value of any value type: `Int`, `Bool`, a unit enum type, a struct type, or an `Array<T>` type. It may issue commands, use an `execute` block, create or destroy anchors, and still return a value; there is no pure/procedure split.
 - `fn name(parameter: Type, ...) { ... }` defines a `Void` function with no return value.
 - Parameters and return types require explicit type annotations; template parameter types are described below. Struct and array arguments and results are copied by value: changing a parameter or a returned value does not change the caller's copy.
-- User functions can call other user functions in the same file before or after their declaration. Recursion is rejected.
+- User functions can call other user functions in the same file before or after their declaration. Recursion is rejected. A function may declare type parameters, as in `fn identity<T>(value: T) -> T { return value; }`, and is called with inferred arguments or a turbofish such as `identity::<Int>(1)`; see Generics.
 - `return value;` returns from a value-returning function, and `return;` returns from a `Void` function. `return` may appear inside `if` or `while` at any nesting depth. A value-returning function must return a matching value on every path; use a local accumulator if you prefer a single exit.
 - `pub fn name()` on a no-argument function exports it as the Minecraft function `<namespace>:name`, callable with `/function`. `main` is always exported. `pub` is not module visibility; use `export name;` to make a function available to other source modules.
 - `main` is `fn main()` with no parameters and no return value. It is the required entry point but must be started manually. Only `main` may contain `await`; hooks and other functions cannot.
@@ -518,11 +581,11 @@ fn main() {
 
 ### Template functions
 
-- A function with at least one compile-time parameter is a template. The compile-time parameter types are `Selector`, `Text`, and `const Int`; runtime parameters of any value type (`Int`, `Bool`, a unit enum, a struct, or `Array<T>`) can be mixed with them. Example: `fn announce(target: Selector, message: Text, times: const Int) { ... }` or `fn shift(point: Point, dx: const Int) -> Point { ... }`. A function with only runtime parameters is ordinary. Runtime struct and array arguments are copied by value like ordinary parameters.
+- A function with at least one compile-time parameter is a template. The compile-time parameter types are `Selector`, `Text`, and `const Int`; runtime parameters of any value type (`Int`, `Bool`, a unit enum, a struct, or `Array<T>`) can be mixed with them. Example: `fn announce(target: Selector, message: Text, times: const Int) { ... }` or `fn shift(point: Point, dx: const Int) -> Point { ... }`. A function with only runtime parameters is ordinary. Runtime struct and array arguments are copied by value like ordinary parameters. Templates cannot declare type parameters, and generic functions cannot declare compile-time parameters.
 - A compile-time argument must be a compile-time value. A `Selector` argument accepts selector syntax valid in that call position (`@a`, `select(...)`, a selector constant, or a hook entity binding). A `Text` argument accepts a compile-time text value such as a string or JSON literal, a text constant, or a compile-time text expression. A `const Int` argument accepts a compile-time integer expression. Runtime locals and runtime query results cannot fill compile-time parameters.
 - Template calls are specialized for their compile-time arguments and expanded into the caller; they do not create a Minecraft function named after the template. The compiler may still split generated control flow into internal helper functions, so expanded commands are not guaranteed to appear directly in the caller's `.mcfunction` file. Templates may return any runtime value type or `Void`, and may contain commands and side effects. A returned value is a runtime value, and the call cannot be used as a compile-time value in `const`, selector predicates, `wait`, or command-wrapper arguments. A template returning a value follows the same return and type rules as an ordinary function.
 - Templates cannot be `pub`, cannot call themselves recursively, and cannot contain `await`. They can be called from ordinary functions, hooks, `execute` blocks, and other source files (including the root) when exported with `export`. Compile-time parameters can be used in compile-time positions inside the template body, including raw-block interpolation.
-- Function names, whether ordinary or template, are unique; there is no overloading for functions, methods, or associated functions yet.
+- Function names, whether ordinary, generic, or template, are unique; there is no overloading for functions, methods, or associated functions yet.
 
 ```bsl
 namespace templates;
@@ -924,6 +987,9 @@ To run the pack, load it into a world (or use `--level`), run `/reload`, and sta
 - Duplicate enum variants or duplicate discriminants fail, and `Int as Enum` fails at compile time when the literal value is not a discriminant of that enum.
 - A struct literal must list every declared field exactly once with matching value types: missing fields, unknown fields, duplicate fields, and wrong field types fail. A duplicate struct or field name also fails.
 - Ordered comparisons, arithmetic, and mixed comparisons on structs fail: structs support only `==` and `!=` between two values of the same struct type.
+- A generic type name requires type arguments: `let x: Box = ...;` fails with BSL3102; write `Box<Int>`. A generic struct literal or enum variant infers type arguments from its field values or the expected type, as in `let boxed = Box { value: 1 };` and `let some: Option<Int> = Option::Some;`. If the fields and context do not determine a type argument, such as `let h = Holder { value: Option::None };` where `struct Holder<T> { value: Option<T> }`, or `let none = no_option();`, the compiler reports BSL3102; add explicit type arguments such as `Box::<Int>::new(1)` or `Option::<Int>::None`.
+- Type parameters must be unique and cannot be named `Int`, `Bool`, `Void`, `Selector`, `Text`, or `Array`. Trait bounds (`T: Show`), generic `pub fn`, `main<T>`, generic templates, and mixing a template's compile-time parameters with type parameters are rejected (BSL2002 for bounds, generic `pub fn`, and generic/template mixing). Generic functions, methods, and impl blocks cannot be recursive yet (BSL3010); explicit type-argument counts and mismatched instantiations are compile errors.
+- Methods on a generic type share one name space across generic and concrete impls: declaring the same method name twice (BSL3009), or using `impl<T> Point` for a non-generic type or an impl parameter not used in the impl target, fails.
 - Struct values can be passed as parameters and returned by value; mutating a parameter does not change the caller's copy. A whole struct constant such as `const P = Point { x: 1 };` is compile-time only: it cannot be assigned to a runtime local, passed to a function, returned, or used as a scalar; read a scalar field such as `P.x` instead. A struct that directly or indirectly contains itself through plain struct fields is rejected; recursion requires an `Array<T>` field, as in `struct Tree { children: Array<Tree>, value: Int }`. Recursive values compare with `==` and `!=` recursively.
 - `const A = [1, 2];` without a type annotation is an NBT list constant, not a language array; write `const A: Array<Int> = [1, 2];` for a compile-time array constant. Array values can be function parameters and return values and are copied on pass and return; a whole array constant still cannot be assigned to a runtime local or indexed at runtime, so fold the element into a scalar constant instead. In an ordinary function-call argument, `[...]` is still NBT; bind an annotated local first when passing an array literal. In array method arguments such as `concat([6, 7])` it is an array literal. Empty array literals need an expected `Array<T>` context, and mixed element types fail.
 - Indexing a non-array value, using a non-`Int` index, calling an unknown array method, or passing the wrong type to `push`/`concat`/`remove` fails at compile time.

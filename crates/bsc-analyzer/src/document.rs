@@ -10,8 +10,8 @@ use lang_frontend::{
     Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, ConstExpr, Diagnostic, EnumDecl,
     ExecuteStmt, FnDecl, HookDecl, ImplDecl, IntExpr, Name, NbtExpr, ParamType, Path,
     PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr, SelectorValue, Span,
-    StateDecl, Stmt, StructDecl, TextExpr, TokenKind, TypeRef, ValueExpr, ValueType, WhileStmt,
-    codes, lex, parse,
+    StateDecl, Stmt, StructDecl, TextExpr, TokenKind, TypeParamDecl, TypeRef, ValueExpr, ValueType,
+    WhileStmt, codes, lex, parse,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -571,8 +571,9 @@ fn collect_program(program: &Program) -> Vec<DocumentSymbol> {
         symbols.push(function_symbol(declaration));
     }
     for implementation in &program.impls {
+        let type_label = impl_type_label(implementation);
         for method in &implementation.methods {
-            symbols.push(impl_method_symbol(&implementation.target.joined(), method));
+            symbols.push(impl_method_symbol(&type_label, method));
         }
     }
     for declaration in &program.hooks {
@@ -611,6 +612,51 @@ fn type_name(ty: &ValueType) -> String {
     ty.name()
 }
 
+fn type_params_suffix(parameters: &[TypeParamDecl]) -> String {
+    if parameters.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<{}>",
+            parameters
+                .iter()
+                .map(|parameter| parameter.name.text.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
+}
+
+fn type_args_suffix(arguments: &[TypeRef]) -> String {
+    if arguments.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<{}>",
+            arguments
+                .iter()
+                .map(TypeRef::name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
+}
+
+fn impl_type_label(implementation: &ImplDecl) -> String {
+    format!(
+        "{}{}",
+        implementation.target.joined(),
+        type_args_suffix(&implementation.target_args)
+    )
+}
+
+const fn type_ref_path(ty: &TypeRef) -> Option<&Path> {
+    match ty {
+        TypeRef::Named(path) | TypeRef::Generic { path, .. } => Some(path),
+        TypeRef::Array(_) | TypeRef::Int | TypeRef::Bool => None,
+    }
+}
+
 fn enum_symbol(declaration: &EnumDecl) -> DocumentSymbol {
     let children = declaration
         .variants
@@ -626,7 +672,10 @@ fn enum_symbol(declaration: &EnumDecl) -> DocumentSymbol {
         .collect();
     DocumentSymbol {
         name: declaration.name.text.clone(),
-        detail: Some("enum".to_owned()),
+        detail: Some(format!(
+            "enum{}",
+            type_params_suffix(&declaration.type_params)
+        )),
         kind: DocumentSymbolKind::Enum,
         range: declaration.span,
         selection_range: declaration.name.span,
@@ -649,7 +698,10 @@ fn struct_symbol(declaration: &StructDecl) -> DocumentSymbol {
         .collect();
     DocumentSymbol {
         name: declaration.name.text.clone(),
-        detail: Some("struct".to_owned()),
+        detail: Some(format!(
+            "struct{}",
+            type_params_suffix(&declaration.type_params)
+        )),
         kind: DocumentSymbolKind::Struct,
         range: declaration.span,
         selection_range: declaration.name.span,
@@ -666,6 +718,7 @@ fn param_type_name(ty: &ParamType) -> String {
 }
 
 fn function_symbol(declaration: &FnDecl) -> DocumentSymbol {
+    let type_params = type_params_suffix(&declaration.type_params);
     let parameters = declaration
         .params
         .iter()
@@ -694,7 +747,7 @@ fn function_symbol(declaration: &FnDecl) -> DocumentSymbol {
     DocumentSymbol {
         name: declaration.name.text.clone(),
         detail: Some(format!(
-            "({parameters}) -> {}",
+            "{type_params}({parameters}) -> {}",
             type_name(&declaration.return_type)
         )),
         kind: DocumentSymbolKind::Function,
@@ -717,8 +770,9 @@ fn method_detail(type_label: &str, method: &FnDecl) -> String {
         )
     }));
     format!(
-        "fn {type_label}::{}({}) -> {}",
+        "fn {type_label}::{}{}({}) -> {}",
         method.name.text,
+        type_params_suffix(&method.type_params),
         parameters.join(", "),
         type_name(&method.return_type)
     )
@@ -1103,7 +1157,11 @@ impl<'a> Resolver<'a> {
                 path: None,
                 scope: file_scope,
                 visible_from: 0,
-                detail: format!("enum {}", enumeration.name.text),
+                detail: format!(
+                    "enum {}{}",
+                    enumeration.name.text,
+                    type_params_suffix(&enumeration.type_params)
+                ),
             });
             self.enums.insert(enumeration.name.text.clone(), range);
             for variant in &enumeration.variants {
@@ -1125,7 +1183,11 @@ impl<'a> Resolver<'a> {
                 path: None,
                 scope: file_scope,
                 visible_from: 0,
-                detail: format!("struct {}", structure.name.text),
+                detail: format!(
+                    "struct {}{}",
+                    structure.name.text,
+                    type_params_suffix(&structure.type_params)
+                ),
             });
             self.structs.insert(structure.name.text.clone(), range);
             for field in &structure.fields {
@@ -1169,7 +1231,10 @@ impl<'a> Resolver<'a> {
         }
         for implementation in &program.impls {
             self.reference_type_path(&implementation.target);
-            let type_label = implementation.target.joined();
+            for argument in &implementation.target_args {
+                self.reference_type_ref(argument);
+            }
+            let type_label = impl_type_label(implementation);
             let type_name = implementation
                 .target
                 .segments
@@ -1610,16 +1675,15 @@ impl<'a> Resolver<'a> {
     }
 
     fn infer_const_struct_type(&self, declaration: &ConstDecl) -> Option<StructTypeRef> {
-        match &declaration.ty {
-            Some(TypeRef::Named(path)) => self.resolve_struct_type_path(path),
-            Some(_) => None,
-            None => match &declaration.value {
+        declaration.ty.as_ref().map_or_else(
+            || match &declaration.value {
                 ConstExpr::Int(IntExpr::StructLiteral { path, .. }) => {
                     self.resolve_struct_type_path(path)
                 }
                 _ => None,
             },
-        }
+            |ty| type_ref_path(ty).and_then(|path| self.resolve_struct_type_path(path)),
+        )
     }
 
     fn infer_const_array_element_struct_type(
@@ -1651,7 +1715,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn infer_enum_type(&self, ty: Option<&TypeRef>, value: &ValueExpr) -> Option<EnumTypeRef> {
-        if let Some(TypeRef::Named(path)) = ty {
+        if let Some(path) = ty.and_then(type_ref_path) {
             return self.resolve_enum_type_path(path);
         }
         if ty.is_some() {
@@ -1664,7 +1728,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn infer_struct_type(&self, ty: Option<&TypeRef>, value: &ValueExpr) -> Option<StructTypeRef> {
-        if let Some(TypeRef::Named(path)) = ty {
+        if let Some(path) = ty.and_then(type_ref_path) {
             return self.resolve_struct_type_path(path);
         }
         if ty.is_some() {
@@ -1813,15 +1877,13 @@ impl<'a> Resolver<'a> {
             IntExpr::Field { base, field, .. } => {
                 let base_type = self.int_expr_struct_type(base)?;
                 let field_type = self.struct_field_declared_type(&base_type, &field.text)?;
-                let TypeRef::Named(path) = field_type else {
-                    return None;
-                };
+                let path = type_ref_path(&field_type)?;
                 match &base_type {
-                    StructTypeRef::Local(_) => self.resolve_enum_type_path(&path),
+                    StructTypeRef::Local(_) => self.resolve_enum_type_path(path),
                     StructTypeRef::External(module_id, _) => {
                         let context = self.module_context?;
                         let module = context.graph.module_by_id(module_id)?;
-                        self.resolve_relative_enum_type(module, &path)
+                        self.resolve_relative_enum_type(module, path)
                     }
                 }
             }
@@ -1854,27 +1916,24 @@ impl<'a> Resolver<'a> {
     }
 
     fn return_struct_type(&self, return_type: &ValueType) -> Option<StructTypeRef> {
-        let ValueType::Value(TypeRef::Named(path)) = return_type else {
+        let ValueType::Value(ty) = return_type else {
             return None;
         };
-        self.resolve_struct_type_path(path)
+        self.resolve_struct_type_path(type_ref_path(ty)?)
     }
 
     fn return_array_element_struct_type(&self, return_type: &ValueType) -> Option<StructTypeRef> {
         let ValueType::Value(TypeRef::Array(inner)) = return_type else {
             return None;
         };
-        let TypeRef::Named(path) = inner.as_ref() else {
-            return None;
-        };
-        self.resolve_struct_type_path(path)
+        self.resolve_struct_type_path(type_ref_path(inner)?)
     }
 
     fn return_enum_type(&self, return_type: &ValueType) -> Option<EnumTypeRef> {
-        let ValueType::Value(TypeRef::Named(path)) = return_type else {
+        let ValueType::Value(ty) = return_type else {
             return None;
         };
-        self.resolve_enum_type_path(path)
+        self.resolve_enum_type_path(type_ref_path(ty)?)
     }
 
     fn method_return_from_declaration(
@@ -1888,19 +1947,21 @@ impl<'a> Resolver<'a> {
         let resolve = |path: &Path| self.resolve_relative_struct_type(module, path);
         let resolve_enum = |path: &Path| self.resolve_relative_enum_type(module, path);
         match ty {
-            TypeRef::Named(path) => MethodReturnInfo {
+            TypeRef::Named(path) | TypeRef::Generic { path, .. } => MethodReturnInfo {
                 struct_type: resolve(path),
                 array_element: None,
                 enum_type: resolve_enum(path),
             },
-            TypeRef::Array(inner) => match inner.as_ref() {
-                TypeRef::Named(path) => MethodReturnInfo {
+            TypeRef::Array(inner) => {
+                let Some(path) = type_ref_path(inner) else {
+                    return MethodReturnInfo::default();
+                };
+                MethodReturnInfo {
                     struct_type: None,
                     array_element: resolve(path),
                     enum_type: None,
-                },
-                _ => MethodReturnInfo::default(),
-            },
+                }
+            }
             TypeRef::Int | TypeRef::Bool => MethodReturnInfo::default(),
         }
     }
@@ -1980,9 +2041,7 @@ impl<'a> Resolver<'a> {
         owner: Option<&StructTypeRef>,
         ty: &TypeRef,
     ) -> Option<StructTypeRef> {
-        let TypeRef::Named(path) = ty else {
-            return None;
-        };
+        let path = type_ref_path(ty)?;
         match owner {
             Some(StructTypeRef::External(module_id, _)) => {
                 let context = self.module_context?;
@@ -2442,8 +2501,14 @@ impl<'a> Resolver<'a> {
     fn reference_type_ref(&mut self, ty: &TypeRef) {
         match ty {
             TypeRef::Named(path) => self.reference_type_path(path),
+            TypeRef::Generic { path, args } => {
+                self.reference_type_path(path);
+                for argument in args {
+                    self.reference_type_ref(argument);
+                }
+            }
             TypeRef::Array(inner) => self.reference_type_ref(inner),
-            _ => {}
+            TypeRef::Int | TypeRef::Bool => {}
         }
     }
 
@@ -3145,8 +3210,9 @@ fn function_detail(function: &FnDecl) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "fn {}({parameters}) -> {}",
+        "fn {}{}({parameters}) -> {}",
         function.name.text,
+        type_params_suffix(&function.type_params),
         type_name(&function.return_type)
     )
 }

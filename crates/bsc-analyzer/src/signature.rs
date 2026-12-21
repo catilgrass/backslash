@@ -44,6 +44,45 @@ fn param_type_name(ty: &ParamType) -> String {
     ty.name()
 }
 
+fn type_args_suffix(arguments: &[lang_frontend::TypeRef]) -> String {
+    if arguments.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<{}>",
+            arguments
+                .iter()
+                .map(lang_frontend::TypeRef::name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
+}
+
+fn impl_method_type_label(implementation: &lang_frontend::ImplDecl) -> String {
+    format!(
+        "{}{}",
+        implementation.target.joined(),
+        type_args_suffix(&implementation.target_args)
+    )
+}
+
+fn type_params_suffix(function: &FnDecl) -> String {
+    if function.type_params.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<{}>",
+            function
+                .type_params
+                .iter()
+                .map(|parameter| parameter.name.text.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
+}
+
 /// Finds the innermost callable signature containing `offset` for the default target.
 #[must_use]
 pub fn signature_help(source: &str, offset: usize) -> Option<DocumentSignatureHelp> {
@@ -376,6 +415,7 @@ fn collect_expression(
             method,
             args,
             span,
+            ..
         } => {
             collect_expression(receiver, context, candidates);
             if let Some((label, parameters, active_offset)) =
@@ -411,7 +451,9 @@ fn collect_expression(
             collect_expression(left, context, candidates);
             collect_expression(right, context, candidates);
         }
-        IntExpr::Call { callee, args, span } => {
+        IntExpr::Call {
+            callee, args, span, ..
+        } => {
             let argument_spans: Vec<Span> = args.iter().map(|argument| argument.span).collect();
             if let Some((label, parameters)) = context.signature_for_path(callee) {
                 candidates.push(Candidate {
@@ -445,6 +487,7 @@ fn collect_expression(
             name,
             args,
             span,
+            ..
         } => {
             if let Some((label, parameters, active_offset)) =
                 context.associated_signature(type_path, &name.text)
@@ -602,7 +645,7 @@ impl SignatureContext<'_> {
                 .iter()
                 .find(|method| method.name.text == name)
             {
-                return Some((type_label, method));
+                return Some((impl_method_type_label(implementation), method));
             }
         }
         None
@@ -655,7 +698,10 @@ impl SignatureContext<'_> {
                 .iter()
                 .find(|method| method.name.text == name)
             {
-                return Some(method_signature(&implementation.target.joined(), method));
+                return Some(method_signature(
+                    &impl_method_type_label(implementation),
+                    method,
+                ));
             }
         }
         let graph = self.module_graph?;
@@ -734,8 +780,9 @@ fn function_signature(function: &FnDecl) -> (String, Vec<String>) {
         })
         .collect::<Vec<_>>();
     let label = format!(
-        "fn {}({}) -> {}",
+        "fn {}{}({}) -> {}",
         function.name.text,
+        type_params_suffix(function),
         parameters.join(", "),
         type_name(&function.return_type)
     );
@@ -758,9 +805,10 @@ fn method_signature(type_label: &str, method: &FnDecl) -> (String, Vec<String>, 
         )
     }));
     let label = format!(
-        "fn {}::{}({}) -> {}",
+        "fn {}::{}{}({}) -> {}",
         type_label,
         method.name.text,
+        type_params_suffix(method),
         parameters.join(", "),
         type_name(&method.return_type)
     );

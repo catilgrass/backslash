@@ -371,6 +371,17 @@ impl PartialEq for NbtExpr {
 
 impl Eq for NbtExpr {}
 
+/// One generic type parameter declaration such as `T` or `T: Show`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TypeParamDecl {
+    /// Parameter name.
+    pub name: Name,
+    /// Trait bounds in source order.
+    pub bounds: Vec<Path>,
+    /// Span of the whole parameter declaration.
+    pub span: Span,
+}
+
 /// One function declaration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FnDecl {
@@ -378,6 +389,8 @@ pub struct FnDecl {
     pub public: bool,
     /// Source span of a by-value `self` receiver when this is an inherent method.
     pub receiver: Option<Span>,
+    /// Generic type parameters in declaration order.
+    pub type_params: Vec<TypeParamDecl>,
     /// Function name.
     pub name: Name,
     /// Function parameters in declaration order after any `self` receiver.
@@ -393,6 +406,8 @@ pub struct FnDecl {
 /// A C-style unit enum declaration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EnumDecl {
+    /// Generic type parameters in declaration order.
+    pub type_params: Vec<TypeParamDecl>,
     /// Enum type name.
     pub name: Name,
     /// Variants in declaration order.
@@ -415,6 +430,8 @@ pub struct EnumVariantDecl {
 /// A struct declaration with named fields.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StructDecl {
+    /// Generic type parameters in declaration order.
+    pub type_params: Vec<TypeParamDecl>,
     /// Struct type name.
     pub name: Name,
     /// Fields in declaration order.
@@ -437,8 +454,12 @@ pub struct StructFieldDecl {
 /// An inherent `impl Type { ... }` block.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImplDecl {
+    /// Generic type parameters in declaration order.
+    pub type_params: Vec<TypeParamDecl>,
     /// Implemented type path.
     pub target: Path,
+    /// Optional generic arguments on the implemented type path.
+    pub target_args: Vec<TypeRef>,
     /// Associated functions and methods in declaration order.
     pub methods: Vec<FnDecl>,
     /// Span of the whole declaration.
@@ -683,7 +704,7 @@ pub enum SelectorValue {
     /// A fully qualified reference to an exported selector constant.
     Qualified(Path),
     /// A `select(base, p => predicate)` expression.
-    Select(SelectExpr),
+    Select(Box<SelectExpr>),
 }
 
 impl SelectorValue {
@@ -952,6 +973,13 @@ pub enum TypeRef {
     Bool,
     /// A named unit enum or struct type.
     Named(Path),
+    /// A generic type application such as `Box<Int>`.
+    Generic {
+        /// Generic type path.
+        path: Path,
+        /// Type arguments in source order.
+        args: Vec<Self>,
+    },
     /// A runtime array of the given element type.
     Array(Box<Self>),
 }
@@ -964,6 +992,11 @@ impl TypeRef {
             Self::Int => "Int".to_owned(),
             Self::Bool => "Bool".to_owned(),
             Self::Named(path) => path.joined(),
+            Self::Generic { path, args } => format!(
+                "{}<{}>",
+                path.joined(),
+                args.iter().map(Self::name).collect::<Vec<_>>().join(", ")
+            ),
             Self::Array(inner) => format!("Array<{}>", inner.name()),
         }
     }
@@ -1033,6 +1066,10 @@ pub struct CallStmt {
     /// Called function path, or the type path plus associated item name when
     /// `associated` is true.
     pub callee: Path,
+    /// Explicit generic type arguments.
+    pub type_args: Vec<TypeRef>,
+    /// Explicit generic type arguments for an associated function.
+    pub method_type_args: Vec<TypeRef>,
     /// Source arguments.
     pub args: Vec<CallArg>,
     /// Whether this call uses `Type::name(...)` associated-function syntax.
@@ -1148,6 +1185,8 @@ pub enum IntExpr {
     StructLiteral {
         /// Struct type path.
         path: Path,
+        /// Explicit generic type arguments.
+        type_args: Vec<TypeRef>,
         /// Field initializers in source order.
         fields: Vec<StructFieldInit>,
         /// Source span.
@@ -1184,6 +1223,8 @@ pub enum IntExpr {
         receiver: Box<Self>,
         /// Method name.
         method: Name,
+        /// Explicit generic type arguments.
+        type_args: Vec<TypeRef>,
         /// Runtime value arguments in source order.
         args: Vec<ValueExpr>,
         /// Source span.
@@ -1200,6 +1241,8 @@ pub enum IntExpr {
     EnumVariant {
         /// Enum type path.
         path: Path,
+        /// Explicit generic type arguments.
+        type_args: Vec<TypeRef>,
         /// Variant name.
         variant: Name,
         /// Span of the whole variant expression.
@@ -1220,6 +1263,8 @@ pub enum IntExpr {
     Call {
         /// Called function path.
         callee: Path,
+        /// Explicit generic type arguments.
+        type_args: Vec<TypeRef>,
         /// Arguments in source order.
         args: Vec<CallArg>,
         /// Span of the call expression.
@@ -1227,6 +1272,10 @@ pub enum IntExpr {
     },
     /// An associated function call such as `Point::origin()` or `lib.util.Point::origin()`.
     AssociatedCall {
+        /// Generic arguments on the type path, when present.
+        type_args: Vec<TypeRef>,
+        /// Explicit generic type arguments for the associated function.
+        method_type_args: Vec<TypeRef>,
         /// Type path before `::`.
         type_path: Path,
         /// Associated function name after `::`.

@@ -7,8 +7,8 @@ use crate::ast::{
     IntOp, LetStmt, LetTextStmt, Name, NbtEntry, NbtExpr, NearestBlockTarget, Param, ParamType,
     Path, PredicateExpr, ProcStmt, Program, RawBlock, RawBlockItem, RawCommand, RawCommandPart,
     ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, StructDecl,
-    StructFieldDecl, StructFieldInit, TargetBlockTarget, TextExpr, TypeRef, UseDecl, ValueExpr,
-    ValueType, WhileStmt,
+    StructFieldDecl, StructFieldInit, TargetBlockTarget, TextExpr, TypeParamDecl, TypeRef, UseDecl,
+    ValueExpr, ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{
@@ -394,7 +394,9 @@ impl<'tokens> Parser<'tokens> {
 
     fn parse_const_selector(&mut self) -> Option<SelectorValue> {
         if self.is_select_call_start() {
-            return self.parse_select_call().map(SelectorValue::Select);
+            return self
+                .parse_select_call()
+                .map(|select| SelectorValue::Select(Box::new(select)));
         }
         if let TokenKind::Selector(value) = &self.current().kind {
             let value = value.clone();
@@ -808,6 +810,7 @@ impl<'tokens> Parser<'tokens> {
         }
         self.bump();
         let name = self.expect_name("a function name after `fn`")?;
+        let type_params = self.parse_type_params();
         self.expect_kind(&TokenKind::LParen, "`(` after the function name");
         let mut receiver = None;
         if allow_receiver && self.check_keyword(Keyword::SelfValue) {
@@ -894,6 +897,7 @@ impl<'tokens> Parser<'tokens> {
         Some(FnDecl {
             public,
             receiver,
+            type_params,
             name,
             params,
             return_type,
@@ -906,7 +910,13 @@ impl<'tokens> Parser<'tokens> {
     fn parse_impl(&mut self) -> Option<ImplDecl> {
         let start = self.current().span;
         self.bump();
+        let type_params = self.parse_type_params();
         let target = self.parse_path("a type name after `impl`")?;
+        let target_args = if self.check_kind(&TokenKind::Lt) {
+            self.parse_type_arguments()?
+        } else {
+            Vec::new()
+        };
         if !self.expect_kind(&TokenKind::LBrace, "`{` after the impl type") {
             self.synchronize_to_block_or_item();
             return None;
@@ -951,7 +961,9 @@ impl<'tokens> Parser<'tokens> {
         }
         let end = self.previous_span();
         Some(ImplDecl {
+            type_params,
             target,
+            target_args,
             methods,
             span: start.join(end),
         })
@@ -983,6 +995,7 @@ impl<'tokens> Parser<'tokens> {
         let start = self.current().span;
         self.bump();
         let name = self.expect_name("an enum name after `enum`")?;
+        let type_params = self.parse_type_params();
         if !self.expect_kind(&TokenKind::LBrace, "`{` after the enum name") {
             self.synchronize_to_block_or_item();
             return None;
@@ -1036,6 +1049,7 @@ impl<'tokens> Parser<'tokens> {
         }
         let end = self.previous_span();
         Some(EnumDecl {
+            type_params,
             name,
             variants,
             span: start.join(end),
@@ -1055,6 +1069,7 @@ impl<'tokens> Parser<'tokens> {
         let start = self.current().span;
         self.bump();
         let name = self.expect_name("a struct name after `struct`")?;
+        let type_params = self.parse_type_params();
         if !self.expect_kind(&TokenKind::LBrace, "`{` after the struct name") {
             self.synchronize_to_block_or_item();
             return None;
@@ -1105,6 +1120,7 @@ impl<'tokens> Parser<'tokens> {
         }
         let end = self.previous_span();
         Some(StructDecl {
+            type_params,
             name,
             fields,
             span: start.join(end),
@@ -1879,25 +1895,105 @@ impl<'tokens> Parser<'tokens> {
         })
     }
 
-    fn parse_type_ref(&mut self, role: &str) -> Option<TypeRef> {
-        if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "Array")
+    fn parse_type_params(&mut self) -> Vec<TypeParamDecl> {
+        let mut params = Vec::new();
+        if !self.eat_kind(&TokenKind::Lt) {
+            return params;
+        }
+        while let Some(name) = self.expect_name("a type parameter name") {
+            let start = name.span;
+            let mut bounds = Vec::new();
+            if self.eat_kind(&TokenKind::Colon) {
+                while let Some(bound) = self.parse_path("a trait bound after `:`") {
+                    bounds.push(bound);
+                    if !self.eat_kind(&TokenKind::Plus) {
+                        break;
+                    }
+                }
+            }
+            let end = self.previous_span();
+            params.push(TypeParamDecl {
+                name,
+                bounds,
+                span: start.join(end),
+            });
+            if !self.eat_kind(&TokenKind::Comma) || self.check_kind(&TokenKind::Gt) {
+                break;
+            }
+        }
+        self.expect_kind(&TokenKind::Gt, "`>` after the type parameter list");
+        params
+    }
+
+    fn parse_type_arguments(&mut self) -> Option<Vec<TypeRef>> {
+        if !self.expect_kind(&TokenKind::Lt, "`<` before type arguments") {
+            return None;
+        }
+        if self.check_kind(&TokenKind::Gt) {
+            let span = self.current().span;
+            self.error(codes::SYNTAX, span, "expected at least one type argument");
+            self.bump();
+            return None;
+        }
+        let mut arguments = Vec::new();
+        loop {
+            arguments.push(self.parse_type_ref("a type argument")?);
+            if self.eat_kind(&TokenKind::Comma) {
+                if self.check_kind(&TokenKind::Gt) {
+                    break;
+                }
+                continue;
+            }
+            if self.eat_kind(&TokenKind::Gt) {
+                break;
+            }
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "expected `,` or `>` after the type argument",
+            );
+            return None;
+        }
+        Some(arguments)
+    }
+
+    fn parse_turbofish(&mut self) -> Option<Vec<TypeRef>> {
+        let has_turbofish = self.check_kind(&TokenKind::DoubleColon)
             && matches!(
                 self.tokens.get(self.position + 1),
                 Some(Token {
                     kind: TokenKind::Lt,
                     ..
                 })
-            )
-        {
-            self.bump();
-            self.bump();
-            let inner = self.parse_type_ref("an array element type")?;
-            if !self.expect_kind(&TokenKind::Gt, "`>` after the array element type") {
-                return None;
-            }
-            return Some(TypeRef::Array(Box::new(inner)));
+            );
+        if !has_turbofish {
+            return Some(Vec::new());
         }
+        self.bump();
+        self.parse_type_arguments()
+    }
+
+    fn parse_type_ref(&mut self, role: &str) -> Option<TypeRef> {
         let path = self.parse_path(role)?;
+        if self.check_kind(&TokenKind::Lt) {
+            let args = self.parse_type_arguments()?;
+            if path.segments.len() == 1 && path.segments[0].text == "Array" {
+                if args.len() != 1 {
+                    let span = path.span;
+                    self.error(
+                        codes::SYNTAX,
+                        span,
+                        "`Array<T>` expects exactly one element type argument",
+                    );
+                    return None;
+                }
+                let mut args = args;
+                let inner = args.pop()?;
+                return Some(TypeRef::Array(Box::new(inner)));
+            }
+            return Some(TypeRef::Generic { path, args });
+        }
         if path.segments.len() == 1 {
             match path.segments[0].text.as_str() {
                 "Int" => return Some(TypeRef::Int),
@@ -2302,7 +2398,9 @@ impl<'tokens> Parser<'tokens> {
 
     fn parse_selector_value(&mut self) -> Option<SelectorValue> {
         if self.is_select_call_start() {
-            return self.parse_select_call().map(SelectorValue::Select);
+            return self
+                .parse_select_call()
+                .map(|select| SelectorValue::Select(Box::new(select)));
         }
         match &self.current().kind {
             TokenKind::Selector(selector) => {
@@ -2803,16 +2901,24 @@ impl<'tokens> Parser<'tokens> {
             self.skip_to_statement_end();
             return None;
         };
-        let associated = if self.eat_kind(&TokenKind::DoubleColon) {
+        let Some(type_args) = self.parse_turbofish() else {
+            self.skip_to_statement_end();
+            return None;
+        };
+        let (associated, method_type_args) = if self.eat_kind(&TokenKind::DoubleColon) {
             let Some(name) = self.expect_name("an associated function name after `::`") else {
                 self.skip_to_statement_end();
                 return None;
             };
             callee.span = callee.span.join(name.span);
             callee.segments.push(name);
-            true
+            let Some(method_type_args) = self.parse_turbofish() else {
+                self.skip_statement();
+                return None;
+            };
+            (true, method_type_args)
         } else {
-            false
+            (false, Vec::new())
         };
         if !self.expect_kind(&TokenKind::LParen, "`(` after the function name") {
             self.skip_statement();
@@ -2858,6 +2964,8 @@ impl<'tokens> Parser<'tokens> {
         self.expect_semicolon("after the call statement");
         Some(CallStmt {
             callee,
+            type_args,
+            method_type_args,
             args,
             associated,
             span: start.join(before_semicolon),
@@ -3131,25 +3239,38 @@ impl<'tokens> Parser<'tokens> {
             TokenKind::LBracket => self.parse_array_literal()?,
             TokenKind::Identifier(_) => {
                 let callee = self.parse_path("a constant or function name")?;
+                let type_args = self.parse_turbofish()?;
                 if self.check_kind(&TokenKind::LBrace) && self.is_struct_literal_body() {
-                    self.parse_struct_literal(callee)?
+                    self.parse_struct_literal(callee, type_args)?
                 } else if self.check_kind(&TokenKind::DoubleColon) {
                     self.bump();
                     let variant =
                         self.expect_name("an enum variant or associated function after `::`")?;
+                    let method_type_args = self.parse_turbofish()?;
                     if self.eat_kind(&TokenKind::LParen) {
                         let args = self.parse_call_arguments()?;
                         let span = callee.span.join(self.previous_span());
                         IntExpr::AssociatedCall {
+                            type_args,
+                            method_type_args,
                             type_path: callee,
                             name: Box::new(variant),
                             args,
                             span,
                         }
+                    } else if !method_type_args.is_empty() {
+                        let span = callee.span.join(self.previous_span());
+                        self.error(
+                            codes::SYNTAX,
+                            span,
+                            "explicit type arguments require an associated function call",
+                        );
+                        return None;
                     } else {
                         let span = callee.span.join(variant.span);
                         IntExpr::EnumVariant {
                             path: callee,
+                            type_args,
                             variant,
                             span,
                         }
@@ -3161,14 +3282,24 @@ impl<'tokens> Parser<'tokens> {
                         IntExpr::MethodCall {
                             receiver: Box::new(IntExpr::Constant(receiver)),
                             method,
+                            type_args,
                             args,
                             span,
                         }
                     } else {
                         self.bump();
-                        self.parse_int_call(&callee)?
+                        self.parse_int_call(&callee, type_args)?
                     }
                 } else {
+                    if !type_args.is_empty() {
+                        let span = callee.span.join(self.previous_span());
+                        self.error(
+                            codes::SYNTAX,
+                            span,
+                            "explicit type arguments require a call or struct literal",
+                        );
+                        return None;
+                    }
                     IntExpr::Constant(callee)
                 }
             }
@@ -3188,7 +3319,7 @@ impl<'tokens> Parser<'tokens> {
         self.parse_postfix(expression)
     }
 
-    fn parse_int_call(&mut self, callee: &Path) -> Option<IntExpr> {
+    fn parse_int_call(&mut self, callee: &Path, type_args: Vec<TypeRef>) -> Option<IntExpr> {
         if callee.joined() == "entity_nbt_int" {
             return self.parse_entity_nbt_int(callee);
         }
@@ -3262,6 +3393,7 @@ impl<'tokens> Parser<'tokens> {
         let span = callee.span.join(self.previous_span());
         Some(IntExpr::Call {
             callee: callee.clone(),
+            type_args,
             args,
             span,
         })
@@ -3407,16 +3539,27 @@ impl<'tokens> Parser<'tokens> {
             if self.check_kind(&TokenKind::Dot) {
                 self.bump();
                 let field = self.expect_name("a field or method name after `.`")?;
+                let type_args = self.parse_turbofish()?;
                 if self.check_kind(&TokenKind::LParen) {
                     let args = self.parse_method_args()?;
                     let span = expression.span().join(self.previous_span());
                     expression = IntExpr::MethodCall {
                         receiver: Box::new(expression),
                         method: field,
+                        type_args,
                         args,
                         span,
                     };
                 } else {
+                    if !type_args.is_empty() {
+                        let span = expression.span().join(self.previous_span());
+                        self.error(
+                            codes::SYNTAX,
+                            span,
+                            "explicit type arguments require a method call",
+                        );
+                        return None;
+                    }
                     let span = expression.span().join(field.span);
                     expression = IntExpr::Field {
                         base: Box::new(expression),
@@ -3447,7 +3590,7 @@ impl<'tokens> Parser<'tokens> {
         )
     }
 
-    fn parse_struct_literal(&mut self, path: Path) -> Option<IntExpr> {
+    fn parse_struct_literal(&mut self, path: Path, type_args: Vec<TypeRef>) -> Option<IntExpr> {
         let start = path.span;
         self.bump();
         let mut fields = Vec::new();
@@ -3488,6 +3631,7 @@ impl<'tokens> Parser<'tokens> {
         let end = self.previous_span();
         Some(IntExpr::StructLiteral {
             path,
+            type_args,
             fields,
             span: start.join(end),
         })

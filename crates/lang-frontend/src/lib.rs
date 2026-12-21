@@ -28,8 +28,8 @@ pub use ast::{
     IfStmt, ImplDecl, IntExpr, IntOp, LetStmt, LetTextStmt, Name, NbtEntry, NbtExpr, Param,
     ParamType, Path, PredicateExpr, ProcStmt, Program, RawBlock, RawBlockItem, RawCommand,
     RawCommandPart, ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt,
-    StructDecl, StructFieldDecl, StructFieldInit, TargetBlockTarget, TextExpr, TypeRef, UseDecl,
-    ValueExpr, ValueType, WhileStmt,
+    StructDecl, StructFieldDecl, StructFieldInit, TargetBlockTarget, TextExpr, TypeParamDecl,
+    TypeRef, UseDecl, ValueExpr, ValueType, WhileStmt,
 };
 pub use diagnostic::{Diagnostic, Severity, codes};
 pub use lexer::{Keyword, LexOutput, Token, TokenKind, lex};

@@ -6,7 +6,8 @@ use crate::ast::{
     ConstExpr, ExecuteStmt, FnDecl, HookDecl, IfStmt, ImplDecl, IntExpr, IntOp, LetStmt,
     LetTextStmt, Name, NbtExpr, ParamType, Path, PredicateExpr, ProcStmt, Program, RawBlock,
     RawBlockItem, RawCommand, RawCommandPart, ReturnStmt, SelectExpr, SelectorValue, StateDecl,
-    Stmt, StructDecl, StructFieldInit, TextExpr, TypeRef, ValueExpr, ValueType, WhileStmt,
+    Stmt, StructDecl, StructFieldInit, TextExpr, TypeParamDecl, TypeRef, ValueExpr, ValueType,
+    WhileStmt,
 };
 use crate::commands;
 use crate::diagnostic::{Diagnostic, codes};
@@ -1008,6 +1009,18 @@ struct Analyzer {
     diagnostics: Vec<Diagnostic>,
     enums: BTreeMap<String, EnumInfo>,
     structs: BTreeMap<String, StructInfo>,
+    generic_enums: BTreeMap<String, GenericEnumTemplate>,
+    generic_structs: BTreeMap<String, GenericStructTemplate>,
+    invalid_generic_structs: BTreeSet<String>,
+    enum_instances: BTreeMap<String, (String, Vec<CheckedType>)>,
+    struct_instances: BTreeMap<String, (String, Vec<CheckedType>)>,
+    type_bindings: BTreeMap<String, CheckedType>,
+    generic_functions: BTreeMap<String, GenericFunctionTemplate>,
+    generic_methods: BTreeMap<(String, String), GenericMethodTemplate>,
+    generic_specializations: BTreeMap<(String, String), (String, FunctionSignature)>,
+    specialization_imports: BTreeMap<String, BTreeSet<String>>,
+    generic_analysis_stack: Vec<String>,
+    pending_generic_functions: Vec<PendingGenericFunction>,
     local_constants: BTreeMap<String, ConstValue>,
     local_texts: BTreeMap<String, String>,
     local_selectors: BTreeMap<String, String>,
@@ -1047,12 +1060,94 @@ struct Analyzer {
     hook_self_available: bool,
     hook_entity_bindings: BTreeSet<String>,
     namespace: String,
+    root_namespace: String,
     definition_namespace: String,
     entity_score_keys: BTreeSet<String>,
     location_score_keys: BTreeSet<String>,
     global_score_keys: BTreeSet<String>,
     predicate_conditions: Vec<String>,
     predicate_indices: BTreeMap<String, usize>,
+}
+
+fn type_identity_key(ty: &CheckedType) -> String {
+    match ty {
+        CheckedType::Int => "Int".to_owned(),
+        CheckedType::Bool => "Bool".to_owned(),
+        CheckedType::Enum(name) | CheckedType::Struct(name) => name.clone(),
+        CheckedType::Array(inner) => format!("Array<{}>", type_identity_key(inner)),
+    }
+}
+
+fn instance_type_name(base: &str, args: &[CheckedType]) -> String {
+    format!(
+        "{}<{}>",
+        base,
+        args.iter()
+            .map(type_identity_key)
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}
+
+fn type_ref_name(ty: &TypeRef) -> String {
+    display_type_name(&ty.name())
+}
+
+fn is_builtin_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Int" | "Bool" | "Void" | "Selector" | "Text" | "Array"
+    )
+}
+
+fn substitute_type_ref(ty: &TypeRef, bindings: &BTreeMap<String, TypeRef>) -> TypeRef {
+    match ty {
+        TypeRef::Named(path) if path.segments.len() == 1 => bindings
+            .get(&path.segments[0].text)
+            .map_or_else(|| ty.clone(), Clone::clone),
+        TypeRef::Generic { path, args } => TypeRef::Generic {
+            path: path.clone(),
+            args: args
+                .iter()
+                .map(|argument| substitute_type_ref(argument, bindings))
+                .collect(),
+        },
+        TypeRef::Array(inner) => TypeRef::Array(Box::new(substitute_type_ref(inner, bindings))),
+        TypeRef::Named(_) | TypeRef::Int | TypeRef::Bool => ty.clone(),
+    }
+}
+
+fn type_ref_mentions_name(ty: &TypeRef, name: &str) -> bool {
+    match ty {
+        TypeRef::Named(path) => path.segments.len() == 1 && path.segments[0].text == name,
+        TypeRef::Generic { args, .. } => args
+            .iter()
+            .any(|argument| type_ref_mentions_name(argument, name)),
+        TypeRef::Array(inner) => type_ref_mentions_name(inner, name),
+        TypeRef::Int | TypeRef::Bool => false,
+    }
+}
+
+fn display_type_name(name: &str) -> String {
+    let mut result = String::new();
+    let mut index = 0;
+    while index < name.len() {
+        let rest = &name[index..];
+        if let Some(after_prefix) = rest.strip_prefix("__bs_m_") {
+            let first = after_prefix.find('.');
+            let second = first.and_then(|first| after_prefix[first + 1..].find('.'));
+            if let (Some(first), Some(second)) = (first, second) {
+                index += "__bs_m_".len() + first + 1 + second + 1;
+                continue;
+            }
+        }
+        let Some(character) = rest.chars().next() else {
+            break;
+        };
+        result.push(character);
+        index += character.len_utf8();
+    }
+    result
 }
 
 /// A checked runtime value type.
@@ -1077,9 +1172,7 @@ impl CheckedType {
         match self {
             Self::Int => "Int".to_owned(),
             Self::Bool => "Bool".to_owned(),
-            Self::Enum(name) | Self::Struct(name) => {
-                name.rsplit('.').next().unwrap_or(name).to_owned()
-            }
+            Self::Enum(name) | Self::Struct(name) => display_type_name(name),
             Self::Array(inner) => format!("Array<{}>", inner.display()),
         }
     }
@@ -1156,6 +1249,46 @@ struct StructInfo {
 struct StructFieldInfo {
     name: String,
     ty: CheckedType,
+}
+
+#[derive(Clone, Debug)]
+struct GenericEnumTemplate {
+    params: Vec<String>,
+    info: EnumInfo,
+}
+
+#[derive(Clone, Debug)]
+struct GenericStructTemplate {
+    params: Vec<String>,
+    fields: Vec<(String, TypeRef)>,
+    span: Span,
+}
+
+#[derive(Clone, Debug)]
+struct GenericFunctionTemplate {
+    function: FnDecl,
+    canonical_name: String,
+}
+
+#[derive(Clone, Debug)]
+struct GenericMethodTemplate {
+    base_type: String,
+    self_type: Option<CheckedType>,
+    impl_params: Vec<String>,
+    target_args: Vec<TypeRef>,
+    method: FnDecl,
+    has_receiver: bool,
+    declaration_key: String,
+}
+
+#[derive(Clone, Debug)]
+struct PendingGenericFunction {
+    name: String,
+    function: FnDecl,
+    bindings: BTreeMap<String, CheckedType>,
+    receiver_type: Option<CheckedType>,
+    origin: String,
+    caller_stack: Vec<String>,
 }
 
 enum StructAccess {
@@ -1311,12 +1444,54 @@ pub(crate) fn method_function_name(type_name: &str, method: &str) -> String {
     }
     type_name
         .strip_prefix("__bs_m_")
-        .and_then(|rest| rest.rsplit_once('.'))
-        .map(|(module, _)| module)
+        .and_then(|rest| {
+            let mut parts = rest.splitn(3, '.');
+            let namespace = parts.next()?;
+            let stem = parts.next()?;
+            parts.next()?;
+            Some(format!("{namespace}.{stem}"))
+        })
         .map_or_else(
             || format!("__bs_method_{method}_{hash:016x}"),
             |module| format!("__bs_m_{module}.__bs_method_{method}_{hash:016x}"),
         )
+}
+
+fn generic_specialization_name(base: &str, args: &[CheckedType], method: Option<&str>) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in base.bytes().chain(b"|".iter().copied()).chain(
+        args.iter()
+            .flat_map(|argument| type_identity_key(argument).into_bytes()),
+    ) {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let module = base.strip_prefix("__bs_m_").and_then(|rest| {
+        let mut parts = rest.splitn(3, '.');
+        let namespace = parts.next()?;
+        let stem = parts.next()?;
+        parts.next()?;
+        Some(format!("{namespace}.{stem}"))
+    });
+    let suffix = method.map_or_else(String::new, |method| format!("_{method}"));
+    module.map_or_else(
+        || format!("__bs_generic{suffix}_{hash:016x}"),
+        |module| format!("__bs_m_{module}.__bs_generic{suffix}_{hash:016x}"),
+    )
+}
+
+fn type_args_cache_key(args: &[CheckedType]) -> String {
+    args.iter()
+        .map(type_identity_key)
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+fn canonical_module_prefix(name: &str) -> Option<String> {
+    let rest = name.strip_prefix("__bs_m_")?;
+    let first = rest.find('.')?;
+    let second = rest[first + 1..].find('.')? + first + 1;
+    Some(name[..="__bs_m_".len() + second].to_owned())
 }
 
 fn canonical_namespace(name: &str, fallback: &str) -> String {
@@ -1491,7 +1666,9 @@ impl<'a> TemplateBodyScan<'a> {
 
     fn scan_int_expr(&mut self, expression: &IntExpr) {
         match expression {
-            IntExpr::Call { callee, args, span } => {
+            IntExpr::Call {
+                callee, args, span, ..
+            } => {
                 self.record_call(callee, *span);
                 self.scan_call_args(args);
             }
@@ -1800,6 +1977,18 @@ impl Analyzer {
             diagnostics: Vec::new(),
             enums: BTreeMap::new(),
             structs: BTreeMap::new(),
+            generic_enums: BTreeMap::new(),
+            generic_structs: BTreeMap::new(),
+            invalid_generic_structs: BTreeSet::new(),
+            enum_instances: BTreeMap::new(),
+            struct_instances: BTreeMap::new(),
+            type_bindings: BTreeMap::new(),
+            generic_functions: BTreeMap::new(),
+            generic_methods: BTreeMap::new(),
+            generic_specializations: BTreeMap::new(),
+            specialization_imports: BTreeMap::new(),
+            generic_analysis_stack: Vec::new(),
+            pending_generic_functions: Vec::new(),
             local_constants: BTreeMap::new(),
             local_texts: BTreeMap::new(),
             local_selectors: BTreeMap::new(),
@@ -1839,6 +2028,7 @@ impl Analyzer {
             hook_self_available: false,
             hook_entity_bindings: BTreeSet::new(),
             namespace: String::new(),
+            root_namespace: String::new(),
             definition_namespace: String::new(),
             entity_score_keys: BTreeSet::new(),
             location_score_keys: BTreeSet::new(),
@@ -1866,6 +2056,7 @@ impl Analyzer {
             self.namespace.clone_from(namespace);
         }
         let root_namespace = self.namespace.clone();
+        self.root_namespace.clone_from(&root_namespace);
         if self.declaration_imports.is_some() {
             self.imports.clear();
         } else {
@@ -1880,9 +2071,10 @@ impl Analyzer {
         self.signatures = self.build_signatures(&program.functions, &declared, &root_namespace);
         self.collect_impls(&program.impls, &root_namespace);
         self.collect_templates(&program.functions, &declared);
+        self.collect_generic_functions(&program.functions);
         let mut functions = Vec::new();
         for function in &program.functions {
-            if function_is_template(function) {
+            if function_is_template(function) || !function.type_params.is_empty() {
                 continue;
             }
             let label = format!("function `{}`", function.name.text);
@@ -1925,6 +2117,31 @@ impl Analyzer {
                 hooks.push(checked);
             }
         }
+        let mut pending_index = 0;
+        while pending_index < self.pending_generic_functions.len() {
+            let pending = self.pending_generic_functions[pending_index].clone();
+            pending_index += 1;
+            self.generic_analysis_stack.clear();
+            self.generic_analysis_stack
+                .extend(pending.caller_stack.iter().cloned());
+            self.generic_analysis_stack.push(pending.origin.clone());
+            self.type_bindings.clone_from(&pending.bindings);
+            let label = format!("generic function `{}`", display_type_name(&pending.name));
+            if let Some(analyzed) = self.analyze_declaration(
+                &pending.function,
+                &pending.name,
+                &label,
+                &root_namespace,
+                &declared,
+                pending.receiver_type.clone(),
+            ) {
+                functions.push(analyzed);
+            }
+            self.type_bindings.clear();
+            self.generic_analysis_stack.clear();
+        }
+        self.pending_generic_functions.clear();
+        self.generic_analysis_stack.clear();
         functions.extend(std::mem::take(&mut self.generated_functions));
         // Rebuild call edges after statements hold their resolved targets.
         let calls = collect_call_edges(&functions, &hooks);
@@ -1956,7 +2173,7 @@ impl Analyzer {
     ) -> BTreeMap<String, FunctionSignature> {
         let mut signatures = BTreeMap::new();
         for function in functions {
-            if !declared.contains_key(&function.name.text) {
+            if !declared.contains_key(&function.name.text) || !function.type_params.is_empty() {
                 continue;
             }
             let mut parameter_types = Vec::with_capacity(function.params.len());
@@ -1997,7 +2214,7 @@ impl Analyzer {
         self.templates.clear();
         self.invalid_templates.clear();
         for function in functions {
-            if !function_is_template(function) {
+            if !function_is_template(function) || !function.type_params.is_empty() {
                 continue;
             }
             let invalid = function.public || function.name.text == "main";
@@ -2050,6 +2267,54 @@ impl Analyzer {
         if !edges.is_empty() {
             self.check_recursion(&edges);
             self.invalid_templates.extend(functions_in_cycles(&edges));
+        }
+    }
+
+    fn collect_generic_functions(&mut self, functions: &[FnDecl]) {
+        self.generic_functions.clear();
+        for function in functions {
+            if function.type_params.is_empty() {
+                continue;
+            }
+            if function_is_template(function) {
+                self.error(
+                    codes::UNSUPPORTED,
+                    "type",
+                    function.span,
+                    "generic template functions are not supported yet",
+                );
+                self.invalid_templates.insert(function.name.text.clone());
+                continue;
+            }
+            if function.public {
+                self.error(
+                    codes::UNSUPPORTED,
+                    "name",
+                    function.span,
+                    "generic functions cannot be `pub`",
+                );
+            }
+            if function.name.text == "main" {
+                self.error(
+                    codes::INVALID_RETURN,
+                    "type",
+                    function.name.span,
+                    "`main` cannot declare type parameters",
+                );
+            }
+            if self
+                .validate_type_params(&function.type_params, &function.name.text)
+                .is_none()
+            {
+                continue;
+            }
+            self.generic_functions.insert(
+                function.name.text.clone(),
+                GenericFunctionTemplate {
+                    function: function.clone(),
+                    canonical_name: function.name.text.clone(),
+                },
+            );
         }
     }
 
@@ -2251,12 +2516,11 @@ impl Analyzer {
 
     fn collect_enums(&mut self, declarations: &[crate::ast::EnumDecl]) {
         self.enums.clear();
+        self.generic_enums.clear();
+        self.enum_instances.clear();
         for declaration in declarations {
             let name = declaration.name.text.clone();
-            if matches!(
-                name.as_str(),
-                "Int" | "Bool" | "Void" | "Selector" | "Text" | "Array"
-            ) {
+            if is_builtin_type_name(&name) {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
@@ -2265,7 +2529,15 @@ impl Analyzer {
                 );
                 continue;
             }
-            if self.enums.contains_key(&name) {
+            let Some(type_params) = self.validate_type_params(&declaration.type_params, &name)
+            else {
+                continue;
+            };
+            if self.enums.contains_key(&name)
+                || self.generic_enums.contains_key(&name)
+                || self.structs.contains_key(&name)
+                || self.generic_structs.contains_key(&name)
+            {
                 self.error(
                     codes::DUPLICATE_CONSTANT,
                     "name",
@@ -2327,26 +2599,78 @@ impl Analyzer {
                 next = value.wrapping_add(1);
             }
             discriminants.sort_unstable();
-            self.enums.insert(
-                name,
-                EnumInfo {
-                    variants,
-                    discriminants,
-                },
-            );
+            let info = EnumInfo {
+                variants,
+                discriminants,
+            };
+            if type_params.is_empty() {
+                self.enums.insert(name, info);
+            } else {
+                self.generic_enums.insert(
+                    name.clone(),
+                    GenericEnumTemplate {
+                        params: type_params,
+                        info,
+                    },
+                );
+            }
         }
+    }
+
+    fn validate_type_params(
+        &mut self,
+        parameters: &[TypeParamDecl],
+        owner: &str,
+    ) -> Option<Vec<String>> {
+        let mut names = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut valid = true;
+        for parameter in parameters {
+            let name = parameter.name.text.clone();
+            if !seen.insert(name.clone()) {
+                self.error(
+                    codes::DUPLICATE_VARIABLE,
+                    "name",
+                    parameter.name.span,
+                    format!("duplicate type parameter `{name}` on `{owner}`"),
+                );
+                valid = false;
+                continue;
+            }
+            if is_builtin_type_name(&name) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    parameter.name.span,
+                    format!("the built-in type `{name}` cannot be used as a type parameter"),
+                );
+                valid = false;
+                continue;
+            }
+            if !parameter.bounds.is_empty() {
+                self.error(
+                    codes::UNSUPPORTED,
+                    "type",
+                    parameter.span,
+                    "generic trait bounds are not supported yet",
+                );
+                valid = false;
+            }
+            names.push(name);
+        }
+        valid.then_some(names)
     }
 
     #[allow(clippy::too_many_lines)]
     fn collect_structs(&mut self, declarations: &[StructDecl]) {
         self.structs.clear();
+        self.generic_structs.clear();
+        self.invalid_generic_structs.clear();
+        self.struct_instances.clear();
         let mut accepted = Vec::new();
         for declaration in declarations {
             let name = declaration.name.text.clone();
-            if matches!(
-                name.as_str(),
-                "Int" | "Bool" | "Void" | "Selector" | "Text" | "Array"
-            ) {
+            if is_builtin_type_name(&name) {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
@@ -2355,7 +2679,15 @@ impl Analyzer {
                 );
                 continue;
             }
-            if self.enums.contains_key(&name) || self.structs.contains_key(&name) {
+            let Some(type_params) = self.validate_type_params(&declaration.type_params, &name)
+            else {
+                continue;
+            };
+            if self.enums.contains_key(&name)
+                || self.generic_enums.contains_key(&name)
+                || self.structs.contains_key(&name)
+                || self.generic_structs.contains_key(&name)
+            {
                 self.error(
                     codes::DUPLICATE_CONSTANT,
                     "name",
@@ -2364,11 +2696,6 @@ impl Analyzer {
                 );
                 continue;
             }
-            self.structs.insert(name, StructInfo { fields: Vec::new() });
-            accepted.push(declaration);
-        }
-        for declaration in accepted {
-            let name = declaration.name.text.clone();
             if declaration.fields.is_empty() {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -2380,6 +2707,7 @@ impl Analyzer {
             }
             let mut fields = Vec::new();
             let mut field_names = BTreeSet::new();
+            let mut valid = true;
             for field in &declaration.fields {
                 let field_name = field.name.text.clone();
                 if !field_names.insert(field_name.clone()) {
@@ -2389,9 +2717,52 @@ impl Analyzer {
                         field.name.span,
                         format!("duplicate field `{field_name}` in struct `{name}`"),
                     );
+                    valid = false;
                     continue;
                 }
-                let Some(ty) = self.resolve_field_type(&field.ty) else {
+                fields.push((field_name, field.ty.clone()));
+            }
+            if !valid {
+                continue;
+            }
+            if type_params.is_empty() {
+                self.structs.insert(name, StructInfo { fields: Vec::new() });
+                accepted.push((declaration.clone(), fields));
+            } else {
+                self.generic_structs.insert(
+                    name.clone(),
+                    GenericStructTemplate {
+                        params: type_params,
+                        fields,
+                        span: declaration.span,
+                    },
+                );
+            }
+        }
+        let generic_names: Vec<String> = self.generic_structs.keys().cloned().collect();
+        for name in generic_names {
+            if self.generic_struct_reaches_itself(&name)
+                && let Some(declaration) = declarations
+                    .iter()
+                    .find(|declaration| declaration.name.text == name)
+            {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    declaration.name.span,
+                    format!(
+                        "struct `{}` recursively contains itself without an `Array<T>` field",
+                        display_type_name(&name)
+                    ),
+                );
+                self.invalid_generic_structs.insert(name);
+            }
+        }
+        for (declaration, raw_fields) in accepted {
+            let name = declaration.name.text;
+            let mut fields = Vec::with_capacity(raw_fields.len());
+            for (field_name, ty_ref) in raw_fields {
+                let Some(ty) = self.resolve_field_type(&ty_ref) else {
                     continue;
                 };
                 fields.push(StructFieldInfo {
@@ -2418,6 +2789,146 @@ impl Analyzer {
                 );
             }
         }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn generic_struct_reaches_itself(&self, target: &str) -> bool {
+        let Some(template) = self.generic_structs.get(target) else {
+            return false;
+        };
+        let mut stack = vec![target.to_owned()];
+        template
+            .fields
+            .iter()
+            .any(|(_, ty)| self.type_ref_reaches_generic_struct(ty, target, &mut stack))
+    }
+
+    fn type_ref_reaches_generic_struct(
+        &self,
+        ty: &TypeRef,
+        target: &str,
+        stack: &mut Vec<String>,
+    ) -> bool {
+        match ty {
+            TypeRef::Array(_) | TypeRef::Named(_) | TypeRef::Int | TypeRef::Bool => false,
+            TypeRef::Generic { path, args } => {
+                let base = path.joined();
+                if base == target {
+                    return true;
+                }
+                let Some(template) = self.generic_structs.get(&base) else {
+                    return false;
+                };
+                if stack.contains(&base) {
+                    return false;
+                }
+                stack.push(base.clone());
+                let mut bindings = BTreeMap::new();
+                for (parameter, argument) in template.params.iter().zip(args) {
+                    bindings.insert(parameter.clone(), argument.clone());
+                }
+                let reached = template.fields.iter().any(|(_, field_ty)| {
+                    let substituted = substitute_type_ref(field_ty, &bindings);
+                    self.type_ref_reaches_generic_struct(&substituted, target, stack)
+                });
+                stack.pop();
+                reached
+            }
+        }
+    }
+
+    fn instantiate_struct(
+        &mut self,
+        base: &str,
+        args: &[CheckedType],
+        span: Span,
+    ) -> Option<String> {
+        if self.invalid_generic_structs.contains(base) {
+            return None;
+        }
+        let template = self.generic_structs.get(base).cloned()?;
+        if args.len() != template.params.len() {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                span,
+                format!(
+                    "generic type `{}` expects {} type argument(s), found {}",
+                    display_type_name(base),
+                    template.params.len(),
+                    args.len()
+                ),
+            );
+            return None;
+        }
+        let key = instance_type_name(base, args);
+        if self.structs.contains_key(&key) {
+            return Some(key);
+        }
+        self.structs
+            .insert(key.clone(), StructInfo { fields: Vec::new() });
+        self.struct_instances
+            .insert(key.clone(), (base.to_owned(), args.to_vec()));
+        let bindings: BTreeMap<String, CheckedType> = template
+            .params
+            .iter()
+            .cloned()
+            .zip(args.iter().cloned())
+            .collect();
+        let mut fields = Vec::with_capacity(template.fields.len());
+        for (field_name, ty_ref) in &template.fields {
+            let Some(ty) = self.resolve_type_ref_with(ty_ref, &bindings) else {
+                continue;
+            };
+            fields.push(StructFieldInfo {
+                name: field_name.clone(),
+                ty,
+            });
+        }
+        self.structs.insert(key.clone(), StructInfo { fields });
+        if self.struct_reaches_itself(&key, false) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                template.span,
+                format!(
+                    "struct `{}` recursively contains itself without an `Array<T>` field",
+                    display_type_name(&key)
+                ),
+            );
+            return None;
+        }
+        Some(key)
+    }
+
+    fn instantiate_enum(
+        &mut self,
+        base: &str,
+        args: Vec<CheckedType>,
+        span: Span,
+    ) -> Option<String> {
+        let template = self.generic_enums.get(base).cloned()?;
+        if args.len() != template.params.len() {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                span,
+                format!(
+                    "generic type `{}` expects {} type argument(s), found {}",
+                    display_type_name(base),
+                    template.params.len(),
+                    args.len()
+                ),
+            );
+            return None;
+        }
+        let key = instance_type_name(base, &args);
+        if !self.enums.contains_key(&key) {
+            self.enums.insert(key.clone(), template.info);
+            self.enum_instances
+                .insert(key.clone(), (base.to_owned(), args));
+        }
+        Some(key)
     }
 
     fn resolve_field_type(&mut self, ty: &TypeRef) -> Option<CheckedType> {
@@ -2633,6 +3144,29 @@ impl Analyzer {
         }
     }
 
+    fn declaration_imports_for(&self, canonical_name: &str) -> Option<BTreeSet<String>> {
+        let imports = self.declaration_imports.as_ref()?;
+        if let Some(found) = imports.function_imports.get(canonical_name) {
+            return Some(found.clone());
+        }
+        if let Some(found) = self.specialization_imports.get(canonical_name) {
+            return Some(found.clone());
+        }
+        if let Some(prefix) = canonical_module_prefix(canonical_name) {
+            for (name, found) in &imports.function_imports {
+                if name.starts_with(&prefix) {
+                    return Some(found.clone());
+                }
+            }
+            for (name, found) in &imports.template_imports {
+                if name.starts_with(&prefix) {
+                    return Some(found.clone());
+                }
+            }
+        }
+        Some(BTreeSet::new())
+    }
+
     fn analyze_declaration(
         &mut self,
         function: &FnDecl,
@@ -2654,12 +3188,8 @@ impl Analyzer {
         self.current_function.push_str(canonical_name);
         self.namespace = canonical_namespace(canonical_name, root_namespace);
         self.definition_namespace.clone_from(&self.namespace);
-        if let Some(imports) = self.declaration_imports.as_ref() {
-            self.imports = imports
-                .function_imports
-                .get(canonical_name)
-                .cloned()
-                .unwrap_or_default();
+        if let Some(imports) = self.declaration_imports_for(canonical_name) {
+            self.imports = imports;
         }
         let signature = self.signatures.get(canonical_name).cloned()?;
         self.return_type.clone_from(&signature.return_type);
@@ -2719,12 +3249,197 @@ impl Analyzer {
         })
     }
 
+    fn type_base_name(&self, name: &str) -> String {
+        if let Some((base, _)) = self.struct_instances.get(name) {
+            return base.clone();
+        }
+        if let Some((base, _)) = self.enum_instances.get(name) {
+            return base.clone();
+        }
+        name.to_owned()
+    }
+
+    fn concrete_method_conflicts_with_base(&self, base: &str, method: &str) -> bool {
+        self.methods
+            .keys()
+            .any(|(type_name, name)| name == method && self.type_base_name(type_name) == base)
+    }
+
+    fn generic_method_conflicts_with_base(&self, base: &str, method: &str) -> bool {
+        self.generic_methods
+            .keys()
+            .any(|(type_name, name)| name == method && self.type_base_name(type_name) == base)
+    }
+
+    fn validate_impl_method_header(
+        &mut self,
+        method: &FnDecl,
+        impl_params: &[String],
+        owner: &str,
+    ) -> Option<Vec<String>> {
+        if method.public {
+            self.error(
+                codes::UNSUPPORTED,
+                "name",
+                method.span,
+                "impl methods cannot be `pub`; `pub` only marks top-level Minecraft functions",
+            );
+            return None;
+        }
+        if !self.prevalidated_declarations && !self.validate_method_name(&method.name) {
+            return None;
+        }
+        if function_is_template(method) {
+            self.error(
+                codes::UNSUPPORTED,
+                "type",
+                method.span,
+                "impl methods do not support compile-time parameters yet",
+            );
+            return None;
+        }
+        let method_params = self.validate_type_params(
+            &method.type_params,
+            &format!("method `{owner}::{}`", method.name.text),
+        )?;
+        let mut valid = true;
+        for parameter in &method_params {
+            if impl_params.contains(parameter) {
+                self.error(
+                    codes::DUPLICATE_VARIABLE,
+                    "name",
+                    method.name.span,
+                    format!(
+                        "type parameter `{parameter}` on `{}` shadows an impl type parameter",
+                        method.name.text
+                    ),
+                );
+                valid = false;
+            }
+        }
+        valid.then_some(method_params)
+    }
+
     #[allow(clippy::too_many_lines)]
     fn collect_impls(&mut self, impls: &[ImplDecl], root_namespace: &str) {
         self.methods.clear();
         self.method_declarations.clear();
+        self.generic_methods.clear();
+        self.generic_specializations.clear();
+        self.specialization_imports.clear();
         for implementation in impls {
-            let Some(receiver_type) = self.resolve_type_path(&implementation.target) else {
+            let target_base = implementation.target.joined();
+            let target_display = display_type_name(&target_base);
+            let is_generic_target = self.generic_structs.contains_key(&target_base)
+                || self.generic_enums.contains_key(&target_base);
+            let Some(impl_params) = self.validate_type_params(
+                &implementation.type_params,
+                &format!("impl `{target_display}`"),
+            ) else {
+                continue;
+            };
+            if !impl_params.is_empty() {
+                if !is_generic_target {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        implementation.target.span,
+                        format!(
+                            "type parameters on `impl` require a generic target type, found `{target_display}`"
+                        ),
+                    );
+                    continue;
+                }
+                let expected_arity = self
+                    .generic_structs
+                    .get(&target_base)
+                    .map(|template| template.params.len())
+                    .or_else(|| {
+                        self.generic_enums
+                            .get(&target_base)
+                            .map(|template| template.params.len())
+                    });
+                if expected_arity != Some(implementation.target_args.len()) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        implementation.target.span,
+                        format!(
+                            "generic type `{target_display}` expects {} type argument(s), found {}",
+                            expected_arity.unwrap_or(0),
+                            implementation.target_args.len()
+                        ),
+                    );
+                    continue;
+                }
+                let mut valid = true;
+                for parameter in &impl_params {
+                    if !implementation
+                        .target_args
+                        .iter()
+                        .any(|argument| type_ref_mentions_name(argument, parameter))
+                    {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            implementation.span,
+                            format!(
+                                "type parameter `{parameter}` is not used in the impl target `{target_display}`"
+                            ),
+                        );
+                        valid = false;
+                    }
+                }
+                if !valid {
+                    continue;
+                }
+                for method in &implementation.methods {
+                    let Some(method_params) =
+                        self.validate_impl_method_header(method, &impl_params, &target_display)
+                    else {
+                        continue;
+                    };
+                    let _ = method_params;
+                    let key = (target_base.clone(), method.name.text.clone());
+                    if self.generic_methods.contains_key(&key)
+                        || self.generic_method_conflicts_with_base(&target_base, &method.name.text)
+                        || self.concrete_method_conflicts_with_base(&target_base, &method.name.text)
+                    {
+                        self.error(
+                            codes::DUPLICATE_FUNCTION,
+                            "name",
+                            method.name.span,
+                            format!(
+                                "duplicate method `{}` on type `{target_display}`",
+                                method.name.text
+                            ),
+                        );
+                        continue;
+                    }
+                    self.generic_methods.insert(
+                        key,
+                        GenericMethodTemplate {
+                            base_type: target_base.clone(),
+                            self_type: None,
+                            impl_params: impl_params.clone(),
+                            target_args: implementation.target_args.clone(),
+                            method: method.clone(),
+                            has_receiver: method.receiver.is_some(),
+                            declaration_key: method_function_name(&target_base, &method.name.text),
+                        },
+                    );
+                }
+                continue;
+            }
+            let receiver_type = if implementation.target_args.is_empty() {
+                self.resolve_type_path(&implementation.target)
+            } else {
+                self.resolve_type_ref(&TypeRef::Generic {
+                    path: implementation.target.clone(),
+                    args: implementation.target_args.clone(),
+                })
+            };
+            let Some(receiver_type) = receiver_type else {
                 continue;
             };
             let type_name = match &receiver_type {
@@ -2744,29 +3459,52 @@ impl Analyzer {
             };
             let type_display = receiver_type.display();
             for method in &implementation.methods {
-                if method.public {
-                    self.error(
-                        codes::UNSUPPORTED,
-                        "name",
-                        method.span,
-                        "impl methods cannot be `pub`; `pub` only marks top-level Minecraft functions",
-                    );
+                let Some(method_params) =
+                    self.validate_impl_method_header(method, &impl_params, &type_display)
+                else {
                     continue;
-                }
-                if !self.prevalidated_declarations && !self.validate_method_name(&method.name) {
-                    continue;
-                }
-                if function_is_template(method) {
-                    self.error(
-                        codes::UNSUPPORTED,
-                        "type",
-                        method.span,
-                        "impl methods do not support compile-time parameters yet",
-                    );
-                    continue;
-                }
+                };
                 let key = (type_name.clone(), method.name.text.clone());
-                if self.methods.contains_key(&key) {
+                if !method_params.is_empty() {
+                    if self.generic_methods.contains_key(&key)
+                        || self.methods.contains_key(&key)
+                        || (type_name != target_base
+                            && self
+                                .generic_methods
+                                .contains_key(&(target_base.clone(), method.name.text.clone())))
+                    {
+                        self.error(
+                            codes::DUPLICATE_FUNCTION,
+                            "name",
+                            method.name.span,
+                            format!(
+                                "duplicate method `{}` on type `{type_display}`",
+                                method.name.text
+                            ),
+                        );
+                        continue;
+                    }
+                    self.generic_methods.insert(
+                        key,
+                        GenericMethodTemplate {
+                            base_type: target_base.clone(),
+                            self_type: Some(receiver_type.clone()),
+                            impl_params: impl_params.clone(),
+                            target_args: Vec::new(),
+                            method: method.clone(),
+                            has_receiver: method.receiver.is_some(),
+                            declaration_key: method_function_name(&target_base, &method.name.text),
+                        },
+                    );
+                    continue;
+                }
+                if self.methods.contains_key(&key)
+                    || self.generic_methods.contains_key(&key)
+                    || (type_name != target_base
+                        && self
+                            .generic_methods
+                            .contains_key(&(target_base.clone(), method.name.text.clone())))
+                {
                     self.error(
                         codes::DUPLICATE_FUNCTION,
                         "name",
@@ -2823,6 +3561,17 @@ impl Analyzer {
                         has_receiver: method.receiver.is_some(),
                     },
                 );
+                if let Some(imports) = self.declaration_imports.as_ref() {
+                    let declaration_key = method_function_name(&target_base, &method.name.text);
+                    if let Some(found) = imports
+                        .function_imports
+                        .get(&declaration_key)
+                        .or_else(|| imports.template_imports.get(&declaration_key))
+                    {
+                        self.specialization_imports
+                            .insert(canonical_name.clone(), found.clone());
+                    }
+                }
                 self.signatures.insert(
                     canonical_name.clone(),
                     FunctionSignature {
@@ -4313,7 +5062,7 @@ impl Analyzer {
         span: Span,
     ) -> Option<AnalyzedIntExpr> {
         let (left_value, left_type) = self.analyze_value_int_expr(left, None)?;
-        let (right_value, right_type) = self.analyze_value_int_expr(right, None)?;
+        let (right_value, right_type) = self.analyze_value_int_expr(right, Some(&left_type))?;
         if left_type != right_type {
             self.error(
                 codes::INVALID_ARGUMENT,
@@ -4508,10 +5257,11 @@ impl Analyzer {
             )),
             IntExpr::EnumVariant {
                 path,
+                type_args,
                 variant,
                 span: _,
             } => self
-                .resolve_enum_variant_discriminant(path, variant)
+                .resolve_enum_variant_discriminant(path, variant, type_args, None)
                 .map(|(value, ty)| (AnalyzedIntExpr::Literal(value), ty)),
             IntExpr::Cast { value, ty, span } => self.analyze_cast(value, ty, *span),
             IntExpr::Constant(path) => {
@@ -4841,37 +5591,139 @@ impl Analyzer {
                     CheckedType::Int,
                 ))
             }
-            IntExpr::Call { callee, args, span } => {
-                let (value, ty) = self.analyze_call_expression(callee, args, *span)?;
-                self.expect_scalar_value(value, ty, *span)
-            }
-            IntExpr::AssociatedCall {
-                type_path,
-                name,
+            IntExpr::Call {
+                callee,
+                type_args,
                 args,
                 span,
             } => {
                 let (value, ty) =
-                    self.analyze_associated_call_expression(type_path, name, args, *span)?;
+                    self.analyze_call_expression(callee, type_args, args, *span, None)?;
+                self.expect_scalar_value(value, ty, *span)
+            }
+            IntExpr::AssociatedCall {
+                type_path,
+                type_args,
+                method_type_args,
+                name,
+                args,
+                span,
+            } => {
+                let (value, ty) = self.analyze_associated_call_expression(
+                    type_path,
+                    name,
+                    type_args,
+                    method_type_args,
+                    args,
+                    *span,
+                    None,
+                )?;
                 self.expect_scalar_value(value, ty, *span)
             }
         }
     }
 
     fn resolve_type_ref(&mut self, ty: &TypeRef) -> Option<CheckedType> {
+        let bindings = self.type_bindings.clone();
+        self.resolve_type_ref_with(ty, &bindings)
+    }
+
+    fn resolve_type_ref_with(
+        &mut self,
+        ty: &TypeRef,
+        bindings: &BTreeMap<String, CheckedType>,
+    ) -> Option<CheckedType> {
         match ty {
             TypeRef::Int => Some(CheckedType::Int),
             TypeRef::Bool => Some(CheckedType::Bool),
-            TypeRef::Named(path) => self.resolve_type_path(path),
-            TypeRef::Array(inner) => {
-                Some(CheckedType::Array(Box::new(self.resolve_type_ref(inner)?)))
+            TypeRef::Named(path) => self.resolve_type_path_with(path, bindings),
+            TypeRef::Generic { path, args } => {
+                let mut resolved = Vec::with_capacity(args.len());
+                for argument in args {
+                    resolved.push(self.resolve_type_ref_with(argument, bindings)?);
+                }
+                let base = self.resolve_generic_base(path, bindings)?;
+                if self.generic_structs.contains_key(&base) {
+                    let key = self.instantiate_struct(&base, &resolved, path.span)?;
+                    return Some(CheckedType::Struct(key));
+                }
+                if self.generic_enums.contains_key(&base) {
+                    let key = self.instantiate_enum(&base, resolved, path.span)?;
+                    return Some(CheckedType::Enum(key));
+                }
+                if self.enums.contains_key(&base)
+                    || self.structs.contains_key(&base)
+                    || matches!(base.as_str(), "Int" | "Bool")
+                {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        path.span,
+                        format!(
+                            "type `{}` does not take type arguments",
+                            display_type_name(&base)
+                        ),
+                    );
+                    return None;
+                }
+                let display = path.joined();
+                self.error(
+                    codes::UNKNOWN_NAME,
+                    "name",
+                    path.span,
+                    format!("unknown type `{display}`"),
+                );
+                None
             }
+            TypeRef::Array(inner) => Some(CheckedType::Array(Box::new(
+                self.resolve_type_ref_with(inner, bindings)?,
+            ))),
         }
     }
 
-    fn resolve_type_path(&mut self, path: &Path) -> Option<CheckedType> {
+    fn resolve_generic_base(
+        &mut self,
+        path: &Path,
+        bindings: &BTreeMap<String, CheckedType>,
+    ) -> Option<String> {
         if path.segments.len() == 1 {
             let name = path.segments[0].text.clone();
+            if bindings.contains_key(&name) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    path.span,
+                    format!("type parameter `{name}` cannot take type arguments"),
+                );
+                return None;
+            }
+            return Some(name);
+        }
+        let display = path.joined();
+        self.error(
+            codes::UNKNOWN_NAME,
+            "name",
+            path.span,
+            format!("unknown type `{display}`"),
+        );
+        None
+    }
+
+    fn resolve_type_path(&mut self, path: &Path) -> Option<CheckedType> {
+        let bindings = self.type_bindings.clone();
+        self.resolve_type_path_with(path, &bindings)
+    }
+
+    fn resolve_type_path_with(
+        &mut self,
+        path: &Path,
+        bindings: &BTreeMap<String, CheckedType>,
+    ) -> Option<CheckedType> {
+        if path.segments.len() == 1 {
+            let name = path.segments[0].text.clone();
+            if let Some(bound) = bindings.get(&name) {
+                return Some(bound.clone());
+            }
             match name.as_str() {
                 "Int" => return Some(CheckedType::Int),
                 "Bool" => return Some(CheckedType::Bool),
@@ -4892,8 +5744,20 @@ impl Analyzer {
             if self.structs.contains_key(&name) {
                 return Some(CheckedType::Struct(name));
             }
+            if self.generic_enums.contains_key(&name) || self.generic_structs.contains_key(&name) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    path.span,
+                    format!(
+                        "generic type `{}` requires type arguments",
+                        display_type_name(&name)
+                    ),
+                );
+                return None;
+            }
         }
-        let display = path.joined();
+        let display = display_type_name(&path.joined());
         self.error(
             codes::UNKNOWN_NAME,
             "name",
@@ -4903,12 +5767,24 @@ impl Analyzer {
         None
     }
 
+    #[allow(clippy::too_many_lines)]
     fn resolve_enum_variant_discriminant(
         &mut self,
         path: &Path,
         variant: &Name,
+        type_args: &[TypeRef],
+        expected: Option<&CheckedType>,
     ) -> Option<(i32, CheckedType)> {
         if path.segments.len() == 1 && path.segments[0].text == "Bool" {
+            if !type_args.is_empty() {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    path.span,
+                    "type `Bool` does not take type arguments",
+                );
+                return None;
+            }
             let value = match variant.text.as_str() {
                 "False" => 0,
                 "True" => 1,
@@ -4924,7 +5800,81 @@ impl Analyzer {
             };
             return Some((value, CheckedType::Bool));
         }
-        let name = path.joined();
+        let base = path.joined();
+        if let Some(template) = self.generic_enums.get(&base).cloned() {
+            let key = if type_args.is_empty() {
+                if let Some(CheckedType::Enum(expected_name)) = expected
+                    && let Some((expected_base, _)) = self.enum_instance_info(expected_name)
+                    && expected_base == base
+                {
+                    expected_name.clone()
+                } else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        path.span,
+                        format!(
+                            "cannot infer type arguments for `{}`; add explicit type arguments",
+                            display_type_name(&base)
+                        ),
+                    );
+                    return None;
+                }
+            } else {
+                let mut args = Vec::with_capacity(type_args.len());
+                for argument in type_args {
+                    args.push(self.resolve_type_ref(argument)?);
+                }
+                if args.len() != template.params.len() {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        path.span,
+                        format!(
+                            "generic type `{}` expects {} type argument(s), found {}",
+                            display_type_name(&base),
+                            template.params.len(),
+                            args.len()
+                        ),
+                    );
+                    return None;
+                }
+                self.instantiate_enum(&base, args, path.span)?
+            };
+            let Some(value) = self
+                .enums
+                .get(&key)
+                .and_then(|info| info.variants.get(&variant.text).copied())
+            else {
+                self.error(
+                    codes::UNKNOWN_NAME,
+                    "name",
+                    variant.span,
+                    format!(
+                        "enum `{}` has no variant `{}`",
+                        display_type_name(&base),
+                        variant.text
+                    ),
+                );
+                return None;
+            };
+            return Some((value, CheckedType::Enum(key)));
+        }
+        if !type_args.is_empty()
+            && (self.enums.contains_key(&base) || self.structs.contains_key(&base))
+        {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                path.span,
+                format!(
+                    "type `{}` does not take type arguments",
+                    display_type_name(&base)
+                ),
+            );
+            return None;
+        }
+        let name = base;
         let Some(value) = self
             .enums
             .get(&name)
@@ -5293,21 +6243,240 @@ impl Analyzer {
         Some(StructAccess::Error)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn analyze_struct_literal(
         &mut self,
         expression: &IntExpr,
+        expected: Option<&CheckedType>,
     ) -> Option<(AnalyzedStructExpr, CheckedType)> {
-        let IntExpr::StructLiteral { path, fields, span } = expression else {
+        let IntExpr::StructLiteral {
+            path,
+            type_args,
+            fields,
+            span,
+        } = expression
+        else {
             return None;
         };
+        let base = if path.segments.len() == 1 {
+            path.segments[0].text.clone()
+        } else {
+            let display = display_type_name(&path.joined());
+            self.error(
+                codes::UNKNOWN_NAME,
+                "name",
+                path.span,
+                format!("unknown type `{display}`"),
+            );
+            return None;
+        };
+        if !type_args.is_empty() && !self.generic_structs.contains_key(&base) {
+            if self.structs.contains_key(&base)
+                || self.enums.contains_key(&base)
+                || self.generic_enums.contains_key(&base)
+            {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    path.span,
+                    format!(
+                        "type `{}` does not take type arguments",
+                        display_type_name(&base)
+                    ),
+                );
+            } else {
+                self.error(
+                    codes::UNKNOWN_NAME,
+                    "name",
+                    path.span,
+                    format!("unknown type `{}`", display_type_name(&base)),
+                );
+            }
+            return None;
+        }
+        if let Some(template) = self.generic_structs.get(&base).cloned() {
+            if type_args.is_empty()
+                && let Some(CheckedType::Struct(expected_name)) = expected
+                && let Some((expected_base, _)) = self.struct_instance_info(expected_name)
+                && expected_base == base
+            {
+                let resolved = CheckedType::Struct(expected_name.clone());
+                return self.analyze_struct_fields(&base, fields, *span, resolved, None);
+            }
+            let explicit_args = if type_args.is_empty() {
+                None
+            } else {
+                let mut args = Vec::with_capacity(type_args.len());
+                for argument in type_args {
+                    args.push(self.resolve_type_ref(argument)?);
+                }
+                Some(args)
+            };
+            let mut bindings = BTreeMap::new();
+            if let Some(args) = &explicit_args {
+                if args.len() != template.params.len() {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        path.span,
+                        format!(
+                            "generic type `{}` expects {} type argument(s), found {}",
+                            display_type_name(&base),
+                            template.params.len(),
+                            args.len()
+                        ),
+                    );
+                    return None;
+                }
+                for (param, arg) in template.params.iter().zip(args) {
+                    bindings.insert(param.clone(), arg.clone());
+                }
+            } else {
+                let mut inits: BTreeMap<String, &StructFieldInit> = BTreeMap::new();
+                for init in fields {
+                    if inits.contains_key(&init.name.text) {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            init.name.span,
+                            format!("duplicate initializer for field `{}`", init.name.text),
+                        );
+                        return None;
+                    }
+                    inits.insert(init.name.text.clone(), init);
+                }
+                let mut analyzed_actuals: Vec<(String, AnalyzedValueExpr, CheckedType)> =
+                    Vec::new();
+                for (field_name, ty_ref) in &template.fields {
+                    let Some(init) = inits.get(field_name) else {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            *span,
+                            format!(
+                                "struct literal for `{}` is missing field `{field_name}`",
+                                display_type_name(&base)
+                            ),
+                        );
+                        return None;
+                    };
+                    let expected_field = if self.type_ref_resolvable(ty_ref, &bindings) {
+                        self.resolve_type_ref_with(ty_ref, &bindings)
+                    } else {
+                        None
+                    };
+                    let (value, actual) = self
+                        .analyze_value_expr_with_expected(&init.value, expected_field.as_ref())?;
+                    if !self.unify_type_pattern(ty_ref, &actual, &template.params, &mut bindings) {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            init.value.span(),
+                            format!(
+                                "field `{field_name}` of struct `{}` expects `{}`, found `{}`",
+                                display_type_name(&base),
+                                type_ref_name(ty_ref),
+                                actual.display()
+                            ),
+                        );
+                        return None;
+                    }
+                    analyzed_actuals.push((field_name.clone(), value, actual));
+                }
+                let mut args = Vec::with_capacity(template.params.len());
+                for param in &template.params {
+                    let Some(bound) = bindings.get(param) else {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            path.span,
+                            format!(
+                                "cannot infer type parameter `{param}` for `{}`; add explicit type arguments",
+                                display_type_name(&base)
+                            ),
+                        );
+                        return None;
+                    };
+                    args.push(bound.clone());
+                }
+                let key = self.instantiate_struct(&base, &args, path.span)?;
+                let resolved = CheckedType::Struct(key.clone());
+                let info = self.structs.get(&key).cloned()?;
+                let mut analyzed_fields = Vec::new();
+                for field in &info.fields {
+                    let (_, value, actual) = analyzed_actuals
+                        .iter()
+                        .find(|(name, _, _)| *name == field.name)?;
+                    if *actual != field.ty {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            path.span,
+                            format!(
+                                "field `{}` of struct `{}` expects `{}`, found `{}`",
+                                field.name,
+                                resolved.display(),
+                                field.ty.display(),
+                                actual.display()
+                            ),
+                        );
+                        return None;
+                    }
+                    analyzed_fields.push(AnalyzedStructField {
+                        name: field.name.clone(),
+                        value: value.clone(),
+                    });
+                }
+                return Some((
+                    AnalyzedStructExpr::Construct {
+                        ty: key,
+                        fields: analyzed_fields,
+                    },
+                    resolved,
+                ));
+            }
+            let mut args = Vec::with_capacity(template.params.len());
+            for param in &template.params {
+                let Some(bound) = bindings.get(param) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        path.span,
+                        format!(
+                            "cannot infer type parameter `{param}` for `{}`; add explicit type arguments",
+                            display_type_name(&base)
+                        ),
+                    );
+                    return None;
+                };
+                args.push(bound.clone());
+            }
+            let key = self.instantiate_struct(&base, &args, path.span)?;
+            let resolved = CheckedType::Struct(key);
+            return self.analyze_struct_fields(&base, fields, *span, resolved, None);
+        }
         let resolved = self.resolve_type_path(path)?;
-        let CheckedType::Struct(struct_name) = resolved.clone() else {
+        if !matches!(resolved, CheckedType::Struct(_)) {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
                 path.span,
                 format!("`{}` is not a struct type", path.joined()),
             );
+            return None;
+        }
+        self.analyze_struct_fields(&base, fields, *span, resolved, None)
+    }
+
+    fn analyze_struct_fields(
+        &mut self,
+        base: &str,
+        fields: &[StructFieldInit],
+        span: Span,
+        resolved: CheckedType,
+        _expected: Option<&CheckedType>,
+    ) -> Option<(AnalyzedStructExpr, CheckedType)> {
+        let CheckedType::Struct(struct_name) = resolved.clone() else {
             return None;
         };
         let info = self.structs.get(&struct_name).cloned()?;
@@ -5346,7 +6515,7 @@ impl Analyzer {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
-                    *span,
+                    span,
                     format!(
                         "struct literal for `{}` is missing field `{}`",
                         resolved.display(),
@@ -5386,6 +6555,7 @@ impl Analyzer {
         if failed {
             return None;
         }
+        let _ = base;
         Some((
             AnalyzedStructExpr::Construct {
                 ty: struct_name,
@@ -5393,6 +6563,96 @@ impl Analyzer {
             },
             resolved,
         ))
+    }
+
+    fn struct_instance_info(&self, name: &str) -> Option<(String, Vec<CheckedType>)> {
+        if let Some(info) = self.struct_instances.get(name) {
+            return Some(info.clone());
+        }
+        self.structs
+            .contains_key(name)
+            .then(|| (name.to_owned(), Vec::new()))
+    }
+
+    fn enum_instance_info(&self, name: &str) -> Option<(String, Vec<CheckedType>)> {
+        if let Some(info) = self.enum_instances.get(name) {
+            return Some(info.clone());
+        }
+        self.enums
+            .contains_key(name)
+            .then(|| (name.to_owned(), Vec::new()))
+    }
+
+    fn type_ref_resolvable(&self, ty: &TypeRef, bindings: &BTreeMap<String, CheckedType>) -> bool {
+        match ty {
+            TypeRef::Int | TypeRef::Bool => true,
+            TypeRef::Array(inner) => self.type_ref_resolvable(inner, bindings),
+            TypeRef::Named(path) => {
+                let name = path.joined();
+                bindings.contains_key(&name)
+                    || self.enums.contains_key(&name)
+                    || self.structs.contains_key(&name)
+                    || matches!(name.as_str(), "Int" | "Bool")
+            }
+            TypeRef::Generic { path, args } => {
+                let name = path.joined();
+                (self.generic_structs.contains_key(&name) || self.generic_enums.contains_key(&name))
+                    && args
+                        .iter()
+                        .all(|argument| self.type_ref_resolvable(argument, bindings))
+            }
+        }
+    }
+
+    fn unify_type_pattern(
+        &mut self,
+        pattern: &TypeRef,
+        actual: &CheckedType,
+        params: &[String],
+        bindings: &mut BTreeMap<String, CheckedType>,
+    ) -> bool {
+        match pattern {
+            TypeRef::Named(path) if path.segments.len() == 1 => {
+                let name = &path.segments[0].text;
+                if params.contains(name) {
+                    if let Some(bound) = bindings.get(name) {
+                        return bound == actual;
+                    }
+                    bindings.insert(name.clone(), actual.clone());
+                    return true;
+                }
+                self.resolve_type_ref_with(pattern, bindings)
+                    .is_some_and(|resolved| resolved == *actual)
+            }
+            TypeRef::Generic { path, args } => {
+                let base = path.joined();
+                let actual_args = match actual {
+                    CheckedType::Struct(name) => self.struct_instance_info(name),
+                    CheckedType::Enum(name) => self.enum_instance_info(name),
+                    _ => None,
+                };
+                let Some((actual_base, actual_args)) = actual_args else {
+                    return false;
+                };
+                if actual_base != base || actual_args.len() != args.len() {
+                    return false;
+                }
+                args.iter()
+                    .zip(actual_args.iter())
+                    .all(|(pattern, actual)| {
+                        self.unify_type_pattern(pattern, actual, params, bindings)
+                    })
+            }
+            TypeRef::Array(inner) => match actual {
+                CheckedType::Array(actual_inner) => {
+                    self.unify_type_pattern(inner, actual_inner, params, bindings)
+                }
+                _ => false,
+            },
+            _ => self
+                .resolve_type_ref_with(pattern, bindings)
+                .is_some_and(|resolved| resolved == *actual),
+        }
     }
 
     fn expect_scalar_value(
@@ -5611,10 +6871,21 @@ impl Analyzer {
         &mut self,
         receiver: &IntExpr,
         method: &Name,
+        type_args: &[TypeRef],
         args: &[ValueExpr],
+        expected_return: Option<&CheckedType>,
     ) -> Option<(AnalyzedValueExpr, CheckedType)> {
         let (receiver_value, receiver_type) = self.analyze_value_int_expr(receiver, None)?;
         if matches!(receiver_type, CheckedType::Array(_)) {
+            if !type_args.is_empty() {
+                self.error(
+                    codes::INVALID_CALL,
+                    "type",
+                    method.span,
+                    "array methods do not take type arguments",
+                );
+                return None;
+            }
             return self.analyze_array_method_value(receiver_value, receiver_type, method, args);
         }
         let call_args = Self::value_args_to_call_args(args);
@@ -5622,8 +6893,10 @@ impl Analyzer {
             receiver_value,
             &receiver_type,
             method,
+            type_args,
             &call_args,
             method.span,
+            expected_return,
         )?;
         let Some(return_type) = call.return_type else {
             self.error(
@@ -5820,8 +7093,21 @@ impl Analyzer {
         match expression {
             IntExpr::Group { inner, .. } => self.analyze_value_int_expr(inner, expected),
             IntExpr::StructLiteral { .. } => {
-                let (value, ty) = self.analyze_struct_literal(expression)?;
+                let (value, ty) = self.analyze_struct_literal(expression, expected)?;
                 Some((AnalyzedValueExpr::Struct(value), ty))
+            }
+            IntExpr::EnumVariant {
+                path,
+                type_args,
+                variant,
+                ..
+            } => {
+                let (value, ty) =
+                    self.resolve_enum_variant_discriminant(path, variant, type_args, expected)?;
+                Some((
+                    AnalyzedValueExpr::Scalar(AnalyzedIntExpr::Literal(value)),
+                    ty,
+                ))
             }
             IntExpr::ArrayLiteral { elements, span } => {
                 let (value, ty) = self.analyze_array_literal_expr(elements, *span, expected)?;
@@ -5832,18 +7118,32 @@ impl Analyzer {
             IntExpr::MethodCall {
                 receiver,
                 method,
+                type_args,
                 args,
                 ..
-            } => self.analyze_method_value(receiver, method, args),
-            IntExpr::Call { callee, args, span } => {
-                self.analyze_call_expression(callee, args, *span)
-            }
+            } => self.analyze_method_value(receiver, method, type_args, args, expected),
+            IntExpr::Call {
+                callee,
+                type_args,
+                args,
+                span,
+            } => self.analyze_call_expression(callee, type_args, args, *span, expected),
             IntExpr::AssociatedCall {
                 type_path,
+                type_args,
+                method_type_args,
                 name,
                 args,
                 span,
-            } => self.analyze_associated_call_expression(type_path, name, args, *span),
+            } => self.analyze_associated_call_expression(
+                type_path,
+                name,
+                type_args,
+                method_type_args,
+                args,
+                *span,
+                expected,
+            ),
             IntExpr::Constant(path) if path.segments.len() >= 2 => {
                 if let Some(access) = self.resolve_struct_field_path(path) {
                     return match access {
@@ -6401,81 +7701,125 @@ impl Analyzer {
         Some(arguments)
     }
 
-    fn resolve_user_method_call(
-        &mut self,
-        receiver_value: AnalyzedValueExpr,
-        receiver_type: &CheckedType,
-        method: &Name,
-        args: &[CallArg],
-        span: Span,
-    ) -> Option<ResolvedCall> {
-        if let CheckedType::Struct(type_name) | CheckedType::Enum(type_name) = receiver_type
-            && let Some(entry) = self.methods.get(&(type_name.clone(), method.text.clone()))
-            && !entry.has_receiver
+    fn report_missing_method(&mut self, receiver_type: &CheckedType, method: &Name) {
+        if matches!(receiver_type, CheckedType::Array(_))
+            && matches!(method.text.as_str(), "len" | "push" | "concat" | "remove")
         {
             self.error(
                 codes::INVALID_CALL,
                 "type",
                 method.span,
                 format!(
-                    "`{}` is an associated function of `{}`; call it as `{}::{}()`",
+                    "array method `{}` returns a new value and must be used in an expression",
+                    method.text
+                ),
+            );
+        } else if matches!(receiver_type, CheckedType::Array(_)) {
+            self.error(
+                codes::UNKNOWN_CALL,
+                "name",
+                method.span,
+                format!(
+                    "unknown method `{}` on `{}`; array methods are `len()`, `push(value)`, `concat(other)`, and `remove(index)`",
                     method.text,
+                    receiver_type.display()
+                ),
+            );
+        } else if matches!(receiver_type, CheckedType::Struct(_) | CheckedType::Enum(_)) {
+            self.error(
+                codes::UNKNOWN_CALL,
+                "name",
+                method.span,
+                format!(
+                    "type `{}` has no method `{}`",
                     receiver_type.display(),
+                    method.text
+                ),
+            );
+        } else {
+            self.error(
+                codes::UNKNOWN_CALL,
+                "name",
+                method.span,
+                format!(
+                    "method `{}` is not available on `{}`; only struct and enum types have inherent methods",
+                    method.text,
+                    receiver_type.display()
+                ),
+            );
+        }
+    }
+
+    fn report_method_is_associated(&mut self, receiver_type: &CheckedType, method: &Name) {
+        self.error(
+            codes::INVALID_CALL,
+            "type",
+            method.span,
+            format!(
+                "`{}` is an associated function of `{}`; call it as `{}::{}()`",
+                method.text,
+                receiver_type.display(),
+                receiver_type.display(),
+                method.text
+            ),
+        );
+    }
+
+    fn report_missing_associated(&mut self, receiver_type: &CheckedType, name: &Name) {
+        let type_name = match receiver_type {
+            CheckedType::Struct(name) | CheckedType::Enum(name) => Some(name.as_str()),
+            _ => None,
+        };
+        if matches!(receiver_type, CheckedType::Enum(_))
+            && type_name
+                .and_then(|type_name| self.enums.get(type_name))
+                .is_some_and(|info| info.variants.contains_key(&name.text))
+        {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                name.span,
+                "enum variants are unit values and cannot be called",
+            );
+        } else {
+            self.error(
+                codes::UNKNOWN_CALL,
+                "name",
+                name.span,
+                format!(
+                    "type `{}` has no associated function `{}`",
+                    receiver_type.display(),
+                    name.text
+                ),
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn concrete_method_call(
+        &mut self,
+        receiver_value: AnalyzedValueExpr,
+        receiver_type: &CheckedType,
+        method: &Name,
+        type_args: &[TypeRef],
+        args: &[CallArg],
+        span: Span,
+        function: String,
+        signature: FunctionSignature,
+    ) -> Option<ResolvedCall> {
+        if !type_args.is_empty() {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                span,
+                format!(
+                    "method `{}::{}` does not take type arguments",
                     receiver_type.display(),
                     method.text
                 ),
             );
             return None;
         }
-        let Some((function, signature)) = self.lookup_method(receiver_type, &method.text) else {
-            if matches!(receiver_type, CheckedType::Array(_))
-                && matches!(method.text.as_str(), "len" | "push" | "concat" | "remove")
-            {
-                self.error(
-                    codes::INVALID_CALL,
-                    "type",
-                    method.span,
-                    format!(
-                        "array method `{}` returns a new value and must be used in an expression",
-                        method.text
-                    ),
-                );
-            } else if matches!(receiver_type, CheckedType::Array(_)) {
-                self.error(
-                    codes::UNKNOWN_CALL,
-                    "name",
-                    method.span,
-                    format!(
-                        "unknown method `{}` on `{}`; array methods are `len()`, `push(value)`, `concat(other)`, and `remove(index)`",
-                        method.text,
-                        receiver_type.display()
-                    ),
-                );
-            } else if matches!(receiver_type, CheckedType::Struct(_) | CheckedType::Enum(_)) {
-                self.error(
-                    codes::UNKNOWN_CALL,
-                    "name",
-                    method.span,
-                    format!(
-                        "type `{}` has no method `{}`",
-                        receiver_type.display(),
-                        method.text
-                    ),
-                );
-            } else {
-                self.error(
-                    codes::UNKNOWN_CALL,
-                    "name",
-                    method.span,
-                    format!(
-                        "method `{}` is not available on `{}`; only struct and enum types have inherent methods",
-                        method.text,
-                        receiver_type.display()
-                    ),
-                );
-            }
-            return None;
-        };
         let label = format!("method `{}::{}`", receiver_type.display(), method.text);
         let parameters = signature.parameter_types.get(1..).unwrap_or_default();
         let arguments = self.analyze_call_parameters(&label, parameters, args, span)?;
@@ -6491,13 +7835,647 @@ impl Analyzer {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn concrete_associated_call(
+        &mut self,
+        receiver_type: &CheckedType,
+        name: &Name,
+        method_type_args: &[TypeRef],
+        args: &[CallArg],
+        span: Span,
+        function: String,
+        signature: FunctionSignature,
+    ) -> Option<ResolvedCall> {
+        if !method_type_args.is_empty() {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                span,
+                format!(
+                    "associated function `{}::{}` does not take type arguments",
+                    receiver_type.display(),
+                    name.text
+                ),
+            );
+            return None;
+        }
+        let label = format!(
+            "associated function `{}::{}`",
+            receiver_type.display(),
+            name.text
+        );
+        let arguments =
+            self.analyze_call_parameters(&label, &signature.parameter_types, args, span)?;
+        Some(ResolvedCall {
+            function,
+            namespace: signature.namespace,
+            public_name: signature.public_name,
+            arguments,
+            return_type: signature.return_type,
+        })
+    }
+
+    fn bind_explicit_type_arguments(
+        &mut self,
+        type_params: &[String],
+        explicit: &[TypeRef],
+        bindings: &mut BTreeMap<String, CheckedType>,
+        label: &str,
+        span: Span,
+    ) -> Option<()> {
+        if explicit.is_empty() {
+            return Some(());
+        }
+        if explicit.len() != type_params.len() {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                span,
+                format!(
+                    "{label} expects {} type argument(s), found {}",
+                    type_params.len(),
+                    explicit.len()
+                ),
+            );
+            return None;
+        }
+        for (parameter, argument) in type_params.iter().zip(explicit) {
+            let resolved = self.resolve_type_ref(argument)?;
+            if let Some(existing) = bindings.get(parameter)
+                && *existing != resolved
+            {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    span,
+                    format!("conflicting type argument for `{parameter}`"),
+                );
+                return None;
+            }
+            bindings.insert(parameter.clone(), resolved);
+        }
+        Some(())
+    }
+
+    fn deduce_generic_method_self_type(
+        &mut self,
+        template: &GenericMethodTemplate,
+        bindings: &BTreeMap<String, CheckedType>,
+        span: Span,
+    ) -> Option<CheckedType> {
+        if let Some(ty) = &template.self_type {
+            return Some(ty.clone());
+        }
+        let mut args = Vec::with_capacity(template.target_args.len());
+        for ty in &template.target_args {
+            args.push(self.resolve_type_ref_with(ty, bindings)?);
+        }
+        if self.generic_structs.contains_key(&template.base_type) {
+            let key = self.instantiate_struct(&template.base_type, &args, span)?;
+            Some(CheckedType::Struct(key))
+        } else if self.generic_enums.contains_key(&template.base_type) {
+            let key = self.instantiate_enum(&template.base_type, args, span)?;
+            Some(CheckedType::Enum(key))
+        } else {
+            None
+        }
+    }
+
+    fn specialize_generic_method(
+        &mut self,
+        template: &GenericMethodTemplate,
+        bindings: &BTreeMap<String, CheckedType>,
+        self_type: &CheckedType,
+        span: Span,
+    ) -> Option<(String, FunctionSignature)> {
+        let origin = Self::generic_method_origin(template);
+        if self.generic_analysis_stack.contains(&origin) {
+            self.error(
+                codes::RECURSION,
+                "type",
+                span,
+                "recursive function calls are not allowed",
+            );
+            return None;
+        }
+        let method_params: Vec<String> = template
+            .method
+            .type_params
+            .iter()
+            .map(|parameter| parameter.name.text.clone())
+            .collect();
+        let mut method_type_args = Vec::with_capacity(method_params.len());
+        for parameter in &method_params {
+            let Some(bound) = bindings.get(parameter) else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    span,
+                    format!(
+                        "cannot infer type parameter `{parameter}` for method `{}`; add explicit type arguments",
+                        template.method.name.text
+                    ),
+                );
+                return None;
+            };
+            method_type_args.push(bound.clone());
+        }
+        let cache_key = (
+            origin.clone(),
+            format!(
+                "{}|{}",
+                type_identity_key(self_type),
+                type_args_cache_key(&method_type_args)
+            ),
+        );
+        if let Some(existing) = self.generic_specializations.get(&cache_key).cloned() {
+            return Some(existing);
+        }
+        let mut parameter_types = Vec::with_capacity(template.method.params.len() + 1);
+        if template.has_receiver {
+            parameter_types.push(SignatureParameter::Runtime(self_type.clone()));
+        }
+        for parameter in &template.method.params {
+            let ParamType::Value(ty) = &parameter.ty else {
+                return None;
+            };
+            parameter_types.push(SignatureParameter::Runtime(
+                self.resolve_type_ref_with(ty, bindings)?,
+            ));
+        }
+        let return_type = match &template.method.return_type {
+            ValueType::Void => None,
+            ValueType::Value(ty) => Some(self.resolve_type_ref_with(ty, bindings)?),
+        };
+        let owner_key = if method_type_args.is_empty() {
+            type_identity_key(self_type)
+        } else {
+            format!(
+                "{}::<{}>",
+                type_identity_key(self_type),
+                type_args_cache_key(&method_type_args)
+            )
+        };
+        let canonical_name = method_function_name(&owner_key, &template.method.name.text);
+        let signature = FunctionSignature {
+            parameter_types,
+            return_type,
+            template: false,
+            namespace: canonical_namespace(&canonical_name, &self.root_namespace),
+            public_name: None,
+        };
+        self.signatures
+            .insert(canonical_name.clone(), signature.clone());
+        self.generic_specializations
+            .insert(cache_key, (canonical_name.clone(), signature.clone()));
+        if let Some(imports) = self.declaration_imports.as_ref()
+            && let Some(found) = imports
+                .function_imports
+                .get(&template.declaration_key)
+                .or_else(|| imports.template_imports.get(&template.declaration_key))
+        {
+            self.specialization_imports
+                .insert(canonical_name.clone(), found.clone());
+        }
+        self.pending_generic_functions.push(PendingGenericFunction {
+            name: canonical_name.clone(),
+            function: template.method.clone(),
+            bindings: bindings.clone(),
+            receiver_type: template.has_receiver.then(|| self_type.clone()),
+            origin,
+            caller_stack: self.generic_analysis_stack.clone(),
+        });
+        Some((canonical_name, signature))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_generic_method_associated_call(
+        &mut self,
+        template: &GenericMethodTemplate,
+        mut bindings: BTreeMap<String, CheckedType>,
+        self_type: Option<CheckedType>,
+        display_target: &str,
+        name: &Name,
+        method_type_args: &[TypeRef],
+        args: &[CallArg],
+        span: Span,
+        expected_return: Option<&CheckedType>,
+    ) -> Option<ResolvedCall> {
+        let label = format!("associated function `{display_target}::{}`", name.text);
+        let method_params: Vec<String> = template
+            .method
+            .type_params
+            .iter()
+            .map(|parameter| parameter.name.text.clone())
+            .collect();
+        self.bind_explicit_type_arguments(
+            &method_params,
+            method_type_args,
+            &mut bindings,
+            &label,
+            span,
+        )?;
+        let mut symbolic = template.impl_params.clone();
+        symbolic.extend(method_params);
+        let mut parameters =
+            Vec::with_capacity(template.method.params.len() + usize::from(template.has_receiver));
+        if template.has_receiver {
+            let self_pattern = if let Some(ty) = &self_type {
+                Self::concrete_type_ref(ty, span)?
+            } else {
+                Self::generic_method_self_pattern(template, span)?
+            };
+            parameters.push(ParamType::Value(self_pattern));
+        }
+        parameters.extend(
+            template
+                .method
+                .params
+                .iter()
+                .map(|parameter| parameter.ty.clone()),
+        );
+        let return_ty = match &template.method.return_type {
+            ValueType::Value(ty) => Some(ty),
+            ValueType::Void => None,
+        };
+        let arguments = self.analyze_generic_call_arguments(
+            &parameters,
+            &symbolic,
+            &mut bindings,
+            args,
+            &label,
+            return_ty,
+            expected_return,
+            span,
+        )?;
+        let self_type = if let Some(ty) = self_type {
+            ty
+        } else {
+            self.deduce_generic_method_self_type(template, &bindings, span)?
+        };
+        let (function, signature) =
+            self.specialize_generic_method(template, &bindings, &self_type, span)?;
+        Some(ResolvedCall {
+            function,
+            namespace: signature.namespace,
+            public_name: signature.public_name,
+            arguments,
+            return_type: signature.return_type,
+        })
+    }
+
+    fn find_generic_method_template(
+        &self,
+        type_name: &str,
+        base_name: &str,
+        method: &str,
+    ) -> Option<GenericMethodTemplate> {
+        if let Some(template) = self
+            .generic_methods
+            .get(&(type_name.to_owned(), method.to_owned()))
+        {
+            return Some(template.clone());
+        }
+        if base_name != type_name
+            && let Some(template) = self
+                .generic_methods
+                .get(&(base_name.to_owned(), method.to_owned()))
+        {
+            return Some(template.clone());
+        }
+        None
+    }
+
+    fn type_instance_info(&self, ty: &CheckedType) -> Option<(String, Vec<CheckedType>)> {
+        match ty {
+            CheckedType::Struct(name) => self.struct_instance_info(name),
+            CheckedType::Enum(name) => self.enum_instance_info(name),
+            CheckedType::Int | CheckedType::Bool | CheckedType::Array(_) => None,
+        }
+    }
+
+    fn concrete_type_ref(ty: &CheckedType, span: Span) -> Option<TypeRef> {
+        match ty {
+            CheckedType::Struct(name) | CheckedType::Enum(name) => Some(TypeRef::Named(Path {
+                segments: vec![Name {
+                    text: name.clone(),
+                    span,
+                }],
+                span,
+            })),
+            CheckedType::Int | CheckedType::Bool | CheckedType::Array(_) => None,
+        }
+    }
+
+    fn generic_method_self_pattern(
+        template: &GenericMethodTemplate,
+        span: Span,
+    ) -> Option<TypeRef> {
+        if let Some(ty) = &template.self_type {
+            return Self::concrete_type_ref(ty, span);
+        }
+        if template.target_args.is_empty() {
+            return None;
+        }
+        Some(TypeRef::Generic {
+            path: Path {
+                segments: vec![Name {
+                    text: template.base_type.clone(),
+                    span,
+                }],
+                span,
+            },
+            args: template.target_args.clone(),
+        })
+    }
+
+    fn generic_method_origin(template: &GenericMethodTemplate) -> String {
+        template.self_type.as_ref().map_or_else(
+            || {
+                format!(
+                    "method:{}::{}",
+                    template.base_type, template.method.name.text
+                )
+            },
+            |ty| {
+                format!(
+                    "method:{}::{}",
+                    type_identity_key(ty),
+                    template.method.name.text
+                )
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    fn resolve_user_method_call(
+        &mut self,
+        receiver_value: AnalyzedValueExpr,
+        receiver_type: &CheckedType,
+        method: &Name,
+        type_args: &[TypeRef],
+        args: &[CallArg],
+        span: Span,
+        expected_return: Option<&CheckedType>,
+    ) -> Option<ResolvedCall> {
+        if let CheckedType::Struct(type_name) | CheckedType::Enum(type_name) = receiver_type {
+            if let Some(entry) = self
+                .methods
+                .get(&(type_name.clone(), method.text.clone()))
+                .cloned()
+            {
+                if !entry.has_receiver {
+                    self.report_method_is_associated(receiver_type, method);
+                    return None;
+                }
+                let signature = self.signatures.get(&entry.function).cloned()?;
+                return self.concrete_method_call(
+                    receiver_value,
+                    receiver_type,
+                    method,
+                    type_args,
+                    args,
+                    span,
+                    entry.function,
+                    signature,
+                );
+            }
+            let base_name = self.type_base_name(type_name);
+            if let Some(template) =
+                self.find_generic_method_template(type_name, &base_name, &method.text)
+            {
+                if !template.has_receiver {
+                    self.report_method_is_associated(receiver_type, method);
+                    return None;
+                }
+                let mut bindings = BTreeMap::new();
+                if template.self_type.is_none() {
+                    let Some((_, instance_args)) = self.type_instance_info(receiver_type) else {
+                        self.report_missing_method(receiver_type, method);
+                        return None;
+                    };
+                    let impl_params = template.impl_params.clone();
+                    let mut matched = instance_args.len() == template.target_args.len();
+                    if matched {
+                        for (pattern, actual) in
+                            template.target_args.iter().zip(instance_args.iter())
+                        {
+                            if !self.unify_type_pattern(
+                                pattern,
+                                actual,
+                                &impl_params,
+                                &mut bindings,
+                            ) {
+                                matched = false;
+                                break;
+                            }
+                        }
+                    }
+                    if !matched {
+                        self.report_missing_method(receiver_type, method);
+                        return None;
+                    }
+                }
+                let label = format!("method `{}::{}`", receiver_type.display(), method.text);
+                let method_param_names: Vec<String> = template
+                    .method
+                    .type_params
+                    .iter()
+                    .map(|parameter| parameter.name.text.clone())
+                    .collect();
+                self.bind_explicit_type_arguments(
+                    &method_param_names,
+                    type_args,
+                    &mut bindings,
+                    &label,
+                    span,
+                )?;
+                let mut symbolic = template.impl_params.clone();
+                symbolic.extend(method_param_names);
+                let parameters: Vec<ParamType> = template
+                    .method
+                    .params
+                    .iter()
+                    .map(|parameter| parameter.ty.clone())
+                    .collect();
+                let return_ty = match &template.method.return_type {
+                    ValueType::Value(ty) => Some(ty),
+                    ValueType::Void => None,
+                };
+                let arguments = self.analyze_generic_call_arguments(
+                    &parameters,
+                    &symbolic,
+                    &mut bindings,
+                    args,
+                    &label,
+                    return_ty,
+                    expected_return,
+                    span,
+                )?;
+                let (function, signature) =
+                    self.specialize_generic_method(&template, &bindings, receiver_type, span)?;
+                let mut combined = Vec::with_capacity(arguments.len() + 1);
+                combined.push(receiver_value);
+                combined.extend(arguments);
+                return Some(ResolvedCall {
+                    function,
+                    namespace: signature.namespace,
+                    public_name: signature.public_name,
+                    arguments: combined,
+                    return_type: signature.return_type,
+                });
+            }
+        }
+        self.report_missing_method(receiver_type, method);
+        None
+    }
+
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     fn resolve_associated_call(
         &mut self,
         type_path: &Path,
         name: &Name,
+        type_args: &[TypeRef],
+        method_type_args: &[TypeRef],
         args: &[CallArg],
         span: Span,
+        expected_return: Option<&CheckedType>,
     ) -> Option<ResolvedCall> {
+        let target_base = type_path.joined();
+        let is_single = type_path.segments.len() == 1;
+        let base_is_struct = is_single && self.generic_structs.contains_key(&target_base);
+        let base_is_enum = is_single && self.generic_enums.contains_key(&target_base);
+        if base_is_struct || base_is_enum {
+            if !type_args.is_empty() {
+                let mut resolved_args = Vec::with_capacity(type_args.len());
+                for argument in type_args {
+                    resolved_args.push(self.resolve_type_ref(argument)?);
+                }
+                let self_type = if base_is_struct {
+                    CheckedType::Struct(self.instantiate_struct(
+                        &target_base,
+                        &resolved_args,
+                        type_path.span,
+                    )?)
+                } else {
+                    CheckedType::Enum(self.instantiate_enum(
+                        &target_base,
+                        resolved_args.clone(),
+                        type_path.span,
+                    )?)
+                };
+                let type_key = match &self_type {
+                    CheckedType::Struct(key) | CheckedType::Enum(key) => key.clone(),
+                    _ => return None,
+                };
+                if let Some(entry) = self
+                    .methods
+                    .get(&(type_key.clone(), name.text.clone()))
+                    .cloned()
+                {
+                    let signature = self.signatures.get(&entry.function).cloned()?;
+                    return self.concrete_associated_call(
+                        &self_type,
+                        name,
+                        method_type_args,
+                        args,
+                        span,
+                        entry.function,
+                        signature,
+                    );
+                }
+                if let Some(template) = self
+                    .generic_methods
+                    .get(&(type_key, name.text.clone()))
+                    .cloned()
+                {
+                    return self.resolve_generic_method_associated_call(
+                        &template,
+                        BTreeMap::new(),
+                        Some(self_type.clone()),
+                        &self_type.display(),
+                        name,
+                        method_type_args,
+                        args,
+                        span,
+                        expected_return,
+                    );
+                }
+                if let Some(template) = self
+                    .generic_methods
+                    .get(&(target_base.clone(), name.text.clone()))
+                    .cloned()
+                {
+                    let mut bindings = BTreeMap::new();
+                    let impl_params = template.impl_params.clone();
+                    let mut matched = resolved_args.len() == template.target_args.len();
+                    if matched {
+                        for (pattern, actual) in
+                            template.target_args.iter().zip(resolved_args.iter())
+                        {
+                            if !self.unify_type_pattern(
+                                pattern,
+                                actual,
+                                &impl_params,
+                                &mut bindings,
+                            ) {
+                                matched = false;
+                                break;
+                            }
+                        }
+                    }
+                    if matched {
+                        return self.resolve_generic_method_associated_call(
+                            &template,
+                            bindings,
+                            Some(self_type.clone()),
+                            &self_type.display(),
+                            name,
+                            method_type_args,
+                            args,
+                            span,
+                            expected_return,
+                        );
+                    }
+                }
+                self.report_missing_associated(&self_type, name);
+                return None;
+            }
+            let Some(template) = self
+                .generic_methods
+                .get(&(target_base.clone(), name.text.clone()))
+                .cloned()
+            else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    type_path.span,
+                    format!(
+                        "generic type `{}` requires type arguments",
+                        display_type_name(&target_base)
+                    ),
+                );
+                return None;
+            };
+            return self.resolve_generic_method_associated_call(
+                &template,
+                BTreeMap::new(),
+                None,
+                &display_type_name(&target_base),
+                name,
+                method_type_args,
+                args,
+                span,
+                expected_return,
+            );
+        }
+        if !type_args.is_empty() {
+            let _ = self.resolve_type_ref(&TypeRef::Generic {
+                path: type_path.clone(),
+                args: type_args.to_vec(),
+            });
+            return None;
+        }
         let receiver_type = self.resolve_type_path(type_path)?;
         let type_name = match &receiver_type {
             CheckedType::Struct(type_name) | CheckedType::Enum(type_name) => type_name.clone(),
@@ -6532,77 +8510,51 @@ impl Analyzer {
                 return None;
             }
         };
-        let Some(entry) = self
+        if let Some(entry) = self
             .methods
             .get(&(type_name.clone(), name.text.clone()))
             .cloned()
-        else {
-            if matches!(&receiver_type, CheckedType::Enum(_))
-                && self
-                    .enums
-                    .get(&type_name)
-                    .is_some_and(|info| info.variants.contains_key(&name.text))
-            {
-                self.error(
-                    codes::INVALID_CALL,
-                    "type",
-                    name.span,
-                    "enum variants are unit values and cannot be called",
-                );
-            } else {
-                self.error(
-                    codes::UNKNOWN_CALL,
-                    "name",
-                    name.span,
-                    format!(
-                        "type `{}` has no associated function `{}`",
-                        receiver_type.display(),
-                        name.text
-                    ),
-                );
-            }
-            return None;
-        };
-        let function = entry.function;
-        let signature = self.signatures.get(&function).cloned()?;
-        let label = format!(
-            "associated function `{}::{}`",
-            receiver_type.display(),
-            name.text
-        );
-        let arguments =
-            self.analyze_call_parameters(&label, &signature.parameter_types, args, span)?;
-        Some(ResolvedCall {
-            function,
-            namespace: signature.namespace,
-            public_name: signature.public_name,
-            arguments,
-            return_type: signature.return_type,
-        })
-    }
-
-    fn lookup_method(
-        &self,
-        receiver_type: &CheckedType,
-        method: &str,
-    ) -> Option<(String, FunctionSignature)> {
-        let type_name = match receiver_type {
-            CheckedType::Struct(name) | CheckedType::Enum(name) => name.clone(),
-            CheckedType::Int | CheckedType::Bool | CheckedType::Array(_) => return None,
-        };
-        let entry = self.methods.get(&(type_name, method.to_owned()))?;
-        if !entry.has_receiver {
-            return None;
+        {
+            let function = entry.function;
+            let signature = self.signatures.get(&function).cloned()?;
+            return self.concrete_associated_call(
+                &receiver_type,
+                name,
+                method_type_args,
+                args,
+                span,
+                function,
+                signature,
+            );
         }
-        let signature = self.signatures.get(&entry.function)?.clone();
-        Some((entry.function.clone(), signature))
+        if let Some(template) = self
+            .generic_methods
+            .get(&(type_name, name.text.clone()))
+            .cloned()
+        {
+            return self.resolve_generic_method_associated_call(
+                &template,
+                BTreeMap::new(),
+                Some(receiver_type.clone()),
+                &receiver_type.display(),
+                name,
+                method_type_args,
+                args,
+                span,
+                expected_return,
+            );
+        }
+        self.report_missing_associated(&receiver_type, name);
+        None
     }
 
     fn resolve_method_path_call(
         &mut self,
         callee: &Path,
+        type_args: &[TypeRef],
         args: &[CallArg],
         span: Span,
+        expected_return: Option<&CheckedType>,
     ) -> Option<ResolvedCall> {
         let (method, receiver_segments) = callee.segments.split_last()?;
         if receiver_segments.is_empty() || !self.is_value_path_prefix(receiver_segments) {
@@ -6617,7 +8569,15 @@ impl Analyzer {
             span: receiver_span,
         });
         let (receiver_value, receiver_type) = self.analyze_value_int_expr(&receiver, None)?;
-        self.resolve_user_method_call(receiver_value, &receiver_type, method, args, span)
+        self.resolve_user_method_call(
+            receiver_value,
+            &receiver_type,
+            method,
+            type_args,
+            args,
+            span,
+            expected_return,
+        )
     }
 
     fn is_value_path_prefix(&self, segments: &[Name]) -> bool {
@@ -6626,14 +8586,26 @@ impl Analyzer {
             .is_some_and(|first| self.variables.contains_key(&first.text))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn analyze_associated_call_expression(
         &mut self,
         type_path: &Path,
         name: &Name,
+        type_args: &[TypeRef],
+        method_type_args: &[TypeRef],
         args: &[CallArg],
         span: Span,
+        expected_return: Option<&CheckedType>,
     ) -> Option<(AnalyzedValueExpr, CheckedType)> {
-        let call = self.resolve_associated_call(type_path, name, args, span)?;
+        let call = self.resolve_associated_call(
+            type_path,
+            name,
+            type_args,
+            method_type_args,
+            args,
+            span,
+            expected_return,
+        )?;
         let Some(return_type) = call.return_type.clone() else {
             self.error(
                 codes::INVALID_CALL,
@@ -6657,11 +8629,256 @@ impl Analyzer {
         Some((value, return_type))
     }
 
+    fn analyze_untargeted_call_argument(
+        &mut self,
+        argument: &CallArg,
+        callee: &str,
+        index: usize,
+    ) -> Option<(AnalyzedValueExpr, CheckedType)> {
+        match &argument.value {
+            CallArgValue::Int(expression) => self.analyze_value_int_expr(expression, None),
+            CallArgValue::Bool(condition) => Some((
+                AnalyzedValueExpr::Scalar(self.analyze_bool_value(condition)?),
+                CheckedType::Bool,
+            )),
+            CallArgValue::SelfValue => self.analyze_self_value(argument.span),
+            _ => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    format!(
+                        "argument {} to `{callee}` expects a runtime value",
+                        index + 1
+                    ),
+                );
+                None
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    fn analyze_generic_call_arguments(
+        &mut self,
+        parameters: &[ParamType],
+        symbolic_params: &[String],
+        bindings: &mut BTreeMap<String, CheckedType>,
+        args: &[CallArg],
+        label: &str,
+        expected_return: Option<&TypeRef>,
+        caller_expected: Option<&CheckedType>,
+        span: Span,
+    ) -> Option<Vec<AnalyzedValueExpr>> {
+        if args.len() != parameters.len() {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                span,
+                format!(
+                    "{label} expects {} argument(s), found {}",
+                    parameters.len(),
+                    args.len()
+                ),
+            );
+            return None;
+        }
+        let mut arguments = Vec::with_capacity(args.len());
+        for (index, (parameter, argument)) in parameters.iter().zip(args).enumerate() {
+            let ParamType::Value(ty) = parameter else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    format!(
+                        "{label} parameter {} is compile-time and requires a template call",
+                        index + 1
+                    ),
+                );
+                return None;
+            };
+            let expected = if self.type_ref_resolvable(ty, bindings) {
+                self.resolve_type_ref_with(ty, bindings)
+            } else {
+                None
+            };
+            if let Some(expected) = expected {
+                arguments.push(self.analyze_call_argument(argument, &expected, label, index)?);
+            } else {
+                let (value, actual) =
+                    self.analyze_untargeted_call_argument(argument, label, index)?;
+                if !self.unify_type_pattern(ty, &actual, symbolic_params, bindings) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        argument.span,
+                        format!(
+                            "argument {} to `{label}` expects `{}`, found `{}`",
+                            index + 1,
+                            type_ref_name(ty),
+                            actual.display()
+                        ),
+                    );
+                    return None;
+                }
+                arguments.push(value);
+            }
+        }
+        if let (Some(return_ty), Some(expected)) = (expected_return, caller_expected) {
+            let _ = self.unify_type_pattern(return_ty, expected, symbolic_params, bindings);
+        }
+        for parameter in symbolic_params {
+            if !bindings.contains_key(parameter) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    span,
+                    format!(
+                        "cannot infer type parameter `{parameter}` for `{label}`; add explicit type arguments"
+                    ),
+                );
+                return None;
+            }
+        }
+        Some(arguments)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn resolve_generic_function_call(
+        &mut self,
+        template: &GenericFunctionTemplate,
+        explicit_args: &[TypeRef],
+        args: &[CallArg],
+        expected_return: Option<&CheckedType>,
+        span: Span,
+    ) -> Option<ResolvedCall> {
+        let function = template.function.clone();
+        let origin = format!("fn:{}", template.canonical_name);
+        if self.generic_analysis_stack.contains(&origin) {
+            self.error(
+                codes::RECURSION,
+                "type",
+                span,
+                "recursive function calls are not allowed",
+            );
+            return None;
+        }
+        let label = format!(
+            "generic function `{}`",
+            display_type_name(&template.canonical_name)
+        );
+        let params: Vec<String> = function
+            .type_params
+            .iter()
+            .map(|parameter| parameter.name.text.clone())
+            .collect();
+        let mut bindings = BTreeMap::new();
+        if !explicit_args.is_empty() {
+            if explicit_args.len() != params.len() {
+                self.error(
+                    codes::INVALID_CALL,
+                    "type",
+                    span,
+                    format!(
+                        "{label} expects {} type argument(s), found {}",
+                        params.len(),
+                        explicit_args.len()
+                    ),
+                );
+                return None;
+            }
+            for (parameter, argument) in params.iter().zip(explicit_args) {
+                let resolved = self.resolve_type_ref(argument)?;
+                bindings.insert(parameter.clone(), resolved);
+            }
+        }
+        let parameters: Vec<ParamType> = function
+            .params
+            .iter()
+            .map(|parameter| parameter.ty.clone())
+            .collect();
+        let return_ty = match &function.return_type {
+            ValueType::Value(ty) => Some(ty),
+            ValueType::Void => None,
+        };
+        let arguments = self.analyze_generic_call_arguments(
+            &parameters,
+            &params,
+            &mut bindings,
+            args,
+            &label,
+            return_ty,
+            expected_return,
+            span,
+        )?;
+        let type_args: Vec<CheckedType> = params
+            .iter()
+            .filter_map(|parameter| bindings.get(parameter).cloned())
+            .collect();
+        let mut parameter_types = Vec::with_capacity(function.params.len());
+        for parameter in &function.params {
+            let ParamType::Value(ty) = &parameter.ty else {
+                return None;
+            };
+            parameter_types.push(SignatureParameter::Runtime(
+                self.resolve_type_ref_with(ty, &bindings)?,
+            ));
+        }
+        let return_type = match &function.return_type {
+            ValueType::Void => None,
+            ValueType::Value(ty) => Some(self.resolve_type_ref_with(ty, &bindings)?),
+        };
+        let signature = FunctionSignature {
+            parameter_types,
+            return_type,
+            template: false,
+            namespace: canonical_namespace(&template.canonical_name, &self.root_namespace),
+            public_name: None,
+        };
+        let cache_key = (origin.clone(), type_args_cache_key(&type_args));
+        let (specialization, signature) =
+            if let Some(existing) = self.generic_specializations.get(&cache_key).cloned() {
+                existing
+            } else {
+                let name = generic_specialization_name(&template.canonical_name, &type_args, None);
+                self.signatures.insert(name.clone(), signature.clone());
+                self.generic_specializations
+                    .insert(cache_key, (name.clone(), signature.clone()));
+                if let Some(imports) = self.declaration_imports.as_ref()
+                    && let Some(found) = imports
+                        .function_imports
+                        .get(&template.canonical_name)
+                        .or_else(|| imports.template_imports.get(&template.canonical_name))
+                {
+                    self.specialization_imports
+                        .insert(name.clone(), found.clone());
+                }
+                self.pending_generic_functions.push(PendingGenericFunction {
+                    name: name.clone(),
+                    function: function.clone(),
+                    bindings: bindings.clone(),
+                    receiver_type: None,
+                    origin,
+                    caller_stack: self.generic_analysis_stack.clone(),
+                });
+                (name, signature)
+            };
+        Some(ResolvedCall {
+            function: specialization,
+            namespace: signature.namespace,
+            public_name: signature.public_name,
+            arguments,
+            return_type: signature.return_type,
+        })
+    }
+
+    #[allow(clippy::too_many_lines)]
     fn analyze_call_expression(
         &mut self,
         callee: &Path,
+        type_args: &[TypeRef],
         args: &[CallArg],
         span: Span,
+        expected_return: Option<&CheckedType>,
     ) -> Option<(AnalyzedValueExpr, CheckedType)> {
         if callee.segments.len() != 1 {
             if !self.is_value_path_prefix(&callee.segments) {
@@ -6681,7 +8898,8 @@ impl Analyzer {
                 }
                 return None;
             }
-            let call = self.resolve_method_path_call(callee, args, span)?;
+            let call =
+                self.resolve_method_path_call(callee, type_args, args, span, expected_return)?;
             let Some(return_type) = call.return_type.clone() else {
                 self.error(
                     codes::INVALID_CALL,
@@ -6701,8 +8919,35 @@ impl Analyzer {
             );
             return Some((value, return_type));
         }
-        let name = callee.segments[0].text.as_str();
-        let Some(signature) = self.signatures.get(name).cloned() else {
+        let name = callee.segments[0].text.clone();
+        if let Some(template) = self.generic_functions.get(&name).cloned() {
+            let call = self.resolve_generic_function_call(
+                &template,
+                type_args,
+                args,
+                expected_return,
+                span,
+            )?;
+            let Some(return_type) = call.return_type.clone() else {
+                self.error(
+                    codes::INVALID_CALL,
+                    "type",
+                    callee.span,
+                    format!("function `{name}` returns Void and cannot be used as a value"),
+                );
+                return None;
+            };
+            let value = call_value_expression(
+                call.function,
+                call.namespace,
+                call.public_name,
+                call.arguments,
+                &return_type,
+                span,
+            );
+            return Some((value, return_type));
+        }
+        let Some(signature) = self.signatures.get(&name).cloned() else {
             self.report_unresolved_call(callee);
             return None;
         };
@@ -6712,6 +8957,15 @@ impl Analyzer {
                 "type",
                 callee.span,
                 "`main` cannot be called as an expression",
+            );
+            return None;
+        }
+        if !type_args.is_empty() {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                callee.span,
+                format!("function `{name}` does not take type arguments"),
             );
             return None;
         }
@@ -6725,7 +8979,7 @@ impl Analyzer {
             return None;
         };
         if signature.template {
-            let call = self.instantiate_template(name, &signature, args, span)?;
+            let call = self.instantiate_template(&name, &signature, args, span)?;
             let value = call_value_expression(
                 call.function,
                 call.namespace,
@@ -6736,9 +8990,9 @@ impl Analyzer {
             );
             return Some((value, return_type));
         }
-        let arguments = self.analyze_runtime_call_arguments(name, args, &signature, span)?;
+        let arguments = self.analyze_runtime_call_arguments(&name, args, &signature, span)?;
         let value = call_value_expression(
-            name.to_owned(),
+            name,
             signature.namespace,
             signature.public_name,
             arguments,
@@ -7237,8 +9491,15 @@ impl Analyzer {
                 segments: type_segments.to_vec(),
                 span: type_span,
             };
-            let call =
-                self.resolve_associated_call(&type_path, name, &statement.args, statement.span)?;
+            let call = self.resolve_associated_call(
+                &type_path,
+                name,
+                &statement.type_args,
+                &statement.method_type_args,
+                &statement.args,
+                statement.span,
+                None,
+            )?;
             return Some(AnalyzedStmt::Call {
                 function: call.function,
                 namespace: call.namespace,
@@ -7246,6 +9507,24 @@ impl Analyzer {
                 arguments: call.arguments,
                 span: statement.span,
             });
+        }
+        if !statement.type_args.is_empty()
+            && (self.private_intrinsic(&statement.callee).is_some()
+                || (statement.callee.segments.len() == 1
+                    && commands::wrapper_root(&statement.callee.segments[0].text).is_some())
+                || self.anchor_builtin(&statement.callee).is_some()
+                || self.lookup_builtin(&statement.callee).is_some())
+        {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                statement.callee.span,
+                format!(
+                    "`{}` does not take type arguments",
+                    statement.callee.joined()
+                ),
+            );
+            return None;
         }
         if let Some(builtin) = self.private_intrinsic(&statement.callee) {
             return self.check_builtin_call(statement, builtin);
@@ -7284,10 +9563,35 @@ impl Analyzer {
                     );
                     return None;
                 }
+                if let Some(template) = self.generic_functions.get(&target.text).cloned() {
+                    let call = self.resolve_generic_function_call(
+                        &template,
+                        &statement.type_args,
+                        &statement.args,
+                        None,
+                        statement.span,
+                    )?;
+                    return Some(AnalyzedStmt::Call {
+                        function: call.function,
+                        namespace: call.namespace,
+                        public_name: call.public_name,
+                        arguments: call.arguments,
+                        span: statement.span,
+                    });
+                }
                 let Some(signature) = self.signatures.get(&target.text).cloned() else {
                     self.report_unresolved_call(&statement.callee);
                     return None;
                 };
+                if !statement.type_args.is_empty() {
+                    self.error(
+                        codes::INVALID_CALL,
+                        "type",
+                        statement.callee.span,
+                        format!("function `{}` does not take type arguments", target.text),
+                    );
+                    return None;
+                }
                 if signature.template {
                     let call = self.instantiate_template(
                         &target.text,
@@ -7321,8 +9625,13 @@ impl Analyzer {
         if statement.callee.segments.len() >= 2
             && self.is_value_path_prefix(&statement.callee.segments)
         {
-            let call =
-                self.resolve_method_path_call(&statement.callee, &statement.args, statement.span)?;
+            let call = self.resolve_method_path_call(
+                &statement.callee,
+                &statement.type_args,
+                &statement.args,
+                statement.span,
+                None,
+            )?;
             return Some(AnalyzedStmt::Call {
                 function: call.function,
                 namespace: call.namespace,
@@ -7621,7 +9930,7 @@ impl Analyzer {
         match &argument.value {
             CallArgValue::Selector(selector) => Some(selector.clone()),
             CallArgValue::Select(select) => {
-                self.resolve_selector(&SelectorValue::Select(select.clone()))
+                self.resolve_selector(&SelectorValue::Select(Box::new(select.clone())))
             }
             CallArgValue::SelfValue if self.in_execute_block || self.hook_self_available => {
                 Some("@s".to_owned())
@@ -7749,7 +10058,7 @@ impl Analyzer {
             }
             CallArgValue::Selector(selector) => Some(selector.clone()),
             CallArgValue::Select(select) => {
-                self.resolve_selector(&SelectorValue::Select(select.clone()))
+                self.resolve_selector(&SelectorValue::Select(Box::new(select.clone())))
             }
             CallArgValue::SelfValue if self.in_execute_block || self.hook_self_available => {
                 Some("@s".to_owned())
@@ -7954,7 +10263,7 @@ impl Analyzer {
         let selector = match &statement.args[0].value {
             CallArgValue::Selector(selector) => selector.clone(),
             CallArgValue::Select(select) => {
-                self.resolve_selector(&SelectorValue::Select(select.clone()))?
+                self.resolve_selector(&SelectorValue::Select(Box::new(select.clone())))?
             }
             CallArgValue::SelfValue if self.in_execute_block || self.hook_self_available => {
                 "@s".to_owned()
@@ -8045,7 +10354,7 @@ impl Analyzer {
         match &argument.value {
             CallArgValue::Selector(selector) => Some(selector.clone()),
             CallArgValue::Select(select) => {
-                self.resolve_selector(&SelectorValue::Select(select.clone()))
+                self.resolve_selector(&SelectorValue::Select(Box::new(select.clone())))
             }
             CallArgValue::SelfValue if self.in_execute_block || self.hook_self_available => {
                 Some("@s".to_owned())
@@ -8644,7 +10953,7 @@ impl Analyzer {
         match &argument.value {
             CallArgValue::Selector(selector) => Some(selector.clone()),
             CallArgValue::Select(select) => {
-                self.resolve_selector(&SelectorValue::Select(select.clone()))
+                self.resolve_selector(&SelectorValue::Select(Box::new(select.clone())))
             }
             CallArgValue::Text(text) => Some(self.render_raw_text(text)),
             CallArgValue::TextExpr(expression) => {
@@ -9109,7 +11418,9 @@ impl Analyzer {
     ) -> Option<ConstValue> {
         match expression {
             IntExpr::Literal { value, .. } => Some(ConstValue::scalar(*value, CheckedType::Int)),
-            IntExpr::StructLiteral { .. } => self.evaluate_struct_literal_compile_time(expression),
+            IntExpr::StructLiteral { .. } => {
+                self.evaluate_struct_literal_compile_time(expression, expected)
+            }
             IntExpr::ArrayLiteral { elements, span } => {
                 self.evaluate_array_literal_compile_time(elements, *span, expected)
             }
@@ -9179,8 +11490,14 @@ impl Analyzer {
             IntExpr::BoolLiteral { value, .. } => {
                 Some(ConstValue::scalar(i32::from(*value), CheckedType::Bool))
             }
-            IntExpr::EnumVariant { path, variant, .. } => {
-                let (value, ty) = self.resolve_enum_variant_discriminant(path, variant)?;
+            IntExpr::EnumVariant {
+                path,
+                type_args,
+                variant,
+                ..
+            } => {
+                let (value, ty) =
+                    self.resolve_enum_variant_discriminant(path, variant, type_args, expected)?;
                 Some(ConstValue::scalar(value, ty))
             }
             IntExpr::Cast { value, ty, span } => self.evaluate_cast_compile_time(value, ty, *span),
@@ -9378,12 +11695,168 @@ impl Analyzer {
         }
     }
 
-    fn evaluate_struct_literal_compile_time(&mut self, expression: &IntExpr) -> Option<ConstValue> {
-        let IntExpr::StructLiteral { path, fields, span } = expression else {
+    #[allow(clippy::too_many_lines)]
+    fn evaluate_struct_literal_compile_time(
+        &mut self,
+        expression: &IntExpr,
+        expected: Option<&CheckedType>,
+    ) -> Option<ConstValue> {
+        let IntExpr::StructLiteral {
+            path,
+            type_args,
+            fields,
+            span,
+        } = expression
+        else {
             return None;
         };
+        let base = if path.segments.len() == 1 {
+            path.segments[0].text.clone()
+        } else {
+            let _ = self.resolve_type_path(path)?;
+            return None;
+        };
+        if let Some(template) = self.generic_structs.get(&base).cloned() {
+            if type_args.is_empty() {
+                if let Some(CheckedType::Struct(expected_name)) = expected
+                    && let Some((expected_base, _)) = self.struct_instance_info(expected_name)
+                    && expected_base == base
+                {
+                    return self.evaluate_struct_fields_compile_time(expected_name, fields, *span);
+                }
+                let mut inits: BTreeMap<String, &StructFieldInit> = BTreeMap::new();
+                for init in fields {
+                    if !template
+                        .fields
+                        .iter()
+                        .any(|(field_name, _)| *field_name == init.name.text)
+                    {
+                        self.error(
+                            codes::UNKNOWN_NAME,
+                            "const",
+                            init.name.span,
+                            format!(
+                                "struct `{}` has no field `{}`",
+                                display_type_name(&base),
+                                init.name.text
+                            ),
+                        );
+                        return None;
+                    }
+                    if inits.contains_key(&init.name.text) {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "const",
+                            init.name.span,
+                            format!("duplicate initializer for field `{}`", init.name.text),
+                        );
+                        return None;
+                    }
+                    inits.insert(init.name.text.clone(), init);
+                }
+                let mut bindings = BTreeMap::new();
+                let mut evaluated: Vec<(String, ConstValue)> = Vec::new();
+                for (field_name, ty_ref) in &template.fields {
+                    let Some(init) = inits.get(field_name) else {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "const",
+                            *span,
+                            format!(
+                                "struct literal for `{}` is missing field `{field_name}`",
+                                display_type_name(&base)
+                            ),
+                        );
+                        return None;
+                    };
+                    let expected_field = if self.type_ref_resolvable(ty_ref, &bindings) {
+                        self.resolve_type_ref_with(ty_ref, &bindings)
+                    } else {
+                        None
+                    };
+                    let value =
+                        self.evaluate_value_compile_time(&init.value, expected_field.as_ref())?;
+                    let actual = value.ty();
+                    if !self.unify_type_pattern(ty_ref, &actual, &template.params, &mut bindings) {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "const",
+                            init.value.span(),
+                            format!(
+                                "field `{field_name}` of struct `{}` expects `{}`, found `{}`",
+                                display_type_name(&base),
+                                type_ref_name(ty_ref),
+                                actual.display()
+                            ),
+                        );
+                        return None;
+                    }
+                    evaluated.push((field_name.clone(), value));
+                }
+                let mut args = Vec::with_capacity(template.params.len());
+                for parameter in &template.params {
+                    let Some(bound) = bindings.get(parameter) else {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "const",
+                            path.span,
+                            format!(
+                                "cannot infer type parameter `{parameter}` for `{}`; add explicit type arguments",
+                                display_type_name(&base)
+                            ),
+                        );
+                        return None;
+                    };
+                    args.push(bound.clone());
+                }
+                let key = self.instantiate_struct(&base, &args, path.span)?;
+                let info = self.structs.get(&key).cloned()?;
+                let resolved = CheckedType::Struct(key);
+                let mut values = Vec::with_capacity(info.fields.len());
+                for field in &info.fields {
+                    let (_, value) = evaluated.iter().find(|(name, _)| *name == field.name)?;
+                    let actual = value.ty();
+                    if actual != field.ty {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "const",
+                            path.span,
+                            format!(
+                                "field `{}` of struct `{}` expects `{}`, found `{}`",
+                                field.name,
+                                resolved.display(),
+                                field.ty.display(),
+                                actual.display()
+                            ),
+                        );
+                        return None;
+                    }
+                    values.push((field.name.clone(), value.clone()));
+                }
+                let CheckedType::Struct(struct_name) = resolved else {
+                    return None;
+                };
+                return Some(ConstValue::Struct {
+                    name: struct_name,
+                    fields: values,
+                });
+            }
+            let mut args = Vec::with_capacity(type_args.len());
+            for argument in type_args {
+                args.push(self.resolve_type_ref(argument)?);
+            }
+            let key = self.instantiate_struct(&base, &args, path.span)?;
+            return self.evaluate_struct_fields_compile_time(&key, fields, *span);
+        }
+        if !type_args.is_empty() {
+            let _ = self.resolve_type_ref(&TypeRef::Generic {
+                path: path.clone(),
+                args: type_args.clone(),
+            });
+            return None;
+        }
         let resolved = self.resolve_type_path(path)?;
-        let CheckedType::Struct(struct_name) = resolved.clone() else {
+        let CheckedType::Struct(struct_name) = resolved else {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "const",
@@ -9392,7 +11865,17 @@ impl Analyzer {
             );
             return None;
         };
-        let info = self.structs.get(&struct_name).cloned()?;
+        self.evaluate_struct_fields_compile_time(&struct_name, fields, *span)
+    }
+
+    fn evaluate_struct_fields_compile_time(
+        &mut self,
+        struct_name: &str,
+        fields: &[StructFieldInit],
+        span: Span,
+    ) -> Option<ConstValue> {
+        let resolved = CheckedType::Struct(struct_name.to_owned());
+        let info = self.structs.get(struct_name).cloned()?;
         let mut inits: BTreeMap<String, &StructFieldInit> = BTreeMap::new();
         for init in fields {
             if !info.fields.iter().any(|field| field.name == init.name.text) {
@@ -9425,7 +11908,7 @@ impl Analyzer {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "const",
-                    *span,
+                    span,
                     format!(
                         "struct literal for `{}` is missing field `{}`",
                         resolved.display(),
@@ -9454,7 +11937,7 @@ impl Analyzer {
             values.push((field.name.clone(), value));
         }
         Some(ConstValue::Struct {
-            name: struct_name,
+            name: struct_name.to_owned(),
             fields: values,
         })
     }

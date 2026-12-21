@@ -276,6 +276,7 @@ pub fn link_modules_with_std(
                 type_exports_by_id: &type_exports_by_id,
                 diagnostics: &mut diagnostics,
                 preserve_names: module.preserve_names,
+                type_params: BTreeSet::new(),
             };
             context.rewrite_program(&mut program);
         }
@@ -744,6 +745,7 @@ struct RewriteContext<'a> {
     type_exports_by_id: &'a BTreeMap<ModuleId, BTreeMap<String, String>>,
     diagnostics: &'a mut Vec<ModuleDiagnostic>,
     preserve_names: bool,
+    type_params: BTreeSet<String>,
 }
 
 impl RewriteContext<'_> {
@@ -765,28 +767,52 @@ impl RewriteContext<'_> {
                 self.preserve_names,
             );
             enumeration.name.text = canonical;
+            let saved = std::mem::take(&mut self.type_params);
+            self.type_params = enumeration
+                .type_params
+                .iter()
+                .map(|parameter| parameter.name.text.clone())
+                .collect();
             for variant in &mut enumeration.variants {
                 if let Some(discriminant) = &mut variant.discriminant {
                     self.rewrite_int_expr(discriminant, false);
                 }
             }
+            self.type_params = saved;
         }
         for structure in &mut program.structs {
             let canonical =
                 canonical_constant_name(self.module_id, &structure.name.text, self.preserve_names);
             structure.name.text = canonical;
+            let saved = std::mem::take(&mut self.type_params);
+            self.type_params = structure
+                .type_params
+                .iter()
+                .map(|parameter| parameter.name.text.clone())
+                .collect();
             for field in &mut structure.fields {
                 self.rewrite_type_ref(&mut field.ty);
             }
+            self.type_params = saved;
         }
         for function in &mut program.functions {
             self.rewrite_function(function);
         }
         for implementation in &mut program.impls {
+            let saved = std::mem::take(&mut self.type_params);
+            self.type_params = implementation
+                .type_params
+                .iter()
+                .map(|parameter| parameter.name.text.clone())
+                .collect();
             self.rewrite_type_path(&mut implementation.target);
+            for argument in &mut implementation.target_args {
+                self.rewrite_type_ref(argument);
+            }
             for method in &mut implementation.methods {
                 self.rewrite_method(method);
             }
+            self.type_params = saved;
         }
         for hook in &mut program.hooks {
             self.rewrite_hook(hook);
@@ -799,6 +825,12 @@ impl RewriteContext<'_> {
         let template = is_template(function);
         let canonical = canonical_function_name(self.module_id, function, self.preserve_names);
         function.name.text = canonical;
+        let saved = std::mem::take(&mut self.type_params);
+        self.type_params = function
+            .type_params
+            .iter()
+            .map(|parameter| parameter.name.text.clone())
+            .collect();
         for parameter in &mut function.params {
             self.check_local_conflict(
                 &parameter.name,
@@ -816,10 +848,15 @@ impl RewriteContext<'_> {
             self.rewrite_type_ref(ty);
         }
         self.rewrite_block(&mut function.body);
+        self.type_params = saved;
     }
 
     fn rewrite_method(&mut self, method: &mut FnDecl) {
         let template = is_template(method);
+        let saved = self.type_params.clone();
+        for parameter in &method.type_params {
+            self.type_params.insert(parameter.name.text.clone());
+        }
         for parameter in &mut method.params {
             self.check_local_conflict(
                 &parameter.name,
@@ -837,6 +874,7 @@ impl RewriteContext<'_> {
             self.rewrite_type_ref(ty);
         }
         self.rewrite_block(&mut method.body);
+        self.type_params = saved;
     }
 
     fn rewrite_hook(&mut self, hook: &mut HookDecl) {
@@ -926,6 +964,12 @@ impl RewriteContext<'_> {
     }
 
     fn rewrite_call(&mut self, call: &mut CallStmt) {
+        for ty in &mut call.type_args {
+            self.rewrite_type_ref(ty);
+        }
+        for ty in &mut call.method_type_args {
+            self.rewrite_type_ref(ty);
+        }
         if call.associated && call.callee.segments.len() >= 2 {
             let span = call.callee.span;
             let len = call.callee.segments.len();
@@ -1002,6 +1046,7 @@ impl RewriteContext<'_> {
         let replacement = if let IntExpr::MethodCall {
             receiver,
             method,
+            type_args,
             args,
             span,
         } = expression
@@ -1043,6 +1088,7 @@ impl RewriteContext<'_> {
                     .collect();
                 Some(IntExpr::Call {
                     callee: combined,
+                    type_args: type_args.clone(),
                     args: converted,
                     span: *span,
                 })
@@ -1056,8 +1102,16 @@ impl RewriteContext<'_> {
             *expression = replacement;
         }
         match expression {
-            IntExpr::StructLiteral { path, fields, .. } => {
+            IntExpr::StructLiteral {
+                path,
+                type_args,
+                fields,
+                ..
+            } => {
                 self.rewrite_type_path(path);
+                for ty in type_args {
+                    self.rewrite_type_ref(ty);
+                }
                 for field in fields {
                     self.rewrite_value_expr(&mut field.value, allow_std_constants);
                 }
@@ -1076,10 +1130,14 @@ impl RewriteContext<'_> {
             }
             IntExpr::MethodCall {
                 receiver,
+                type_args,
                 args,
                 method: _,
                 span: _,
             } => {
+                for ty in type_args {
+                    self.rewrite_type_ref(ty);
+                }
                 self.rewrite_int_expr(receiver, allow_std_constants);
                 for argument in args {
                     self.rewrite_value_expr(argument, allow_std_constants);
@@ -1096,7 +1154,14 @@ impl RewriteContext<'_> {
             | IntExpr::GlobalScore { .. }
             | IntExpr::GameTime { .. }
             | IntExpr::GameRule { .. } => {}
-            IntExpr::EnumVariant { path, .. } => self.rewrite_type_path(path),
+            IntExpr::EnumVariant {
+                path, type_args, ..
+            } => {
+                self.rewrite_type_path(path);
+                for ty in type_args {
+                    self.rewrite_type_ref(ty);
+                }
+            }
             IntExpr::Cast { value, ty, .. } => {
                 self.rewrite_int_expr(value, allow_std_constants);
                 self.rewrite_type_ref(ty);
@@ -1104,16 +1169,34 @@ impl RewriteContext<'_> {
             IntExpr::Constant(path) => {
                 self.rewrite_value_path(path, allow_std_constants);
             }
-            IntExpr::Call { callee, args, .. } => {
+            IntExpr::Call {
+                callee,
+                type_args,
+                args,
+                ..
+            } => {
                 self.rewrite_expression_callee(callee);
+                for ty in type_args {
+                    self.rewrite_type_ref(ty);
+                }
                 for argument in args {
                     self.rewrite_call_arg(&mut argument.value);
                 }
             }
             IntExpr::AssociatedCall {
-                type_path, args, ..
+                type_path,
+                type_args,
+                method_type_args,
+                args,
+                ..
             } => {
                 self.rewrite_type_path(type_path);
+                for ty in type_args {
+                    self.rewrite_type_ref(ty);
+                }
+                for ty in method_type_args {
+                    self.rewrite_type_ref(ty);
+                }
                 for argument in args {
                     self.rewrite_call_arg(&mut argument.value);
                 }
@@ -1266,6 +1349,12 @@ impl RewriteContext<'_> {
     fn rewrite_type_ref(&self, ty: &mut TypeRef) {
         match ty {
             TypeRef::Named(path) => self.rewrite_type_path(path),
+            TypeRef::Generic { path, args } => {
+                self.rewrite_type_path(path);
+                for argument in args {
+                    self.rewrite_type_ref(argument);
+                }
+            }
             TypeRef::Array(inner) => self.rewrite_type_ref(inner),
             TypeRef::Int | TypeRef::Bool => {}
         }
@@ -1274,6 +1363,9 @@ impl RewriteContext<'_> {
     fn rewrite_type_path(&self, path: &mut Path) {
         if path.segments.len() == 1 {
             let name = path.segments[0].text.clone();
+            if self.type_params.contains(&name) {
+                return;
+            }
             if let Some(canonical) = self.visible_types.get(&name).cloned() {
                 set_canonical_path(path, &canonical);
             }
