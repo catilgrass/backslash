@@ -395,6 +395,9 @@ fn fully_qualified_wait_compiles_with_standard_time_constants() {
     );
     let output = compile_source_modules(&root, &[]);
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let second = compile_source_modules(&root, &[]);
+    assert!(second.diagnostics.is_empty(), "{:?}", second.diagnostics);
+    assert_eq!(output.pack, second.pack);
     let pack = output.pack.as_ref().expect("pack should be emitted");
     assert!(
         !pack
@@ -820,5 +823,270 @@ pub fn show() { raw { say lib show; }; }
             .iter()
             .any(|artifact| { artifact.contents.contains("function app:root_public\n") }),
         "a module must call a public root function through its public id"
+    );
+}
+
+fn assert_source_error(source_text: &str, message: &str) {
+    let output = compile_source_modules(&source("main.bsl", source_text), &[]);
+    assert!(output.pack.is_none());
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.path == "main.bsl"),
+        "{:?}",
+        output.diagnostics
+    );
+    assert!(
+        output.diagnostics.iter().any(|diagnostic| {
+            diagnostic.diagnostic.code == "BSL3102"
+                && diagnostic.diagnostic.message.contains(message)
+        }),
+        "missing BSL3102 containing `{message}`: {:?}",
+        output.diagnostics
+    );
+}
+
+#[test]
+fn migrated_std_exe_command_wrappers_compile_from_source() {
+    let root = source(
+        "main.bsl",
+        r#"
+namespace app;
+use std.exe;
+use std.time;
+fn main() {
+    fill_relative(0, 0, 0, 1, 1, 1, "minecraft:stone");
+    play_sound(@a, "minecraft:block.note_block.bell", "master", 50, 100);
+    set_location_score("shelf_state", 7);
+    set_entity_score("health", TICK + SECOND);
+    let value = 3;
+    set_global_score("ticks", value);
+}
+"#,
+    );
+    let ir = compile_source_modules_to_ir(&root, &[]);
+    assert!(ir.diagnostics.is_empty(), "{:?}", ir.diagnostics);
+    let text = ir.ir.expect("IR should be emitted");
+    assert!(
+        text.contains("fill_relative from=[0, 0, 0] to=[1, 1, 1] block=\"minecraft:stone\""),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "play_sound selector=\"@a\" sound=\"minecraft:block.note_block.bell\" source=\"master\" volume=50 pitch=100"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("set_location_score key=\"shelf_state\""),
+        "{text}"
+    );
+    assert!(text.contains("set_entity_score key=\"health\""), "{text}");
+    assert!(text.contains("set_global_score key=\"ticks\""), "{text}");
+    assert!(!text.contains("__bs_tpl_"), "{text}");
+
+    let output = compile_source_modules(&root, &[]);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.as_ref().expect("pack should be emitted");
+    assert!(pack.files.iter().any(|artifact| {
+        artifact
+            .contents
+            .contains("fill ~ ~ ~ ~1 ~1 ~1 minecraft:stone")
+    }));
+    assert!(pack.files.iter().any(|artifact| {
+        artifact
+            .contents
+            .contains("playsound minecraft:block.note_block.bell master @a ~ ~ ~ 50 100")
+    }));
+    assert!(
+        pack.files
+            .iter()
+            .any(|artifact| artifact.contents.contains("shelf_state"))
+    );
+    assert!(
+        pack.files
+            .iter()
+            .any(|artifact| artifact.contents.contains("health"))
+    );
+    assert!(
+        pack.files
+            .iter()
+            .any(|artifact| artifact.contents.contains("ticks"))
+    );
+}
+
+#[test]
+fn migrated_std_exe_wrappers_resolve_fully_qualified() {
+    let root = source(
+        "main.bsl",
+        r#"
+namespace app;
+fn main() {
+    std.exe.fill_relative(0, 0, 0, 1, 1, 1, "minecraft:stone");
+    std.exe.play_sound(@a, "minecraft:block.note_block.bell", "master", 1, 1);
+    std.exe.set_global_score("ticks", 3);
+}
+"#,
+    );
+    let output = compile_source_modules(&root, &[]);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.as_ref().expect("pack should be emitted");
+    assert!(pack.files.iter().any(|artifact| {
+        artifact
+            .contents
+            .contains("fill ~ ~ ~ ~1 ~1 ~1 minecraft:stone")
+    }));
+    assert!(pack.files.iter().any(|artifact| {
+        artifact
+            .contents
+            .contains("playsound minecraft:block.note_block.bell master @a ~ ~ ~ 1 1")
+    }));
+}
+
+#[test]
+fn migrated_std_exe_wrappers_accept_self_in_execute_blocks() {
+    let root = source(
+        "main.bsl",
+        r#"
+namespace app;
+use std.exe;
+fn main() {
+    execute as @a {
+        play_sound(self, "minecraft:block.note_block.bell", "master", 1, 1);
+    };
+}
+"#,
+    );
+    let output = compile_source_modules(&root, &[]);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.as_ref().expect("pack should be emitted");
+    assert!(pack.files.iter().any(|artifact| {
+        artifact
+            .contents
+            .contains("playsound minecraft:block.note_block.bell master @s ~ ~ ~ 1 1")
+    }));
+}
+
+#[test]
+fn migrated_std_exe_wrappers_use_source_templates() {
+    let output = compile_source_modules(
+        &source(
+            "main.bsl",
+            "namespace app;\nuse std.exe;\nfn main() { fill_relative(0, 0, 0, 1, 1, 1); }\n",
+        ),
+        &[],
+    );
+    assert!(output.pack.is_none());
+    assert!(
+        output.diagnostics.iter().any(|diagnostic| {
+            diagnostic.diagnostic.code == "BSL3101"
+                && diagnostic
+                    .diagnostic
+                    .message
+                    .contains("expects 7 argument(s), found 6")
+        }),
+        "{:?}",
+        output.diagnostics
+    );
+}
+
+#[test]
+fn migrated_std_exe_wrappers_preserve_validation_and_literal_rules() {
+    assert_source_error(
+        "namespace app;\nuse std.exe;\nfn main() { fill_relative(0, 0, 0, 1, 1, 1, \"minecraft:not_a_block\"); }\n",
+        "invalid block state",
+    );
+    assert_source_error(
+        "namespace app;\nuse std.exe;\nfn main() { play_sound(@a, \"minecraft:block.note_block.bell\", \"master\", 101, 1); }\n",
+        "sound volume must be an integer from 0 through 100",
+    );
+    assert_source_error(
+        "namespace app;\nuse std.exe;\nconst SOUND = \"minecraft:block.note_block.bell\";\nfn main() { play_sound(@a, SOUND, \"master\", 1, 1); }\n",
+        "the second argument to `play_sound` must be a sound id string",
+    );
+    assert_source_error(
+        "namespace app;\nuse std.exe;\nfn broadcast(sound: Text) { play_sound(@a, sound, \"master\", 1, 1); }\nfn main() { broadcast(\"minecraft:block.note_block.bell\"); }\n",
+        "the second argument to `play_sound` must be a sound id string",
+    );
+    assert_source_error(
+        "namespace app;\nuse std.exe;\nconst KEY = \"health\";\nfn main() { set_entity_score(KEY, 1); }\n",
+        "the first argument to `set_entity_score` must be a key string",
+    );
+}
+
+#[test]
+fn migrated_std_exe_wrappers_can_be_replaced_under_no_std() {
+    let root = source(
+        "main.bsl",
+        "namespace app;\nuse std.exe;\nfn main() { fill_relative(0, 0, 0, 1, 1, 1, \"minecraft:stone\"); }\n",
+    );
+    let replacement = source(
+        "exe.bsl",
+        r"
+namespace std;
+export fill_relative;
+fn fill_relative(x1: const Int, y1: const Int, z1: const Int, x2: const Int, y2: const Int, z2: const Int, block: Text) {
+    __bs_intrinsic_fill_relative(x1, y1, z1, x2, y2, z2, block);
+}
+",
+    );
+    let output = compile_source_modules_with_options(
+        &root,
+        std::slice::from_ref(&replacement),
+        CompileOptions {
+            no_std: true,
+            ..CompileOptions::default()
+        },
+    );
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.as_ref().expect("pack should be emitted");
+    assert!(pack.files.iter().any(|artifact| {
+        artifact
+            .contents
+            .contains("fill ~ ~ ~ ~1 ~1 ~1 minecraft:stone")
+    }));
+}
+
+#[test]
+fn standard_imports_only_reserve_names_imported_by_use() {
+    let imported = source(
+        "main.bsl",
+        "namespace app;\nuse std.exe;\nfn main() { let fill_relative = 1; }\n",
+    );
+    let output = compile_source_modules(&imported, &[]);
+    assert!(output.pack.is_none());
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.diagnostic.code == "BSL3014"),
+        "{:?}",
+        output.diagnostics
+    );
+
+    let qualified = source(
+        "main.bsl",
+        r#"
+namespace app;
+fn fill_relative() { raw { say local; }; }
+fn main() {
+    std.exe.fill_relative(0, 0, 0, 1, 1, 1, "minecraft:stone");
+    fill_relative();
+}
+"#,
+    );
+    let output = compile_source_modules(&qualified, &[]);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output.pack.as_ref().expect("pack should be emitted");
+    assert!(pack.files.iter().any(|artifact| {
+        artifact
+            .contents
+            .contains("fill ~ ~ ~ ~1 ~1 ~1 minecraft:stone")
+    }));
+    assert!(
+        pack.files
+            .iter()
+            .any(|artifact| artifact.contents.contains("say local"))
     );
 }

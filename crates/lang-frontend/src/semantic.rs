@@ -761,6 +761,7 @@ struct Analyzer {
     local_texts: BTreeMap<String, String>,
     local_selectors: BTreeMap<String, String>,
     local_nbt: BTreeMap<String, NbtValue>,
+    template_bindings: BTreeMap<String, TemplateBinding>,
     top_constants: BTreeMap<String, IntExpr>,
     top_constant_values: BTreeMap<String, i32>,
     top_constant_state: BTreeMap<String, u8>,
@@ -815,6 +816,12 @@ enum TemplateArgument {
     ConstInt(i32),
     Selector(String),
     Text(String),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TemplateBinding {
+    span: Span,
+    literal_text: bool,
 }
 
 struct TemplateCall {
@@ -1239,6 +1246,7 @@ impl Analyzer {
             local_texts: BTreeMap::new(),
             local_selectors: BTreeMap::new(),
             local_nbt: BTreeMap::new(),
+            template_bindings: BTreeMap::new(),
             top_constants: BTreeMap::new(),
             top_constant_values: BTreeMap::new(),
             top_constant_state: BTreeMap::new(),
@@ -4007,7 +4015,7 @@ impl Analyzer {
     }
 
     fn check_await(&mut self, statement: &AwaitStmt) -> Option<AnalyzedStmt> {
-        match self.lookup_builtin(&statement.callee) {
+        match self.lookup_await_builtin(&statement.callee) {
             Some(Builtin::Wait) => {}
             Some(
                 Builtin::Tellraw
@@ -4064,11 +4072,8 @@ impl Analyzer {
             );
             return None;
         }
-        if self.definition_namespace == "std"
-            && statement.callee.segments.len() == 1
-            && statement.callee.segments[0].text == "__bs_intrinsic_translate"
-        {
-            return self.check_intrinsic_translate(statement);
+        if let Some(builtin) = self.private_intrinsic(&statement.callee) {
+            return self.check_builtin_call(statement, builtin);
         }
         if statement.callee.segments.len() == 1
             && commands::wrapper_root(&statement.callee.segments[0].text).is_some()
@@ -4210,6 +4215,7 @@ impl Analyzer {
         }
         let diagnostics_before = self.diagnostics.len();
         let mut values = Vec::with_capacity(args.len());
+        let mut bindings = Vec::with_capacity(args.len());
         for (index, (parameter_type, argument)) in
             signature.parameter_types.iter().zip(args).enumerate()
         {
@@ -4258,6 +4264,10 @@ impl Analyzer {
                 )?),
             };
             values.push(value);
+            bindings.push(TemplateBinding {
+                span: argument.span,
+                literal_text: matches!(&argument.value, CallArgValue::Text(_)),
+            });
         }
         if self.template_stack.iter().any(|active| active == name) {
             self.error(
@@ -4291,6 +4301,7 @@ impl Analyzer {
         let saved_texts = std::mem::take(&mut self.local_texts);
         let saved_selectors = std::mem::take(&mut self.local_selectors);
         let saved_nbt = std::mem::take(&mut self.local_nbt);
+        let saved_template_bindings = std::mem::take(&mut self.template_bindings);
         let saved_anchors = std::mem::take(&mut self.anchors);
         let saved_next_local = self.next_local;
         let saved_next_anchor = self.next_anchor;
@@ -4315,7 +4326,9 @@ impl Analyzer {
 
         let mut runtime_arguments = Vec::new();
         let mut binding_failed = false;
-        for (parameter, value) in template.params.iter().zip(values) {
+        for (parameter, (value, binding)) in
+            template.params.iter().zip(values.into_iter().zip(bindings))
+        {
             let parameter_name = parameter.name.text.as_str();
             if !self.validate_variable_name(&parameter.name) {
                 binding_failed = true;
@@ -4363,6 +4376,8 @@ impl Analyzer {
                     self.local_texts.insert(parameter_name.to_owned(), value);
                 }
             }
+            self.template_bindings
+                .insert(parameter_name.to_owned(), binding);
         }
         let statements = self.check_statements(&template.body.statements, &declared);
         if signature.returns_int
@@ -4402,6 +4417,7 @@ impl Analyzer {
         self.local_texts = saved_texts;
         self.local_selectors = saved_selectors;
         self.local_nbt = saved_nbt;
+        self.template_bindings = saved_template_bindings;
         self.anchors = saved_anchors;
         self.next_local = saved_next_local;
         self.next_anchor = saved_next_anchor;
@@ -4673,6 +4689,34 @@ impl Analyzer {
         }
     }
 
+    fn argument_span(&self, argument: &CallArg) -> Span {
+        if self.definition_namespace == "std"
+            && let CallArgValue::Int(IntExpr::Constant(path)) = &argument.value
+            && path.segments.len() == 1
+            && let Some(binding) = self.template_bindings.get(&path.segments[0].text)
+        {
+            return binding.span;
+        }
+        argument.span
+    }
+
+    fn literal_text_argument(&self, argument: &CallArg) -> Option<String> {
+        match &argument.value {
+            CallArgValue::Text(text) => Some(text.clone()),
+            CallArgValue::Int(IntExpr::Constant(path))
+                if self.definition_namespace == "std" && path.segments.len() == 1 =>
+            {
+                let name = &path.segments[0].text;
+                let binding = self.template_bindings.get(name)?;
+                if !binding.literal_text {
+                    return None;
+                }
+                self.local_texts.get(name).cloned()
+            }
+            _ => None,
+        }
+    }
+
     fn check_anchor_destroy(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
         if statement.args.len() != 1 {
             self.error(
@@ -4925,17 +4969,16 @@ impl Analyzer {
             return None;
         }
         let selector = self.resolve_output_selector(&statement.args[0], "play_sound")?;
-        let CallArgValue::Text(sound) = &statement.args[1].value else {
+        let sound_span = self.argument_span(&statement.args[1]);
+        let Some(sound) = self.literal_text_argument(&statement.args[1]) else {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
-                statement.args[1].span,
+                sound_span,
                 "the second argument to `play_sound` must be a sound id string",
             );
             return None;
         };
-        let sound = sound.clone();
-        let sound_span = statement.args[1].span;
         if !is_valid_resource_location(&sound) {
             self.error(
                 codes::INVALID_ARGUMENT,
@@ -4945,17 +4988,16 @@ impl Analyzer {
             );
             return None;
         }
-        let CallArgValue::Text(source) = &statement.args[2].value else {
+        let source_span = self.argument_span(&statement.args[2]);
+        let Some(source) = self.literal_text_argument(&statement.args[2]) else {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
-                statement.args[2].span,
+                source_span,
                 "the third argument to `play_sound` must be a sound source string",
             );
             return None;
         };
-        let source = source.clone();
-        let source_span = statement.args[2].span;
         if !self
             .profile
             .vocabulary
@@ -4974,7 +5016,7 @@ impl Analyzer {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
-                statement.args[3].span,
+                self.argument_span(&statement.args[3]),
                 "the fourth argument to `play_sound` must be a compile-time integer volume",
             );
             return None;
@@ -4984,7 +5026,7 @@ impl Analyzer {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
-                statement.args[4].span,
+                self.argument_span(&statement.args[4]),
                 "the fifth argument to `play_sound` must be a compile-time integer pitch",
             );
             return None;
@@ -4994,7 +5036,7 @@ impl Analyzer {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "const",
-                statement.args[3].span,
+                self.argument_span(&statement.args[3]),
                 "sound volume must be an integer from 0 through 100",
             );
             return None;
@@ -5003,7 +5045,7 @@ impl Analyzer {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "const",
-                statement.args[4].span,
+                self.argument_span(&statement.args[4]),
                 "sound pitch must be an integer from 1 through 100",
             );
             return None;
@@ -5028,21 +5070,21 @@ impl Analyzer {
             );
             return None;
         }
-        let CallArgValue::Text(key) = &statement.args[0].value else {
+        let key_span = self.argument_span(&statement.args[0]);
+        let Some(key) = self.literal_text_argument(&statement.args[0]) else {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
-                statement.args[0].span,
+                key_span,
                 "the first argument to `set_location_score` must be a key string",
             );
             return None;
         };
-        let key = key.clone();
         if !is_valid_state_key(&key) {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
-                statement.args[0].span,
+                key_span,
                 "the `set_location_score` key must contain only lowercase letters, digits, and `_`",
             );
             return None;
@@ -5051,7 +5093,7 @@ impl Analyzer {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
-                statement.args[1].span,
+                self.argument_span(&statement.args[1]),
                 "the second argument to `set_location_score` must be an integer expression",
             );
             return None;
@@ -5075,21 +5117,21 @@ impl Analyzer {
             );
             return None;
         }
-        let CallArgValue::Text(key) = &statement.args[0].value else {
+        let key_span = self.argument_span(&statement.args[0]);
+        let Some(key) = self.literal_text_argument(&statement.args[0]) else {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
-                statement.args[0].span,
+                key_span,
                 "the first argument to `set_entity_score` must be a key string",
             );
             return None;
         };
-        let key = key.clone();
         if !is_valid_state_key(&key) {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
-                statement.args[0].span,
+                key_span,
                 "the `set_entity_score` key must contain only lowercase letters, digits, and `_`",
             );
             return None;
@@ -5098,7 +5140,7 @@ impl Analyzer {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
-                statement.args[1].span,
+                self.argument_span(&statement.args[1]),
                 "the second argument to `set_entity_score` must be an integer expression",
             );
             return None;
@@ -5122,21 +5164,21 @@ impl Analyzer {
             );
             return None;
         }
-        let CallArgValue::Text(key) = &statement.args[0].value else {
+        let key_span = self.argument_span(&statement.args[0]);
+        let Some(key) = self.literal_text_argument(&statement.args[0]) else {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
-                statement.args[0].span,
+                key_span,
                 "the first argument to `set_global_score` must be a key string",
             );
             return None;
         };
-        let key = key.clone();
         if !is_valid_state_key(&key) {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
-                statement.args[0].span,
+                key_span,
                 "the `set_global_score` key must contain only lowercase letters, digits, and `_`",
             );
             return None;
@@ -5145,7 +5187,7 @@ impl Analyzer {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
-                statement.args[1].span,
+                self.argument_span(&statement.args[1]),
                 "the second argument to `set_global_score` must be an integer expression",
             );
             return None;
@@ -5289,7 +5331,7 @@ impl Analyzer {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
-                    argument.span,
+                    self.argument_span(argument),
                     "the first six arguments to `fill_relative` must be compile-time integer offsets",
                 );
                 return None;
@@ -5297,24 +5339,25 @@ impl Analyzer {
             let value = self.evaluate(expression)?;
             offsets[index] = value;
         }
-        let CallArgValue::Text(block) = &statement.args[6].value else {
+        let block_span = self.argument_span(&statement.args[6]);
+        let Some(block) = self.literal_text_argument(&statement.args[6]) else {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
-                statement.args[6].span,
+                block_span,
                 "the seventh argument to `fill_relative` must be a block id string literal",
             );
             return None;
         };
         let valid_block = match self.profile.vocabulary.blocks {
-            BlockVocabulary::Builtin1201 => crate::piston::is_pushable(block).is_some(),
-            BlockVocabulary::Permissive => is_valid_block_state_syntax(block),
+            BlockVocabulary::Builtin1201 => crate::piston::is_pushable(&block).is_some(),
+            BlockVocabulary::Permissive => is_valid_block_state_syntax(&block),
         };
         if !valid_block {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
-                statement.args[6].span,
+                block_span,
                 format!("invalid block state `{block}`"),
             );
             return None;
@@ -5322,7 +5365,7 @@ impl Analyzer {
         Some(AnalyzedStmt::FillRelative {
             from: [offsets[0], offsets[1], offsets[2]],
             to: [offsets[3], offsets[4], offsets[5]],
-            block: block.clone(),
+            block,
             span: statement.span,
         })
     }
@@ -5498,49 +5541,34 @@ impl Analyzer {
         }
     }
 
-    fn check_intrinsic_translate(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
-        if statement.args.len() != 3 {
-            self.error(
-                codes::INVALID_CALL,
-                "type",
-                statement.span,
-                "the private translate intrinsic expects three integer arguments",
-            );
+    fn private_intrinsic(&self, path: &Path) -> Option<Builtin> {
+        if self.definition_namespace != "std" || path.segments.len() != 1 {
             return None;
         }
-        let mut offset = [0_i32; 3];
-        for (index, argument) in statement.args.iter().enumerate() {
-            let CallArgValue::Int(expression) = &argument.value else {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "type",
-                    argument.span,
-                    "the private translate intrinsic expects integer arguments",
-                );
-                return None;
-            };
-            let Some(AnalyzedIntExpr::Literal(value)) = self.analyze_runtime_expr(expression)
-            else {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "const",
-                    argument.span,
-                    "translate offsets must be compile-time integer values",
-                );
-                return None;
-            };
-            offset[index] = value;
+        match path.segments[0].text.as_str() {
+            "__bs_intrinsic_translate" => Some(Builtin::Translate),
+            "__bs_intrinsic_fill_relative" => Some(Builtin::FillRelative),
+            "__bs_intrinsic_play_sound" => Some(Builtin::PlaySound),
+            "__bs_intrinsic_set_location_score" => Some(Builtin::SetLocationScore),
+            "__bs_intrinsic_set_entity_score" => Some(Builtin::SetEntityScore),
+            "__bs_intrinsic_set_global_score" => Some(Builtin::SetGlobalScore),
+            _ => None,
         }
-        Some(AnalyzedStmt::Translate {
-            offset,
-            span: statement.span,
-        })
     }
 
     fn lookup_builtin(&self, path: &Path) -> Option<Builtin> {
+        self.lookup_builtin_with_migrated(path, false)
+    }
+
+    fn lookup_await_builtin(&self, path: &Path) -> Option<Builtin> {
+        self.lookup_builtin_with_migrated(path, true)
+    }
+
+    fn lookup_builtin_with_migrated(&self, path: &Path, allow_migrated: bool) -> Option<Builtin> {
         if !self.allow_builtin_std {
             return None;
         }
+        let allow_migrated = allow_migrated || !self.prevalidated_declarations;
         let segments: Vec<&str> = path
             .segments
             .iter()
@@ -5548,34 +5576,36 @@ impl Analyzer {
             .collect();
         match segments.as_slice() {
             ["tellraw"] if self.imports.contains("std.exe") => Some(Builtin::Tellraw),
-            ["fill_relative"] if self.imports.contains("std.exe") => Some(Builtin::FillRelative),
-            ["translate"]
-                if !self.prevalidated_declarations && self.imports.contains("std.exe") =>
-            {
+            ["fill_relative"] if allow_migrated && self.imports.contains("std.exe") => {
+                Some(Builtin::FillRelative)
+            }
+            ["translate"] if allow_migrated && self.imports.contains("std.exe") => {
                 Some(Builtin::Translate)
             }
             ["actionbar"] if self.imports.contains("std.exe") => Some(Builtin::Actionbar),
-            ["play_sound"] if self.imports.contains("std.exe") => Some(Builtin::PlaySound),
-            ["set_location_score"] if self.imports.contains("std.exe") => {
+            ["play_sound"] if allow_migrated && self.imports.contains("std.exe") => {
+                Some(Builtin::PlaySound)
+            }
+            ["set_location_score"] if allow_migrated && self.imports.contains("std.exe") => {
                 Some(Builtin::SetLocationScore)
             }
-            ["set_entity_score"] if self.imports.contains("std.exe") => {
+            ["set_entity_score"] if allow_migrated && self.imports.contains("std.exe") => {
                 Some(Builtin::SetEntityScore)
             }
-            ["set_global_score"] if self.imports.contains("std.exe") => {
+            ["set_global_score"] if allow_migrated && self.imports.contains("std.exe") => {
                 Some(Builtin::SetGlobalScore)
             }
             ["wait"] if self.imports.contains("std.time") => Some(Builtin::Wait),
             ["std", "exe", "tellraw"] => Some(Builtin::Tellraw),
-            ["std", "exe", "fill_relative"] => Some(Builtin::FillRelative),
-            ["std", "exe", "translate"] if !self.prevalidated_declarations => {
-                Some(Builtin::Translate)
-            }
+            ["std", "exe", "fill_relative"] if allow_migrated => Some(Builtin::FillRelative),
+            ["std", "exe", "translate"] if allow_migrated => Some(Builtin::Translate),
             ["std", "exe", "actionbar"] => Some(Builtin::Actionbar),
-            ["std", "exe", "play_sound"] => Some(Builtin::PlaySound),
-            ["std", "exe", "set_location_score"] => Some(Builtin::SetLocationScore),
-            ["std", "exe", "set_entity_score"] => Some(Builtin::SetEntityScore),
-            ["std", "exe", "set_global_score"] => Some(Builtin::SetGlobalScore),
+            ["std", "exe", "play_sound"] if allow_migrated => Some(Builtin::PlaySound),
+            ["std", "exe", "set_location_score"] if allow_migrated => {
+                Some(Builtin::SetLocationScore)
+            }
+            ["std", "exe", "set_entity_score"] if allow_migrated => Some(Builtin::SetEntityScore),
+            ["std", "exe", "set_global_score"] if allow_migrated => Some(Builtin::SetGlobalScore),
             ["std", "time", "wait"] => Some(Builtin::Wait),
             _ => None,
         }

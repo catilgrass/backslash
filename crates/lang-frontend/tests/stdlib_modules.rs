@@ -242,3 +242,47 @@ fn fully_qualified_wait_auto_links_time_module() {
     );
     assert!(module_ids(&resolution).contains(&"std.time".to_owned()));
 }
+
+#[test]
+fn std_exe_exports_command_wrappers() {
+    let root = source("main.bsl", "namespace app;\nuse std.exe;\nfn main() {}\n");
+    let resolution = resolve_modules("1.20.1", &root, &[]);
+    assert!(
+        resolution.diagnostics.is_empty(),
+        "{:?}",
+        resolution.diagnostics
+    );
+    let module = resolution
+        .modules
+        .iter()
+        .find(|module| module.id.to_string() == "std.exe")
+        .unwrap_or_else(|| panic!("std.exe must be loaded"));
+    for name in [
+        "translate",
+        "fill_relative",
+        "play_sound",
+        "set_location_score",
+        "set_entity_score",
+        "set_global_score",
+    ] {
+        assert!(
+            module.exports.contains(name),
+            "std.exe should export `{name}`: {:?}",
+            module.exports
+        );
+    }
+}
+
+#[test]
+fn standard_exports_conflict_with_local_declarations() {
+    let root = source(
+        "main.bsl",
+        "namespace app;\nuse std.exe;\nfn fill_relative() {}\nfn main() {}\n",
+    );
+    let resolution = resolve_modules("1.20.1", &root, &[]);
+    assert!(
+        has_code(&resolution, codes::IMPORT_CONFLICT),
+        "{:?}",
+        resolution.diagnostics
+    );
+}

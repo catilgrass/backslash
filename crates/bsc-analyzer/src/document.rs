@@ -975,7 +975,7 @@ impl<'a> Resolver<'a> {
                 Some("builtin tellraw(selector, text)")
             }
             "fill_relative" if self.imports.contains("std.exe") => {
-                Some("builtin fill_relative(x1, y1, z1, x2, y2, z2, block)")
+                Some("standard-library fill_relative(x1, y1, z1, x2, y2, z2, block)")
             }
             "translate" if self.imports.contains("std.exe") => {
                 Some("standard-library translate(x, y, z)")
@@ -984,28 +984,30 @@ impl<'a> Resolver<'a> {
                 Some("builtin actionbar(selector, text)")
             }
             "play_sound" if self.imports.contains("std.exe") => {
-                Some("builtin play_sound(selector, sound, source, volume, pitch)")
+                Some("standard-library play_sound(selector, sound, source, volume, pitch)")
             }
             "set_location_score" if self.imports.contains("std.exe") => {
-                Some("builtin set_location_score(key, value)")
+                Some("standard-library set_location_score(key, value)")
             }
             "set_entity_score" if self.imports.contains("std.exe") => {
-                Some("builtin set_entity_score(key, value)")
+                Some("standard-library set_entity_score(key, value)")
             }
             "set_global_score" if self.imports.contains("std.exe") => {
-                Some("builtin set_global_score(key, value)")
+                Some("standard-library set_global_score(key, value)")
             }
             "wait" if self.imports.contains("std.time") => Some("builtin wait(ticks)"),
             "std.exe.tellraw" => Some("builtin tellraw(selector, text)"),
-            "std.exe.fill_relative" => Some("builtin fill_relative(x1, y1, z1, x2, y2, z2, block)"),
+            "std.exe.fill_relative" => {
+                Some("standard-library fill_relative(x1, y1, z1, x2, y2, z2, block)")
+            }
             "std.exe.translate" => Some("standard-library translate(x, y, z)"),
             "std.exe.actionbar" => Some("builtin actionbar(selector, text)"),
             "std.exe.play_sound" => {
-                Some("builtin play_sound(selector, sound, source, volume, pitch)")
+                Some("standard-library play_sound(selector, sound, source, volume, pitch)")
             }
-            "std.exe.set_location_score" => Some("builtin set_location_score(key, value)"),
-            "std.exe.set_entity_score" => Some("builtin set_entity_score(key, value)"),
-            "std.exe.set_global_score" => Some("builtin set_global_score(key, value)"),
+            "std.exe.set_location_score" => Some("standard-library set_location_score(key, value)"),
+            "std.exe.set_entity_score" => Some("standard-library set_entity_score(key, value)"),
+            "std.exe.set_global_score" => Some("standard-library set_global_score(key, value)"),
             "std.time.wait" => Some("builtin wait(ticks)"),
             "anchor.spawn" if self.imports.contains("std.anchor") => {
                 Some("builtin anchor.spawn(x, y, z)")
