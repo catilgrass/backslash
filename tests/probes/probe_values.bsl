@@ -1,6 +1,23 @@
 namespace probe;
 use std.exe;
 
+enum ProbeColor { Red, Green = 5, Blue }
+
+fn identity_value(n: Int) -> Int {
+    return n;
+}
+
+fn enum_probe_value() -> Int {
+    let color = ProbeColor::Blue;
+    let tuned = identity_value(5) as ProbeColor;
+    let numeric = color as Int;
+    let computed = 0;
+    if tuned == ProbeColor::Green && color > ProbeColor::Red {
+        computed = numeric + 3;
+    };
+    return computed;
+}
+
 fn bool_probe_value() -> Int {
     let x = 2;
     let flag = x < 5 && !(x == 0);
@@ -46,5 +63,10 @@ fn main() {
     set_global_score("bool_probe_result", computed);
     raw {
         execute store result score #bool_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.bool_probe_result;
+    };
+    let enum_computed = enum_probe_value();
+    set_global_score("enum_probe_result", enum_computed);
+    raw {
+        execute store result score #enum_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.enum_probe_result;
     };
 }

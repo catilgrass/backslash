@@ -295,6 +295,8 @@ fn collect_expression(
 ) {
     match expression {
         IntExpr::Literal { .. }
+        | IntExpr::BoolLiteral { .. }
+        | IntExpr::EnumVariant { .. }
         | IntExpr::Constant(_)
         | IntExpr::EntityNbtInt { .. }
         | IntExpr::BlockNbtInt { .. }
@@ -310,7 +312,9 @@ fn collect_expression(
         IntExpr::PredicateMatches { condition, .. } => {
             collect_text_expression(condition, context, candidates);
         }
-        IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
+        IntExpr::Neg { operand, .. }
+        | IntExpr::Group { inner: operand, .. }
+        | IntExpr::Cast { value: operand, .. } => {
             collect_expression(operand, context, candidates);
         }
         IntExpr::Binary { left, right, .. } => {

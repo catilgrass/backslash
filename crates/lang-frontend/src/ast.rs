@@ -47,6 +47,8 @@ pub struct Program {
     pub functions: Vec<FnDecl>,
     /// Tick and event hook declarations in source order.
     pub hooks: Vec<HookDecl>,
+    /// Unit enum declarations in source order.
+    pub enums: Vec<EnumDecl>,
 }
 
 /// One `use` declaration.
@@ -363,13 +365,13 @@ impl Eq for NbtExpr {}
 /// One function declaration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FnDecl {
-    /// Whether the function is exported as `namespace:name`.
+    /// Whether the function is public.
     pub public: bool,
     /// Function name.
     pub name: Name,
     /// Function parameters in declaration order.
     pub params: Vec<Param>,
-    /// Return type; omitted means `Void`.
+    /// Return type.
     pub return_type: ValueType,
     /// Function body.
     pub body: Block,
@@ -377,12 +379,34 @@ pub struct FnDecl {
     pub span: Span,
 }
 
-/// Surface value types supported in function signatures.
+/// A C-style unit enum declaration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EnumDecl {
+    /// Enum type name.
+    pub name: Name,
+    /// Variants in declaration order.
+    pub variants: Vec<EnumVariantDecl>,
+    /// Span of the whole declaration.
+    pub span: Span,
+}
+
+/// One unit enum variant.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EnumVariantDecl {
+    /// Variant name.
+    pub name: Name,
+    /// Optional explicit compile-time integer discriminant.
+    pub discriminant: Option<IntExpr>,
+    /// Span of the whole variant declaration.
+    pub span: Span,
+}
+
+/// A function return type.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ValueType {
-    /// Runtime 32-bit integer.
+    /// Runtime `Int` return value.
     Int,
-    /// No returned value.
+    /// No return value.
     Void,
 }
 
@@ -866,13 +890,15 @@ pub struct LetStmt {
     pub span: Span,
 }
 
-/// Surface type annotation for runtime scalar locals.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Surface type annotation for runtime scalar locals and casts.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypeRef {
     /// Runtime 32-bit integer.
     Int,
     /// Runtime boolean.
     Bool,
+    /// A named unit enum type.
+    Named(Path),
 }
 
 /// A runtime value expression.
@@ -1030,7 +1056,7 @@ pub enum IntOp {
     Rem,
 }
 
-/// A compile-time integer expression.
+/// A compile-time or runtime scalar expression.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IntExpr {
     /// A non-negative integer literal.
@@ -1038,6 +1064,31 @@ pub enum IntExpr {
         /// Literal value.
         value: i32,
         /// Source span.
+        span: Span,
+    },
+    /// A `true` or `false` literal.
+    BoolLiteral {
+        /// Literal value.
+        value: bool,
+        /// Source span.
+        span: Span,
+    },
+    /// An enum variant such as `Color::Red` or `Bool::True`.
+    EnumVariant {
+        /// Enum type path.
+        path: Path,
+        /// Variant name.
+        variant: Name,
+        /// Span of the whole variant expression.
+        span: Span,
+    },
+    /// An explicit `value as Type` conversion.
+    Cast {
+        /// Converted expression.
+        value: Box<Self>,
+        /// Target type.
+        ty: TypeRef,
+        /// Span of the whole cast expression.
         span: Span,
     },
     /// A reference to an imported or qualified constant.
@@ -1166,6 +1217,9 @@ impl IntExpr {
     pub const fn span(&self) -> Span {
         match self {
             Self::Literal { span, .. }
+            | Self::BoolLiteral { span, .. }
+            | Self::EnumVariant { span, .. }
+            | Self::Cast { span, .. }
             | Self::Neg { span, .. }
             | Self::Binary { span, .. }
             | Self::Group { span, .. }

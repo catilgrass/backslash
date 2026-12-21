@@ -4,7 +4,7 @@ use crate::{DocumentGraph, DocumentTarget, SourceFile};
 use lang_frontend::modules::{
     ModuleId, ModuleResolution, ModuleSource, ResolvedModule, resolve_modules_with_std,
 };
-use lang_frontend::{ConstDecl, FnDecl, Program, lex, parse_module};
+use lang_frontend::{ConstDecl, EnumDecl, FnDecl, Program, lex, parse_module};
 use std::collections::BTreeMap;
 
 pub struct GraphModules {
@@ -93,6 +93,28 @@ impl GraphModules {
     ) -> Option<(&ResolvedModule, &ConstDecl)> {
         let target = current.imported_names.get(name)?;
         self.exported_constant(target, name)
+    }
+
+    pub fn exported_enum(&self, id: &ModuleId, name: &str) -> Option<(&ResolvedModule, &EnumDecl)> {
+        let module = self.module_by_id(id)?;
+        if !module.type_exports.contains(name) {
+            return None;
+        }
+        module
+            .program
+            .enums
+            .iter()
+            .find(|enumeration| enumeration.name.text == name)
+            .map(|enumeration| (module, enumeration))
+    }
+
+    pub fn imported_enum(
+        &self,
+        current: &ResolvedModule,
+        name: &str,
+    ) -> Option<(&ResolvedModule, &EnumDecl)> {
+        let target = current.imported_type_names.get(name)?;
+        self.exported_enum(target, name)
     }
 }
 

@@ -574,6 +574,17 @@ fn format_expr(expression: &AnalyzedIntExpr) -> String {
         AnalyzedIntExpr::Or(left, right) => {
             format!("or({}, {})", format_expr(left), format_expr(right))
         }
+        AnalyzedIntExpr::EnumCast {
+            value,
+            discriminants,
+        } => {
+            let items = discriminants
+                .iter()
+                .map(i32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("enum_cast({}, [{items}])", format_expr(value))
+        }
         AnalyzedIntExpr::Binary { op, left, right } => {
             let name = match op {
                 IntOp::Add => "add",
@@ -1988,6 +1999,17 @@ fn expression_list_value(value: Value, context: &str) -> Result<Vec<AnalyzedIntE
         .collect()
 }
 
+fn expression_integer_list_value(value: Value, context: &str) -> Result<Vec<i32>, String> {
+    list_value(value, context)?
+        .into_iter()
+        .map(|item| match item {
+            Value::Integer(value) => i32::try_from(value)
+                .map_err(|_| format!("integer `{value}` is out of range for {context}")),
+            _ => Err(format!("expected an integer list for {context}")),
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_lines)]
 fn expression_call(
     name: &str,
@@ -2128,6 +2150,29 @@ fn expression_call(
             one_argument()?,
             context,
         )?))),
+        "enum_cast" => {
+            if argument_count != 2 {
+                return Err(format!(
+                    "`enum_cast` expects a value and discriminant list in {context}, found {argument_count} arguments"
+                ));
+            }
+            let value = expression_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing enum cast value".to_owned())?,
+                context,
+            )?;
+            let discriminants = expression_integer_list_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing enum discriminants".to_owned())?,
+                context,
+            )?;
+            Ok(AnalyzedIntExpr::EnumCast {
+                value: Box::new(value),
+                discriminants,
+            })
+        }
         "and" | "or" => {
             if argument_count != 2 {
                 return Err(format!(

@@ -7,8 +7,8 @@ use crate::{
 };
 use lang_frontend::modules::{ModuleId, ResolvedModule};
 use lang_frontend::{
-    Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, ConstExpr, Diagnostic,
-    ExecuteStmt, FnDecl, HookDecl, IntExpr, NbtExpr, ParamType, Path, PredicateExpr, Program,
+    Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, ConstExpr, Diagnostic, EnumDecl,
+    ExecuteStmt, FnDecl, HookDecl, IntExpr, Name, NbtExpr, ParamType, Path, PredicateExpr, Program,
     RawBlockItem, RawCommandPart, SelectExpr, SelectorValue, Span, StateDecl, Stmt, TextExpr,
     TokenKind, TypeRef, ValueExpr, ValueType, WhileStmt, codes, lex, parse,
 };
@@ -40,6 +40,10 @@ pub enum DocumentSymbolKind {
     Use,
     /// A compile-time constant declaration.
     Constant,
+    /// A unit enum declaration.
+    Enum,
+    /// A unit enum variant.
+    EnumMember,
     /// A function declaration.
     Function,
     /// A function parameter or hook binding.
@@ -546,6 +550,9 @@ fn collect_program(program: &Program) -> Vec<DocumentSymbol> {
     for declaration in &program.constants {
         symbols.push(constant_symbol(declaration));
     }
+    for declaration in &program.enums {
+        symbols.push(enum_symbol(declaration));
+    }
     for declaration in &program.functions {
         symbols.push(function_symbol(declaration));
     }
@@ -585,6 +592,37 @@ const fn type_name(ty: ValueType) -> &'static str {
     match ty {
         ValueType::Int => "Int",
         ValueType::Void => "Void",
+    }
+}
+
+fn enum_symbol(declaration: &EnumDecl) -> DocumentSymbol {
+    let children = declaration
+        .variants
+        .iter()
+        .map(|variant| DocumentSymbol {
+            name: variant.name.text.clone(),
+            detail: variant.discriminant.as_ref().map(|_| "variant".to_owned()),
+            kind: DocumentSymbolKind::EnumMember,
+            range: variant.span,
+            selection_range: variant.name.span,
+            children: Vec::new(),
+        })
+        .collect();
+    DocumentSymbol {
+        name: declaration.name.text.clone(),
+        detail: Some("enum".to_owned()),
+        kind: DocumentSymbolKind::Enum,
+        range: declaration.span,
+        selection_range: declaration.name.span,
+        children,
+    }
+}
+
+fn type_ref_name(ty: &TypeRef) -> String {
+    match ty {
+        TypeRef::Int => "Int".to_owned(),
+        TypeRef::Bool => "Bool".to_owned(),
+        TypeRef::Named(path) => path.joined(),
     }
 }
 
@@ -748,6 +786,8 @@ struct Resolver<'a> {
     occurrences: Vec<DocumentOccurrence>,
     functions: BTreeMap<String, Span>,
     top_constants: BTreeMap<String, Span>,
+    enums: BTreeMap<String, Span>,
+    enum_variants: BTreeMap<(String, String), Span>,
     scopes: Vec<Scope>,
     hook_bindings: BTreeMap<String, Span>,
     hook_primary: Option<Span>,
@@ -797,6 +837,8 @@ impl<'a> Resolver<'a> {
             occurrences: Vec::new(),
             functions: BTreeMap::new(),
             top_constants: BTreeMap::new(),
+            enums: BTreeMap::new(),
+            enum_variants: BTreeMap::new(),
             scopes: Vec::new(),
             hook_bindings: BTreeMap::new(),
             hook_primary: None,
@@ -818,6 +860,19 @@ impl<'a> Resolver<'a> {
             return;
         };
         let scope = Span::new(0, self.source.len());
+        for (name, target) in &current.imported_type_names {
+            if let Some((module, enumeration)) = context.graph.exported_enum(target, name) {
+                self.imported_definitions.push(DocumentDefinition {
+                    name: name.clone(),
+                    kind: DocumentSymbolKind::Enum,
+                    range: enumeration.name.span,
+                    path: Some(module.path.clone()),
+                    scope,
+                    visible_from: 0,
+                    detail: format!("enum {name}"),
+                });
+            }
+        }
         for (name, target) in &current.imported_names {
             if let Some((module, function)) = context.graph.exported_function(target, name) {
                 self.imported_definitions.push(DocumentDefinition {
@@ -863,6 +918,28 @@ impl<'a> Resolver<'a> {
             });
             self.top_constants
                 .insert(declaration.name.text.clone(), range);
+        }
+        for enumeration in &program.enums {
+            let range = enumeration.name.span;
+            self.definitions.push(DocumentDefinition {
+                name: enumeration.name.text.clone(),
+                kind: DocumentSymbolKind::Enum,
+                range,
+                path: None,
+                scope: file_scope,
+                visible_from: 0,
+                detail: format!("enum {}", enumeration.name.text),
+            });
+            self.enums.insert(enumeration.name.text.clone(), range);
+            for variant in &enumeration.variants {
+                self.enum_variants.insert(
+                    (enumeration.name.text.clone(), variant.name.text.clone()),
+                    variant.name.span,
+                );
+                if let Some(discriminant) = &variant.discriminant {
+                    self.walk_int_expr(discriminant);
+                }
+            }
         }
         for function in &program.functions {
             let detail = function_detail(function);
@@ -975,10 +1052,14 @@ impl<'a> Resolver<'a> {
                             ValueBucket::Anchor,
                         );
                     } else {
+                        if let Some(ty) = &declaration.ty {
+                            self.reference_type_ref(ty);
+                        }
                         self.walk_value_expr(&declaration.value);
                         let type_name = match (&declaration.ty, &declaration.value) {
-                            (Some(TypeRef::Bool), _) | (None, ValueExpr::Bool(_)) => "Bool",
-                            _ => "Int",
+                            (Some(ty), _) => type_ref_name(ty),
+                            (None, ValueExpr::Bool(_)) => "Bool".to_owned(),
+                            (None, ValueExpr::Int(_)) => "Int".to_owned(),
                         };
                         self.define_value(
                             &declaration.name.text,
@@ -1185,6 +1266,91 @@ impl<'a> Resolver<'a> {
         });
     }
 
+    fn reference_type_ref(&mut self, ty: &TypeRef) {
+        if let TypeRef::Named(path) = ty {
+            self.reference_type_path(path);
+        }
+    }
+
+    fn reference_type_path(&mut self, path: &Path) {
+        if path.segments.len() == 1 {
+            let segment = &path.segments[0];
+            if let Some(target) = self.enums.get(&segment.text).copied() {
+                self.add_occurrence(&segment.text, path.span, Some(target), None);
+                return;
+            }
+        }
+        if let Some((module, enumeration, name, span)) = self.external_enum_target(path) {
+            let target = ExternalTarget {
+                path: module.path.clone(),
+                range: enumeration.name.span,
+                kind: DocumentSymbolKind::Enum,
+                detail: format!("enum {name}"),
+            };
+            self.add_external_occurrence(&name, span, target);
+            return;
+        }
+        if path.segments.len() == 1 {
+            self.add_occurrence(&path.segments[0].text, path.span, None, None);
+        } else {
+            self.add_occurrence(&path.joined(), path.span, None, None);
+        }
+    }
+
+    fn reference_enum_variant(&mut self, path: &Path, variant: &Name) {
+        self.reference_type_path(path);
+        if path.segments.len() == 1
+            && let Some(target) = self
+                .enum_variants
+                .get(&(path.segments[0].text.clone(), variant.text.clone()))
+                .copied()
+        {
+            self.add_occurrence(&variant.text, variant.span, Some(target), None);
+            return;
+        }
+        if let Some((module, enumeration, name, _)) = self.external_enum_target(path)
+            && let Some(definition) = enumeration
+                .variants
+                .iter()
+                .find(|candidate| candidate.name.text == variant.text)
+        {
+            let target = ExternalTarget {
+                path: module.path.clone(),
+                range: definition.name.span,
+                kind: DocumentSymbolKind::EnumMember,
+                detail: format!("enum variant {name}::{}", variant.text),
+            };
+            self.add_external_occurrence(&variant.text, variant.span, target);
+            return;
+        }
+        let detail = (path.joined() == "Bool")
+            .then(|| format!("builtin enum variant Bool::{}", variant.text));
+        self.add_occurrence(&variant.text, variant.span, None, detail);
+    }
+
+    fn external_enum_target(
+        &self,
+        path: &Path,
+    ) -> Option<(&ResolvedModule, &EnumDecl, String, Span)> {
+        let context = self.module_context?;
+        if path.segments.len() == 1 {
+            let name = &path.segments[0];
+            let current = context.current?;
+            let (module, enumeration) = context.graph.imported_enum(current, &name.text)?;
+            return Some((module, enumeration, name.text.clone(), name.span));
+        }
+        if path.segments.len() == 3 {
+            let id = ModuleId {
+                namespace: path.segments[0].text.clone(),
+                stem: path.segments[1].text.clone(),
+            };
+            let name = &path.segments[2];
+            let (module, enumeration) = context.graph.exported_enum(&id, &name.text)?;
+            return Some((module, enumeration, name.text.clone(), name.span));
+        }
+        None
+    }
+
     fn reference_constant(&mut self, path: &Path) {
         if path.segments.len() == 1 {
             let segment = &path.segments[0];
@@ -1223,6 +1389,7 @@ impl<'a> Resolver<'a> {
     fn walk_int_expr(&mut self, expression: &IntExpr) {
         match expression {
             IntExpr::Literal { .. }
+            | IntExpr::BoolLiteral { .. }
             | IntExpr::EntityNbtInt { .. }
             | IntExpr::BlockNbtInt { .. }
             | IntExpr::EntityScore { .. }
@@ -1236,6 +1403,13 @@ impl<'a> Resolver<'a> {
             IntExpr::EntityCount { selector, .. } => self.walk_selector(selector),
             IntExpr::PredicateMatches { condition, .. } => self.walk_text_expr(condition),
             IntExpr::Constant(path) => self.reference_constant(path),
+            IntExpr::EnumVariant { path, variant, .. } => {
+                self.reference_enum_variant(path, variant);
+            }
+            IntExpr::Cast { value, ty, .. } => {
+                self.walk_int_expr(value);
+                self.reference_type_ref(ty);
+            }
             IntExpr::Call { callee, args, .. } => {
                 self.reference_callee(callee);
                 for argument in args {

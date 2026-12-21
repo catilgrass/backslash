@@ -2,12 +2,12 @@
 
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    ConstExpr, ExecuteStmt, ExportDecl, FnDecl, HookBinding, HookBlockFilter, HookDecl,
-    HookDimensionFilter, HookTextFilter, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name,
-    NbtEntry, NbtExpr, NearestBlockTarget, Param, ParamType, Path, PredicateExpr, ProcStmt,
-    Program, RawBlock, RawBlockItem, RawCommand, RawCommandPart, ReturnStmt, SelectExpr,
-    SelectorValue, StatHookSpec, StateDecl, Stmt, TargetBlockTarget, TextExpr, TypeRef, UseDecl,
-    ValueExpr, ValueType, WhileStmt,
+    ConstExpr, EnumDecl, EnumVariantDecl, ExecuteStmt, ExportDecl, FnDecl, HookBinding,
+    HookBlockFilter, HookDecl, HookDimensionFilter, HookTextFilter, IfStmt, IntExpr, IntOp,
+    LetStmt, LetTextStmt, Name, NbtEntry, NbtExpr, NearestBlockTarget, Param, ParamType, Path,
+    PredicateExpr, ProcStmt, Program, RawBlock, RawBlockItem, RawCommand, RawCommandPart,
+    ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, TargetBlockTarget,
+    TextExpr, TypeRef, UseDecl, ValueExpr, ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{
@@ -254,6 +254,10 @@ impl<'tokens> Parser<'tokens> {
                 if let Some(declaration) = self.parse_hook() {
                     program.hooks.push(declaration);
                 }
+            } else if self.check_keyword(Keyword::Enum) {
+                if let Some(declaration) = self.parse_enum() {
+                    program.enums.push(declaration);
+                }
             } else {
                 break;
             }
@@ -261,9 +265,9 @@ impl<'tokens> Parser<'tokens> {
         if !self.at_eof() {
             let span = self.current().span;
             let expected = if self.module_items {
-                "`namespace`, `use`, `export`, `const`, `fn`, `pub fn`, or `hook`"
+                "`namespace`, `use`, `export`, `const`, `fn`, `pub fn`, `hook`, or `enum`"
             } else {
-                "`namespace`, `use`, `const`, `fn`, `pub fn`, or `hook`"
+                "`namespace`, `use`, `const`, `fn`, `pub fn`, `hook`, or `enum`"
             };
             self.error(
                 codes::SYNTAX,
@@ -813,6 +817,78 @@ impl<'tokens> Parser<'tokens> {
             body,
             span: start.join(end),
         })
+    }
+
+    fn parse_enum(&mut self) -> Option<EnumDecl> {
+        let start = self.current().span;
+        self.bump();
+        let name = self.expect_name("an enum name after `enum`")?;
+        if !self.expect_kind(&TokenKind::LBrace, "`{` after the enum name") {
+            self.synchronize_to_block_or_item();
+            return None;
+        }
+        let mut variants = Vec::new();
+        loop {
+            if self.at_eof() {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "unclosed enum; expected `}`");
+                break;
+            }
+            if self.eat_kind(&TokenKind::RBrace) {
+                break;
+            }
+            let Some(variant_name) = self.expect_name("an enum variant name") else {
+                self.skip_to_enum_end();
+                break;
+            };
+            let variant_span = variant_name.span;
+            let mut end = variant_span;
+            let discriminant = if self.eat_kind(&TokenKind::Equal) {
+                if let Some(expression) = self.parse_int_expr() {
+                    end = expression.span();
+                    Some(expression)
+                } else {
+                    self.skip_to_enum_end();
+                    break;
+                }
+            } else {
+                None
+            };
+            variants.push(EnumVariantDecl {
+                name: variant_name,
+                discriminant,
+                span: variant_span.join(end),
+            });
+            if self.eat_kind(&TokenKind::Comma) {
+                continue;
+            }
+            if self.eat_kind(&TokenKind::RBrace) {
+                break;
+            }
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "expected `,` or `}` after the enum variant",
+            );
+            self.skip_to_enum_end();
+            break;
+        }
+        let end = self.previous_span();
+        Some(EnumDecl {
+            name,
+            variants,
+            span: start.join(end),
+        })
+    }
+
+    fn skip_to_enum_end(&mut self) {
+        while !self.at_eof() {
+            if self.eat_kind(&TokenKind::RBrace) {
+                return;
+            }
+            self.bump();
+        }
     }
 
     fn parse_hook(&mut self) -> Option<HookDecl> {
@@ -1462,22 +1538,7 @@ impl<'tokens> Parser<'tokens> {
         self.bump();
         let name = self.expect_name("a variable name after `let`")?;
         let ty = if self.eat_kind(&TokenKind::Colon) {
-            let type_name = self.expect_name("`Int` or `Bool` after `:`")?;
-            match type_name.text.as_str() {
-                "Int" => Some(TypeRef::Int),
-                "Bool" => Some(TypeRef::Bool),
-                _ => {
-                    self.error(
-                        codes::SYNTAX,
-                        type_name.span,
-                        format!(
-                            "unknown local type `{}`; expected `Int` or `Bool`",
-                            type_name.text
-                        ),
-                    );
-                    return None;
-                }
-            }
+            Some(self.parse_type_ref("a type after `:`")?)
         } else {
             None
         };
@@ -1530,6 +1591,18 @@ impl<'tokens> Parser<'tokens> {
             value,
             span: start.join(before_semicolon),
         })
+    }
+
+    fn parse_type_ref(&mut self, role: &str) -> Option<TypeRef> {
+        let path = self.parse_path(role)?;
+        if path.segments.len() == 1 {
+            match path.segments[0].text.as_str() {
+                "Int" => return Some(TypeRef::Int),
+                "Bool" => return Some(TypeRef::Bool),
+                _ => {}
+            }
+        }
+        Some(TypeRef::Named(path))
     }
 
     fn parse_value_expr(&mut self) -> Option<ValueExpr> {
@@ -2407,21 +2480,6 @@ impl<'tokens> Parser<'tokens> {
     }
 
     fn parse_bool_atom(&mut self) -> Option<Condition> {
-        let start = self.current().span;
-        if self.check_keyword(Keyword::True) {
-            self.bump();
-            return Some(Condition::Bool {
-                value: true,
-                span: start,
-            });
-        }
-        if self.check_keyword(Keyword::False) {
-            self.bump();
-            return Some(Condition::Bool {
-                value: false,
-                span: start,
-            });
-        }
         let expression = self.parse_int_expr()?;
         let span = expression.span();
         Some(Condition::Value { expression, span })
@@ -2652,7 +2710,7 @@ impl<'tokens> Parser<'tokens> {
     }
 
     fn parse_term(&mut self) -> Option<IntExpr> {
-        let mut left = self.parse_factor()?;
+        let mut left = self.parse_cast()?;
         loop {
             let operator = match self.current().kind {
                 TokenKind::Star => IntOp::Mul,
@@ -2661,7 +2719,7 @@ impl<'tokens> Parser<'tokens> {
                 _ => break,
             };
             self.bump();
-            let right = self.parse_factor()?;
+            let right = self.parse_cast()?;
             let span = left.span().join(right.span());
             left = IntExpr::Binary {
                 op: operator,
@@ -2673,6 +2731,21 @@ impl<'tokens> Parser<'tokens> {
         Some(left)
     }
 
+    fn parse_cast(&mut self) -> Option<IntExpr> {
+        let mut expression = self.parse_factor()?;
+        while self.check_keyword(Keyword::As) {
+            self.bump();
+            let ty = self.parse_type_ref("a type after `as`")?;
+            let span = expression.span().join(self.previous_span());
+            expression = IntExpr::Cast {
+                value: Box::new(expression),
+                ty,
+                span,
+            };
+        }
+        Some(expression)
+    }
+
     #[allow(clippy::too_many_lines)]
     fn parse_factor(&mut self) -> Option<IntExpr> {
         let token = self.current().clone();
@@ -2681,6 +2754,13 @@ impl<'tokens> Parser<'tokens> {
                 self.bump();
                 Some(IntExpr::Literal {
                     value: self.integer_literal(value, token.span),
+                    span: token.span,
+                })
+            }
+            TokenKind::Keyword(Keyword::True | Keyword::False) => {
+                self.bump();
+                Some(IntExpr::BoolLiteral {
+                    value: matches!(token.kind, TokenKind::Keyword(Keyword::True)),
                     span: token.span,
                 })
             }
@@ -2707,6 +2787,23 @@ impl<'tokens> Parser<'tokens> {
             }
             TokenKind::Identifier(_) => {
                 let callee = self.parse_path("a constant or function name")?;
+                if self.eat_kind(&TokenKind::DoubleColon) {
+                    let variant = self.expect_name("an enum variant after `::`")?;
+                    let span = callee.span.join(variant.span);
+                    if self.check_kind(&TokenKind::LParen) {
+                        self.error(
+                            codes::SYNTAX,
+                            self.current().span,
+                            "enum variants are unit values and cannot be called",
+                        );
+                        return None;
+                    }
+                    return Some(IntExpr::EnumVariant {
+                        path: callee,
+                        variant,
+                        span,
+                    });
+                }
                 if !self.eat_kind(&TokenKind::LParen) {
                     return Some(IntExpr::Constant(callee));
                 }

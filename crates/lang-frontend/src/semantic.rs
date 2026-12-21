@@ -521,6 +521,13 @@ pub enum AnalyzedIntExpr {
     And(Box<Self>, Box<Self>),
     /// Logical disjunction of two `Bool` values.
     Or(Box<Self>, Box<Self>),
+    /// Runtime `Int` to unit-enum conversion with discriminant validation.
+    EnumCast {
+        /// Source integer expression.
+        value: Box<Self>,
+        /// Sorted valid discriminants of the target enum.
+        discriminants: Vec<i32>,
+    },
     /// Wrapping arithmetic or guarded floor division/remainder.
     Binary {
         /// Operator.
@@ -772,13 +779,14 @@ struct Analyzer {
     prevalidated_declarations: bool,
     allow_builtin_std: bool,
     diagnostics: Vec<Diagnostic>,
-    local_constants: BTreeMap<String, i32>,
+    enums: BTreeMap<String, EnumInfo>,
+    local_constants: BTreeMap<String, ScalarConstant>,
     local_texts: BTreeMap<String, String>,
     local_selectors: BTreeMap<String, String>,
     local_nbt: BTreeMap<String, NbtValue>,
     template_bindings: BTreeMap<String, TemplateBinding>,
     top_constants: BTreeMap<String, IntExpr>,
-    top_constant_values: BTreeMap<String, i32>,
+    top_constant_values: BTreeMap<String, ScalarConstant>,
     top_constant_state: BTreeMap<String, u8>,
     top_texts: BTreeMap<String, TextExpr>,
     top_text_values: BTreeMap<String, String>,
@@ -788,8 +796,7 @@ struct Analyzer {
     top_nbt: BTreeMap<String, NbtExpr>,
     top_nbt_values: BTreeMap<String, NbtValue>,
     top_nbt_state: BTreeMap<String, u8>,
-    variables: BTreeMap<String, u32>,
-    bool_variables: BTreeMap<String, u32>,
+    variables: BTreeMap<String, LocalVariable>,
     next_local: u32,
     current_function: String,
     returns_int: bool,
@@ -818,10 +825,43 @@ struct Analyzer {
     predicate_indices: BTreeMap<String, usize>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum ScalarType {
     Int,
     Bool,
+    Enum(String),
+}
+
+impl ScalarType {
+    fn display(&self) -> String {
+        match self {
+            Self::Int => "Int".to_owned(),
+            Self::Bool => "Bool".to_owned(),
+            Self::Enum(name) => name.rsplit('.').next().unwrap_or(name).to_owned(),
+        }
+    }
+
+    const fn is_enum_like(&self) -> bool {
+        matches!(self, Self::Bool | Self::Enum(_))
+    }
+}
+
+#[derive(Clone, Debug)]
+struct LocalVariable {
+    slot: u32,
+    ty: ScalarType,
+}
+
+#[derive(Clone, Debug)]
+struct ScalarConstant {
+    value: i32,
+    ty: ScalarType,
+}
+
+#[derive(Clone, Debug)]
+struct EnumInfo {
+    variants: BTreeMap<String, i32>,
+    discriminants: Vec<i32>,
 }
 
 #[derive(Clone, Debug)]
@@ -1034,7 +1074,9 @@ impl<'a> TemplateBodyScan<'a> {
                 self.record_call(callee, *span);
                 self.scan_call_args(args);
             }
-            IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
+            IntExpr::Neg { operand, .. }
+            | IntExpr::Group { inner: operand, .. }
+            | IntExpr::Cast { value: operand, .. } => {
                 self.scan_int_expr(operand);
             }
             IntExpr::Binary { left, right, .. } => {
@@ -1043,6 +1085,8 @@ impl<'a> TemplateBodyScan<'a> {
             }
             IntExpr::PredicateMatches { condition, .. } => self.scan_text_expr(condition),
             IntExpr::Literal { .. }
+            | IntExpr::BoolLiteral { .. }
+            | IntExpr::EnumVariant { .. }
             | IntExpr::Constant(_)
             | IntExpr::EntityNbtInt { .. }
             | IntExpr::BlockNbtInt { .. }
@@ -1280,6 +1324,7 @@ impl Analyzer {
             prevalidated_declarations: false,
             allow_builtin_std: true,
             diagnostics: Vec::new(),
+            enums: BTreeMap::new(),
             local_constants: BTreeMap::new(),
             local_texts: BTreeMap::new(),
             local_selectors: BTreeMap::new(),
@@ -1297,7 +1342,6 @@ impl Analyzer {
             top_nbt_values: BTreeMap::new(),
             top_nbt_state: BTreeMap::new(),
             variables: BTreeMap::new(),
-            bool_variables: BTreeMap::new(),
             next_local: 0,
             current_function: String::new(),
             returns_int: false,
@@ -1369,7 +1413,9 @@ impl Analyzer {
                 )
             })
             .collect();
-        self.collect_constants(&program.constants, &declared);
+        self.register_top_constants(&program.constants, &declared);
+        self.collect_enums(&program.enums);
+        self.resolve_top_constants();
         self.collect_templates(&program.functions, &declared);
         let mut functions = Vec::new();
         for function in &program.functions {
@@ -1381,7 +1427,6 @@ impl Analyzer {
             self.local_selectors.clear();
             self.local_nbt.clear();
             self.variables.clear();
-            self.bool_variables.clear();
             self.next_local = 0;
             self.anchors.clear();
             self.next_anchor = 0;
@@ -1649,7 +1694,11 @@ impl Analyzer {
         }
     }
 
-    fn collect_constants(&mut self, constants: &[ConstDecl], functions: &BTreeMap<String, bool>) {
+    fn register_top_constants(
+        &mut self,
+        constants: &[ConstDecl],
+        functions: &BTreeMap<String, bool>,
+    ) {
         self.top_constants.clear();
         self.top_constant_values.clear();
         self.top_constant_state.clear();
@@ -1695,6 +1744,9 @@ impl Analyzer {
                 }
             }
         }
+    }
+
+    fn resolve_top_constants(&mut self) {
         let names: Vec<String> = self.top_constants.keys().cloned().collect();
         for name in names {
             let span = Span::point(0);
@@ -1721,6 +1773,88 @@ impl Analyzer {
         }
     }
 
+    fn collect_enums(&mut self, declarations: &[crate::ast::EnumDecl]) {
+        self.enums.clear();
+        for declaration in declarations {
+            let name = declaration.name.text.clone();
+            if matches!(name.as_str(), "Int" | "Bool" | "Void" | "Selector" | "Text") {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    declaration.name.span,
+                    format!("the built-in type `{name}` cannot be redeclared as an enum"),
+                );
+                continue;
+            }
+            if self.enums.contains_key(&name) {
+                self.error(
+                    codes::DUPLICATE_CONSTANT,
+                    "name",
+                    declaration.name.span,
+                    format!("duplicate enum type `{name}`"),
+                );
+                continue;
+            }
+            let mut variants = BTreeMap::new();
+            let mut discriminants = Vec::new();
+            let mut next = 0_i32;
+            for variant in &declaration.variants {
+                let variant_name = variant.name.text.clone();
+                if variants.contains_key(&variant_name) {
+                    self.error(
+                        codes::DUPLICATE_CONSTANT,
+                        "name",
+                        variant.name.span,
+                        format!("duplicate variant `{variant_name}` in enum `{name}`"),
+                    );
+                    continue;
+                }
+                let value = if let Some(expression) = &variant.discriminant {
+                    match self.evaluate_scalar_compile_time(expression) {
+                        Some((value, ScalarType::Int)) => value,
+                        Some((_, other)) => {
+                            self.error(
+                                codes::INVALID_ARGUMENT,
+                                "type",
+                                expression.span(),
+                                format!(
+                                    "enum discriminants must be `Int`, found `{}`",
+                                    other.display()
+                                ),
+                            );
+                            continue;
+                        }
+                        None => continue,
+                    }
+                } else {
+                    next
+                };
+                if discriminants.contains(&value) {
+                    self.error(
+                        codes::DUPLICATE_CONSTANT,
+                        "name",
+                        variant.name.span,
+                        format!(
+                            "enum variant `{name}::{variant_name}` reuses discriminant {value}"
+                        ),
+                    );
+                    continue;
+                }
+                variants.insert(variant_name, value);
+                discriminants.push(value);
+                next = value.wrapping_add(1);
+            }
+            discriminants.sort_unstable();
+            self.enums.insert(
+                name,
+                EnumInfo {
+                    variants,
+                    discriminants,
+                },
+            );
+        }
+    }
+
     fn validate_constant_name(&mut self, name: &Name) -> bool {
         if let Some(diagnostic) = constant_name_diagnostic(name) {
             self.diagnostics.push(diagnostic);
@@ -1744,7 +1878,6 @@ impl Analyzer {
             || self.local_selectors.contains_key(&name)
             || self.local_nbt.contains_key(&name)
             || self.variables.contains_key(&name)
-            || self.bool_variables.contains_key(&name)
             || self.anchors.contains_key(&name)
             || self.top_constants.contains_key(&name)
             || self.top_texts.contains_key(&name)
@@ -1762,8 +1895,9 @@ impl Analyzer {
         }
         match &declaration.value {
             ConstExpr::Int(expression) => {
-                if let Some(value) = self.evaluate(expression) {
-                    self.local_constants.insert(name, value);
+                if let Some((value, ty)) = self.evaluate_scalar_compile_time(expression) {
+                    self.local_constants
+                        .insert(name, ScalarConstant { value, ty });
                 }
             }
             ConstExpr::Text(expression) => {
@@ -1817,7 +1951,6 @@ impl Analyzer {
                 continue;
             }
             if self.variables.contains_key(name)
-                || self.bool_variables.contains_key(name)
                 || self.anchors.contains_key(name)
                 || self.local_constants.contains_key(name)
                 || self.local_selectors.contains_key(name)
@@ -1838,7 +1971,13 @@ impl Analyzer {
             }
             let slot = self.next_local;
             self.next_local += 1;
-            self.variables.insert(name.to_owned(), slot);
+            self.variables.insert(
+                name.to_owned(),
+                LocalVariable {
+                    slot,
+                    ty: ScalarType::Int,
+                },
+            );
         }
     }
 
@@ -1956,7 +2095,6 @@ impl Analyzer {
         };
         let function_name = format!("__bs_hook_{index}");
         let saved_variables = self.variables.clone();
-        let saved_bool_variables = self.bool_variables.clone();
         let saved_constants = self.local_constants.clone();
         let saved_texts = self.local_texts.clone();
         let saved_selectors = self.local_selectors.clone();
@@ -1975,7 +2113,6 @@ impl Analyzer {
         self.local_selectors.clear();
         self.local_nbt.clear();
         self.variables.clear();
-        self.bool_variables.clear();
         self.anchors.clear();
         self.next_local = 0;
         self.next_anchor = 0;
@@ -1994,7 +2131,13 @@ impl Analyzer {
         for (index, binding) in hook.bindings.iter().enumerate().skip(1) {
             if let Some(name) = &binding.name {
                 let slot = self.next_local;
-                self.variables.insert(name.text.clone(), slot);
+                self.variables.insert(
+                    name.text.clone(),
+                    LocalVariable {
+                        slot,
+                        ty: ScalarType::Int,
+                    },
+                );
                 self.next_local += 1;
                 payloads.push(AnalyzedHookPayloadSlot { index, slot });
             }
@@ -2009,7 +2152,6 @@ impl Analyzer {
         let local_count = self.next_local;
         let anchor_count = self.next_anchor;
         self.variables = saved_variables;
-        self.bool_variables = saved_bool_variables;
         self.local_constants = saved_constants;
         self.local_texts = saved_texts;
         self.local_selectors = saved_selectors;
@@ -2329,7 +2471,6 @@ impl Analyzer {
             return;
         }
         if self.variables.contains_key(name)
-            || self.bool_variables.contains_key(name)
             || self.anchors.contains_key(name)
             || self.local_constants.contains_key(name)
             || self.local_texts.contains_key(name)
@@ -2354,7 +2495,13 @@ impl Analyzer {
         };
         let slot = self.next_local;
         self.next_local += 1;
-        self.variables.insert(name.to_owned(), slot);
+        self.variables.insert(
+            name.to_owned(),
+            LocalVariable {
+                slot,
+                ty: ScalarType::Int,
+            },
+        );
         states.push(AnalyzedState {
             slot,
             initial,
@@ -2369,7 +2516,6 @@ impl Analyzer {
     ) -> Option<AnalyzedStmt> {
         let condition = self.analyze_condition(&statement.condition)?;
         let outer_variables = self.variables.clone();
-        let outer_bool_variables = self.bool_variables.clone();
         let outer_constants = self.local_constants.clone();
         let outer_texts = self.local_texts.clone();
         let outer_selectors = self.local_selectors.clone();
@@ -2378,7 +2524,6 @@ impl Analyzer {
         self.control_depth += 1;
         let then_branch = self.check_statements(&statement.then_branch.statements, declared);
         self.variables = outer_variables.clone();
-        self.bool_variables = outer_bool_variables.clone();
         self.local_constants = outer_constants.clone();
         self.local_texts = outer_texts.clone();
         self.local_selectors = outer_selectors.clone();
@@ -2392,7 +2537,6 @@ impl Analyzer {
             });
         self.control_depth -= 1;
         self.variables = outer_variables;
-        self.bool_variables = outer_bool_variables;
         self.local_constants = outer_constants;
         self.local_texts = outer_texts;
         self.local_selectors = outer_selectors;
@@ -2413,7 +2557,6 @@ impl Analyzer {
     ) -> Option<AnalyzedStmt> {
         let condition = self.analyze_condition(&statement.condition)?;
         let outer_variables = self.variables.clone();
-        let outer_bool_variables = self.bool_variables.clone();
         let outer_constants = self.local_constants.clone();
         let outer_texts = self.local_texts.clone();
         let outer_selectors = self.local_selectors.clone();
@@ -2423,7 +2566,6 @@ impl Analyzer {
         let body = self.check_statements(&statement.body.statements, declared);
         self.control_depth -= 1;
         self.variables = outer_variables;
-        self.bool_variables = outer_bool_variables;
         self.local_constants = outer_constants;
         self.local_texts = outer_texts;
         self.local_selectors = outer_selectors;
@@ -2639,7 +2781,6 @@ impl Analyzer {
         let function = format!("__bs_block_{}", self.block_counter);
         self.block_counter += 1;
         let saved_variables = self.variables.clone();
-        let saved_bool_variables = self.bool_variables.clone();
         let saved_constants = self.local_constants.clone();
         let saved_texts = self.local_texts.clone();
         let saved_selectors = self.local_selectors.clone();
@@ -2652,7 +2793,6 @@ impl Analyzer {
         let saved_control_depth = self.control_depth;
         let saved_in_execute_block = self.in_execute_block;
         self.variables.clear();
-        self.bool_variables.clear();
         self.anchors.clear();
         self.next_local = 0;
         self.next_anchor = 0;
@@ -2676,7 +2816,6 @@ impl Analyzer {
             span: statement.span,
         });
         self.variables = saved_variables;
-        self.bool_variables = saved_bool_variables;
         self.local_constants = saved_constants;
         self.local_texts = saved_texts;
         self.local_selectors = saved_selectors;
@@ -3166,17 +3305,20 @@ impl Analyzer {
     fn selector_bound_uses_runtime_local(&self, value: &IntExpr) -> bool {
         match value {
             IntExpr::Constant(path) => {
-                path.segments.len() == 1
-                    && (self.variables.contains_key(&path.segments[0].text)
-                        || self.bool_variables.contains_key(&path.segments[0].text))
+                path.segments.len() == 1 && self.variables.contains_key(&path.segments[0].text)
             }
-            IntExpr::Neg { operand, .. } => self.selector_bound_uses_runtime_local(operand),
-            IntExpr::Group { inner, .. } => self.selector_bound_uses_runtime_local(inner),
+            IntExpr::Neg { operand, .. }
+            | IntExpr::Group { inner: operand, .. }
+            | IntExpr::Cast { value: operand, .. } => {
+                self.selector_bound_uses_runtime_local(operand)
+            }
             IntExpr::Binary { left, right, .. } => {
                 self.selector_bound_uses_runtime_local(left)
                     || self.selector_bound_uses_runtime_local(right)
             }
             IntExpr::Literal { .. }
+            | IntExpr::BoolLiteral { .. }
+            | IntExpr::EnumVariant { .. }
             | IntExpr::Call { .. }
             | IntExpr::EntityNbtInt { .. }
             | IntExpr::BlockNbtInt { .. }
@@ -3202,17 +3344,7 @@ impl Analyzer {
                 right,
                 span,
             } => {
-                let (left, left_type) = self.analyze_scalar_int_expr(left)?;
-                let (right, right_type) = self.analyze_scalar_int_expr(right)?;
-                if left_type != right_type {
-                    self.error(
-                        codes::INVALID_ARGUMENT,
-                        "type",
-                        *span,
-                        "comparison operands must have the same type",
-                    );
-                    return None;
-                }
+                let (left, right) = self.analyze_comparison_operands(left, right, *span)?;
                 if let (
                     AnalyzedIntExpr::Literal(left_literal),
                     AnalyzedIntExpr::Literal(right_literal),
@@ -3245,17 +3377,44 @@ impl Analyzer {
         }
     }
 
+    fn analyze_comparison_operands(
+        &mut self,
+        left: &IntExpr,
+        right: &IntExpr,
+        span: Span,
+    ) -> Option<(AnalyzedIntExpr, AnalyzedIntExpr)> {
+        let (left, left_type) = self.analyze_scalar_expr(left)?;
+        let (right, right_type) = self.analyze_scalar_expr(right)?;
+        if left_type != right_type {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                span,
+                format!(
+                    "comparison operands must have the same type, found `{}` and `{}`",
+                    left_type.display(),
+                    right_type.display()
+                ),
+            );
+            return None;
+        }
+        Some((left, right))
+    }
+
     fn analyze_bool_value(&mut self, condition: &Condition) -> Option<AnalyzedIntExpr> {
         match condition {
             Condition::Bool { value, .. } => Some(AnalyzedIntExpr::Literal(i32::from(*value))),
             Condition::Value { expression, span } => {
-                let (value, ty) = self.analyze_scalar_int_expr(expression)?;
+                let (value, ty) = self.analyze_scalar_expr(expression)?;
                 if ty != ScalarType::Bool {
                     self.error(
                         codes::INVALID_ARGUMENT,
                         "type",
                         *span,
-                        "condition must be a `Bool` expression",
+                        format!(
+                            "condition must be a `Bool` expression, found `{}`",
+                            ty.display()
+                        ),
                     );
                     return None;
                 }
@@ -3267,17 +3426,7 @@ impl Analyzer {
                 right,
                 span,
             } => {
-                let (left, left_type) = self.analyze_scalar_int_expr(left)?;
-                let (right, right_type) = self.analyze_scalar_int_expr(right)?;
-                if left_type != right_type {
-                    self.error(
-                        codes::INVALID_ARGUMENT,
-                        "type",
-                        *span,
-                        "comparison operands must have the same type",
-                    );
-                    return None;
-                }
+                let (left, right) = self.analyze_comparison_operands(left, right, *span)?;
                 if let (
                     AnalyzedIntExpr::Literal(left_literal),
                     AnalyzedIntExpr::Literal(right_literal),
@@ -3334,25 +3483,496 @@ impl Analyzer {
         }
     }
 
-    fn bool_local_expression(&self, expression: &IntExpr) -> Option<u32> {
-        match expression {
-            IntExpr::Constant(path) if path.segments.len() == 1 => {
-                self.bool_variables.get(&path.segments[0].text).copied()
-            }
-            IntExpr::Group { inner, .. } => self.bool_local_expression(inner),
-            _ => None,
-        }
-    }
-
-    fn analyze_scalar_int_expr(
+    #[allow(clippy::too_many_lines)]
+    fn analyze_scalar_expr(
         &mut self,
         expression: &IntExpr,
     ) -> Option<(AnalyzedIntExpr, ScalarType)> {
-        if let Some(slot) = self.bool_local_expression(expression) {
-            return Some((AnalyzedIntExpr::Local(slot), ScalarType::Bool));
+        match expression {
+            IntExpr::Literal { value, .. } => {
+                Some((AnalyzedIntExpr::Literal(*value), ScalarType::Int))
+            }
+            IntExpr::BoolLiteral { value, .. } => Some((
+                AnalyzedIntExpr::Literal(i32::from(*value)),
+                ScalarType::Bool,
+            )),
+            IntExpr::EnumVariant {
+                path,
+                variant,
+                span: _,
+            } => self
+                .resolve_enum_variant_discriminant(path, variant)
+                .map(|(value, ty)| (AnalyzedIntExpr::Literal(value), ty)),
+            IntExpr::Cast { value, ty, span } => self.analyze_cast(value, ty, *span),
+            IntExpr::Constant(path) => {
+                if path.segments.len() == 1
+                    && let Some(local) = self.variables.get(&path.segments[0].text)
+                {
+                    return Some((AnalyzedIntExpr::Local(local.slot), local.ty.clone()));
+                }
+                if path.segments.len() == 2
+                    && path.segments[0].text == "player"
+                    && path.segments[1].text == "health"
+                    && (self.in_execute_block || self.hook_self_available)
+                {
+                    return Some((AnalyzedIntExpr::PlayerHealth, ScalarType::Int));
+                }
+                if path.segments.len() == 2
+                    && path.segments[0].text == "player"
+                    && path.segments[1].text == "y"
+                    && (self.in_execute_block || self.hook_self_available)
+                {
+                    return Some((AnalyzedIntExpr::PlayerY, ScalarType::Int));
+                }
+                let (value, ty) = self.resolve_scalar_constant(path)?;
+                Some((AnalyzedIntExpr::Literal(value), ty))
+            }
+            IntExpr::Neg { operand, .. } => {
+                let (inner, ty) = self.analyze_scalar_expr(operand)?;
+                if ty != ScalarType::Int {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        operand.span(),
+                        format!("unary `-` expects `Int`, found `{}`", ty.display()),
+                    );
+                    return None;
+                }
+                Some((
+                    match inner {
+                        AnalyzedIntExpr::Literal(value) => {
+                            AnalyzedIntExpr::Literal(value.wrapping_neg())
+                        }
+                        other => AnalyzedIntExpr::Neg(Box::new(other)),
+                    },
+                    ScalarType::Int,
+                ))
+            }
+            IntExpr::Group { inner, .. } => self.analyze_scalar_expr(inner),
+            IntExpr::Binary {
+                op,
+                left,
+                right,
+                span,
+            } => {
+                let (left_value, left_ty) = self.analyze_scalar_expr(left)?;
+                if left_ty != ScalarType::Int {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        left.span(),
+                        format!(
+                            "arithmetic expects `Int` operands, found `{}`",
+                            left_ty.display()
+                        ),
+                    );
+                    return None;
+                }
+                let (right_value, right_ty) = self.analyze_scalar_expr(right)?;
+                if right_ty != ScalarType::Int {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        right.span(),
+                        format!(
+                            "arithmetic expects `Int` operands, found `{}`",
+                            right_ty.display()
+                        ),
+                    );
+                    return None;
+                }
+                if let (
+                    AnalyzedIntExpr::Literal(left_literal),
+                    AnalyzedIntExpr::Literal(right_literal),
+                ) = (&left_value, &right_value)
+                {
+                    return self
+                        .apply_binary(*op, *left_literal, *right_literal, *span)
+                        .map(|value| (AnalyzedIntExpr::Literal(value), ScalarType::Int));
+                }
+                if matches!(op, IntOp::Div | IntOp::Rem)
+                    && matches!(&right_value, AnalyzedIntExpr::Literal(0))
+                {
+                    self.error(
+                        codes::DIVISION_BY_ZERO,
+                        "const",
+                        right.span(),
+                        "division by zero in integer expression",
+                    );
+                    return None;
+                }
+                Some((
+                    AnalyzedIntExpr::Binary {
+                        op: *op,
+                        left: Box::new(left_value),
+                        right: Box::new(right_value),
+                    },
+                    ScalarType::Int,
+                ))
+            }
+            IntExpr::EntityNbtInt { path, span } => {
+                if !is_valid_nbt_path(path) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        "entity_nbt_int expects a nonempty NBT path using letters, digits, `_`, `.`, brackets, quotes, and simple `{...}` filters",
+                    );
+                    return None;
+                }
+                Some((
+                    AnalyzedIntExpr::EntityNbtInt { path: path.clone() },
+                    ScalarType::Int,
+                ))
+            }
+            IntExpr::BlockNbtInt { path, span } => {
+                if !is_valid_nbt_path(path) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        "block_nbt_int expects a nonempty NBT path using letters, digits, `_`, `.`, brackets, quotes, and simple `{...}` filters",
+                    );
+                    return None;
+                }
+                Some((
+                    AnalyzedIntExpr::BlockNbtInt { path: path.clone() },
+                    ScalarType::Int,
+                ))
+            }
+            IntExpr::EntityScore { key, span } => {
+                if !is_valid_state_key(key) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        "entity_score expects a nonempty key of lowercase letters, digits, and `_`",
+                    );
+                    return None;
+                }
+                self.entity_score_keys.insert(key.clone());
+                Some((
+                    AnalyzedIntExpr::EntityScore { key: key.clone() },
+                    ScalarType::Int,
+                ))
+            }
+            IntExpr::EntityCount { selector, .. } => {
+                let selector = self.resolve_selector(selector)?;
+                Some((AnalyzedIntExpr::EntityCount { selector }, ScalarType::Int))
+            }
+            IntExpr::BlockMatches { block, span } => {
+                if !is_valid_block_predicate(block, self.profile) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        "block_matches expects a valid block id with optional `property=value` states",
+                    );
+                    return None;
+                }
+                Some((
+                    AnalyzedIntExpr::BlockMatches {
+                        block: block.clone(),
+                    },
+                    ScalarType::Int,
+                ))
+            }
+            IntExpr::PositionInt { axis, span } => {
+                let index = match axis.as_str() {
+                    "x" => 0,
+                    "y" => 1,
+                    "z" => 2,
+                    _ => {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            *span,
+                            "position_int expects `\"x\"`, `\"y\"`, or `\"z\"`",
+                        );
+                        return None;
+                    }
+                };
+                Some((
+                    AnalyzedIntExpr::PositionInt { axis: index },
+                    ScalarType::Int,
+                ))
+            }
+            IntExpr::LocationScore { key, span } => {
+                if !is_valid_state_key(key) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        "location_score expects a nonempty key of lowercase letters, digits, and `_`",
+                    );
+                    return None;
+                }
+                self.location_score_keys.insert(key.clone());
+                Some((
+                    AnalyzedIntExpr::LocationScore { key: key.clone() },
+                    ScalarType::Int,
+                ))
+            }
+            IntExpr::GlobalScore { key, span } => {
+                if !is_valid_state_key(key) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        "global_score expects a nonempty key of lowercase letters, digits, and `_`",
+                    );
+                    return None;
+                }
+                self.global_score_keys.insert(key.clone());
+                Some((
+                    AnalyzedIntExpr::GlobalScore { key: key.clone() },
+                    ScalarType::Int,
+                ))
+            }
+            IntExpr::PredicateMatches { condition, span } => {
+                let condition = self.evaluate_text_expr(condition)?;
+                let index = self.register_predicate(condition, *span)?;
+                Some((AnalyzedIntExpr::PredicateMatches { index }, ScalarType::Int))
+            }
+            IntExpr::BlockNbtMatches { nbt, span } => {
+                let index = self.block_nbt_predicate(nbt, *span)?;
+                Some((AnalyzedIntExpr::PredicateMatches { index }, ScalarType::Int))
+            }
+            IntExpr::GameTime { .. } => Some((AnalyzedIntExpr::GameTime, ScalarType::Int)),
+            IntExpr::GameRule { rule, span } => {
+                if !is_valid_gamerule_name(rule) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        "gamerule_int expects a nonempty rule name using letters, digits, `_`, `.`, `-`, and `:`",
+                    );
+                    return None;
+                }
+                Some((
+                    AnalyzedIntExpr::GameRule { rule: rule.clone() },
+                    ScalarType::Int,
+                ))
+            }
+            IntExpr::Call { callee, args, span } => self
+                .analyze_int_call(callee, args, *span)
+                .map(|value| (value, ScalarType::Int)),
         }
-        self.analyze_int_runtime_expr(expression)
-            .map(|value| (value, ScalarType::Int))
+    }
+
+    fn resolve_type_ref(&mut self, ty: &TypeRef) -> Option<ScalarType> {
+        match ty {
+            TypeRef::Int => Some(ScalarType::Int),
+            TypeRef::Bool => Some(ScalarType::Bool),
+            TypeRef::Named(path) => self.resolve_type_path(path),
+        }
+    }
+
+    fn resolve_type_path(&mut self, path: &Path) -> Option<ScalarType> {
+        if path.segments.len() == 1 {
+            let name = path.segments[0].text.clone();
+            match name.as_str() {
+                "Int" => return Some(ScalarType::Int),
+                "Bool" => return Some(ScalarType::Bool),
+                _ => {}
+            }
+            if self.enums.contains_key(&name) {
+                return Some(ScalarType::Enum(name));
+            }
+        }
+        let display = path.joined();
+        self.error(
+            codes::UNKNOWN_NAME,
+            "name",
+            path.span,
+            format!("unknown type `{display}`"),
+        );
+        None
+    }
+
+    fn resolve_enum_variant_discriminant(
+        &mut self,
+        path: &Path,
+        variant: &Name,
+    ) -> Option<(i32, ScalarType)> {
+        if path.segments.len() == 1 && path.segments[0].text == "Bool" {
+            let value = match variant.text.as_str() {
+                "False" => 0,
+                "True" => 1,
+                _ => {
+                    self.error(
+                        codes::UNKNOWN_NAME,
+                        "name",
+                        variant.span,
+                        format!("enum `Bool` has no variant `{}`", variant.text),
+                    );
+                    return None;
+                }
+            };
+            return Some((value, ScalarType::Bool));
+        }
+        let name = path.joined();
+        let Some(value) = self
+            .enums
+            .get(&name)
+            .and_then(|info| info.variants.get(&variant.text).copied())
+        else {
+            if self.enums.contains_key(&name) {
+                self.error(
+                    codes::UNKNOWN_NAME,
+                    "name",
+                    variant.span,
+                    format!("enum `{name}` has no variant `{}`", variant.text),
+                );
+            } else {
+                self.error(
+                    codes::UNKNOWN_NAME,
+                    "name",
+                    path.span,
+                    format!("unknown enum type `{name}`"),
+                );
+            }
+            return None;
+        };
+        Some((value, ScalarType::Enum(name)))
+    }
+
+    fn analyze_cast(
+        &mut self,
+        value: &IntExpr,
+        ty: &TypeRef,
+        span: Span,
+    ) -> Option<(AnalyzedIntExpr, ScalarType)> {
+        let (inner, source) = self.analyze_scalar_expr(value)?;
+        let target = self.resolve_type_ref(ty)?;
+        self.convert_cast(inner, &source, &target, span)
+    }
+
+    fn convert_cast(
+        &mut self,
+        value: AnalyzedIntExpr,
+        source: &ScalarType,
+        target: &ScalarType,
+        span: Span,
+    ) -> Option<(AnalyzedIntExpr, ScalarType)> {
+        if *target == ScalarType::Int && source.is_enum_like() {
+            return Some((value, ScalarType::Int));
+        }
+        if *source == ScalarType::Int && target.is_enum_like() {
+            let Some(discriminants) = self.enum_discriminants(target) else {
+                self.error(
+                    codes::UNKNOWN_NAME,
+                    "type",
+                    span,
+                    format!("unknown enum type `{}`", target.display()),
+                );
+                return None;
+            };
+            if let AnalyzedIntExpr::Literal(inner) = &value {
+                if discriminants.contains(inner) {
+                    return Some((AnalyzedIntExpr::Literal(*inner), target.clone()));
+                }
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    span,
+                    format!(
+                        "value {inner} is not a valid discriminant of `{}`",
+                        target.display()
+                    ),
+                );
+                return None;
+            }
+            return Some((
+                AnalyzedIntExpr::EnumCast {
+                    value: Box::new(value),
+                    discriminants,
+                },
+                target.clone(),
+            ));
+        }
+        let message = if source.is_enum_like() && target.is_enum_like() {
+            "`as` cannot convert directly between enum types; convert to `Int` first"
+        } else if source == target {
+            "identity `as` conversions are not supported; `as` converts only between `Int` and a unit enum"
+        } else {
+            "`as` converts only between `Int` and a unit enum"
+        };
+        self.error(codes::INVALID_ARGUMENT, "type", span, message);
+        None
+    }
+
+    fn enum_discriminants(&self, ty: &ScalarType) -> Option<Vec<i32>> {
+        match ty {
+            ScalarType::Bool => Some(vec![0, 1]),
+            ScalarType::Enum(name) => self.enums.get(name).map(|info| info.discriminants.clone()),
+            ScalarType::Int => None,
+        }
+    }
+
+    fn resolve_scalar_constant(&mut self, path: &Path) -> Option<(i32, ScalarType)> {
+        if path.segments.len() == 1 {
+            let name = path.segments[0].text.clone();
+            if let Some(constant) = self.local_constants.get(&name) {
+                return Some((constant.value, constant.ty.clone()));
+            }
+            if self.top_constants.contains_key(&name) {
+                let constant = self.resolve_top_constant(&name, path.span)?;
+                return Some((constant.value, constant.ty));
+            }
+            if self.local_texts.contains_key(&name) || self.top_texts.contains_key(&name) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    path.span,
+                    format!("compile-time text `{name}` cannot be used as an integer"),
+                );
+                return None;
+            }
+            if self.local_nbt.contains_key(&name) || self.top_nbt.contains_key(&name) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    path.span,
+                    format!("NBT constant `{name}` cannot be used as an integer"),
+                );
+                return None;
+            }
+            if self.local_selectors.contains_key(&name) || self.top_selectors.contains_key(&name) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    path.span,
+                    format!("selector constant `{name}` cannot be used as an integer"),
+                );
+                return None;
+            }
+        }
+        let segments: Vec<&str> = path
+            .segments
+            .iter()
+            .map(|name| name.text.as_str())
+            .collect();
+        let value = match segments.as_slice() {
+            ["TICK"] if self.allow_builtin_std && self.imports.contains("std.time") => Some(1),
+            ["SECOND"] if self.allow_builtin_std && self.imports.contains("std.time") => Some(20),
+            ["std", "time", "TICK"] if self.allow_builtin_std => Some(1),
+            ["std", "time", "SECOND"] if self.allow_builtin_std => Some(20),
+            _ => None,
+        };
+        if let Some(value) = value {
+            return Some((value, ScalarType::Int));
+        }
+        let joined = path.joined();
+        let diagnostic = Diagnostic::error(
+            codes::UNKNOWN_NAME,
+            "name",
+            path.span,
+            format!("unknown constant `{joined}`"),
+        )
+        .with_note("declare a `const` name or use `std.time.TICK` and `std.time.SECOND`");
+        self.diagnostics.push(diagnostic);
+        None
     }
 
     fn analyze_value_expr(
@@ -3360,7 +3980,7 @@ impl Analyzer {
         expression: &ValueExpr,
     ) -> Option<(AnalyzedIntExpr, ScalarType)> {
         match expression {
-            ValueExpr::Int(expression) => self.analyze_scalar_int_expr(expression),
+            ValueExpr::Int(expression) => self.analyze_scalar_expr(expression),
             ValueExpr::Bool(condition) => self
                 .analyze_bool_value(condition)
                 .map(|value| (value, ScalarType::Bool)),
@@ -3400,7 +4020,6 @@ impl Analyzer {
             return None;
         }
         if self.variables.contains_key(name)
-            || self.bool_variables.contains_key(name)
             || self.anchors.contains_key(name)
             || self.local_constants.contains_key(name)
             || self.local_texts.contains_key(name)
@@ -3426,10 +4045,10 @@ impl Analyzer {
             return self.check_anchor_spawn(statement, args);
         }
         let (value, actual) = self.analyze_value_expr(&statement.value)?;
-        let expected = statement.ty.map_or(actual, |ty| match ty {
-            TypeRef::Int => ScalarType::Int,
-            TypeRef::Bool => ScalarType::Bool,
-        });
+        let expected = match &statement.ty {
+            Some(ty) => self.resolve_type_ref(ty)?,
+            None => actual.clone(),
+        };
         if expected != actual {
             self.error(
                 codes::INVALID_ARGUMENT,
@@ -3437,34 +4056,21 @@ impl Analyzer {
                 statement.span,
                 format!(
                     "variable `{name}` expects `{}`, found `{}`",
-                    Self::scalar_type_name(expected),
-                    Self::scalar_type_name(actual)
+                    expected.display(),
+                    actual.display()
                 ),
             );
             return None;
         }
         let slot = self.next_local;
         self.next_local += 1;
-        match expected {
-            ScalarType::Int => {
-                self.variables.insert(name.to_owned(), slot);
-            }
-            ScalarType::Bool => {
-                self.bool_variables.insert(name.to_owned(), slot);
-            }
-        }
+        self.variables
+            .insert(name.to_owned(), LocalVariable { slot, ty: expected });
         Some(AnalyzedStmt::Let {
             slot,
             value,
             span: statement.span,
         })
-    }
-
-    const fn scalar_type_name(scalar: ScalarType) -> &'static str {
-        match scalar {
-            ScalarType::Int => "Int",
-            ScalarType::Bool => "Bool",
-        }
     }
 
     fn evaluate_text_expr(&mut self, expression: &TextExpr) -> Option<String> {
@@ -3493,10 +4099,7 @@ impl Analyzer {
                         let value = self.resolve_top_nbt(name, *span)?;
                         return Some(value.to_snbt());
                     }
-                    if self.variables.contains_key(name)
-                        || self.bool_variables.contains_key(name)
-                        || self.anchors.contains_key(name)
-                    {
+                    if self.variables.contains_key(name) || self.anchors.contains_key(name) {
                         self.error(
                             codes::INVALID_ARGUMENT,
                             "type",
@@ -3532,7 +4135,6 @@ impl Analyzer {
             return None;
         }
         if self.variables.contains_key(name)
-            || self.bool_variables.contains_key(name)
             || self.anchors.contains_key(name)
             || self.local_constants.contains_key(name)
             || self.local_texts.contains_key(name)
@@ -3643,11 +4245,7 @@ impl Analyzer {
             );
             return None;
         }
-        let (slot, expected) = if let Some(slot) = self.bool_variables.get(&statement.name.text) {
-            (*slot, ScalarType::Bool)
-        } else if let Some(slot) = self.variables.get(&statement.name.text) {
-            (*slot, ScalarType::Int)
-        } else {
+        let Some(local) = self.variables.get(&statement.name.text).cloned() else {
             self.error(
                 codes::UNKNOWN_VARIABLE,
                 "name",
@@ -3657,7 +4255,7 @@ impl Analyzer {
             return None;
         };
         let (value, actual) = self.analyze_value_expr(&statement.value)?;
-        if expected != actual {
+        if local.ty != actual {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
@@ -3665,221 +4263,31 @@ impl Analyzer {
                 format!(
                     "variable `{}` expects `{}`, found `{}`",
                     statement.name.text,
-                    Self::scalar_type_name(expected),
-                    Self::scalar_type_name(actual)
+                    local.ty.display(),
+                    actual.display()
                 ),
             );
             return None;
         }
         Some(AnalyzedStmt::Assign {
-            slot,
+            slot: local.slot,
             value,
             span: statement.span,
         })
     }
 
-    #[allow(clippy::too_many_lines)]
     fn analyze_int_runtime_expr(&mut self, expression: &IntExpr) -> Option<AnalyzedIntExpr> {
-        if self.bool_local_expression(expression).is_some() {
+        let (value, ty) = self.analyze_scalar_expr(expression)?;
+        if ty != ScalarType::Int {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
                 expression.span(),
-                "expected an `Int` expression, found `Bool`",
+                format!("expected an `Int` expression, found `{}`", ty.display()),
             );
             return None;
         }
-        match expression {
-            IntExpr::Literal { value, .. } => Some(AnalyzedIntExpr::Literal(*value)),
-            IntExpr::Constant(path) => {
-                if path.segments.len() == 1
-                    && let Some(slot) = self.variables.get(&path.segments[0].text)
-                {
-                    return Some(AnalyzedIntExpr::Local(*slot));
-                }
-                if path.segments.len() == 2
-                    && path.segments[0].text == "player"
-                    && path.segments[1].text == "health"
-                    && (self.in_execute_block || self.hook_self_available)
-                {
-                    return Some(AnalyzedIntExpr::PlayerHealth);
-                }
-                if path.segments.len() == 2
-                    && path.segments[0].text == "player"
-                    && path.segments[1].text == "y"
-                    && (self.in_execute_block || self.hook_self_available)
-                {
-                    return Some(AnalyzedIntExpr::PlayerY);
-                }
-                self.evaluate(&IntExpr::Constant(path.clone()))
-                    .map(AnalyzedIntExpr::Literal)
-            }
-            IntExpr::Neg { operand, .. } => {
-                let inner = self.analyze_int_runtime_expr(operand)?;
-                match inner {
-                    AnalyzedIntExpr::Literal(value) => {
-                        Some(AnalyzedIntExpr::Literal(value.wrapping_neg()))
-                    }
-                    other => Some(AnalyzedIntExpr::Neg(Box::new(other))),
-                }
-            }
-            IntExpr::Group { inner, .. } => self.analyze_int_runtime_expr(inner),
-            IntExpr::EntityNbtInt { path, span } => {
-                if !is_valid_nbt_path(path) {
-                    self.error(
-                        codes::INVALID_ARGUMENT,
-                        "type",
-                        *span,
-                        "entity_nbt_int expects a nonempty NBT path using letters, digits, `_`, `.`, brackets, quotes, and simple `{...}` filters",
-                    );
-                    return None;
-                }
-                Some(AnalyzedIntExpr::EntityNbtInt { path: path.clone() })
-            }
-            IntExpr::BlockNbtInt { path, span } => {
-                if !is_valid_nbt_path(path) {
-                    self.error(
-                        codes::INVALID_ARGUMENT,
-                        "type",
-                        *span,
-                        "block_nbt_int expects a nonempty NBT path using letters, digits, `_`, `.`, brackets, quotes, and simple `{...}` filters",
-                    );
-                    return None;
-                }
-                Some(AnalyzedIntExpr::BlockNbtInt { path: path.clone() })
-            }
-            IntExpr::EntityScore { key, span } => {
-                if !is_valid_state_key(key) {
-                    self.error(
-                        codes::INVALID_ARGUMENT,
-                        "type",
-                        *span,
-                        "entity_score expects a nonempty key of lowercase letters, digits, and `_`",
-                    );
-                    return None;
-                }
-                self.entity_score_keys.insert(key.clone());
-                Some(AnalyzedIntExpr::EntityScore { key: key.clone() })
-            }
-            IntExpr::EntityCount { selector, .. } => {
-                let selector = self.resolve_selector(selector)?;
-                Some(AnalyzedIntExpr::EntityCount { selector })
-            }
-            IntExpr::BlockMatches { block, span } => {
-                if !is_valid_block_predicate(block, self.profile) {
-                    self.error(
-                        codes::INVALID_ARGUMENT,
-                        "type",
-                        *span,
-                        "block_matches expects a valid block id with optional `property=value` states",
-                    );
-                    return None;
-                }
-                Some(AnalyzedIntExpr::BlockMatches {
-                    block: block.clone(),
-                })
-            }
-            IntExpr::PositionInt { axis, span } => {
-                let index = match axis.as_str() {
-                    "x" => 0,
-                    "y" => 1,
-                    "z" => 2,
-                    _ => {
-                        self.error(
-                            codes::INVALID_ARGUMENT,
-                            "type",
-                            *span,
-                            "position_int expects `\"x\"`, `\"y\"`, or `\"z\"`",
-                        );
-                        return None;
-                    }
-                };
-                Some(AnalyzedIntExpr::PositionInt { axis: index })
-            }
-            IntExpr::LocationScore { key, span } => {
-                if !is_valid_state_key(key) {
-                    self.error(
-                        codes::INVALID_ARGUMENT,
-                        "type",
-                        *span,
-                        "location_score expects a nonempty key of lowercase letters, digits, and `_`",
-                    );
-                    return None;
-                }
-                self.location_score_keys.insert(key.clone());
-                Some(AnalyzedIntExpr::LocationScore { key: key.clone() })
-            }
-            IntExpr::GlobalScore { key, span } => {
-                if !is_valid_state_key(key) {
-                    self.error(
-                        codes::INVALID_ARGUMENT,
-                        "type",
-                        *span,
-                        "global_score expects a nonempty key of lowercase letters, digits, and `_`",
-                    );
-                    return None;
-                }
-                self.global_score_keys.insert(key.clone());
-                Some(AnalyzedIntExpr::GlobalScore { key: key.clone() })
-            }
-            IntExpr::PredicateMatches { condition, span } => {
-                let condition = self.evaluate_text_expr(condition)?;
-                let index = self.register_predicate(condition, *span)?;
-                Some(AnalyzedIntExpr::PredicateMatches { index })
-            }
-            IntExpr::BlockNbtMatches { nbt, span } => {
-                let index = self.block_nbt_predicate(nbt, *span)?;
-                Some(AnalyzedIntExpr::PredicateMatches { index })
-            }
-            IntExpr::GameTime { .. } => Some(AnalyzedIntExpr::GameTime),
-            IntExpr::GameRule { rule, span } => {
-                if !is_valid_gamerule_name(rule) {
-                    self.error(
-                        codes::INVALID_ARGUMENT,
-                        "type",
-                        *span,
-                        "gamerule_int expects a nonempty rule name using letters, digits, `_`, `.`, `-`, and `:`",
-                    );
-                    return None;
-                }
-                Some(AnalyzedIntExpr::GameRule { rule: rule.clone() })
-            }
-            IntExpr::Call { callee, args, span } => self.analyze_int_call(callee, args, *span),
-            IntExpr::Binary {
-                op,
-                left,
-                right,
-                span,
-            } => {
-                let left_value = self.analyze_int_runtime_expr(left)?;
-                let right_value = self.analyze_int_runtime_expr(right)?;
-                if let (
-                    AnalyzedIntExpr::Literal(left_literal),
-                    AnalyzedIntExpr::Literal(right_literal),
-                ) = (&left_value, &right_value)
-                {
-                    return self
-                        .apply_binary(*op, *left_literal, *right_literal, *span)
-                        .map(AnalyzedIntExpr::Literal);
-                }
-                if matches!(op, IntOp::Div | IntOp::Rem)
-                    && matches!(&right_value, AnalyzedIntExpr::Literal(0))
-                {
-                    self.error(
-                        codes::DIVISION_BY_ZERO,
-                        "const",
-                        right.span(),
-                        "division by zero in integer expression",
-                    );
-                    return None;
-                }
-                Some(AnalyzedIntExpr::Binary {
-                    op: *op,
-                    left: Box::new(left_value),
-                    right: Box::new(right_value),
-                })
-            }
-        }
+        Some(value)
     }
 
     fn analyze_int_call(
@@ -3996,9 +4404,9 @@ impl Analyzer {
         }
     }
 
-    fn resolve_top_constant(&mut self, name: &str, span: Span) -> Option<i32> {
+    fn resolve_top_constant(&mut self, name: &str, span: Span) -> Option<ScalarConstant> {
         if let Some(value) = self.top_constant_values.get(name) {
-            return Some(*value);
+            return Some(value.clone());
         }
         match self.top_constant_state.get(name).copied().unwrap_or(0) {
             1 => {
@@ -4015,12 +4423,15 @@ impl Analyzer {
         }
         let expression = self.top_constants.get(name).cloned()?;
         self.top_constant_state.insert(name.to_owned(), 1);
-        let value = self.evaluate(&expression);
+        let value = self.evaluate_scalar_compile_time(&expression);
         self.top_constant_state.insert(name.to_owned(), 2);
-        if let Some(value) = value {
-            self.top_constant_values.insert(name.to_owned(), value);
+        if let Some((value, ty)) = value {
+            let constant = ScalarConstant { value, ty };
+            self.top_constant_values
+                .insert(name.to_owned(), constant.clone());
+            return Some(constant);
         }
-        value
+        None
     }
 
     fn resolve_top_nbt(&mut self, name: &str, span: Span) -> Option<NbtValue> {
@@ -4557,7 +4968,6 @@ impl Analyzer {
             self.imports = template_imports;
         }
         let saved_variables = std::mem::take(&mut self.variables);
-        let saved_bool_variables = std::mem::take(&mut self.bool_variables);
         let saved_constants = std::mem::take(&mut self.local_constants);
         let saved_texts = std::mem::take(&mut self.local_texts);
         let saved_selectors = std::mem::take(&mut self.local_selectors);
@@ -4596,7 +5006,6 @@ impl Analyzer {
                 continue;
             }
             if self.variables.contains_key(parameter_name)
-                || self.bool_variables.contains_key(parameter_name)
                 || self.anchors.contains_key(parameter_name)
                 || self.local_constants.contains_key(parameter_name)
                 || self.local_texts.contains_key(parameter_name)
@@ -4623,12 +5032,23 @@ impl Analyzer {
                 TemplateArgument::RuntimeInt(argument) => {
                     let slot = self.next_local;
                     self.next_local += 1;
-                    self.variables.insert(parameter_name.to_owned(), slot);
+                    self.variables.insert(
+                        parameter_name.to_owned(),
+                        LocalVariable {
+                            slot,
+                            ty: ScalarType::Int,
+                        },
+                    );
                     runtime_arguments.push(argument);
                 }
                 TemplateArgument::ConstInt(value) => {
-                    self.local_constants
-                        .insert(parameter_name.to_owned(), value);
+                    self.local_constants.insert(
+                        parameter_name.to_owned(),
+                        ScalarConstant {
+                            value,
+                            ty: ScalarType::Int,
+                        },
+                    );
                 }
                 TemplateArgument::Selector(value) => {
                     self.local_selectors
@@ -4675,7 +5095,6 @@ impl Analyzer {
         };
 
         self.variables = saved_variables;
-        self.bool_variables = saved_bool_variables;
         self.local_constants = saved_constants;
         self.local_texts = saved_texts;
         self.local_selectors = saved_selectors;
@@ -4886,10 +5305,7 @@ impl Analyzer {
                     if self.top_selectors.contains_key(name) {
                         return None;
                     }
-                    if self.variables.contains_key(name)
-                        || self.bool_variables.contains_key(name)
-                        || self.anchors.contains_key(name)
-                    {
+                    if self.variables.contains_key(name) || self.anchors.contains_key(name) {
                         self.error(
                             codes::INVALID_ARGUMENT,
                             "type",
@@ -5501,22 +5917,22 @@ impl Analyzer {
 
     fn int_expr_has_runtime_value(&self, expression: &IntExpr) -> bool {
         match expression {
-            IntExpr::Literal { .. } => false,
+            IntExpr::Literal { .. } | IntExpr::BoolLiteral { .. } | IntExpr::EnumVariant { .. } => {
+                false
+            }
             IntExpr::Constant(path) => {
                 if path.segments.len() == 1 {
                     let name = path.segments[0].text.as_str();
-                    return self.variables.contains_key(name)
-                        || self.bool_variables.contains_key(name)
-                        || self.anchors.contains_key(name);
+                    return self.variables.contains_key(name) || self.anchors.contains_key(name);
                 }
                 path.segments.len() == 2
                     && path.segments[0].text == "player"
                     && matches!(path.segments[1].text.as_str(), "health" | "y")
                     && (self.in_execute_block || self.hook_self_available)
             }
-            IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
-                self.int_expr_has_runtime_value(operand)
-            }
+            IntExpr::Neg { operand, .. }
+            | IntExpr::Group { inner: operand, .. }
+            | IntExpr::Cast { value: operand, .. } => self.int_expr_has_runtime_value(operand),
             IntExpr::Binary { left, right, .. } => {
                 self.int_expr_has_runtime_value(left) || self.int_expr_has_runtime_value(right)
             }
@@ -5731,7 +6147,6 @@ impl Analyzer {
                 let name = path.segments[0].text.as_str();
                 let span = argument.span;
                 if self.variables.contains_key(name)
-                    || self.bool_variables.contains_key(name)
                     || self.anchors.contains_key(name)
                     || self.hook_entity_bindings.contains(name)
                 {
@@ -5761,13 +6176,13 @@ impl Analyzer {
                 if self.top_selectors.contains_key(name) {
                     return None;
                 }
-                if let Some(value) = self.local_constants.get(name).copied() {
-                    return Some(value.to_string());
+                if let Some(value) = self.local_constants.get(name) {
+                    return Some(value.value.to_string());
                 }
                 if self.top_constants.contains_key(name) {
                     return self
                         .resolve_top_constant(name, span)
-                        .map(|value| value.to_string());
+                        .map(|value| value.value.to_string());
                 }
                 if self.local_nbt.contains_key(name) || self.top_nbt.contains_key(name) {
                     self.error(
@@ -5981,13 +6396,57 @@ impl Analyzer {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     fn evaluate(&mut self, expression: &IntExpr) -> Option<i32> {
+        let (value, ty) = self.evaluate_scalar_compile_time(expression)?;
+        if ty != ScalarType::Int {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "const",
+                expression.span(),
+                format!(
+                    "expected a compile-time `Int` expression, found `{}`",
+                    ty.display()
+                ),
+            );
+            return None;
+        }
+        Some(value)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn evaluate_scalar_compile_time(&mut self, expression: &IntExpr) -> Option<(i32, ScalarType)> {
         match expression {
-            IntExpr::Literal { value, .. } => Some(*value),
-            IntExpr::Constant(path) => self.resolve_constant(path),
-            IntExpr::Neg { operand, .. } => self.evaluate(operand).map(i32::wrapping_neg),
-            IntExpr::Group { inner, .. } => self.evaluate(inner),
+            IntExpr::Literal { value, .. } => Some((*value, ScalarType::Int)),
+            IntExpr::BoolLiteral { value, .. } => Some((i32::from(*value), ScalarType::Bool)),
+            IntExpr::EnumVariant { path, variant, .. } => {
+                self.resolve_enum_variant_discriminant(path, variant)
+            }
+            IntExpr::Cast { value, ty, span } => {
+                let (inner, source) = self.evaluate_scalar_compile_time(value)?;
+                let target = self.resolve_type_ref(ty)?;
+                let (converted, converted_ty) =
+                    self.convert_cast(AnalyzedIntExpr::Literal(inner), &source, &target, *span)?;
+                if let AnalyzedIntExpr::Literal(value) = converted {
+                    Some((value, converted_ty))
+                } else {
+                    None
+                }
+            }
+            IntExpr::Constant(path) => self.resolve_scalar_constant(path),
+            IntExpr::Neg { operand, .. } => {
+                let (value, ty) = self.evaluate_scalar_compile_time(operand)?;
+                if ty != ScalarType::Int {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        operand.span(),
+                        format!("unary `-` expects `Int`, found `{}`", ty.display()),
+                    );
+                    return None;
+                }
+                Some((value.wrapping_neg(), ScalarType::Int))
+            }
+            IntExpr::Group { inner, .. } => self.evaluate_scalar_compile_time(inner),
             IntExpr::EntityNbtInt { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -6111,74 +6570,36 @@ impl Analyzer {
                 right,
                 span,
             } => {
-                let left_value = self.evaluate(left)?;
-                let right_value = self.evaluate(right)?;
+                let (left_value, left_type) = self.evaluate_scalar_compile_time(left)?;
+                if left_type != ScalarType::Int {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        left.span(),
+                        format!(
+                            "arithmetic expects `Int` operands, found `{}`",
+                            left_type.display()
+                        ),
+                    );
+                    return None;
+                }
+                let (right_value, right_type) = self.evaluate_scalar_compile_time(right)?;
+                if right_type != ScalarType::Int {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        right.span(),
+                        format!(
+                            "arithmetic expects `Int` operands, found `{}`",
+                            right_type.display()
+                        ),
+                    );
+                    return None;
+                }
                 self.apply_binary(*op, left_value, right_value, *span)
+                    .map(|value| (value, ScalarType::Int))
             }
         }
-    }
-
-    fn resolve_constant(&mut self, path: &Path) -> Option<i32> {
-        if path.segments.len() == 1 {
-            let name = path.segments[0].text.clone();
-            if let Some(value) = self.local_constants.get(&name) {
-                return Some(*value);
-            }
-            if self.top_constants.contains_key(&name) {
-                return self.resolve_top_constant(&name, path.span);
-            }
-            if self.local_texts.contains_key(&name) || self.top_texts.contains_key(&name) {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "type",
-                    path.span,
-                    format!("compile-time text `{name}` cannot be used as an integer"),
-                );
-                return None;
-            }
-            if self.local_nbt.contains_key(&name) || self.top_nbt.contains_key(&name) {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "type",
-                    path.span,
-                    format!("NBT constant `{name}` cannot be used as an integer"),
-                );
-                return None;
-            }
-            if self.local_selectors.contains_key(&name) || self.top_selectors.contains_key(&name) {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "type",
-                    path.span,
-                    format!("selector constant `{name}` cannot be used as an integer"),
-                );
-                return None;
-            }
-        }
-        let segments: Vec<&str> = path
-            .segments
-            .iter()
-            .map(|name| name.text.as_str())
-            .collect();
-        let value = match segments.as_slice() {
-            ["TICK"] if self.allow_builtin_std && self.imports.contains("std.time") => Some(1),
-            ["SECOND"] if self.allow_builtin_std && self.imports.contains("std.time") => Some(20),
-            ["std", "time", "TICK"] if self.allow_builtin_std => Some(1),
-            ["std", "time", "SECOND"] if self.allow_builtin_std => Some(20),
-            _ => None,
-        };
-        if value.is_none() {
-            let joined = path.joined();
-            let diagnostic = Diagnostic::error(
-                codes::UNKNOWN_NAME,
-                "name",
-                path.span,
-                format!("unknown constant `{joined}`"),
-            )
-            .with_note("declare a `const` name or use `std.time.TICK` and `std.time.SECOND`");
-            self.diagnostics.push(diagnostic);
-        }
-        value
     }
 }
 
@@ -6333,6 +6754,9 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::GameRule { .. } => {}
         AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
             collect_expression_call(caller, inner, calls);
+        }
+        AnalyzedIntExpr::EnumCast { value, .. } => {
+            collect_expression_call(caller, value, calls);
         }
         AnalyzedIntExpr::Binary { left, right, .. }
         | AnalyzedIntExpr::Compare { left, right, .. }

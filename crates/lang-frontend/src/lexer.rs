@@ -12,6 +12,8 @@ pub enum Keyword {
     Use,
     /// `fn`
     Fn,
+    /// `enum`
+    Enum,
     /// `hook`
     Hook,
     /// `state`
@@ -62,6 +64,7 @@ impl Keyword {
             "namespace" => Self::Namespace,
             "use" => Self::Use,
             "fn" => Self::Fn,
+            "enum" => Self::Enum,
             "hook" => Self::Hook,
             "state" => Self::State,
             "before" => Self::Before,
@@ -133,6 +136,8 @@ pub enum TokenKind {
     Equal,
     /// `:`
     Colon,
+    /// `::`
+    DoubleColon,
     /// `->`
     Arrow,
     /// `<`
@@ -322,6 +327,12 @@ impl<'source> Lexer<'source> {
                 let start = self.position;
                 self.position += 2;
                 self.push(TokenKind::Arrow, Span::new(start, self.position));
+                continue;
+            }
+            if rest.starts_with("::") {
+                let start = self.position;
+                self.position += 2;
+                self.push(TokenKind::DoubleColon, Span::new(start, self.position));
                 continue;
             }
             if let Some((kind, length)) = comparison(rest) {

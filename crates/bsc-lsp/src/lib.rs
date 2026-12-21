@@ -820,6 +820,8 @@ const fn symbol_kind_number(kind: DocumentSymbolKind) -> u32 {
         DocumentSymbolKind::Namespace => 3,
         DocumentSymbolKind::Use => 2,
         DocumentSymbolKind::Constant => 14,
+        DocumentSymbolKind::Enum => 10,
+        DocumentSymbolKind::EnumMember => 22,
         DocumentSymbolKind::Function => 12,
         DocumentSymbolKind::Parameter
         | DocumentSymbolKind::State
@@ -977,6 +979,7 @@ const KEYWORD_COMPLETIONS: &[(&str, u32, &str)] = &[
     ("namespace", 14, "namespace declaration"),
     ("use", 14, "module import"),
     ("const", 14, "compile-time constant"),
+    ("enum", 14, "unit enum declaration"),
     ("fn", 14, "function declaration"),
     ("let", 14, "runtime local"),
     ("if", 14, "conditional branch"),
@@ -1024,6 +1027,8 @@ const fn completion_kind(kind: DocumentSymbolKind) -> u32 {
     match kind {
         DocumentSymbolKind::Function => 3,
         DocumentSymbolKind::Constant => 21,
+        DocumentSymbolKind::Enum => 13,
+        DocumentSymbolKind::EnumMember => 20,
         DocumentSymbolKind::Namespace | DocumentSymbolKind::Use => 9,
         DocumentSymbolKind::Hook => 23,
         DocumentSymbolKind::Parameter
@@ -1285,13 +1290,20 @@ fn valid_rename(name: &str) -> bool {
         "namespace"
             | "use"
             | "const"
+            | "enum"
             | "fn"
+            | "pub"
             | "let"
             | "if"
             | "else"
             | "while"
             | "return"
             | "await"
+            | "execute"
+            | "as"
+            | "at"
+            | "in"
+            | "positioned"
             | "hook"
             | "tick"
             | "before"
@@ -2267,17 +2279,19 @@ fn main() { let broken = missing_name; }
         assert_eq!(binding_edits.len(), 2);
         assert!(binding_edits.iter().all(|edit| edit["newText"] == "actor"));
         assert_eq!(binding_edits[0]["range"]["start"]["line"], 7);
-        let invalid = server.handle(&json!({
-            "jsonrpc": "2.0",
-            "id": 25,
-            "method": "textDocument/rename",
-            "params": {
-                "textDocument": {"uri": uri},
-                "position": position_at(helper_offset),
-                "newName": "let",
-            },
-        }));
-        assert_eq!(invalid[0]["result"], Value::Null);
+        for new_name in ["let", "enum", "as"] {
+            let invalid = server.handle(&json!({
+                "jsonrpc": "2.0",
+                "id": 25,
+                "method": "textDocument/rename",
+                "params": {
+                    "textDocument": {"uri": uri},
+                    "position": position_at(helper_offset),
+                    "newName": new_name,
+                },
+            }));
+            assert_eq!(invalid[0]["result"], Value::Null);
+        }
     }
 
     #[test]

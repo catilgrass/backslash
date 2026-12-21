@@ -192,7 +192,9 @@ const fn compare_ints(op: CompareOp, left: i32, right: i32) -> bool {
 
 fn simplify_expression(expression: &mut AnalyzedIntExpr) -> bool {
     let mut changed = match expression {
-        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => simplify_expression(inner),
+        AnalyzedIntExpr::Neg(inner)
+        | AnalyzedIntExpr::Not(inner)
+        | AnalyzedIntExpr::EnumCast { value: inner, .. } => simplify_expression(inner),
         AnalyzedIntExpr::Binary { left, right, .. }
         | AnalyzedIntExpr::Compare { left, right, .. }
         | AnalyzedIntExpr::And(left, right)
@@ -252,6 +254,15 @@ fn simplified_replacement(expression: &AnalyzedIntExpr) -> Option<AnalyzedIntExp
                 _ => None,
             }
         }
+        AnalyzedIntExpr::EnumCast {
+            value,
+            discriminants,
+        } => match &**value {
+            AnalyzedIntExpr::Literal(inner) if discriminants.contains(inner) => {
+                Some(AnalyzedIntExpr::Literal(*inner))
+            }
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -291,7 +302,9 @@ fn simplified_binary(
 fn is_side_effect_free(expression: &AnalyzedIntExpr) -> bool {
     match expression {
         AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) => true,
-        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => is_side_effect_free(inner),
+        AnalyzedIntExpr::Neg(inner)
+        | AnalyzedIntExpr::Not(inner)
+        | AnalyzedIntExpr::EnumCast { value: inner, .. } => is_side_effect_free(inner),
         AnalyzedIntExpr::Binary { left, right, .. }
         | AnalyzedIntExpr::Compare { left, right, .. }
         | AnalyzedIntExpr::And(left, right)
@@ -789,7 +802,9 @@ fn collect_expression_reads(expression: &AnalyzedIntExpr, reads: &mut BTreeSet<u
         AnalyzedIntExpr::Local(slot) => {
             reads.insert(*slot);
         }
-        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
+        AnalyzedIntExpr::Neg(inner)
+        | AnalyzedIntExpr::Not(inner)
+        | AnalyzedIntExpr::EnumCast { value: inner, .. } => {
             collect_expression_reads(inner, reads);
         }
         AnalyzedIntExpr::Binary { left, right, .. }
@@ -1006,7 +1021,9 @@ fn collect_expression_references(
                 collect_expression_references(argument, scope, block, container, references);
             }
         }
-        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
+        AnalyzedIntExpr::Neg(inner)
+        | AnalyzedIntExpr::Not(inner)
+        | AnalyzedIntExpr::EnumCast { value: inner, .. } => {
             collect_expression_references(inner, scope, block, container, references);
         }
         AnalyzedIntExpr::Binary { left, right, .. }
@@ -1483,7 +1500,9 @@ fn remap_expression(expression: &mut AnalyzedIntExpr, local_base: u32) {
         AnalyzedIntExpr::Local(slot) => {
             *slot += local_base;
         }
-        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
+        AnalyzedIntExpr::Neg(inner)
+        | AnalyzedIntExpr::Not(inner)
+        | AnalyzedIntExpr::EnumCast { value: inner, .. } => {
             remap_expression(inner, local_base);
         }
         AnalyzedIntExpr::Binary { left, right, .. }
@@ -1585,7 +1604,9 @@ fn replace_expression_call(
             }
             replaced
         }
-        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
+        AnalyzedIntExpr::Neg(inner)
+        | AnalyzedIntExpr::Not(inner)
+        | AnalyzedIntExpr::EnumCast { value: inner, .. } => {
             replace_expression_call(inner, target, replacement)
         }
         AnalyzedIntExpr::Binary { left, right, .. }

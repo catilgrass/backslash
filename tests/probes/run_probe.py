@@ -44,6 +44,7 @@ EXPECTED_SCORES = {
     "marker_removed": 1,
     "done": 1,
     "bool_result": 43,
+    "enum_result": 9,
 }
 ERROR_MARKERS = (
     "Failed to load",

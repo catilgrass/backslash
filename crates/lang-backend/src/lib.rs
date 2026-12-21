@@ -830,7 +830,9 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::GameTime
         | AnalyzedIntExpr::GameRule { .. } => true,
         AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) => false,
-        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => uses_player_health(inner),
+        AnalyzedIntExpr::Neg(inner)
+        | AnalyzedIntExpr::Not(inner)
+        | AnalyzedIntExpr::EnumCast { value: inner, .. } => uses_player_health(inner),
         AnalyzedIntExpr::Binary { left, right, .. }
         | AnalyzedIntExpr::Compare { left, right, .. }
         | AnalyzedIntExpr::And(left, right)
@@ -1889,6 +1891,44 @@ fn emit_boolean_expression(
     }
 }
 
+fn emit_enum_cast_operand(
+    lines: &mut Vec<String>,
+    inner: Operand,
+    discriminants: &[i32],
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    if let Operand::Literal(value) = inner {
+        if !discriminants.contains(&value) {
+            lines.push(PROVISIONAL_ENUM_CAST_FAILURE.to_owned());
+        }
+        return Operand::Literal(value);
+    }
+    let source = materialize(lines, inner, function, objective, next_temp);
+    let valid = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {valid} {objective} 0"));
+    for discriminant in discriminants {
+        lines.push(format!(
+            "execute if score {source} {objective} matches {discriminant} run scoreboard players set {valid} {objective} 1"
+        ));
+    }
+    lines.push(format!(
+        "execute if score {valid} {objective} matches 0 run {PROVISIONAL_ENUM_CAST_FAILURE}"
+    ));
+    let destination = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players operation {destination} {objective} = {source} {objective}"
+    ));
+    Operand::Temp(destination)
+}
+
+// WORKAROUND: Phase 2 freezes the shared runtime-failure channel and wording.
+// Until then an invalid enum cast reports one provisional chat line and keeps
+// evaluating; all selectable profiles encode text as JSON.
+const PROVISIONAL_ENUM_CAST_FAILURE: &str =
+    "tellraw @a {\"text\":\"[bsc] runtime failure: enum-cast\"}";
+
 #[allow(clippy::too_many_lines)]
 fn emit_int_expression(
     lines: &mut Vec<String>,
@@ -2061,6 +2101,14 @@ fn emit_int_expression(
                 "scoreboard players operation {destination} {objective} = {result} {target_objective}"
             ));
             Operand::Holder(destination)
+        }
+        AnalyzedIntExpr::EnumCast {
+            value,
+            discriminants,
+        } => {
+            let inner =
+                emit_int_expression(lines, program, value, function, objective, next_temp, false);
+            emit_enum_cast_operand(lines, inner, discriminants, function, objective, next_temp)
         }
         AnalyzedIntExpr::Compare { .. }
         | AnalyzedIntExpr::Not(_)
@@ -2457,6 +2505,22 @@ fn emit_int_expression_optimized(
             ));
             Operand::Temp(destination)
         }
+        AnalyzedIntExpr::EnumCast {
+            value,
+            discriminants,
+        } => {
+            let inner = emit_int_expression_optimized(
+                lines, program, value, function, objective, next_temp,
+            );
+            own_operand(emit_enum_cast_operand(
+                lines,
+                inner,
+                discriminants,
+                function,
+                objective,
+                next_temp,
+            ))
+        }
         AnalyzedIntExpr::Compare { .. }
         | AnalyzedIntExpr::Not(_)
         | AnalyzedIntExpr::And(_, _)
@@ -2469,9 +2533,9 @@ fn emit_int_expression_optimized(
 fn expression_reads_local(expression: &AnalyzedIntExpr, slot: u32) -> bool {
     match expression {
         AnalyzedIntExpr::Local(candidate) => *candidate == slot,
-        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
-            expression_reads_local(inner, slot)
-        }
+        AnalyzedIntExpr::Neg(inner)
+        | AnalyzedIntExpr::Not(inner)
+        | AnalyzedIntExpr::EnumCast { value: inner, .. } => expression_reads_local(inner, slot),
         AnalyzedIntExpr::Binary { left, right, .. }
         | AnalyzedIntExpr::Compare { left, right, .. }
         | AnalyzedIntExpr::And(left, right)
@@ -2488,9 +2552,9 @@ fn expression_reads_local(expression: &AnalyzedIntExpr, slot: u32) -> bool {
 fn expression_contains_call(expression: &AnalyzedIntExpr) -> bool {
     match expression {
         AnalyzedIntExpr::Call { .. } => true,
-        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
-            expression_contains_call(inner)
-        }
+        AnalyzedIntExpr::Neg(inner)
+        | AnalyzedIntExpr::Not(inner)
+        | AnalyzedIntExpr::EnumCast { value: inner, .. } => expression_contains_call(inner),
         AnalyzedIntExpr::Binary { left, right, .. }
         | AnalyzedIntExpr::Compare { left, right, .. }
         | AnalyzedIntExpr::And(left, right)
@@ -2504,9 +2568,9 @@ fn expression_contains_call(expression: &AnalyzedIntExpr) -> bool {
 fn expression_observes_scores(expression: &AnalyzedIntExpr) -> bool {
     match expression {
         AnalyzedIntExpr::PredicateMatches { .. } | AnalyzedIntExpr::EntityCount { .. } => true,
-        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
-            expression_observes_scores(inner)
-        }
+        AnalyzedIntExpr::Neg(inner)
+        | AnalyzedIntExpr::Not(inner)
+        | AnalyzedIntExpr::EnumCast { value: inner, .. } => expression_observes_scores(inner),
         AnalyzedIntExpr::Binary { left, right, .. }
         | AnalyzedIntExpr::Compare { left, right, .. }
         | AnalyzedIntExpr::And(left, right)
@@ -2927,9 +2991,9 @@ impl ScoreTarget<'_> {
             return true;
         }
         match expression {
-            AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
-                self.expression_reads(inner)
-            }
+            AnalyzedIntExpr::Neg(inner)
+            | AnalyzedIntExpr::Not(inner)
+            | AnalyzedIntExpr::EnumCast { value: inner, .. } => self.expression_reads(inner),
             AnalyzedIntExpr::Binary { left, right, .. }
             | AnalyzedIntExpr::Compare { left, right, .. }
             | AnalyzedIntExpr::And(left, right)

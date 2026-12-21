@@ -8,7 +8,7 @@
 use crate::ast::{
     Block, CallArgValue, CallStmt, Condition, ConstExpr, ExecuteStmt, FnDecl, HookDecl, IntExpr,
     Name, NbtExpr, Path, PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr,
-    SelectorValue, Stmt, TextExpr, ValueExpr,
+    SelectorValue, Stmt, TextExpr, TypeRef, ValueExpr,
 };
 use crate::commands;
 use crate::conditional;
@@ -183,6 +183,8 @@ pub fn link_modules_with_std(
         .zip(ranges.iter().cloned())
     {
         let std_imports = standard_imports(&program);
+        let mut export_names = resolved.exports.clone();
+        export_names.extend(resolved.type_exports.iter().cloned());
         modules.push(ModuleData {
             id: resolved.id,
             path: resolved.path,
@@ -193,9 +195,13 @@ pub fn link_modules_with_std(
             std_imports,
             local_symbols: BTreeMap::new(),
             exported_symbols: BTreeMap::new(),
+            local_type_symbols: BTreeMap::new(),
+            exported_type_symbols: BTreeMap::new(),
             imported_names: resolved.imported_names,
-            export_names: resolved.exports,
+            imported_type_names: resolved.imported_type_names,
+            export_names,
             visible: BTreeMap::new(),
+            visible_types: BTreeMap::new(),
             preserve_names: resolved.root,
         });
     }
@@ -214,6 +220,10 @@ pub fn link_modules_with_std(
     let exports_by_id: BTreeMap<ModuleId, BTreeMap<String, SymbolEntry>> = modules
         .iter()
         .map(|module| (module.id.clone(), module.exported_symbols.clone()))
+        .collect();
+    let type_exports_by_id: BTreeMap<ModuleId, BTreeMap<String, String>> = modules
+        .iter()
+        .map(|module| (module.id.clone(), module.exported_type_symbols.clone()))
         .collect();
     let public_functions = collect_public_functions(&modules, &mut diagnostics);
     if has_errors(&diagnostics) {
@@ -234,6 +244,16 @@ pub fn link_modules_with_std(
             }
         }
         module.visible = visible;
+        let mut visible_types = module.local_type_symbols.clone();
+        for (name, target_id) in &module.imported_type_names {
+            if let Some(canonical) = type_exports_by_id
+                .get(target_id)
+                .and_then(|exports| exports.get(name))
+            {
+                visible_types.insert(name.clone(), canonical.clone());
+            }
+        }
+        module.visible_types = visible_types;
     }
 
     let declaration_imports = build_declaration_imports(&modules);
@@ -246,9 +266,11 @@ pub fn link_modules_with_std(
                 path: &module.path,
                 base: module.base,
                 visible: &module.visible,
+                visible_types: &module.visible_types,
                 std_imports: &module.std_imports,
                 public_functions: &public_functions,
                 exports_by_id: &exports_by_id,
+                type_exports_by_id: &type_exports_by_id,
                 diagnostics: &mut diagnostics,
                 preserve_names: module.preserve_names,
             };
@@ -283,11 +305,13 @@ pub fn link_modules_with_std(
         constants: Vec::new(),
         functions: Vec::new(),
         hooks: Vec::new(),
+        enums: Vec::new(),
     };
     for module in modules {
         program.constants.extend(module.program.constants);
         program.functions.extend(module.program.functions);
         program.hooks.extend(module.program.hooks);
+        program.enums.extend(module.program.enums);
     }
 
     ModuleLink {
@@ -478,13 +502,42 @@ fn collect_module_symbols(
         }
     }
 
+    for enumeration in &module.program.enums {
+        let canonical =
+            canonical_constant_name(&module.id, &enumeration.name.text, module.preserve_names);
+        display_names
+            .entry(canonical.clone())
+            .or_insert_with(|| enumeration.name.text.clone());
+        if module
+            .local_type_symbols
+            .contains_key(&enumeration.name.text)
+        {
+            let diagnostic = Diagnostic::error(
+                codes::DUPLICATE_CONSTANT,
+                "name",
+                enumeration.name.span,
+                format!("duplicate enum type `{}`", enumeration.name.text),
+            );
+            diagnostics.push(module_diagnostic(&module.path, module.base, diagnostic));
+        } else {
+            module
+                .local_type_symbols
+                .insert(enumeration.name.text.clone(), canonical);
+        }
+    }
+
     let mut exported = BTreeMap::new();
+    let mut exported_types = BTreeMap::new();
     for name in &module.export_names {
         if let Some(symbol) = module.local_symbols.get(name) {
             exported.insert(name.clone(), symbol.clone());
         }
+        if let Some(canonical) = module.local_type_symbols.get(name) {
+            exported_types.insert(name.clone(), canonical.clone());
+        }
     }
     module.exported_symbols = exported;
+    module.exported_type_symbols = exported_types;
 }
 
 fn collect_public_functions(
@@ -578,9 +631,13 @@ struct ModuleData {
     std_imports: BTreeSet<String>,
     local_symbols: BTreeMap<String, SymbolEntry>,
     exported_symbols: BTreeMap<String, SymbolEntry>,
+    local_type_symbols: BTreeMap<String, String>,
+    exported_type_symbols: BTreeMap<String, String>,
     imported_names: BTreeMap<String, ModuleId>,
+    imported_type_names: BTreeMap<String, ModuleId>,
     export_names: BTreeSet<String>,
     visible: BTreeMap<String, SymbolEntry>,
+    visible_types: BTreeMap<String, String>,
     preserve_names: bool,
 }
 
@@ -599,9 +656,11 @@ struct RewriteContext<'a> {
     path: &'a str,
     base: usize,
     visible: &'a BTreeMap<String, SymbolEntry>,
+    visible_types: &'a BTreeMap<String, String>,
     std_imports: &'a BTreeSet<String>,
     public_functions: &'a BTreeMap<(String, String), PublicFunction>,
     exports_by_id: &'a BTreeMap<ModuleId, BTreeMap<String, SymbolEntry>>,
+    type_exports_by_id: &'a BTreeMap<ModuleId, BTreeMap<String, String>>,
     diagnostics: &'a mut Vec<ModuleDiagnostic>,
     preserve_names: bool,
 }
@@ -614,6 +673,19 @@ impl RewriteContext<'_> {
                 canonical_constant_name(self.module_id, &constant.name.text, self.preserve_names);
             constant.name.text = canonical;
             self.rewrite_const_expr(&mut constant.value, true);
+        }
+        for enumeration in &mut program.enums {
+            let canonical = canonical_constant_name(
+                self.module_id,
+                &enumeration.name.text,
+                self.preserve_names,
+            );
+            enumeration.name.text = canonical;
+            for variant in &mut enumeration.variants {
+                if let Some(discriminant) = &mut variant.discriminant {
+                    self.rewrite_int_expr(discriminant, false);
+                }
+            }
         }
         for function in &mut program.functions {
             self.rewrite_function(function);
@@ -674,6 +746,9 @@ impl RewriteContext<'_> {
             }
             Stmt::Let(variable) => {
                 self.check_local_conflict(&variable.name, LocalKind::Variable);
+                if let Some(ty) = &mut variable.ty {
+                    self.rewrite_type_ref(ty);
+                }
                 self.rewrite_value_expr(&mut variable.value, false);
             }
             Stmt::LetText(variable) => {
@@ -772,6 +847,7 @@ impl RewriteContext<'_> {
     fn rewrite_int_expr(&mut self, expression: &mut IntExpr, allow_std_constants: bool) {
         match expression {
             IntExpr::Literal { .. }
+            | IntExpr::BoolLiteral { .. }
             | IntExpr::EntityNbtInt { .. }
             | IntExpr::BlockNbtInt { .. }
             | IntExpr::EntityScore { .. }
@@ -781,6 +857,11 @@ impl RewriteContext<'_> {
             | IntExpr::GlobalScore { .. }
             | IntExpr::GameTime { .. }
             | IntExpr::GameRule { .. } => {}
+            IntExpr::EnumVariant { path, .. } => self.rewrite_type_path(path),
+            IntExpr::Cast { value, ty, .. } => {
+                self.rewrite_int_expr(value, allow_std_constants);
+                self.rewrite_type_ref(ty);
+            }
             IntExpr::Constant(path) => {
                 self.rewrite_value_path(path, allow_std_constants);
             }
@@ -928,6 +1009,36 @@ impl RewriteContext<'_> {
                 self.rewrite_selector(selector, allow_std_constants);
             }
             ConstExpr::Nbt(nbt) => self.rewrite_nbt_expr(nbt),
+        }
+    }
+
+    fn rewrite_type_ref(&self, ty: &mut TypeRef) {
+        if let TypeRef::Named(path) = ty {
+            self.rewrite_type_path(path);
+        }
+    }
+
+    fn rewrite_type_path(&self, path: &mut Path) {
+        if path.segments.len() == 1 {
+            let name = path.segments[0].text.clone();
+            if let Some(canonical) = self.visible_types.get(&name).cloned() {
+                set_canonical_path(path, &canonical);
+            }
+            return;
+        }
+        if path.segments.len() == 3 {
+            let module_id = ModuleId {
+                namespace: path.segments[0].text.clone(),
+                stem: path.segments[1].text.clone(),
+            };
+            let canonical = self
+                .type_exports_by_id
+                .get(&module_id)
+                .and_then(|exports| exports.get(&path.segments[2].text))
+                .cloned();
+            if let Some(canonical) = canonical {
+                set_canonical_path(path, &canonical);
+            }
         }
     }
 

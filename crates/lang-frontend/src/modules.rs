@@ -71,12 +71,16 @@ pub struct ResolvedModule {
     pub program: Program,
     /// Original source text, including conditional directives.
     pub source: String,
-    /// Valid exported names, deduplicated and sorted.
+    /// Valid exported value-namespace names, deduplicated and sorted.
     pub exports: BTreeSet<String>,
+    /// Valid exported type-namespace names, deduplicated and sorted.
+    pub type_exports: BTreeSet<String>,
     /// Resolved user-module imports in declaration order.
     pub imports: Vec<ModuleId>,
-    /// Imported names mapped to the module that exports them.
+    /// Imported value-namespace names mapped to the module that exports them.
     pub imported_names: BTreeMap<String, ModuleId>,
+    /// Imported type-namespace names mapped to the module that exports them.
+    pub imported_type_names: BTreeMap<String, ModuleId>,
 }
 
 /// Result of resolving a module graph.
@@ -285,8 +289,10 @@ pub fn resolve_modules_with_std(
         return finish_resolution(&paths, file_diagnostics, Vec::new());
     }
 
-    let mut local_names = Vec::with_capacity(parsed_modules.len());
+    let mut local_value_names = Vec::with_capacity(parsed_modules.len());
+    let mut local_type_names = Vec::with_capacity(parsed_modules.len());
     let mut exports = Vec::with_capacity(parsed_modules.len());
+    let mut type_exports = Vec::with_capacity(parsed_modules.len());
     for (index, module) in parsed_modules.iter().enumerate() {
         let mut names = BTreeSet::new();
         for function in &module.program.functions {
@@ -302,6 +308,10 @@ pub fn resolve_modules_with_std(
         }
         for constant in &module.program.constants {
             names.insert(constant.name.text.clone());
+        }
+        let mut type_names = BTreeSet::new();
+        for enumeration in &module.program.enums {
+            type_names.insert(enumeration.name.text.clone());
         }
         let namespace_span = module
             .program
@@ -352,6 +362,7 @@ pub fn resolve_modules_with_std(
 
         let mut seen_exports = BTreeSet::new();
         let mut module_exports = BTreeSet::new();
+        let mut module_type_exports = BTreeSet::new();
         for export in &module.program.exports {
             let name = &export.name.text;
             if !seen_exports.insert(name.clone()) {
@@ -372,7 +383,9 @@ pub fn resolve_modules_with_std(
                 ));
                 continue;
             }
-            if !names.contains(name) {
+            let value_declaration = names.contains(name);
+            let type_declaration = type_names.contains(name);
+            if !value_declaration && !type_declaration {
                 file_diagnostics[index].push(Diagnostic::error(
                     codes::UNKNOWN_NAME,
                     "name",
@@ -381,19 +394,33 @@ pub fn resolve_modules_with_std(
                 ));
                 continue;
             }
-            module_exports.insert(name.clone());
+            if value_declaration {
+                module_exports.insert(name.clone());
+            }
+            if type_declaration {
+                module_type_exports.insert(name.clone());
+            }
         }
-        local_names.push(names);
+        local_value_names.push(names);
+        local_type_names.push(type_names);
         exports.push(module_exports);
+        type_exports.push(module_type_exports);
     }
 
     let export_registry: BTreeMap<ModuleId, BTreeSet<String>> =
         ids.iter().cloned().zip(exports.iter().cloned()).collect();
+    let type_export_registry: BTreeMap<ModuleId, BTreeSet<String>> = ids
+        .iter()
+        .cloned()
+        .zip(type_exports.iter().cloned())
+        .collect();
     let mut imports = Vec::with_capacity(parsed_modules.len());
     let mut imported_names = Vec::with_capacity(parsed_modules.len());
+    let mut imported_type_names = Vec::with_capacity(parsed_modules.len());
     for (index, module) in parsed_modules.iter().enumerate() {
         let mut module_imports = Vec::new();
         let mut module_imported_names = BTreeMap::new();
+        let mut module_imported_type_names = BTreeMap::new();
         let mut seen_paths = BTreeSet::new();
         for declaration in &module.program.uses {
             let path = declaration.path.joined();
@@ -445,7 +472,7 @@ pub fn resolve_modules_with_std(
                 module_imports.push(target.clone());
             }
             for name in target_exports {
-                if local_names[index].contains(name) {
+                if local_value_names[index].contains(name) {
                     file_diagnostics[index].push(Diagnostic::error(
                         codes::IMPORT_CONFLICT,
                         "name",
@@ -465,9 +492,35 @@ pub fn resolve_modules_with_std(
                     module_imported_names.insert(name.clone(), target.clone());
                 }
             }
+            if let Some(target_type_exports) = type_export_registry.get(&target) {
+                for name in target_type_exports {
+                    if local_type_names[index].contains(name) {
+                        file_diagnostics[index].push(Diagnostic::error(
+                            codes::IMPORT_CONFLICT,
+                            "name",
+                            declaration.span,
+                            format!(
+                                "imported type name `{name}` conflicts with a local declaration"
+                            ),
+                        ));
+                    } else if let Some(previous) = module_imported_type_names.get(name) {
+                        file_diagnostics[index].push(Diagnostic::error(
+                            codes::IMPORT_CONFLICT,
+                            "name",
+                            declaration.span,
+                            format!(
+                                "imported type name `{name}` is ambiguous between `{previous}` and `{target}`"
+                            ),
+                        ));
+                    } else {
+                        module_imported_type_names.insert(name.clone(), target.clone());
+                    }
+                }
+            }
         }
         imports.push(module_imports);
         imported_names.push(module_imported_names);
+        imported_type_names.push(module_imported_type_names);
     }
 
     let mut modules = Vec::with_capacity(parsed_modules.len());
@@ -479,8 +532,10 @@ pub fn resolve_modules_with_std(
             program: parsed.program,
             source: parsed.source,
             exports: std::mem::take(&mut exports[index]),
+            type_exports: std::mem::take(&mut type_exports[index]),
             imports: std::mem::take(&mut imports[index]),
             imported_names: std::mem::take(&mut imported_names[index]),
+            imported_type_names: std::mem::take(&mut imported_type_names[index]),
         });
     }
     finish_resolution(&paths, file_diagnostics, modules)
