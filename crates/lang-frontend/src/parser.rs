@@ -3,9 +3,9 @@
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
     ConstExpr, EnumDecl, EnumVariantDecl, ExecuteStmt, ExportDecl, FnDecl, HookBinding,
-    HookBlockFilter, HookDecl, HookDimensionFilter, HookTextFilter, IfStmt, IntExpr, IntOp,
-    LetStmt, LetTextStmt, Name, NbtEntry, NbtExpr, NearestBlockTarget, Param, ParamType, Path,
-    PredicateExpr, ProcStmt, Program, RawBlock, RawBlockItem, RawCommand, RawCommandPart,
+    HookBlockFilter, HookDecl, HookDimensionFilter, HookTextFilter, IfStmt, ImplDecl, IntExpr,
+    IntOp, LetStmt, LetTextStmt, Name, NbtEntry, NbtExpr, NearestBlockTarget, Param, ParamType,
+    Path, PredicateExpr, ProcStmt, Program, RawBlock, RawBlockItem, RawCommand, RawCommandPart,
     ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, StructDecl,
     StructFieldDecl, StructFieldInit, TargetBlockTarget, TextExpr, TypeRef, UseDecl, ValueExpr,
     ValueType, WhileStmt,
@@ -263,6 +263,10 @@ impl<'tokens> Parser<'tokens> {
                 if let Some(declaration) = self.parse_struct() {
                     program.structs.push(declaration);
                 }
+            } else if self.check_keyword(Keyword::Impl) {
+                if let Some(declaration) = self.parse_impl() {
+                    program.impls.push(declaration);
+                }
             } else {
                 break;
             }
@@ -270,9 +274,9 @@ impl<'tokens> Parser<'tokens> {
         if !self.at_eof() {
             let span = self.current().span;
             let expected = if self.module_items {
-                "`namespace`, `use`, `export`, `const`, `fn`, `pub fn`, `hook`, `enum`, or `struct`"
+                "`namespace`, `use`, `export`, `const`, `fn`, `pub fn`, `hook`, `enum`, `struct`, or `impl`"
             } else {
-                "`namespace`, `use`, `const`, `fn`, `pub fn`, `hook`, `enum`, or `struct`"
+                "`namespace`, `use`, `const`, `fn`, `pub fn`, `hook`, `enum`, `struct`, or `impl`"
             };
             self.error(
                 codes::SYNTAX,
@@ -744,6 +748,24 @@ impl<'tokens> Parser<'tokens> {
 
     fn parse_path(&mut self, role: &str) -> Option<Path> {
         let first = self.expect_name(role)?;
+        Some(self.finish_path(first))
+    }
+
+    fn parse_value_path(&mut self, role: &str) -> Option<Path> {
+        let first = if self.check_keyword(Keyword::SelfValue) {
+            let name = Name {
+                text: "self".to_owned(),
+                span: self.current().span,
+            };
+            self.bump();
+            name
+        } else {
+            self.expect_name(role)?
+        };
+        Some(self.finish_path(first))
+    }
+
+    fn finish_path(&mut self, first: Name) -> Path {
         let start = first.span;
         let mut end = first.span;
         let mut segments = vec![first];
@@ -757,13 +779,18 @@ impl<'tokens> Parser<'tokens> {
             end = segment.span;
             segments.push(segment);
         }
-        Some(Path {
+        Path {
             segments,
             span: start.join(end),
-        })
+        }
     }
 
     fn parse_function(&mut self) -> Option<FnDecl> {
+        self.parse_function_decl(false)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn parse_function_decl(&mut self, allow_receiver: bool) -> Option<FnDecl> {
         let start = self.current().span;
         let public = if self.check_keyword(Keyword::Pub) {
             self.bump();
@@ -782,9 +809,36 @@ impl<'tokens> Parser<'tokens> {
         self.bump();
         let name = self.expect_name("a function name after `fn`")?;
         self.expect_kind(&TokenKind::LParen, "`(` after the function name");
+        let mut receiver = None;
+        if allow_receiver && self.check_keyword(Keyword::SelfValue) {
+            let receiver_span = self.current().span;
+            self.bump();
+            receiver = Some(receiver_span);
+            if self.check_kind(&TokenKind::Colon) {
+                self.error(
+                    codes::SYNTAX,
+                    receiver_span,
+                    "methods take `self` by value; write `self` without a type annotation",
+                );
+                self.skip_to_closing_paren();
+            } else if self.eat_kind(&TokenKind::Comma) && self.check_kind(&TokenKind::RParen) {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "expected a parameter after `,`");
+            }
+        }
         let mut params = Vec::new();
         if !self.check_kind(&TokenKind::RParen) {
             loop {
+                if self.check_keyword(Keyword::SelfValue) {
+                    let span = self.current().span;
+                    self.error(
+                        codes::SYNTAX,
+                        span,
+                        "`self` must be the first parameter of a method and takes no type annotation",
+                    );
+                    self.skip_to_closing_paren();
+                    break;
+                }
                 let Some(parameter_name) = self.expect_name("a parameter name") else {
                     self.skip_to_closing_paren();
                     break;
@@ -839,12 +893,90 @@ impl<'tokens> Parser<'tokens> {
         let end = self.previous_span();
         Some(FnDecl {
             public,
+            receiver,
             name,
             params,
             return_type,
             body,
             span: start.join(end),
         })
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn parse_impl(&mut self) -> Option<ImplDecl> {
+        let start = self.current().span;
+        self.bump();
+        let target = self.parse_path("a type name after `impl`")?;
+        if !self.expect_kind(&TokenKind::LBrace, "`{` after the impl type") {
+            self.synchronize_to_block_or_item();
+            return None;
+        }
+        let mut methods = Vec::new();
+        loop {
+            if self.at_eof() {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "unclosed impl; expected `}`");
+                break;
+            }
+            if self.eat_kind(&TokenKind::RBrace) {
+                break;
+            }
+            if self.check_keyword(Keyword::Pub) {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "impl methods cannot be `pub`; `pub` only marks top-level Minecraft functions",
+                );
+                self.bump();
+                if !self.check_keyword(Keyword::Fn) {
+                    let span = self.current().span;
+                    self.error(codes::SYNTAX, span, "expected `fn` after `pub`");
+                    self.skip_to_impl_end();
+                    break;
+                }
+            }
+            if !self.check_keyword(Keyword::Fn) {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "expected `fn` or `}` in impl block");
+                self.skip_to_impl_end();
+                break;
+            }
+            if let Some(method) = self.parse_function_decl(true) {
+                methods.push(method);
+            } else {
+                self.skip_to_impl_end();
+                break;
+            }
+        }
+        let end = self.previous_span();
+        Some(ImplDecl {
+            target,
+            methods,
+            span: start.join(end),
+        })
+    }
+
+    fn skip_to_impl_end(&mut self) {
+        let mut depth = 1_usize;
+        while !self.at_eof() {
+            match self.current().kind {
+                TokenKind::LBrace => {
+                    depth += 1;
+                    self.bump();
+                }
+                TokenKind::RBrace => {
+                    depth -= 1;
+                    self.bump();
+                    if depth == 0 {
+                        return;
+                    }
+                }
+                _ => {
+                    self.bump();
+                }
+            }
+        }
     }
 
     fn parse_enum(&mut self) -> Option<EnumDecl> {
@@ -1599,7 +1731,10 @@ impl<'tokens> Parser<'tokens> {
     }
 
     fn is_assignment_start(&self) -> bool {
-        if !matches!(self.current().kind, TokenKind::Identifier(_)) {
+        if !matches!(
+            self.current().kind,
+            TokenKind::Identifier(_) | TokenKind::Keyword(Keyword::SelfValue)
+        ) {
             return false;
         }
         let mut index = self.position + 1;
@@ -1687,7 +1822,7 @@ impl<'tokens> Parser<'tokens> {
 
     fn parse_assignment(&mut self) -> Option<AssignStmt> {
         let start = self.current().span;
-        let target = self.parse_path("a variable name")?;
+        let target = self.parse_value_path("a variable name")?;
         let mut segments = target.segments.into_iter();
         let name = segments.next()?;
         let fields: Vec<Name> = segments.collect();
@@ -2664,9 +2799,20 @@ impl<'tokens> Parser<'tokens> {
     #[allow(clippy::too_many_lines)]
     fn parse_call_statement(&mut self) -> Option<CallStmt> {
         let start = self.current().span;
-        let Some(callee) = self.parse_path("a function name") else {
+        let Some(mut callee) = self.parse_value_path("a function name") else {
             self.skip_to_statement_end();
             return None;
+        };
+        let associated = if self.eat_kind(&TokenKind::DoubleColon) {
+            let Some(name) = self.expect_name("an associated function name after `::`") else {
+                self.skip_to_statement_end();
+                return None;
+            };
+            callee.span = callee.span.join(name.span);
+            callee.segments.push(name);
+            true
+        } else {
+            false
         };
         if !self.expect_kind(&TokenKind::LParen, "`(` after the function name") {
             self.skip_statement();
@@ -2713,8 +2859,44 @@ impl<'tokens> Parser<'tokens> {
         Some(CallStmt {
             callee,
             args,
+            associated,
             span: start.join(before_semicolon),
         })
+    }
+
+    fn parse_call_arguments(&mut self) -> Option<Vec<CallArg>> {
+        let mut args = Vec::new();
+        if self.check_kind(&TokenKind::RParen) {
+            self.bump();
+            return Some(args);
+        }
+        loop {
+            if self.at_eof() {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "unclosed function call; expected `)`");
+                return None;
+            }
+            let argument = self.parse_call_argument()?;
+            args.push(argument);
+            if self.eat_kind(&TokenKind::Comma) {
+                if self.check_kind(&TokenKind::RParen) {
+                    let span = self.current().span;
+                    self.error(codes::SYNTAX, span, "expected an argument after `,`");
+                    return None;
+                }
+                continue;
+            }
+            if self.eat_kind(&TokenKind::RParen) {
+                return Some(args);
+            }
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "expected `,` or `)` in the argument list",
+            );
+            return None;
+        }
     }
 
     fn parse_call_argument(&mut self) -> Option<CallArg> {
@@ -2745,7 +2927,7 @@ impl<'tokens> Parser<'tokens> {
                         CallArgValue::Text(text)
                     }
                 }
-                TokenKind::Keyword(Keyword::SelfValue) => {
+                TokenKind::Keyword(Keyword::SelfValue) if !self.self_starts_value_expression() => {
                     self.bump();
                     CallArgValue::SelfValue
                 }
@@ -2901,6 +3083,16 @@ impl<'tokens> Parser<'tokens> {
     fn parse_factor(&mut self) -> Option<IntExpr> {
         let token = self.current().clone();
         let expression = match token.kind {
+            TokenKind::Keyword(Keyword::SelfValue) => {
+                self.bump();
+                IntExpr::Constant(Path {
+                    segments: vec![Name {
+                        text: "self".to_owned(),
+                        span: token.span,
+                    }],
+                    span: token.span,
+                })
+            }
             TokenKind::Integer(value) => {
                 self.bump();
                 IntExpr::Literal {
@@ -2943,20 +3135,24 @@ impl<'tokens> Parser<'tokens> {
                     self.parse_struct_literal(callee)?
                 } else if self.check_kind(&TokenKind::DoubleColon) {
                     self.bump();
-                    let variant = self.expect_name("an enum variant after `::`")?;
-                    let span = callee.span.join(variant.span);
-                    if self.check_kind(&TokenKind::LParen) {
-                        self.error(
-                            codes::SYNTAX,
-                            self.current().span,
-                            "enum variants are unit values and cannot be called",
-                        );
-                        return None;
-                    }
-                    IntExpr::EnumVariant {
-                        path: callee,
-                        variant,
-                        span,
+                    let variant =
+                        self.expect_name("an enum variant or associated function after `::`")?;
+                    if self.eat_kind(&TokenKind::LParen) {
+                        let args = self.parse_call_arguments()?;
+                        let span = callee.span.join(self.previous_span());
+                        IntExpr::AssociatedCall {
+                            type_path: callee,
+                            name: Box::new(variant),
+                            args,
+                            span,
+                        }
+                    } else {
+                        let span = callee.span.join(variant.span);
+                        IntExpr::EnumVariant {
+                            path: callee,
+                            variant,
+                            span,
+                        }
                     }
                 } else if self.check_kind(&TokenKind::LParen) {
                     if let Some((receiver, method)) = Self::method_path_parts(&callee) {
@@ -3062,31 +3258,37 @@ impl<'tokens> Parser<'tokens> {
                 span: callee.span.join(self.previous_span()),
             });
         }
-        let mut args = Vec::new();
-        if !self.check_kind(&TokenKind::RParen) {
-            loop {
-                let argument = self.parse_call_argument()?;
-                args.push(argument);
-                if self.eat_kind(&TokenKind::Comma) {
-                    if self.check_kind(&TokenKind::RParen) {
-                        let span = self.current().span;
-                        self.error(codes::SYNTAX, span, "expected an argument after `,`");
-                        return None;
-                    }
-                    continue;
-                }
-                break;
-            }
-        }
-        if !self.expect_kind(&TokenKind::RParen, "`)` after the call arguments") {
-            return None;
-        }
+        let args = self.parse_call_arguments()?;
         let span = callee.span.join(self.previous_span());
         Some(IntExpr::Call {
             callee: callee.clone(),
             args,
             span,
         })
+    }
+
+    fn self_starts_value_expression(&self) -> bool {
+        matches!(
+            self.tokens.get(self.position + 1).map(|token| &token.kind),
+            Some(
+                TokenKind::Dot
+                    | TokenKind::LBracket
+                    | TokenKind::Plus
+                    | TokenKind::Minus
+                    | TokenKind::Star
+                    | TokenKind::Slash
+                    | TokenKind::Percent
+                    | TokenKind::Lt
+                    | TokenKind::Le
+                    | TokenKind::Gt
+                    | TokenKind::Ge
+                    | TokenKind::EqEq
+                    | TokenKind::NotEq
+                    | TokenKind::AmpAmp
+                    | TokenKind::OrOr
+                    | TokenKind::Keyword(Keyword::As)
+            )
+        )
     }
 
     fn method_path_parts(callee: &Path) -> Option<(Path, Name)> {

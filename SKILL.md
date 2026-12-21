@@ -1,6 +1,6 @@
 ---
 name: bsc
-description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition data packs (default backend 1.20.1; 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, and 1.21.1 previews). Covers Rust-like syntax and its differences, source modules, unit enums, structs, and casts, target-conditional compilation, compile-time constants and JSON literals, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
+description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition data packs (default backend 1.20.1; 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, and 1.21.1 previews). Covers Rust-like syntax and its differences, source modules, unit enums, structs, inherent impl methods, and casts, target-conditional compilation, compile-time constants and JSON literals, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
 ---
 
 # bsc
@@ -99,14 +99,15 @@ Rust-shaped forms:
 - Braces, `//` comments, and semicolons at statement boundaries.
 - `let x = expression;` or `let x: Type = expression;`, assignment `x = expression;`, `if condition { ... } else { ... }`, and `while condition { ... }`. Runtime locals can be `Int`, `Bool`, a unit enum type, a struct type, or an `Array<T>` type. `Bool` locals support `true`, `false`, `!`, `&&`, `||`, comparisons, and parentheses.
 - Integer expressions with `+`, `-`, `*`, `/`, `%`, parentheses, and comparisons.
-- Top-level `const`, `enum`, `struct`, and `use` declarations. Unit enums look like `enum Color { Red, Green = 5, Blue }`.
+- Top-level `const`, `enum`, `struct`, `impl`, and `use` declarations. Unit enums look like `enum Color { Red, Green = 5, Blue }`.
 - Structs look like `struct Point { x: Int, y: Int }` with literals `Point { x: 1, y: 2 }`, field access `p.x`, field assignment `p.x = 3;`, and equality `p == q`.
+- Inherent `impl Point { ... }` blocks with by-value `self` methods and associated functions: `fn shifted(self, dx: Int) -> Point { ... }` is called as `p.shifted(2)`, and `fn origin() -> Point { ... }` is called as `Point::origin()`. There are no traits, trait impls, or generics.
 - Arrays look like `Array<Int>`, with literals `[1, 2, 3]`, indexing `values[0]`, index assignment `values[0] = 9;`, and the non-mutating methods `len()`, `push(value)`, `concat(other)`, and `remove(index)`.
 
 Important differences from Rust:
 
 - The root source file starts with `namespace <name>;`, then its `use` declarations, then items. Exactly one `fn main()` is required in the root source; it has no parameters and no return value. Included module files must not declare `main`; see Source modules.
-- Function parameters and return types are explicit and can be any value type: `Int`, `Bool`, a unit enum type, a struct type, or an `Array<T>`. Write `-> Type` to return a value and omit it for a `Void` function. Template parameter types can also be `Selector`, `Text`, and `const Int`. Runtime locals use the same value types. There is no `String`, float, tuple, slice, reference, lifetime, ownership or borrowing system, `trait`, `impl`, or generic type parameter. Enums are unit-only: variants have no payloads, and an enum is a distinct nominal type, not an `Int` alias. Structs are plain records; recursive struct types are allowed only through `Array<T>` fields, while direct recursive containment is rejected; structs and arrays have no user-defined methods, `impl` blocks, or generics. Templates use compile-time value parameters, not Rust-style type generics.
+- Function parameters and return types are explicit and can be any value type: `Int`, `Bool`, a unit enum type, a struct type, or an `Array<T>`. Write `-> Type` to return a value and omit it for a `Void` function. Template parameter types can also be `Selector`, `Text`, and `const Int`. Runtime locals use the same value types. There is no `String`, float, tuple, slice, reference, lifetime, ownership or borrowing system, `trait`, trait impl, associated type, default method, generic type parameter, or function/method overloading. Inherent `impl` blocks exist only for declared struct and enum types and take `self` by value. Enums are unit-only: variants have no payloads, and an enum is a distinct nominal type, not an `Int` alias. Structs are plain records; recursive struct types are allowed only through `Array<T>` fields, while direct recursive containment is rejected. Arrays have only the built-in methods and cannot have user `impl` blocks. Templates use compile-time value parameters, not Rust-style type generics.
 - `if` and `while` conditions are `Bool` expressions. Comparisons from `<`, `<=`, `>`, `>=`, `==`, and `!=` produce `Bool`; combine them with `!`, `&&`, `||`, and parentheses. Selector predicates use `&&` and are a separate form.
 - `if` and `while` are statements, not expressions. There is no `match`, `for`, `loop`, `break`, or `continue`. A `while` stops after 1000 iterations per entry.
 - `return` is allowed in any function and inside any nested `if` or `while` block. In a function with a declared return type, `return value;` must match that type; in a `Void` function, use `return;`. Functions may perform commands and side effects and still return a value. Recursion is rejected.
@@ -116,27 +117,27 @@ Important differences from Rust:
 - A JSON object or array literal is written `json { ... }` or `json [ ... ]`. The `json` prefix is required; a bare `{ ... }` or `[ ... ]` is an NBT literal. JSON literal bodies use strict JSON, including `true`, `false`, and `null`.
 - String literals allow only `\"` and `\\` escapes. Comments are `//` only. Integer literals are decimal and do not take underscores.
 - `Int` is signed 32-bit. Arithmetic wraps, and `/` and `%` use floor semantics: `-7 / 2` is `-4`, and `-7 % 3` is `2`.
-- The only methods are the built-in array methods `len`, `push`, `concat`, and `remove`. There are no closures, macros, or `format!`. `select(@a, p => ...)` is a selector predicate, not a general closure.
+- User-defined methods and associated functions come from inherent `impl Type { ... }` blocks on declared struct and enum types, called as `value.method(...)` and `Type::name(...)`. Built-in types and arrays cannot have `impl` blocks; the built-in array methods `len`, `push`, `concat`, and `remove` are the only methods on arrays. There are no closures, macros, or `format!`. `select(@a, p => ...)` is a selector predicate, not a general closure.
 - `await` is only `await wait(<compile-time ticks>)` or `await std.time.wait(<compile-time ticks>)` inside `main`; there are no async functions.
-- `self` is the current primary Minecraft entity, not a Rust receiver.
+- `self` has two meanings. In selector positions (`execute as self`, `execute at self`, `select(self, ...)`) and template selector arguments inside `execute` blocks or event hooks, it is the current primary Minecraft entity. As the first parameter of an `impl` method, `self` is the by-value receiver value; inside the method body, value expressions use `self` for that receiver. Inside a method, use a real selector such as `@s` when you mean the executing entity.
 - `use` imports standard-library modules (`std.exe`, `std.time`, `std.anchor`, and the generated `std.minecraft_*` constant modules) and user modules supplied with includes. Standard modules load automatically when referenced through `use` or a fully qualified name. `use ns.file;` imports every exported value and type name from a module; `ns.file.name` and `ns.file.Type` are fully qualified references. There are no selective imports, aliases, wildcards, or re-exports. See Source modules. `pub fn` exports a Minecraft function in its module's namespace; module visibility uses `export name;`, which exports that name from both the value and type namespaces.
 
 ## Program structure
 
 - A source file begins with one `namespace` declaration. Namespaces use lowercase letters, digits, `_`, or `-` and start with a lowercase letter or `_`. The namespace becomes the data-pack namespace for that file's declarations and the prefix in `/function <namespace>:name`. Different modules in one compilation may use different namespaces; the root namespace remains the pack entry.
-- `use` declarations come before the `const`, `enum`, `struct`, `fn`, `pub fn`, and `hook` items. They can import `std.exe`, `std.time`, `std.anchor`, a generated `std.minecraft_*` module, or any included user module, including one in another namespace. See Source modules.
-- Then come any number of `const`, `enum`, `struct`, `fn`, `pub fn`, and `hook` items. `export name;` statements can appear anywhere among top-level items, including before `use`. `hook` is allowed only in the root source. Declaration order does not matter after the imports.
+- `use` declarations come before the `const`, `enum`, `struct`, `impl`, `fn`, `pub fn`, and `hook` items. They can import `std.exe`, `std.time`, `std.anchor`, a generated `std.minecraft_*` module, or any included user module, including one in another namespace. See Source modules.
+- Then come any number of `const`, `enum`, `struct`, `impl`, `fn`, `pub fn`, and `hook` items. `export name;` statements can appear anywhere among top-level items, including before `use`. `hook` is allowed only in the root source. Declaration order does not matter after the imports.
 - Exactly one `fn main()` is required in the root source. It has no parameters and no return value. It can be empty. Included module files must not declare `main`.
-- `fn`, `enum`, `struct`, `export`, and `hook` are top-level items and cannot be nested. User functions can call functions in the same file and, through imports or fully qualified names, functions exported by other included modules, including modules in other namespaces. Included files are modules, not separate programs.
-- Use lowercase ASCII names. `snake_case` for functions and variables and `UPPER_SNAKE_CASE` for constants is the common style. Function names beginning with `mc_` are reserved, and a declaration cannot shadow a visible name.
+- `fn`, `enum`, `struct`, `impl`, `export`, and `hook` are top-level items and cannot be nested. User functions can call functions in the same file and, through imports or fully qualified names, functions exported by other included modules, including modules in other namespaces. Included files are modules, not separate programs.
+- Use lowercase ASCII names that are not language keywords. `snake_case` for functions and variables and `UPPER_SNAKE_CASE` for constants is the common style. Function names beginning with `mc_` are reserved, and a declaration cannot shadow a visible name.
 - `//` runs to the end of the line. There are no block comments.
-- Semicolons end statements; `fn`, `enum`, `struct`, and `hook` declarations do not take a trailing semicolon. The examples show `;` after `if`, `while`, and `execute` blocks; use that style.
+- Semicolons end statements; `fn`, `enum`, `struct`, `impl`, and `hook` declarations do not take a trailing semicolon. The examples show `;` after `if`, `while`, and `execute` blocks; use that style.
 
 ## Source modules
 
 Every source file, including the root, has a module identity `<namespace>.<file stem>`. The file path must end in `.bsl`, and its stem must use lowercase ASCII letters, digits, `_`, or `-` and start with a letter or `_`. For example, `app/util.bsl` with `namespace app;` is module `app.util`. The source given directly to `bsc`, `bsc check`, or `bsc build` is the root module. Extra files loaded with `--include` (repeatable for check, build, and direct compilation) or with `backslash.json` `includes` (for build) are included modules.
 
-The root module is the compilation entry. Only the root may declare `main` and hooks. Included module files contain top-level constants, unit enums, structs, functions, templates, `pub fn`, and `export` items, and may declare different namespaces. The root namespace is the pack entry namespace; functions declared in each namespace are emitted under that namespace. The same public function name may exist in different namespaces, while two public functions with the same name in one namespace conflict (BSL3009).
+The root module is the compilation entry. Only the root may declare `main` and hooks. Included module files contain top-level constants, unit enums, structs, inherent `impl` blocks, functions, templates, `pub fn`, and `export` items, and may declare different namespaces. The root namespace is the pack entry namespace; functions declared in each namespace are emitted under that namespace. The same public function name may exist in different namespaces, while two public functions with the same name in one namespace conflict (BSL3009).
 
 Top-level declarations are private to their module unless exported. Export a function, template, constant, enum type, or struct type with a separate top-level statement, which can appear anywhere among top-level items:
 
@@ -146,11 +147,11 @@ export LIMIT;
 export Color;
 ```
 
-Only functions, templates, constants, enum types, and struct types can be exported; `main` and hooks cannot. The compiler keeps value and type namespaces separate: a constant or function and an enum or struct type may share the same name. `export name;` exports that name from both namespaces, and `use` imports both. Exporting the same name twice is a warning (BSL3024) and is deduplicated. `export` controls source-module visibility only. `pub fn` still controls whether a function is emitted as the Minecraft function `<namespace>:<name>`; a `pub fn` is not available to another source module unless it is also exported.
+Only functions, templates, constants, enum types, and struct types can be exported; `main`, hooks, and impl blocks cannot be exported by name. Methods and associated functions become available with their type once that type is visible; there are no per-member visibility modifiers. The compiler keeps value and type namespaces separate: a constant or function and an enum or struct type may share the same name. `export name;` exports that name from both namespaces, and `use` imports both. Exporting the same name twice is a warning (BSL3024) and is deduplicated. `export` controls source-module visibility only. `pub fn` still controls whether a function is emitted as the Minecraft function `<namespace>:<name>`; a `pub fn` is not available to another source module unless it is also exported.
 
 `use ns.file;` at the top of a file imports every name exported by that module, so you can use the names unqualified. There are no selective imports, aliases, wildcard imports, or re-exports. User modules must already be loaded in the compilation with `--include` or build includes; standard modules are loaded automatically. The root is also a module with identity `<namespace>.<root file stem>`; included files can import exported root names the same way, including across namespaces.
 
-An exported name can also be referenced without `use`. Values use `ns.file.name`, types use `ns.file.Type`, and enum variants use `Enum::Variant` or `ns.file.Enum::Variant`. Value references work for functions, templates, constants, and selector constants wherever that kind of name is accepted, including selector positions such as `execute as`, `execute at`, and `entity_count`. Type references work in local type annotations, struct field types and struct literals, and `as` casts.
+An exported name can also be referenced without `use`. Values use `ns.file.name`, types use `ns.file.Type`, and enum variants use `Enum::Variant` or `ns.file.Enum::Variant`. Value references work for functions, templates, constants, and selector constants wherever that kind of name is accepted, including selector positions such as `execute as`, `execute at`, and `entity_count`. Type references work in local type annotations, struct field types and struct literals, `impl` targets, and `as` casts. Associated functions use `Type::name(...)` or `ns.file.Type::name(...)`; method calls use the receiver value and are available once the receiver's type is visible.
 
 Imported value names conflict with local top-level value declarations and with each other (BSL3026); imported type names similarly conflict in the type namespace. Unknown modules are BSL3002, duplicate module identities are BSL3025, and invalid module file names are BSL3027. Two public functions with the same name in one namespace are BSL3009; the same public name in different namespaces is allowed. As with any visible top-level name, local variables, parameters, local constants, hook bindings, and hook state cannot shadow imported names. Import cycles are allowed, but function and template recursion remain forbidden across all namespaces.
 
@@ -314,7 +315,72 @@ fn main() {
 - `let q = p;` copies a struct value, and `q = p;` copies a struct value into an existing struct local; later field assignments to `q` do not change `p`. Assign fields with `p.x = value;`, nested fields with `pair.left.y = value;`, and a whole nested struct with `pair.left = point;`. Field assignments require the same field type.
 - Struct equality supports only `==` and `!=` between two values of the same struct type. Equality compares every field, including nested struct fields and array fields; ordered comparisons (`<`, `<=`, `>`, `>=`), arithmetic, and mixing a struct with a scalar are compile errors.
 - Struct values can be function parameters and return values: declare a parameter as `p: Point` and a return type as `-> Point`. Passing or returning a struct copies it by value, so assigning a field on the parameter or returned value does not change the caller's struct. A struct constant is written `const ORIGIN = Point { x: 1, y: 2 };` or with a type annotation, and is evaluated at compile time. Scalar field paths such as `ORIGIN.x` can be used in later constants and runtime expressions. A whole struct constant cannot be assigned to a runtime local, passed to a function, or returned, and structs do not convert implicitly to or from `Int`; see Values, variables, and text and Compile-time versus runtime.
-- Structs participate in the type namespace like enums: export a struct type with `export name;`, import it with `use ns.file;`, or qualify it as `ns.file.Point` in annotations, struct literals, and `Array<ns.file.Point>`.
+- Structs participate in the type namespace like enums: export a struct type with `export name;`, import it with `use ns.file;`, or qualify it as `ns.file.Point` in annotations, struct literals, `impl` blocks, associated calls, and `Array<ns.file.Point>`.
+
+### Methods and associated functions
+
+An inherent `impl Type { ... }` block adds methods and associated functions to a declared struct or enum type. The block is a top-level item and does not take a semicolon:
+
+```bsl
+namespace methods;
+
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+enum Color {
+    Red,
+    Green = 5,
+    Blue,
+}
+
+impl Point {
+    fn origin() -> Point {
+        return Point { x: 0, y: 0 };
+    }
+
+    fn shifted(self, dx: Int, dy: Int) -> Point {
+        self.x = self.x + dx;
+        self.y = self.y + dy;
+        return self;
+    }
+
+    fn touch(self) {
+        self.x = self.x + 1;
+    }
+}
+
+impl Color {
+    fn primary() -> Color {
+        return Color::Red;
+    }
+
+    fn code(self) -> Int {
+        return self as Int;
+    }
+}
+
+fn main() {
+    let p = Point::origin();
+    let q = p.shifted(2, 3);
+    let chained = Point::origin().shifted(1, 1);
+    let copy = p;
+    copy.touch();
+    let color = Color::primary();
+    let number = color.code();
+    let moved = q.shifted(-1, -1);
+    p = moved.shifted(1, 0);
+}
+```
+
+- `impl Type { ... }` may target a declared struct or enum, including an imported or qualified type such as `impl lib.util.Point { ... }`. Built-in types (`Int`, `Bool`, `Array<T>`) cannot be implemented. Traits, trait impls, generic parameters, associated types, default methods, and overloading are not supported.
+- Inside the block, declarations use the normal `fn` syntax. A method has `self` as its first parameter, written without a type annotation and without `&`, `mut`, or a reference. A declaration without `self` is an associated function.
+- Methods are called with `value.method(argument, ...)`; associated functions are called with `Type::name(argument, ...)` or `ns.file.Type::name(argument, ...)`. A method can also be called explicitly as a function with the receiver as the first argument, such as `Point::shifted(p, 2, 3)`.
+- `self` is passed by value. Methods and functions copy struct and array values, so modifying `self` or its fields only changes the method's copy; the caller's value is unchanged. To update a caller's value, return a new value and assign it, as in `p = p.shifted(2, 3);` or `p = moved.shifted(1, 0);`. Commands and other side effects inside a method still run normally, including in a `Void` method.
+- Inside a method body, use `self.field`, `self.field = value;`, `self.values[index] = value;`, `self.nested.field = value;`, `self.other_method(...)`, and `self` as a value argument or return value. `self` is only available inside methods that declare a `self` receiver; using it in an associated function, ordinary function, or `main` is an error.
+- Methods and associated functions follow the same function rules as ordinary functions: any value return type or `Void`, early `return`, no recursion yet, and no use in compile-time constant initializers. Method names must be lowercase ASCII, cannot be language keywords, and cannot be `main`, `mc_*`, or `__bs*`. Declarations inside `impl` cannot be `pub`; duplicate method names on the same type are errors. There are no traits, generics, or overloads yet.
+- Calling an associated function with method syntax (`p.origin()`) or a method with associated-call syntax without the receiver argument is diagnosed. Arrays keep their built-in `len`, `push`, `concat`, and `remove` methods and cannot have `impl` blocks.
 
 ### Arrays
 
@@ -354,7 +420,7 @@ fn main() {
 - Array literals are written `[value, value, ...]`; a trailing comma is allowed. Every element must have the same type. An empty literal `[]` takes its element type from an expected `Array<T>` context, such as an annotated local `let empty: Array<Int> = [];`, an annotated constant `const EMPTY: Array<Int> = [];`, a struct field, or an array method argument; where no expected element type exists it is a compile error.
 - Index reads use `values[index]`, where the index is an `Int` expression and indexing starts at 0. Index reads, index assignment, and `remove` require `0 <= index < len`; on a runtime array an out-of-bounds index is a runtime failure, while in a constant initializer it is a compile error. Indexing a non-array value or using a non-`Int` index is a compile error.
 - Indexed assignment writes an existing element: `values[index] = value;`. For an array field of a struct, write `bag.tags[0] = 7;` or `bag.items[1] = Item { id: 3, weight: 4 };`. Indexed assignment never grows an array; use `push`. Nested indexed assignment such as `grid[0][0] = 1;` and field assignment through an array element such as `items[0].id = 5;` are not supported yet; assign the whole element instead with `items[0] = Item { id: 5, weight: 4 };`.
-- Array methods return new arrays and never mutate the receiver: `len()` returns the length as `Int`; `push(value)` appends one element; `concat(other)` appends all elements of another array of the same type; `remove(index)` returns the array without the element at `index`. Wrong argument counts, wrong element or array types, non-`Int` `remove` indexes, and unknown methods are compile errors.
+- Array methods are built in and return new arrays without mutating the receiver: `len()` returns the length as `Int`; `push(value)` appends one element; `concat(other)` appends all elements of another array of the same type; `remove(index)` returns the array without the element at `index`. Wrong argument counts, wrong element or array types, non-`Int` `remove` indexes, and unknown methods are compile errors. Arrays cannot have user `impl` blocks.
 - Arrays have value semantics: `let copy = values;` creates an independent copy, and changing `copy[0]` or reassigning `copy` does not change `values`. Struct copies also copy their array fields.
 - Traverse arrays with `while` and an index counter, as in the example. There is no `for` loop, iterator, slice, in-place push/pop, sorting, or array length type parameter.
 - Arrays and structs containing arrays support `==` and `!=` between values of the same type, comparing lengths and elements in order. Ordered comparisons (`<`, `<=`, `>`, `>=`) and arithmetic on arrays are compile errors.
@@ -367,7 +433,7 @@ fn main() {
 
 The compiler needs to know the shape of the data pack before it emits commands. These positions are compile-time: `namespace` and `use` names, `const` initial values, enum discriminants, selector predicates, hook event names and filters, hook periods, stat thresholds, `wait` ticks, `mc_*` wrapper arguments, raw command interpolation, NBT literals and paths, `execute positioned` coordinates, and anchor spawn coordinates. Template arguments for compile-time parameters must also be compile-time values, and inside a template those compile-time parameters can be used in these positions. Constant initializers additionally evaluate compile-time struct and array aggregates, including field and index reads, non-mutating array methods, and structural `==` and `!=`; see Values, variables, and text. A scalar field path of a struct constant, such as `ORIGIN.x`, can also be read in a runtime expression, while a whole aggregate constant cannot be used as a runtime value.
 
-Runtime values come from `let` locals (including `Bool`, enum, struct, and array locals and struct fields), function parameters of any value type (including template runtime parameters), hook payloads, query expressions, function call results, and template call results. They can be used in expressions, conditions, message text, score writes, and command effect arguments where noted. A runtime value cannot be placed in a compile-time position. `bsc check` reports these mismatches.
+Runtime values come from `let` locals (including `Bool`, enum, struct, and array locals and struct fields), function parameters of any value type (including template runtime parameters and `self`), hook payloads, query expressions, function and method call results, and template call results. They can be used in expressions, conditions, message text, score writes, and command effect arguments where noted. A runtime value cannot be placed in a compile-time position. `bsc check` reports these mismatches.
 
 Compile-time struct and array constants:
 
@@ -441,7 +507,7 @@ fn main() {
 - A compile-time argument must be a compile-time value. A `Selector` argument accepts selector syntax valid in that call position (`@a`, `select(...)`, a selector constant, or a hook entity binding). A `Text` argument accepts a compile-time text value such as a string or JSON literal, a text constant, or a compile-time text expression. A `const Int` argument accepts a compile-time integer expression. Runtime locals and runtime query results cannot fill compile-time parameters.
 - Template calls are specialized for their compile-time arguments and expanded into the caller; they do not create a Minecraft function named after the template. The compiler may still split generated control flow into internal helper functions, so expanded commands are not guaranteed to appear directly in the caller's `.mcfunction` file. Templates may return any runtime value type or `Void`, and may contain commands and side effects. A returned value is a runtime value, and the call cannot be used as a compile-time value in `const`, selector predicates, `wait`, or command-wrapper arguments. A template returning a value follows the same return and type rules as an ordinary function.
 - Templates cannot be `pub`, cannot call themselves recursively, and cannot contain `await`. They can be called from ordinary functions, hooks, `execute` blocks, and other source files (including the root) when exported with `export`. Compile-time parameters can be used in compile-time positions inside the template body, including raw-block interpolation.
-- Function names, whether ordinary or template, are unique; there is no overloading.
+- Function names, whether ordinary or template, are unique; there is no overloading for functions, methods, or associated functions yet.
 
 ```bsl
 namespace templates;

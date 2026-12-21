@@ -52,6 +52,8 @@ EXPECTED_SCORES = {
     "unified_result": 243,
     "side_marker": 5,
     "void_marker": 1,
+    "method_result": 144,
+    "touch_marker": 2,
 }
 ERROR_MARKERS = (
     "Failed to load",

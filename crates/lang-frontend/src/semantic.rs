@@ -3,10 +3,10 @@
 use crate::TEMPLATE_FUNCTION_PREFIX;
 use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
-    ConstExpr, ExecuteStmt, FnDecl, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name,
-    NbtExpr, ParamType, Path, PredicateExpr, ProcStmt, Program, RawBlock, RawBlockItem, RawCommand,
-    RawCommandPart, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, StructDecl,
-    StructFieldInit, TextExpr, TypeRef, ValueExpr, ValueType, WhileStmt,
+    ConstExpr, ExecuteStmt, FnDecl, HookDecl, IfStmt, ImplDecl, IntExpr, IntOp, LetStmt,
+    LetTextStmt, Name, NbtExpr, ParamType, Path, PredicateExpr, ProcStmt, Program, RawBlock,
+    RawBlockItem, RawCommand, RawCommandPart, ReturnStmt, SelectExpr, SelectorValue, StateDecl,
+    Stmt, StructDecl, StructFieldInit, TextExpr, TypeRef, ValueExpr, ValueType, WhileStmt,
 };
 use crate::commands;
 use crate::diagnostic::{Diagnostic, codes};
@@ -1030,6 +1030,8 @@ struct Analyzer {
     return_type: Option<CheckedType>,
     control_depth: usize,
     signatures: BTreeMap<String, FunctionSignature>,
+    methods: BTreeMap<(String, String), MethodEntry>,
+    method_declarations: Vec<MethodDeclaration>,
     declared_functions: BTreeMap<String, bool>,
     templates: BTreeMap<String, FnDecl>,
     invalid_templates: BTreeSet<String>,
@@ -1182,6 +1184,20 @@ struct FunctionSignature {
 }
 
 #[derive(Clone, Debug)]
+struct MethodEntry {
+    function: String,
+    has_receiver: bool,
+}
+
+#[derive(Clone, Debug)]
+struct MethodDeclaration {
+    function: FnDecl,
+    canonical_name: String,
+    receiver_type: Option<CheckedType>,
+    type_display: String,
+}
+
+#[derive(Clone, Debug)]
 enum SignatureParameter {
     Runtime(CheckedType),
     Selector,
@@ -1210,6 +1226,14 @@ struct TemplateCall {
     namespace: String,
     public_name: Option<String>,
     arguments: Vec<AnalyzedValueExpr>,
+}
+
+struct ResolvedCall {
+    function: String,
+    namespace: String,
+    public_name: Option<String>,
+    arguments: Vec<AnalyzedValueExpr>,
+    return_type: Option<CheckedType>,
 }
 
 fn statements_always_return(statements: &[AnalyzedStmt]) -> bool {
@@ -1272,6 +1296,27 @@ fn function_is_template(function: &FnDecl) -> bool {
         .params
         .iter()
         .any(|parameter| parameter.ty.is_compile_time())
+}
+
+/// Builds the deterministic private function name for an inherent method.
+pub(crate) fn method_function_name(type_name: &str, method: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in type_name
+        .bytes()
+        .chain(b"::".iter().copied())
+        .chain(method.bytes())
+    {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    type_name
+        .strip_prefix("__bs_m_")
+        .and_then(|rest| rest.rsplit_once('.'))
+        .map(|(module, _)| module)
+        .map_or_else(
+            || format!("__bs_method_{method}_{hash:016x}"),
+            |module| format!("__bs_m_{module}.__bs_method_{method}_{hash:016x}"),
+        )
 }
 
 fn canonical_namespace(name: &str, fallback: &str) -> String {
@@ -1450,6 +1495,7 @@ impl<'a> TemplateBodyScan<'a> {
                 self.record_call(callee, *span);
                 self.scan_call_args(args);
             }
+            IntExpr::AssociatedCall { args, .. } => self.scan_call_args(args),
             IntExpr::Neg { operand, .. }
             | IntExpr::Group { inner: operand, .. }
             | IntExpr::Cast { value: operand, .. } => {
@@ -1687,6 +1733,37 @@ pub(crate) fn function_name_diagnostic(name: &Name) -> Option<Diagnostic> {
     )
 }
 
+/// Validation diagnostic for an inherent method name.
+pub(crate) fn method_name_diagnostic(name: &Name) -> Option<Diagnostic> {
+    let text = &name.text;
+    let mut characters = text.chars();
+    let valid_start = characters
+        .next()
+        .is_some_and(|character| character.is_ascii_lowercase() || character == '_');
+    let valid_rest = characters.all(|character| {
+        character.is_ascii_lowercase()
+            || character.is_ascii_digit()
+            || character == '_'
+            || character == '-'
+    });
+    let reserved = matches!(text.as_str(), "std" | "minecraft" | "bs" | "main")
+        || text.starts_with("__bs")
+        || text.starts_with("mc_");
+    if valid_start && valid_rest && !reserved {
+        return None;
+    }
+    let message = if reserved {
+        format!("method name `{text}` is reserved")
+    } else {
+        format!("invalid method name `{text}`")
+    };
+    Some(
+        Diagnostic::error(codes::INVALID_FUNCTION_NAME, "name", name.span, message).with_note(
+            "use lowercase ASCII letters, digits, `_`, or `-`; start with a lowercase letter or `_`, and do not use the reserved `main`, `mc_`, or `__bs` prefixes",
+        ),
+    )
+}
+
 /// Validation diagnostic for a source-level constant name.
 pub(crate) fn constant_name_diagnostic(name: &Name) -> Option<Diagnostic> {
     let text = &name.text;
@@ -1745,6 +1822,8 @@ impl Analyzer {
             return_type: None,
             control_depth: 0,
             signatures: BTreeMap::new(),
+            methods: BTreeMap::new(),
+            method_declarations: Vec::new(),
             declared_functions: BTreeMap::new(),
             templates: BTreeMap::new(),
             invalid_templates: BTreeSet::new(),
@@ -1799,84 +1878,41 @@ impl Analyzer {
         self.collect_structs(&program.structs);
         self.resolve_top_constants();
         self.signatures = self.build_signatures(&program.functions, &declared, &root_namespace);
+        self.collect_impls(&program.impls, &root_namespace);
         self.collect_templates(&program.functions, &declared);
         let mut functions = Vec::new();
         for function in &program.functions {
             if function_is_template(function) {
                 continue;
             }
-            self.local_constants.clear();
-            self.local_texts.clear();
-            self.local_selectors.clear();
-            self.local_nbt.clear();
-            self.variables.clear();
-            self.next_local = 0;
-            self.anchors.clear();
-            self.next_anchor = 0;
-            self.current_function.clone_from(&function.name.text);
-            self.namespace = canonical_namespace(&function.name.text, &root_namespace);
-            self.definition_namespace.clone_from(&self.namespace);
-            let function_imports = self.declaration_imports.as_ref().map(|imports| {
-                imports
-                    .function_imports
-                    .get(&function.name.text)
-                    .cloned()
-                    .unwrap_or_default()
-            });
-            if let Some(function_imports) = function_imports {
-                self.imports = function_imports;
+            let label = format!("function `{}`", function.name.text);
+            if let Some(analyzed) = self.analyze_declaration(
+                function,
+                &function.name.text,
+                &label,
+                &root_namespace,
+                &declared,
+                None,
+            ) {
+                functions.push(analyzed);
             }
-            let Some(signature) = self.signatures.get(&function.name.text).cloned() else {
-                continue;
-            };
-            self.return_type.clone_from(&signature.return_type);
-            self.control_depth = 0;
-            if function.name.text == "main"
-                && (!function.params.is_empty() || self.return_type.is_some())
-            {
-                self.error(
-                    codes::INVALID_RETURN,
-                    "type",
-                    function.name.span,
-                    "`main` must be `fn main()` returning Void with no parameters",
-                );
+        }
+        let method_declarations = std::mem::take(&mut self.method_declarations);
+        for declaration in method_declarations {
+            let label = format!(
+                "method `{}::{}`",
+                declaration.type_display, declaration.function.name.text
+            );
+            if let Some(analyzed) = self.analyze_declaration(
+                &declaration.function,
+                &declaration.canonical_name,
+                &label,
+                &root_namespace,
+                &declared,
+                declaration.receiver_type.clone(),
+            ) {
+                functions.push(analyzed);
             }
-            self.bind_parameters(function, &signature, &declared);
-            let statements = self.check_statements(&function.body.statements, &declared);
-            if self.return_type.is_some() && !statements_always_return(&statements) {
-                self.error(
-                    codes::MISSING_RETURN,
-                    "type",
-                    function.name.span,
-                    format!(
-                        "function `{}` must return a value on every path",
-                        function.name.text
-                    ),
-                );
-            }
-            let parameter_types = signature
-                .parameter_types
-                .iter()
-                .filter_map(|parameter| match parameter {
-                    SignatureParameter::Runtime(ty) => Some(ty.clone()),
-                    SignatureParameter::Selector
-                    | SignatureParameter::Text
-                    | SignatureParameter::ConstInt => None,
-                })
-                .collect::<Vec<_>>();
-            functions.push(AnalyzedFunction {
-                name: function.name.text.clone(),
-                namespace: self.namespace.clone(),
-                public_name: canonical_public_name(&function.name.text, function.public),
-                public: function.public,
-                statements,
-                local_count: self.next_local,
-                parameter_count: u32::try_from(parameter_types.len()).unwrap_or(u32::MAX),
-                parameter_types,
-                anchor_count: self.next_anchor,
-                return_type: self.return_type.clone(),
-                span: function.span,
-            });
         }
         let mut hooks = Vec::new();
         self.namespace.clone_from(&root_namespace);
@@ -2597,15 +2633,235 @@ impl Analyzer {
         }
     }
 
+    fn analyze_declaration(
+        &mut self,
+        function: &FnDecl,
+        canonical_name: &str,
+        label: &str,
+        root_namespace: &str,
+        declared: &BTreeMap<String, bool>,
+        receiver_type: Option<CheckedType>,
+    ) -> Option<AnalyzedFunction> {
+        self.local_constants.clear();
+        self.local_texts.clear();
+        self.local_selectors.clear();
+        self.local_nbt.clear();
+        self.variables.clear();
+        self.next_local = 0;
+        self.anchors.clear();
+        self.next_anchor = 0;
+        self.current_function.clear();
+        self.current_function.push_str(canonical_name);
+        self.namespace = canonical_namespace(canonical_name, root_namespace);
+        self.definition_namespace.clone_from(&self.namespace);
+        if let Some(imports) = self.declaration_imports.as_ref() {
+            self.imports = imports
+                .function_imports
+                .get(canonical_name)
+                .cloned()
+                .unwrap_or_default();
+        }
+        let signature = self.signatures.get(canonical_name).cloned()?;
+        self.return_type.clone_from(&signature.return_type);
+        self.control_depth = 0;
+        if canonical_name == "main" && (!function.params.is_empty() || self.return_type.is_some()) {
+            self.error(
+                codes::INVALID_RETURN,
+                "type",
+                function.name.span,
+                "`main` must be `fn main()` returning Void with no parameters",
+            );
+        }
+        let offset = usize::from(receiver_type.is_some());
+        if let Some(receiver_type) = receiver_type {
+            let slot = self.next_local;
+            self.next_local += 1;
+            self.variables.insert(
+                "self".to_owned(),
+                LocalVariable {
+                    slot,
+                    ty: receiver_type,
+                },
+            );
+        }
+        self.bind_parameters(function, &signature, declared, offset);
+        let statements = self.check_statements(&function.body.statements, declared);
+        if self.return_type.is_some() && !statements_always_return(&statements) {
+            self.error(
+                codes::MISSING_RETURN,
+                "type",
+                function.name.span,
+                format!("{label} must return a value on every path"),
+            );
+        }
+        let parameter_types = signature
+            .parameter_types
+            .iter()
+            .filter_map(|parameter| match parameter {
+                SignatureParameter::Runtime(ty) => Some(ty.clone()),
+                SignatureParameter::Selector
+                | SignatureParameter::Text
+                | SignatureParameter::ConstInt => None,
+            })
+            .collect::<Vec<_>>();
+        Some(AnalyzedFunction {
+            name: canonical_name.to_owned(),
+            namespace: self.namespace.clone(),
+            public_name: canonical_public_name(canonical_name, function.public),
+            public: function.public,
+            statements,
+            local_count: self.next_local,
+            parameter_count: u32::try_from(parameter_types.len()).unwrap_or(u32::MAX),
+            parameter_types,
+            anchor_count: self.next_anchor,
+            return_type: self.return_type.clone(),
+            span: function.span,
+        })
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn collect_impls(&mut self, impls: &[ImplDecl], root_namespace: &str) {
+        self.methods.clear();
+        self.method_declarations.clear();
+        for implementation in impls {
+            let Some(receiver_type) = self.resolve_type_path(&implementation.target) else {
+                continue;
+            };
+            let type_name = match &receiver_type {
+                CheckedType::Struct(name) | CheckedType::Enum(name) => name.clone(),
+                CheckedType::Int | CheckedType::Bool | CheckedType::Array(_) => {
+                    self.error(
+                        codes::UNSUPPORTED,
+                        "type",
+                        implementation.target.span,
+                        format!(
+                            "inherent impl is not supported for built-in type `{}`",
+                            receiver_type.display()
+                        ),
+                    );
+                    continue;
+                }
+            };
+            let type_display = receiver_type.display();
+            for method in &implementation.methods {
+                if method.public {
+                    self.error(
+                        codes::UNSUPPORTED,
+                        "name",
+                        method.span,
+                        "impl methods cannot be `pub`; `pub` only marks top-level Minecraft functions",
+                    );
+                    continue;
+                }
+                if !self.prevalidated_declarations && !self.validate_method_name(&method.name) {
+                    continue;
+                }
+                if function_is_template(method) {
+                    self.error(
+                        codes::UNSUPPORTED,
+                        "type",
+                        method.span,
+                        "impl methods do not support compile-time parameters yet",
+                    );
+                    continue;
+                }
+                let key = (type_name.clone(), method.name.text.clone());
+                if self.methods.contains_key(&key) {
+                    self.error(
+                        codes::DUPLICATE_FUNCTION,
+                        "name",
+                        method.name.span,
+                        format!(
+                            "duplicate method `{}` on type `{type_display}`",
+                            method.name.text
+                        ),
+                    );
+                    continue;
+                }
+                let mut parameter_types = Vec::with_capacity(method.params.len() + 1);
+                if method.receiver.is_some() {
+                    parameter_types.push(SignatureParameter::Runtime(receiver_type.clone()));
+                }
+                let mut valid = true;
+                for parameter in &method.params {
+                    match &parameter.ty {
+                        ParamType::Value(ty) => {
+                            if let Some(checked) = self.resolve_type_ref(ty) {
+                                parameter_types.push(SignatureParameter::Runtime(checked));
+                            } else {
+                                valid = false;
+                                break;
+                            }
+                        }
+                        ParamType::Selector | ParamType::Text | ParamType::ConstInt => {
+                            self.error(
+                                codes::UNSUPPORTED,
+                                "type",
+                                parameter.span,
+                                "impl methods do not support compile-time parameter types yet",
+                            );
+                            valid = false;
+                            break;
+                        }
+                    }
+                }
+                if !valid {
+                    continue;
+                }
+                let return_type = match &method.return_type {
+                    ValueType::Void => None,
+                    ValueType::Value(ty) => match self.resolve_type_ref(ty) {
+                        Some(checked) => Some(checked),
+                        None => continue,
+                    },
+                };
+                let canonical_name = method_function_name(&type_name, &method.name.text);
+                self.methods.insert(
+                    key,
+                    MethodEntry {
+                        function: canonical_name.clone(),
+                        has_receiver: method.receiver.is_some(),
+                    },
+                );
+                self.signatures.insert(
+                    canonical_name.clone(),
+                    FunctionSignature {
+                        parameter_types,
+                        return_type,
+                        template: false,
+                        namespace: canonical_namespace(&canonical_name, root_namespace),
+                        public_name: None,
+                    },
+                );
+                self.method_declarations.push(MethodDeclaration {
+                    function: method.clone(),
+                    canonical_name,
+                    receiver_type: method.receiver.map(|_| receiver_type.clone()),
+                    type_display: type_display.clone(),
+                });
+            }
+        }
+    }
+
+    fn validate_method_name(&mut self, name: &Name) -> bool {
+        if let Some(diagnostic) = method_name_diagnostic(name) {
+            self.diagnostics.push(diagnostic);
+            false
+        } else {
+            true
+        }
+    }
+
     fn bind_parameters(
         &mut self,
         function: &FnDecl,
         signature: &FunctionSignature,
         declared: &BTreeMap<String, bool>,
+        offset: usize,
     ) {
         for (index, parameter) in function.params.iter().enumerate() {
             let parameter_type = if let Some(SignatureParameter::Runtime(ty)) =
-                signature.parameter_types.get(index)
+                signature.parameter_types.get(index + offset)
             {
                 ty.clone()
             } else {
@@ -3988,6 +4244,7 @@ impl Analyzer {
             | IntExpr::EnumVariant { .. }
             | IntExpr::StructLiteral { .. }
             | IntExpr::Call { .. }
+            | IntExpr::AssociatedCall { .. }
             | IntExpr::EntityNbtInt { .. }
             | IntExpr::BlockNbtInt { .. }
             | IntExpr::EntityScore { .. }
@@ -4258,6 +4515,20 @@ impl Analyzer {
                 .map(|(value, ty)| (AnalyzedIntExpr::Literal(value), ty)),
             IntExpr::Cast { value, ty, span } => self.analyze_cast(value, ty, *span),
             IntExpr::Constant(path) => {
+                if path
+                    .segments
+                    .first()
+                    .is_some_and(|first| first.text == "self")
+                    && !self.variables.contains_key("self")
+                {
+                    self.error(
+                        codes::UNKNOWN_VARIABLE,
+                        "name",
+                        path.span,
+                        "`self` is only available in methods with a `self` receiver",
+                    );
+                    return None;
+                }
                 if path.segments.len() >= 2 && self.path_starts_with_struct_local(path) {
                     let access = self.resolve_struct_field_path(path)?;
                     return match access {
@@ -4572,6 +4843,16 @@ impl Analyzer {
             }
             IntExpr::Call { callee, args, span } => {
                 let (value, ty) = self.analyze_call_expression(callee, args, *span)?;
+                self.expect_scalar_value(value, ty, *span)
+            }
+            IntExpr::AssociatedCall {
+                type_path,
+                name,
+                args,
+                span,
+            } => {
+                let (value, ty) =
+                    self.analyze_associated_call_expression(type_path, name, args, *span)?;
                 self.expect_scalar_value(value, ty, *span)
             }
         }
@@ -5326,10 +5607,53 @@ impl Analyzer {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     fn analyze_method_value(
         &mut self,
         receiver: &IntExpr,
+        method: &Name,
+        args: &[ValueExpr],
+    ) -> Option<(AnalyzedValueExpr, CheckedType)> {
+        let (receiver_value, receiver_type) = self.analyze_value_int_expr(receiver, None)?;
+        if matches!(receiver_type, CheckedType::Array(_)) {
+            return self.analyze_array_method_value(receiver_value, receiver_type, method, args);
+        }
+        let call_args = Self::value_args_to_call_args(args);
+        let call = self.resolve_user_method_call(
+            receiver_value,
+            &receiver_type,
+            method,
+            &call_args,
+            method.span,
+        )?;
+        let Some(return_type) = call.return_type else {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                method.span,
+                format!(
+                    "method `{}::{}` returns Void and cannot be used as a value",
+                    receiver_type.display(),
+                    method.text
+                ),
+            );
+            return None;
+        };
+        let value = call_value_expression(
+            call.function,
+            call.namespace,
+            call.public_name,
+            call.arguments,
+            &return_type,
+            method.span,
+        );
+        Some((value, return_type))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn analyze_array_method_value(
+        &mut self,
+        receiver_value: AnalyzedValueExpr,
+        receiver_ty: CheckedType,
         method: &Name,
         args: &[ValueExpr],
     ) -> Option<(AnalyzedValueExpr, CheckedType)> {
@@ -5345,17 +5669,7 @@ impl Analyzer {
             );
             return None;
         }
-        let (receiver_value, receiver_ty) = self.analyze_value_int_expr(receiver, None)?;
         let CheckedType::Array(element) = receiver_ty.clone() else {
-            self.error(
-                codes::INVALID_ARGUMENT,
-                "type",
-                method.span,
-                format!(
-                    "method `{name}` is only available on `Array<T>` values, found `{}`",
-                    receiver_ty.display()
-                ),
-            );
             return None;
         };
         let AnalyzedValueExpr::Array(array) = receiver_value else {
@@ -5524,6 +5838,12 @@ impl Analyzer {
             IntExpr::Call { callee, args, span } => {
                 self.analyze_call_expression(callee, args, *span)
             }
+            IntExpr::AssociatedCall {
+                type_path,
+                name,
+                args,
+                span,
+            } => self.analyze_associated_call_expression(type_path, name, args, *span),
             IntExpr::Constant(path) if path.segments.len() >= 2 => {
                 if let Some(access) = self.resolve_struct_field_path(path) {
                     return match access {
@@ -6030,6 +6350,313 @@ impl Analyzer {
         Some(value)
     }
 
+    fn value_args_to_call_args(args: &[ValueExpr]) -> Vec<CallArg> {
+        args.iter()
+            .map(|argument| CallArg {
+                value: match argument {
+                    ValueExpr::Int(expression) => CallArgValue::Int(expression.clone()),
+                    ValueExpr::Bool(condition) => CallArgValue::Bool(condition.clone()),
+                },
+                span: argument.span(),
+            })
+            .collect()
+    }
+
+    fn analyze_call_parameters(
+        &mut self,
+        label: &str,
+        parameters: &[SignatureParameter],
+        args: &[CallArg],
+        span: Span,
+    ) -> Option<Vec<AnalyzedValueExpr>> {
+        if args.len() != parameters.len() {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                span,
+                format!(
+                    "{label} expects {} argument(s), found {}",
+                    parameters.len(),
+                    args.len()
+                ),
+            );
+            return None;
+        }
+        let mut arguments = Vec::with_capacity(args.len());
+        for (index, (argument, parameter)) in args.iter().zip(parameters).enumerate() {
+            let SignatureParameter::Runtime(expected) = parameter else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    format!(
+                        "{label} parameter {} is compile-time and requires a template call",
+                        index + 1
+                    ),
+                );
+                return None;
+            };
+            arguments.push(self.analyze_call_argument(argument, expected, label, index)?);
+        }
+        Some(arguments)
+    }
+
+    fn resolve_user_method_call(
+        &mut self,
+        receiver_value: AnalyzedValueExpr,
+        receiver_type: &CheckedType,
+        method: &Name,
+        args: &[CallArg],
+        span: Span,
+    ) -> Option<ResolvedCall> {
+        if let CheckedType::Struct(type_name) | CheckedType::Enum(type_name) = receiver_type
+            && let Some(entry) = self.methods.get(&(type_name.clone(), method.text.clone()))
+            && !entry.has_receiver
+        {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                method.span,
+                format!(
+                    "`{}` is an associated function of `{}`; call it as `{}::{}()`",
+                    method.text,
+                    receiver_type.display(),
+                    receiver_type.display(),
+                    method.text
+                ),
+            );
+            return None;
+        }
+        let Some((function, signature)) = self.lookup_method(receiver_type, &method.text) else {
+            if matches!(receiver_type, CheckedType::Array(_))
+                && matches!(method.text.as_str(), "len" | "push" | "concat" | "remove")
+            {
+                self.error(
+                    codes::INVALID_CALL,
+                    "type",
+                    method.span,
+                    format!(
+                        "array method `{}` returns a new value and must be used in an expression",
+                        method.text
+                    ),
+                );
+            } else if matches!(receiver_type, CheckedType::Array(_)) {
+                self.error(
+                    codes::UNKNOWN_CALL,
+                    "name",
+                    method.span,
+                    format!(
+                        "unknown method `{}` on `{}`; array methods are `len()`, `push(value)`, `concat(other)`, and `remove(index)`",
+                        method.text,
+                        receiver_type.display()
+                    ),
+                );
+            } else if matches!(receiver_type, CheckedType::Struct(_) | CheckedType::Enum(_)) {
+                self.error(
+                    codes::UNKNOWN_CALL,
+                    "name",
+                    method.span,
+                    format!(
+                        "type `{}` has no method `{}`",
+                        receiver_type.display(),
+                        method.text
+                    ),
+                );
+            } else {
+                self.error(
+                    codes::UNKNOWN_CALL,
+                    "name",
+                    method.span,
+                    format!(
+                        "method `{}` is not available on `{}`; only struct and enum types have inherent methods",
+                        method.text,
+                        receiver_type.display()
+                    ),
+                );
+            }
+            return None;
+        };
+        let label = format!("method `{}::{}`", receiver_type.display(), method.text);
+        let parameters = signature.parameter_types.get(1..).unwrap_or_default();
+        let arguments = self.analyze_call_parameters(&label, parameters, args, span)?;
+        let mut combined = Vec::with_capacity(arguments.len() + 1);
+        combined.push(receiver_value);
+        combined.extend(arguments);
+        Some(ResolvedCall {
+            function,
+            namespace: signature.namespace,
+            public_name: signature.public_name,
+            arguments: combined,
+            return_type: signature.return_type,
+        })
+    }
+
+    fn resolve_associated_call(
+        &mut self,
+        type_path: &Path,
+        name: &Name,
+        args: &[CallArg],
+        span: Span,
+    ) -> Option<ResolvedCall> {
+        let receiver_type = self.resolve_type_path(type_path)?;
+        let type_name = match &receiver_type {
+            CheckedType::Struct(type_name) | CheckedType::Enum(type_name) => type_name.clone(),
+            CheckedType::Bool => {
+                if matches!(name.text.as_str(), "True" | "False") {
+                    self.error(
+                        codes::INVALID_CALL,
+                        "type",
+                        name.span,
+                        "enum variants are unit values and cannot be called",
+                    );
+                } else {
+                    self.error(
+                        codes::UNKNOWN_CALL,
+                        "name",
+                        name.span,
+                        format!("type `Bool` has no associated function `{}`", name.text),
+                    );
+                }
+                return None;
+            }
+            CheckedType::Int | CheckedType::Array(_) => {
+                self.error(
+                    codes::UNKNOWN_CALL,
+                    "name",
+                    name.span,
+                    format!(
+                        "type `{}` has no associated functions",
+                        receiver_type.display()
+                    ),
+                );
+                return None;
+            }
+        };
+        let Some(entry) = self
+            .methods
+            .get(&(type_name.clone(), name.text.clone()))
+            .cloned()
+        else {
+            if matches!(&receiver_type, CheckedType::Enum(_))
+                && self
+                    .enums
+                    .get(&type_name)
+                    .is_some_and(|info| info.variants.contains_key(&name.text))
+            {
+                self.error(
+                    codes::INVALID_CALL,
+                    "type",
+                    name.span,
+                    "enum variants are unit values and cannot be called",
+                );
+            } else {
+                self.error(
+                    codes::UNKNOWN_CALL,
+                    "name",
+                    name.span,
+                    format!(
+                        "type `{}` has no associated function `{}`",
+                        receiver_type.display(),
+                        name.text
+                    ),
+                );
+            }
+            return None;
+        };
+        let function = entry.function;
+        let signature = self.signatures.get(&function).cloned()?;
+        let label = format!(
+            "associated function `{}::{}`",
+            receiver_type.display(),
+            name.text
+        );
+        let arguments =
+            self.analyze_call_parameters(&label, &signature.parameter_types, args, span)?;
+        Some(ResolvedCall {
+            function,
+            namespace: signature.namespace,
+            public_name: signature.public_name,
+            arguments,
+            return_type: signature.return_type,
+        })
+    }
+
+    fn lookup_method(
+        &self,
+        receiver_type: &CheckedType,
+        method: &str,
+    ) -> Option<(String, FunctionSignature)> {
+        let type_name = match receiver_type {
+            CheckedType::Struct(name) | CheckedType::Enum(name) => name.clone(),
+            CheckedType::Int | CheckedType::Bool | CheckedType::Array(_) => return None,
+        };
+        let entry = self.methods.get(&(type_name, method.to_owned()))?;
+        if !entry.has_receiver {
+            return None;
+        }
+        let signature = self.signatures.get(&entry.function)?.clone();
+        Some((entry.function.clone(), signature))
+    }
+
+    fn resolve_method_path_call(
+        &mut self,
+        callee: &Path,
+        args: &[CallArg],
+        span: Span,
+    ) -> Option<ResolvedCall> {
+        let (method, receiver_segments) = callee.segments.split_last()?;
+        if receiver_segments.is_empty() || !self.is_value_path_prefix(receiver_segments) {
+            return None;
+        }
+        let receiver_span = receiver_segments
+            .first()
+            .zip(receiver_segments.last())
+            .map_or(callee.span, |(first, last)| first.span.join(last.span));
+        let receiver = IntExpr::Constant(Path {
+            segments: receiver_segments.to_vec(),
+            span: receiver_span,
+        });
+        let (receiver_value, receiver_type) = self.analyze_value_int_expr(&receiver, None)?;
+        self.resolve_user_method_call(receiver_value, &receiver_type, method, args, span)
+    }
+
+    fn is_value_path_prefix(&self, segments: &[Name]) -> bool {
+        segments
+            .first()
+            .is_some_and(|first| self.variables.contains_key(&first.text))
+    }
+
+    fn analyze_associated_call_expression(
+        &mut self,
+        type_path: &Path,
+        name: &Name,
+        args: &[CallArg],
+        span: Span,
+    ) -> Option<(AnalyzedValueExpr, CheckedType)> {
+        let call = self.resolve_associated_call(type_path, name, args, span)?;
+        let Some(return_type) = call.return_type.clone() else {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                name.span,
+                format!(
+                    "associated function `{}` returns Void and cannot be used as a value",
+                    name.text
+                ),
+            );
+            return None;
+        };
+        let value = call_value_expression(
+            call.function,
+            call.namespace,
+            call.public_name,
+            call.arguments,
+            &return_type,
+            span,
+        );
+        Some((value, return_type))
+    }
+
     fn analyze_call_expression(
         &mut self,
         callee: &Path,
@@ -6037,8 +6664,42 @@ impl Analyzer {
         span: Span,
     ) -> Option<(AnalyzedValueExpr, CheckedType)> {
         if callee.segments.len() != 1 {
-            self.report_unresolved_call(callee);
-            return None;
+            if !self.is_value_path_prefix(&callee.segments) {
+                if callee
+                    .segments
+                    .first()
+                    .is_some_and(|first| first.text == "self")
+                {
+                    self.error(
+                        codes::UNKNOWN_VARIABLE,
+                        "name",
+                        callee.span,
+                        "`self` is only available in methods with a `self` receiver",
+                    );
+                } else {
+                    self.report_unresolved_call(callee);
+                }
+                return None;
+            }
+            let call = self.resolve_method_path_call(callee, args, span)?;
+            let Some(return_type) = call.return_type.clone() else {
+                self.error(
+                    codes::INVALID_CALL,
+                    "type",
+                    span,
+                    "a method returning Void cannot be used as a value",
+                );
+                return None;
+            };
+            let value = call_value_expression(
+                call.function,
+                call.namespace,
+                call.public_name,
+                call.arguments,
+                &return_type,
+                span,
+            );
+            return Some((value, return_type));
         }
         let name = callee.segments[0].text.as_str();
         let Some(signature) = self.signatures.get(name).cloned() else {
@@ -6128,6 +6789,28 @@ impl Analyzer {
         Some(arguments)
     }
 
+    fn analyze_self_value(&mut self, span: Span) -> Option<(AnalyzedValueExpr, CheckedType)> {
+        let Some(local) = self.variables.get("self").cloned() else {
+            self.error(
+                codes::UNKNOWN_VARIABLE,
+                "name",
+                span,
+                "`self` is only available in methods with a `self` receiver",
+            );
+            return None;
+        };
+        let value = match local.ty.clone() {
+            CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) => {
+                AnalyzedValueExpr::Scalar(AnalyzedIntExpr::Local(local.slot))
+            }
+            CheckedType::Struct(_) => {
+                AnalyzedValueExpr::Struct(AnalyzedStructExpr::Local(local.slot))
+            }
+            CheckedType::Array(_) => AnalyzedValueExpr::Array(AnalyzedArrayExpr::Local(local.slot)),
+        };
+        Some((value, local.ty))
+    }
+
     fn analyze_call_argument(
         &mut self,
         argument: &CallArg,
@@ -6143,6 +6826,7 @@ impl Analyzer {
                 AnalyzedValueExpr::Scalar(self.analyze_bool_value(condition)?),
                 CheckedType::Bool,
             ),
+            CallArgValue::SelfValue => self.analyze_self_value(argument.span)?,
             _ => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -6537,6 +7221,32 @@ impl Analyzer {
         caller: &str,
         declared: &BTreeMap<String, bool>,
     ) -> Option<AnalyzedStmt> {
+        if statement.associated {
+            let (name, type_segments) = statement.callee.segments.split_last()?;
+            if type_segments.is_empty() {
+                self.report_unresolved_call(&statement.callee);
+                return None;
+            }
+            let type_span = type_segments
+                .first()
+                .zip(type_segments.last())
+                .map_or(statement.callee.span, |(first, last)| {
+                    first.span.join(last.span)
+                });
+            let type_path = Path {
+                segments: type_segments.to_vec(),
+                span: type_span,
+            };
+            let call =
+                self.resolve_associated_call(&type_path, name, &statement.args, statement.span)?;
+            return Some(AnalyzedStmt::Call {
+                function: call.function,
+                namespace: call.namespace,
+                public_name: call.public_name,
+                arguments: call.arguments,
+                span: statement.span,
+            });
+        }
         if let Some(builtin) = self.private_intrinsic(&statement.callee) {
             return self.check_builtin_call(statement, builtin);
         }
@@ -6607,6 +7317,34 @@ impl Analyzer {
                     span: statement.span,
                 });
             }
+        }
+        if statement.callee.segments.len() >= 2
+            && self.is_value_path_prefix(&statement.callee.segments)
+        {
+            let call =
+                self.resolve_method_path_call(&statement.callee, &statement.args, statement.span)?;
+            return Some(AnalyzedStmt::Call {
+                function: call.function,
+                namespace: call.namespace,
+                public_name: call.public_name,
+                arguments: call.arguments,
+                span: statement.span,
+            });
+        }
+        if statement.callee.segments.len() >= 2
+            && statement
+                .callee
+                .segments
+                .first()
+                .is_some_and(|segment| segment.text == "self")
+        {
+            self.error(
+                codes::UNKNOWN_VARIABLE,
+                "name",
+                statement.callee.span,
+                "`self` is only available in methods with a `self` receiver",
+            );
+            return None;
         }
         self.report_unresolved_call(&statement.callee);
         None
@@ -7701,6 +8439,7 @@ impl Analyzer {
                 self.int_expr_has_runtime_value(left) || self.int_expr_has_runtime_value(right)
             }
             IntExpr::Call { .. }
+            | IntExpr::AssociatedCall { .. }
             | IntExpr::StructLiteral { .. }
             | IntExpr::ArrayLiteral { .. }
             | IntExpr::Index { .. }
@@ -8581,6 +9320,15 @@ impl Analyzer {
                     "const",
                     *span,
                     "function calls cannot be used in compile-time integer expressions",
+                );
+                None
+            }
+            IntExpr::AssociatedCall { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    "associated function and method calls cannot be used in compile-time integer expressions",
                 );
                 None
             }

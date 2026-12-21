@@ -51,6 +51,8 @@ pub struct Program {
     pub enums: Vec<EnumDecl>,
     /// Struct declarations in source order.
     pub structs: Vec<StructDecl>,
+    /// Inherent implementation blocks in source order.
+    pub impls: Vec<ImplDecl>,
 }
 
 /// One `use` declaration.
@@ -374,9 +376,11 @@ impl Eq for NbtExpr {}
 pub struct FnDecl {
     /// Whether the function is public.
     pub public: bool,
+    /// Source span of a by-value `self` receiver when this is an inherent method.
+    pub receiver: Option<Span>,
     /// Function name.
     pub name: Name,
-    /// Function parameters in declaration order.
+    /// Function parameters in declaration order after any `self` receiver.
     pub params: Vec<Param>,
     /// Return type.
     pub return_type: ValueType,
@@ -427,6 +431,17 @@ pub struct StructFieldDecl {
     /// Field type.
     pub ty: TypeRef,
     /// Span of the whole field declaration.
+    pub span: Span,
+}
+
+/// An inherent `impl Type { ... }` block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ImplDecl {
+    /// Implemented type path.
+    pub target: Path,
+    /// Associated functions and methods in declaration order.
+    pub methods: Vec<FnDecl>,
+    /// Span of the whole declaration.
     pub span: Span,
 }
 
@@ -1015,10 +1030,13 @@ pub struct AwaitStmt {
 /// A command-function call statement.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CallStmt {
-    /// Called function path.
+    /// Called function path, or the type path plus associated item name when
+    /// `associated` is true.
     pub callee: Path,
     /// Source arguments.
     pub args: Vec<CallArg>,
+    /// Whether this call uses `Type::name(...)` associated-function syntax.
+    pub associated: bool,
     /// Span of the whole statement.
     pub span: Span,
 }
@@ -1198,10 +1216,21 @@ pub enum IntExpr {
     },
     /// A reference to an imported or qualified constant.
     Constant(Path),
-    /// A call to a pure user function.
+    /// A call to a user function or a method reached through a dotted path.
     Call {
         /// Called function path.
         callee: Path,
+        /// Arguments in source order.
+        args: Vec<CallArg>,
+        /// Span of the call expression.
+        span: Span,
+    },
+    /// An associated function call such as `Point::origin()` or `lib.util.Point::origin()`.
+    AssociatedCall {
+        /// Type path before `::`.
+        type_path: Path,
+        /// Associated function name after `::`.
+        name: Box<Name>,
         /// Arguments in source order.
         args: Vec<CallArg>,
         /// Span of the call expression.
@@ -1356,7 +1385,8 @@ impl IntExpr {
             | Self::BlockNbtMatches { span, .. }
             | Self::GameTime { span }
             | Self::GameRule { span, .. }
-            | Self::Call { span, .. } => *span,
+            | Self::Call { span, .. }
+            | Self::AssociatedCall { span, .. } => *span,
             Self::Constant(path) => path.span,
         }
     }

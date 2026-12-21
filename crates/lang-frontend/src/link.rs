@@ -16,7 +16,10 @@ use crate::diagnostic::{Diagnostic, Severity, codes};
 use crate::lexer::lex;
 use crate::modules::{ModuleDiagnostic, ModuleId, ModuleSource, resolve_modules_with_std};
 use crate::parser::parse_module;
-use crate::semantic::{DeclarationImports, constant_name_diagnostic, function_name_diagnostic};
+use crate::semantic::{
+    DeclarationImports, constant_name_diagnostic, function_name_diagnostic, method_function_name,
+    method_name_diagnostic,
+};
 use crate::span::Span;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -256,7 +259,7 @@ pub fn link_modules_with_std(
         module.visible_types = visible_types;
     }
 
-    let declaration_imports = build_declaration_imports(&modules);
+    let declaration_imports = build_declaration_imports(&modules, &type_exports_by_id);
 
     for module in &mut modules {
         let mut program = std::mem::take(&mut module.program);
@@ -307,6 +310,7 @@ pub fn link_modules_with_std(
         hooks: Vec::new(),
         enums: Vec::new(),
         structs: Vec::new(),
+        impls: Vec::new(),
     };
     for module in modules {
         program.constants.extend(module.program.constants);
@@ -314,6 +318,7 @@ pub fn link_modules_with_std(
         program.hooks.extend(module.program.hooks);
         program.enums.extend(module.program.enums);
         program.structs.extend(module.program.structs);
+        program.impls.extend(module.program.impls);
     }
 
     ModuleLink {
@@ -548,6 +553,13 @@ fn collect_module_symbols(
                 .insert(structure.name.text.clone(), canonical);
         }
     }
+    for implementation in &module.program.impls {
+        for method in &implementation.methods {
+            if let Some(diagnostic) = method_name_diagnostic(&method.name) {
+                diagnostics.push(module_diagnostic(&module.path, module.base, diagnostic));
+            }
+        }
+    }
 
     let mut exported = BTreeMap::new();
     let mut exported_types = BTreeMap::new();
@@ -602,7 +614,37 @@ fn collect_public_functions(
     public
 }
 
-fn build_declaration_imports(modules: &[ModuleData]) -> DeclarationImports {
+fn resolve_module_type_name(
+    module: &ModuleData,
+    path: &Path,
+    type_exports_by_id: &BTreeMap<ModuleId, BTreeMap<String, String>>,
+) -> String {
+    if path.segments.len() == 1 {
+        let name = &path.segments[0].text;
+        if let Some(canonical) = module.visible_types.get(name) {
+            return canonical.clone();
+        }
+        return canonical_constant_name(&module.id, name, module.preserve_names);
+    }
+    if path.segments.len() == 3 {
+        let module_id = ModuleId {
+            namespace: path.segments[0].text.clone(),
+            stem: path.segments[1].text.clone(),
+        };
+        if let Some(canonical) = type_exports_by_id
+            .get(&module_id)
+            .and_then(|exports| exports.get(&path.segments[2].text))
+        {
+            return canonical.clone();
+        }
+    }
+    path.joined()
+}
+
+fn build_declaration_imports(
+    modules: &[ModuleData],
+    type_exports_by_id: &BTreeMap<ModuleId, BTreeMap<String, String>>,
+) -> DeclarationImports {
     let mut imports = DeclarationImports::default();
     for module in modules {
         for function in &module.program.functions {
@@ -616,6 +658,22 @@ fn build_declaration_imports(modules: &[ModuleData]) -> DeclarationImports {
                 imports
                     .function_imports
                     .insert(canonical, module.std_imports.clone());
+            }
+        }
+        for implementation in &module.program.impls {
+            let type_name =
+                resolve_module_type_name(module, &implementation.target, type_exports_by_id);
+            for method in &implementation.methods {
+                let canonical = method_function_name(&type_name, &method.name.text);
+                if is_template(method) {
+                    imports
+                        .template_imports
+                        .insert(canonical, module.std_imports.clone());
+                } else {
+                    imports
+                        .function_imports
+                        .insert(canonical, module.std_imports.clone());
+                }
             }
         }
         if module.root {
@@ -724,6 +782,12 @@ impl RewriteContext<'_> {
         for function in &mut program.functions {
             self.rewrite_function(function);
         }
+        for implementation in &mut program.impls {
+            self.rewrite_type_path(&mut implementation.target);
+            for method in &mut implementation.methods {
+                self.rewrite_method(method);
+            }
+        }
         for hook in &mut program.hooks {
             self.rewrite_hook(hook);
         }
@@ -752,6 +816,27 @@ impl RewriteContext<'_> {
             self.rewrite_type_ref(ty);
         }
         self.rewrite_block(&mut function.body);
+    }
+
+    fn rewrite_method(&mut self, method: &mut FnDecl) {
+        let template = is_template(method);
+        for parameter in &mut method.params {
+            self.check_local_conflict(
+                &parameter.name,
+                if template {
+                    LocalKind::TemplateParameter
+                } else {
+                    LocalKind::Parameter
+                },
+            );
+            if let ParamType::Value(ty) = &mut parameter.ty {
+                self.rewrite_type_ref(ty);
+            }
+        }
+        if let ValueType::Value(ty) = &mut method.return_type {
+            self.rewrite_type_ref(ty);
+        }
+        self.rewrite_block(&mut method.body);
     }
 
     fn rewrite_hook(&mut self, hook: &mut HookDecl) {
@@ -841,7 +926,24 @@ impl RewriteContext<'_> {
     }
 
     fn rewrite_call(&mut self, call: &mut CallStmt) {
-        self.rewrite_statement_callee(&mut call.callee);
+        if call.associated && call.callee.segments.len() >= 2 {
+            let span = call.callee.span;
+            let len = call.callee.segments.len();
+            let name = call.callee.segments[len - 1].clone();
+            let type_span = call.callee.segments[0]
+                .span
+                .join(call.callee.segments[len - 2].span);
+            let mut type_path = Path {
+                segments: call.callee.segments[..len - 1].to_vec(),
+                span: type_span,
+            };
+            self.rewrite_type_path(&mut type_path);
+            type_path.segments.push(name);
+            type_path.span = span;
+            call.callee = type_path;
+        } else {
+            self.rewrite_statement_callee(&mut call.callee);
+        }
         for argument in &mut call.args {
             self.rewrite_call_arg(&mut argument.value);
         }
@@ -1004,6 +1106,14 @@ impl RewriteContext<'_> {
             }
             IntExpr::Call { callee, args, .. } => {
                 self.rewrite_expression_callee(callee);
+                for argument in args {
+                    self.rewrite_call_arg(&mut argument.value);
+                }
+            }
+            IntExpr::AssociatedCall {
+                type_path, args, ..
+            } => {
+                self.rewrite_type_path(type_path);
                 for argument in args {
                     self.rewrite_call_arg(&mut argument.value);
                 }

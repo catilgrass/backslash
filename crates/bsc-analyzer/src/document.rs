@@ -8,9 +8,10 @@ use crate::{
 use lang_frontend::modules::{ModuleId, ResolvedModule};
 use lang_frontend::{
     Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, ConstExpr, Diagnostic, EnumDecl,
-    ExecuteStmt, FnDecl, HookDecl, IntExpr, Name, NbtExpr, ParamType, Path, PredicateExpr, Program,
-    RawBlockItem, RawCommandPart, SelectExpr, SelectorValue, Span, StateDecl, Stmt, StructDecl,
-    TextExpr, TokenKind, TypeRef, ValueExpr, ValueType, WhileStmt, codes, lex, parse,
+    ExecuteStmt, FnDecl, HookDecl, ImplDecl, IntExpr, Name, NbtExpr, ParamType, Path,
+    PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr, SelectorValue, Span,
+    StateDecl, Stmt, StructDecl, TextExpr, TokenKind, TypeRef, ValueExpr, ValueType, WhileStmt,
+    codes, lex, parse,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -259,6 +260,12 @@ pub fn folding_spans_with_target(source: &str, target: DocumentTarget) -> Vec<Sp
     for function in &program.functions {
         spans.push(function.span);
         collect_block_folding(&function.body, &mut spans);
+    }
+    for implementation in &program.impls {
+        for method in &implementation.methods {
+            spans.push(method.span);
+            collect_block_folding(&method.body, &mut spans);
+        }
     }
     for hook in &program.hooks {
         spans.push(hook.span);
@@ -563,6 +570,11 @@ fn collect_program(program: &Program) -> Vec<DocumentSymbol> {
     for declaration in &program.functions {
         symbols.push(function_symbol(declaration));
     }
+    for implementation in &program.impls {
+        for method in &implementation.methods {
+            symbols.push(impl_method_symbol(&implementation.target.joined(), method));
+        }
+    }
     for declaration in &program.hooks {
         symbols.push(hook_symbol(declaration));
     }
@@ -692,6 +704,77 @@ fn function_symbol(declaration: &FnDecl) -> DocumentSymbol {
     }
 }
 
+fn method_detail(type_label: &str, method: &FnDecl) -> String {
+    let mut parameters = Vec::new();
+    if method.receiver.is_some() {
+        parameters.push("self".to_owned());
+    }
+    parameters.extend(method.params.iter().map(|parameter| {
+        format!(
+            "{}: {}",
+            parameter.name.text,
+            param_type_name(&parameter.ty)
+        )
+    }));
+    format!(
+        "fn {type_label}::{}({}) -> {}",
+        method.name.text,
+        parameters.join(", "),
+        type_name(&method.return_type)
+    )
+}
+
+fn impl_method_symbol(type_label: &str, method: &FnDecl) -> DocumentSymbol {
+    let parameters = method
+        .params
+        .iter()
+        .map(|parameter| {
+            format!(
+                "{}: {}",
+                parameter.name.text,
+                param_type_name(&parameter.ty)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut children = Vec::new();
+    if let Some(span) = method.receiver {
+        children.push(DocumentSymbol {
+            name: "self".to_owned(),
+            detail: Some("self receiver".to_owned()),
+            kind: DocumentSymbolKind::Parameter,
+            range: span,
+            selection_range: span,
+            children: Vec::new(),
+        });
+    }
+    children.extend(method.params.iter().map(|parameter| DocumentSymbol {
+        name: parameter.name.text.clone(),
+        detail: Some(param_type_name(&parameter.ty)),
+        kind: DocumentSymbolKind::Parameter,
+        range: parameter.span,
+        selection_range: parameter.name.span,
+        children: Vec::new(),
+    }));
+    collect_block(&method.body, &mut children);
+    let kind = if method.receiver.is_some() {
+        "method"
+    } else {
+        "associated fn"
+    };
+    DocumentSymbol {
+        name: format!("{type_label}::{}", method.name.text),
+        detail: Some(format!(
+            "{kind} ({parameters}) -> {}",
+            type_name(&method.return_type)
+        )),
+        kind: DocumentSymbolKind::Function,
+        range: method.span,
+        selection_range: method.name.span,
+        children,
+    }
+}
+
 fn hook_symbol(declaration: &HookDecl) -> DocumentSymbol {
     let event = declaration.event.joined();
     let mut children = declaration
@@ -779,6 +862,12 @@ enum StructTypeRef {
     External(ModuleId, String),
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum EnumTypeRef {
+    Local(String),
+    External(ModuleId, String),
+}
+
 #[derive(Default)]
 struct Scope {
     values: BTreeMap<String, Span>,
@@ -786,6 +875,7 @@ struct Scope {
     anchors: BTreeMap<String, Span>,
     struct_types: BTreeMap<String, StructTypeRef>,
     array_element_struct_types: BTreeMap<String, StructTypeRef>,
+    enum_types: BTreeMap<String, EnumTypeRef>,
 }
 
 #[derive(Clone, Copy)]
@@ -808,6 +898,13 @@ struct DocumentResolution {
     occurrences: Vec<DocumentOccurrence>,
 }
 
+#[derive(Clone, Default)]
+struct MethodReturnInfo {
+    struct_type: Option<StructTypeRef>,
+    array_element: Option<StructTypeRef>,
+    enum_type: Option<EnumTypeRef>,
+}
+
 struct Resolver<'a> {
     source: &'a str,
     target: DocumentTarget,
@@ -823,6 +920,8 @@ struct Resolver<'a> {
     structs: BTreeMap<String, Span>,
     struct_fields: BTreeMap<(String, String), Span>,
     struct_field_types: BTreeMap<(String, String), TypeRef>,
+    methods: BTreeMap<(String, String), (Span, String)>,
+    method_returns: BTreeMap<(String, String), MethodReturnInfo>,
     top_constant_struct_types: BTreeMap<String, StructTypeRef>,
     top_constant_array_element_struct_types: BTreeMap<String, StructTypeRef>,
     scopes: Vec<Scope>,
@@ -841,6 +940,11 @@ fn resolve_document(
     resolver.collect_top_level(program);
     for function in &program.functions {
         resolver.walk_function(function);
+    }
+    for implementation in &program.impls {
+        for method in &implementation.methods {
+            resolver.walk_impl_method(implementation, method);
+        }
     }
     for hook in &program.hooks {
         resolver.walk_hook(hook);
@@ -879,6 +983,8 @@ impl<'a> Resolver<'a> {
             structs: BTreeMap::new(),
             struct_fields: BTreeMap::new(),
             struct_field_types: BTreeMap::new(),
+            methods: BTreeMap::new(),
+            method_returns: BTreeMap::new(),
             top_constant_struct_types: BTreeMap::new(),
             top_constant_array_element_struct_types: BTreeMap::new(),
             scopes: Vec::new(),
@@ -1041,6 +1147,39 @@ impl<'a> Resolver<'a> {
             });
             self.functions.insert(function.name.text.clone(), range);
         }
+        for implementation in &program.impls {
+            self.reference_type_path(&implementation.target);
+            let type_label = implementation.target.joined();
+            let type_name = implementation
+                .target
+                .segments
+                .last()
+                .map_or_else(String::new, |segment| segment.text.clone());
+            for method in &implementation.methods {
+                let detail = method_detail(&type_label, method);
+                self.definitions.push(DocumentDefinition {
+                    name: method.name.text.clone(),
+                    kind: DocumentSymbolKind::Function,
+                    range: method.name.span,
+                    path: None,
+                    scope: implementation.span,
+                    visible_from: implementation.span.start,
+                    detail: detail.clone(),
+                });
+                self.methods.insert(
+                    (type_name.clone(), method.name.text.clone()),
+                    (method.name.span, detail),
+                );
+                self.method_returns.insert(
+                    (type_name.clone(), method.name.text.clone()),
+                    MethodReturnInfo {
+                        struct_type: self.return_struct_type(&method.return_type),
+                        array_element: self.return_array_element_struct_type(&method.return_type),
+                        enum_type: self.return_enum_type(&method.return_type),
+                    },
+                );
+            }
+        }
         for declaration in &program.constants {
             if let Some(ty) = &declaration.ty {
                 self.reference_type_ref(ty);
@@ -1058,11 +1197,48 @@ impl<'a> Resolver<'a> {
     }
 
     fn walk_function(&mut self, function: &FnDecl) {
+        self.walk_function_with_receiver(function, None);
+    }
+
+    fn walk_impl_method(&mut self, implementation: &ImplDecl, method: &FnDecl) {
+        self.walk_function_with_receiver(method, Some((&implementation.target, method.receiver)));
+    }
+
+    fn walk_function_with_receiver(
+        &mut self,
+        function: &FnDecl,
+        receiver: Option<(&Path, Option<Span>)>,
+    ) {
         self.scopes.clear();
         self.hook_bindings.clear();
         self.hook_primary = None;
         self.execute_depth = 0;
         self.scopes.push(Scope::default());
+        if let Some((target, receiver_span)) = receiver {
+            let target_name = target.joined();
+            if let Some(span) = receiver_span {
+                self.definitions.push(DocumentDefinition {
+                    name: "self".to_owned(),
+                    kind: DocumentSymbolKind::Parameter,
+                    range: span,
+                    path: None,
+                    scope: function.body.span,
+                    visible_from: function.body.span.start,
+                    detail: format!("self: {target_name}"),
+                });
+                let receiver_type = self.resolve_struct_type_path(target);
+                let receiver_enum = self.resolve_enum_type_path(target);
+                if let Some(scope) = self.scopes.last_mut() {
+                    scope.values.insert("self".to_owned(), span);
+                    if let Some(receiver_type) = receiver_type {
+                        scope.struct_types.insert("self".to_owned(), receiver_type);
+                    }
+                    if let Some(receiver_enum) = receiver_enum {
+                        scope.enum_types.insert("self".to_owned(), receiver_enum);
+                    }
+                }
+            }
+        }
         if let ValueType::Value(ty) = &function.return_type {
             self.reference_type_ref(ty);
         }
@@ -1175,6 +1351,8 @@ impl<'a> Resolver<'a> {
                         self.walk_value_expr(&declaration.value);
                         let struct_type =
                             self.infer_struct_type(declaration.ty.as_ref(), &declaration.value);
+                        let enum_type =
+                            self.infer_enum_type(declaration.ty.as_ref(), &declaration.value);
                         let array_element_type = self.infer_array_element_struct_type(
                             declaration.ty.as_ref(),
                             &declaration.value,
@@ -1182,6 +1360,9 @@ impl<'a> Resolver<'a> {
                         let type_name = match (&declaration.ty, &struct_type, &declaration.value) {
                             (Some(ty), _, _) => type_ref_name(ty),
                             (None, Some(struct_type), _) => Self::struct_type_name(struct_type),
+                            (None, None, _) if enum_type.is_some() => Self::enum_type_name(
+                                enum_type.as_ref().unwrap_or_else(|| unreachable!()),
+                            ),
                             (None, None, ValueExpr::Bool(_)) => "Bool".to_owned(),
                             (None, None, ValueExpr::Int(_)) => "Int".to_owned(),
                         };
@@ -1199,6 +1380,13 @@ impl<'a> Resolver<'a> {
                             scope
                                 .struct_types
                                 .insert(declaration.name.text.clone(), struct_type);
+                        }
+                        if let Some(enum_type) = enum_type
+                            && let Some(scope) = self.scopes.last_mut()
+                        {
+                            scope
+                                .enum_types
+                                .insert(declaration.name.text.clone(), enum_type);
                         }
                         if let Some(array_element_type) = array_element_type
                             && let Some(scope) = self.scopes.last_mut()
@@ -1394,6 +1582,13 @@ impl<'a> Resolver<'a> {
             .or_else(|| self.top_constant_array_element_struct_types.get(name))
     }
 
+    fn lookup_value_enum_type(&self, name: &str) -> Option<&EnumTypeRef> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.enum_types.get(name))
+    }
+
     fn infer_const_struct_type(&self, declaration: &ConstDecl) -> Option<StructTypeRef> {
         match &declaration.ty {
             Some(TypeRef::Named(path)) => self.resolve_struct_type_path(path),
@@ -1427,6 +1622,25 @@ impl<'a> Resolver<'a> {
         match ty {
             StructTypeRef::Local(name) | StructTypeRef::External(_, name) => name.clone(),
         }
+    }
+
+    fn enum_type_name(ty: &EnumTypeRef) -> String {
+        match ty {
+            EnumTypeRef::Local(name) | EnumTypeRef::External(_, name) => name.clone(),
+        }
+    }
+
+    fn infer_enum_type(&self, ty: Option<&TypeRef>, value: &ValueExpr) -> Option<EnumTypeRef> {
+        if let Some(TypeRef::Named(path)) = ty {
+            return self.resolve_enum_type_path(path);
+        }
+        if ty.is_some() {
+            return None;
+        }
+        let ValueExpr::Int(expression) = value else {
+            return None;
+        };
+        self.int_expr_enum_type(expression)
     }
 
     fn infer_struct_type(&self, ty: Option<&TypeRef>, value: &ValueExpr) -> Option<StructTypeRef> {
@@ -1499,11 +1713,24 @@ impl<'a> Resolver<'a> {
                 self.struct_field_next_type(base_type.as_ref(), &field.text)
             }
             IntExpr::Index { base, .. } => self.int_expr_array_element_struct_type(base),
+            IntExpr::AssociatedCall {
+                type_path, name, ..
+            } => self
+                .associated_method_return(type_path, &name.text)
+                .and_then(|info| info.struct_type),
+            IntExpr::Call { callee, .. } => Self::call_method_parts(callee)
+                .and_then(|(receiver, method)| self.receiver_method_return(&receiver, &method.text))
+                .and_then(|info| info.struct_type),
             IntExpr::MethodCall {
                 receiver, method, ..
             } if matches!(method.text.as_str(), "push" | "concat" | "remove") => {
                 self.int_expr_array_element_struct_type(receiver)
             }
+            IntExpr::MethodCall {
+                receiver, method, ..
+            } => self
+                .receiver_method_return(receiver, &method.text)
+                .and_then(|info| info.struct_type),
             _ => None,
         }
     }
@@ -1520,14 +1747,212 @@ impl<'a> Resolver<'a> {
             IntExpr::ArrayLiteral { elements, .. } => elements
                 .first()
                 .and_then(|element| self.value_expr_struct_type(element)),
+            IntExpr::AssociatedCall {
+                type_path, name, ..
+            } => self
+                .associated_method_return(type_path, &name.text)
+                .and_then(|info| info.array_element),
+            IntExpr::Call { callee, .. } => Self::call_method_parts(callee)
+                .and_then(|(receiver, method)| self.receiver_method_return(&receiver, &method.text))
+                .and_then(|info| info.array_element),
             IntExpr::MethodCall {
                 receiver, method, ..
             } if matches!(method.text.as_str(), "push" | "concat" | "remove") => {
                 self.int_expr_array_element_struct_type(receiver)
             }
+            IntExpr::MethodCall {
+                receiver, method, ..
+            } => self
+                .receiver_method_return(receiver, &method.text)
+                .and_then(|info| info.array_element),
             IntExpr::Group { inner, .. } => self.int_expr_array_element_struct_type(inner),
             _ => None,
         }
+    }
+
+    fn int_expr_enum_type(&self, expression: &IntExpr) -> Option<EnumTypeRef> {
+        match expression {
+            IntExpr::EnumVariant { path, .. } => self.resolve_enum_type_path(path),
+            IntExpr::Group { inner, .. } => self.int_expr_enum_type(inner),
+            IntExpr::Constant(path) if path.segments.len() == 1 => {
+                self.lookup_value_enum_type(&path.segments[0].text).cloned()
+            }
+            IntExpr::AssociatedCall {
+                type_path, name, ..
+            } => self
+                .associated_method_return(type_path, &name.text)
+                .and_then(|info| info.enum_type),
+            IntExpr::Call { callee, .. } => Self::call_method_parts(callee)
+                .and_then(|(receiver, method)| self.receiver_method_return(&receiver, &method.text))
+                .and_then(|info| info.enum_type),
+            IntExpr::MethodCall {
+                receiver, method, ..
+            } => self
+                .receiver_method_return(receiver, &method.text)
+                .and_then(|info| info.enum_type),
+            IntExpr::Field { base, field, .. } => {
+                let base_type = self.int_expr_struct_type(base)?;
+                let field_type = self.struct_field_declared_type(&base_type, &field.text)?;
+                let TypeRef::Named(path) = field_type else {
+                    return None;
+                };
+                match &base_type {
+                    StructTypeRef::Local(_) => self.resolve_enum_type_path(&path),
+                    StructTypeRef::External(module_id, _) => {
+                        let context = self.module_context?;
+                        let module = context.graph.module_by_id(module_id)?;
+                        self.resolve_relative_enum_type(module, &path)
+                    }
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn call_method_parts(callee: &Path) -> Option<(IntExpr, &Name)> {
+        if callee.segments.len() < 2 {
+            return None;
+        }
+        let (method, receiver_segments) = callee.segments.split_last()?;
+        let receiver_span = receiver_segments
+            .first()
+            .zip(receiver_segments.last())
+            .map_or(callee.span, |(first, last)| first.span.join(last.span));
+        let receiver = IntExpr::Constant(Path {
+            segments: receiver_segments.to_vec(),
+            span: receiver_span,
+        });
+        Some((receiver, method))
+    }
+
+    fn receiver_method_return(&self, receiver: &IntExpr, method: &str) -> Option<MethodReturnInfo> {
+        if let Some(owner) = self.int_expr_struct_type(receiver) {
+            return self.method_return_for(&owner, method);
+        }
+        let owner = self.int_expr_enum_type(receiver)?;
+        self.method_return_for_enum(&owner, method)
+    }
+
+    fn return_struct_type(&self, return_type: &ValueType) -> Option<StructTypeRef> {
+        let ValueType::Value(TypeRef::Named(path)) = return_type else {
+            return None;
+        };
+        self.resolve_struct_type_path(path)
+    }
+
+    fn return_array_element_struct_type(&self, return_type: &ValueType) -> Option<StructTypeRef> {
+        let ValueType::Value(TypeRef::Array(inner)) = return_type else {
+            return None;
+        };
+        let TypeRef::Named(path) = inner.as_ref() else {
+            return None;
+        };
+        self.resolve_struct_type_path(path)
+    }
+
+    fn return_enum_type(&self, return_type: &ValueType) -> Option<EnumTypeRef> {
+        let ValueType::Value(TypeRef::Named(path)) = return_type else {
+            return None;
+        };
+        self.resolve_enum_type_path(path)
+    }
+
+    fn method_return_from_declaration(
+        &self,
+        module: &ResolvedModule,
+        declaration: &FnDecl,
+    ) -> MethodReturnInfo {
+        let ValueType::Value(ty) = &declaration.return_type else {
+            return MethodReturnInfo::default();
+        };
+        let resolve = |path: &Path| self.resolve_relative_struct_type(module, path);
+        let resolve_enum = |path: &Path| self.resolve_relative_enum_type(module, path);
+        match ty {
+            TypeRef::Named(path) => MethodReturnInfo {
+                struct_type: resolve(path),
+                array_element: None,
+                enum_type: resolve_enum(path),
+            },
+            TypeRef::Array(inner) => match inner.as_ref() {
+                TypeRef::Named(path) => MethodReturnInfo {
+                    struct_type: None,
+                    array_element: resolve(path),
+                    enum_type: None,
+                },
+                _ => MethodReturnInfo::default(),
+            },
+            TypeRef::Int | TypeRef::Bool => MethodReturnInfo::default(),
+        }
+    }
+
+    fn graph_method_return(
+        &self,
+        definer: &ModuleId,
+        type_name: &str,
+        method: &str,
+    ) -> Option<MethodReturnInfo> {
+        let context = self.module_context?;
+        let (module, declaration) = context
+            .graph
+            .method_declaration(definer, type_name, method)?;
+        Some(self.method_return_from_declaration(module, declaration))
+    }
+
+    fn method_return_for_named(
+        &self,
+        type_name: &str,
+        definer: Option<ModuleId>,
+        method: &str,
+    ) -> Option<MethodReturnInfo> {
+        let local_eligible = match (definer.as_ref(), self.module_context) {
+            (None, _) => true,
+            (Some(definer), Some(context)) => context
+                .current
+                .is_some_and(|current| current.id == *definer),
+            (Some(_), None) => false,
+        };
+        if local_eligible
+            && let Some(info) = self
+                .method_returns
+                .get(&(type_name.to_owned(), method.to_owned()))
+        {
+            return Some(info.clone());
+        }
+        self.graph_method_return(&definer?, type_name, method)
+    }
+
+    fn method_return_for(&self, owner: &StructTypeRef, method: &str) -> Option<MethodReturnInfo> {
+        let type_name = Self::struct_type_name(owner);
+        let definer = match owner {
+            StructTypeRef::Local(_) => self
+                .module_context
+                .and_then(|context| context.current)
+                .map(|current| current.id.clone()),
+            StructTypeRef::External(module_id, _) => Some(module_id.clone()),
+        };
+        self.method_return_for_named(&type_name, definer, method)
+    }
+
+    fn method_return_for_enum(
+        &self,
+        owner: &EnumTypeRef,
+        method: &str,
+    ) -> Option<MethodReturnInfo> {
+        let type_name = Self::enum_type_name(owner);
+        let definer = match owner {
+            EnumTypeRef::Local(_) => self
+                .module_context
+                .and_then(|context| context.current)
+                .map(|current| current.id.clone()),
+            EnumTypeRef::External(module_id, _) => Some(module_id.clone()),
+        };
+        self.method_return_for_named(&type_name, definer, method)
+    }
+
+    fn associated_method_return(&self, type_path: &Path, method: &str) -> Option<MethodReturnInfo> {
+        let type_name = type_path.segments.last()?.text.clone();
+        let definer = self.resolve_type_definer(type_path);
+        self.method_return_for_named(&type_name, definer, method)
     }
 
     fn struct_type_from_type_ref(
@@ -1650,6 +2075,64 @@ impl<'a> Resolver<'a> {
         None
     }
 
+    fn resolve_enum_type_path(&self, path: &Path) -> Option<EnumTypeRef> {
+        if path.segments.len() == 1 {
+            let name = &path.segments[0].text;
+            if self.enums.contains_key(name) {
+                return Some(EnumTypeRef::Local(name.clone()));
+            }
+            let context = self.module_context?;
+            let current = context.current?;
+            context.graph.imported_enum(current, name)?;
+            let target = current.imported_type_names.get(name)?.clone();
+            return Some(EnumTypeRef::External(target, name.clone()));
+        }
+        if path.segments.len() == 3 {
+            let id = ModuleId {
+                namespace: path.segments[0].text.clone(),
+                stem: path.segments[1].text.clone(),
+            };
+            let name = &path.segments[2].text;
+            let context = self.module_context?;
+            context.graph.exported_enum(&id, name)?;
+            return Some(EnumTypeRef::External(id, name.clone()));
+        }
+        None
+    }
+
+    fn resolve_relative_enum_type(
+        &self,
+        module: &ResolvedModule,
+        path: &Path,
+    ) -> Option<EnumTypeRef> {
+        if path.segments.len() == 1 {
+            let name = &path.segments[0].text;
+            if module
+                .program
+                .enums
+                .iter()
+                .any(|enumeration| enumeration.name.text == *name)
+            {
+                return Some(EnumTypeRef::External(module.id.clone(), name.clone()));
+            }
+            let context = self.module_context?;
+            let target = module.imported_type_names.get(name)?;
+            context.graph.exported_enum(target, name)?;
+            return Some(EnumTypeRef::External(target.clone(), name.clone()));
+        }
+        if path.segments.len() == 3 {
+            let id = ModuleId {
+                namespace: path.segments[0].text.clone(),
+                stem: path.segments[1].text.clone(),
+            };
+            let name = &path.segments[2].text;
+            let context = self.module_context?;
+            context.graph.exported_enum(&id, name)?;
+            return Some(EnumTypeRef::External(id, name.clone()));
+        }
+        None
+    }
+
     fn reference_struct_field(
         &mut self,
         current: Option<&StructTypeRef>,
@@ -1723,6 +2206,181 @@ impl<'a> Resolver<'a> {
         for segment in &path.segments[1..] {
             current = self.reference_struct_field(current.as_ref(), segment);
         }
+    }
+
+    fn resolve_type_definer(&self, type_path: &Path) -> Option<ModuleId> {
+        let context = self.module_context?;
+        if type_path.segments.len() == 1 {
+            let name = &type_path.segments[0].text;
+            let current = context.current?;
+            if current
+                .program
+                .structs
+                .iter()
+                .any(|structure| structure.name.text == *name)
+                || current
+                    .program
+                    .enums
+                    .iter()
+                    .any(|enumeration| enumeration.name.text == *name)
+            {
+                return Some(current.id.clone());
+            }
+            return current.imported_type_names.get(name).cloned();
+        }
+        if type_path.segments.len() == 3 {
+            return Some(ModuleId {
+                namespace: type_path.segments[0].text.clone(),
+                stem: type_path.segments[1].text.clone(),
+            });
+        }
+        None
+    }
+
+    fn reference_resolved_method(
+        &mut self,
+        method: &Name,
+        type_label: &str,
+        type_name: &str,
+        definer: Option<ModuleId>,
+    ) {
+        let local_eligible = match (&definer, self.module_context) {
+            (None, None) => true,
+            (Some(definer), Some(context)) => context
+                .current
+                .is_some_and(|current| current.id == *definer),
+            (None, Some(_)) | (Some(_), None) => false,
+        };
+        if local_eligible
+            && let Some((span, detail)) = self
+                .methods
+                .get(&(type_name.to_owned(), method.text.clone()))
+                .cloned()
+        {
+            self.add_occurrence(&method.text, method.span, Some(span), Some(detail));
+            return;
+        }
+        if let (Some(context), Some(definer)) = (self.module_context, definer)
+            && let Some((module, declaration)) =
+                context
+                    .graph
+                    .method_declaration(&definer, type_name, &method.text)
+        {
+            let detail = method_detail(type_label, declaration);
+            if context
+                .current
+                .is_some_and(|current| current.id == module.id)
+            {
+                self.add_occurrence(
+                    &method.text,
+                    method.span,
+                    Some(declaration.name.span),
+                    Some(detail),
+                );
+            } else {
+                self.add_external_occurrence(
+                    &method.text,
+                    method.span,
+                    ExternalTarget {
+                        path: module.path.clone(),
+                        range: declaration.name.span,
+                        kind: DocumentSymbolKind::Function,
+                        detail,
+                    },
+                );
+            }
+            return;
+        }
+        self.add_occurrence(
+            &method.text,
+            method.span,
+            None,
+            Some(format!("method {type_label}::{}", method.text)),
+        );
+    }
+
+    fn reference_associated_method(&mut self, type_path: &Path, method: &Name) {
+        let type_label = type_path.joined();
+        let type_name = type_path
+            .segments
+            .last()
+            .map_or_else(String::new, |segment| segment.text.clone());
+        let definer = self.resolve_type_definer(type_path);
+        self.reference_resolved_method(method, &type_label, &type_name, definer);
+    }
+
+    fn reference_method_by_receiver_type(
+        &mut self,
+        receiver_type: Option<&StructTypeRef>,
+        method: &Name,
+    ) {
+        let (type_label, type_name, definer) = match receiver_type {
+            Some(StructTypeRef::Local(name)) => (
+                name.clone(),
+                name.clone(),
+                self.module_context
+                    .and_then(|context| context.current)
+                    .map(|current| current.id.clone()),
+            ),
+            Some(StructTypeRef::External(module_id, name)) => {
+                (name.clone(), name.clone(), Some(module_id.clone()))
+            }
+            None => ("value".to_owned(), "value".to_owned(), None),
+        };
+        self.reference_resolved_method(method, &type_label, &type_name, definer);
+    }
+
+    fn reference_method_by_enum_type(&mut self, receiver_type: &EnumTypeRef, method: &Name) {
+        let (type_label, type_name, definer) = match receiver_type {
+            EnumTypeRef::Local(name) => (
+                name.clone(),
+                name.clone(),
+                self.module_context
+                    .and_then(|context| context.current)
+                    .map(|current| current.id.clone()),
+            ),
+            EnumTypeRef::External(module_id, name) => {
+                (name.clone(), name.clone(), Some(module_id.clone()))
+            }
+        };
+        self.reference_resolved_method(method, &type_label, &type_name, definer);
+    }
+
+    fn walk_method_callee(&mut self, callee: &Path) -> bool {
+        if callee.segments.len() < 2 {
+            return false;
+        }
+        let Some((method, receiver_segments)) = callee.segments.split_last() else {
+            return false;
+        };
+        let receiver_span = receiver_segments
+            .first()
+            .zip(receiver_segments.last())
+            .map_or(callee.span, |(first, last)| first.span.join(last.span));
+        let receiver_path = Path {
+            segments: receiver_segments.to_vec(),
+            span: receiver_span,
+        };
+        let receiver_expr = IntExpr::Constant(receiver_path.clone());
+        let receiver_type = self.int_expr_struct_type(&receiver_expr);
+        let receiver_enum = self.int_expr_enum_type(&receiver_expr);
+        if receiver_type.is_none()
+            && receiver_enum.is_none()
+            && self.lookup_value(&receiver_segments[0].text).is_none()
+        {
+            return false;
+        }
+        if receiver_segments.len() == 1 {
+            self.reference_value(&receiver_segments[0].text, receiver_segments[0].span);
+        } else {
+            self.reference_struct_path(&receiver_path);
+        }
+        if let Some(receiver_enum) = receiver_enum.as_ref() {
+            self.reference_method_by_enum_type(receiver_enum, method);
+        } else {
+            self.reference_method_by_receiver_type(receiver_type.as_ref(), method);
+        }
+        true
     }
 
     fn reference_value(&mut self, name: &str, span: Span) {
@@ -1962,14 +2620,22 @@ impl<'a> Resolver<'a> {
                 ..
             } => {
                 self.walk_int_expr(receiver);
-                let detail = match method.text.as_str() {
-                    "len" => "array method len() -> Int",
-                    "push" => "array method push(value) -> Array<T>",
-                    "concat" => "array method concat(other) -> Array<T>",
-                    "remove" => "array method remove(index) -> Array<T>",
-                    _ => "array method",
-                };
-                self.add_occurrence(&method.text, method.span, None, Some(detail.to_owned()));
+                let receiver_type = self.int_expr_struct_type(receiver);
+                let receiver_enum = self.int_expr_enum_type(receiver);
+                if receiver_type.is_some() {
+                    self.reference_method_by_receiver_type(receiver_type.as_ref(), method);
+                } else if let Some(receiver_enum) = receiver_enum.as_ref() {
+                    self.reference_method_by_enum_type(receiver_enum, method);
+                } else {
+                    let detail = match method.text.as_str() {
+                        "len" => "array method len() -> Int",
+                        "push" => "array method push(value) -> Array<T>",
+                        "concat" => "array method concat(other) -> Array<T>",
+                        "remove" => "array method remove(index) -> Array<T>",
+                        _ => "method",
+                    };
+                    self.add_occurrence(&method.text, method.span, None, Some(detail.to_owned()));
+                }
                 for argument in args {
                     self.walk_value_expr(argument);
                 }
@@ -1990,7 +2656,21 @@ impl<'a> Resolver<'a> {
                 self.reference_type_ref(ty);
             }
             IntExpr::Call { callee, args, .. } => {
-                self.reference_callee(callee);
+                if !self.walk_method_callee(callee) {
+                    self.reference_callee(callee);
+                }
+                for argument in args {
+                    self.walk_call_arg(argument, false);
+                }
+            }
+            IntExpr::AssociatedCall {
+                type_path,
+                name,
+                args,
+                ..
+            } => {
+                self.reference_type_path(type_path);
+                self.reference_associated_method(type_path, name);
                 for argument in args {
                     self.walk_call_arg(argument, false);
                 }
@@ -2172,6 +2852,27 @@ impl<'a> Resolver<'a> {
     }
 
     fn walk_call(&mut self, statement: &CallStmt) {
+        if statement.associated && statement.callee.segments.len() >= 2 {
+            let Some((name, type_segments)) = statement.callee.segments.split_last() else {
+                return;
+            };
+            let type_span = type_segments
+                .first()
+                .zip(type_segments.last())
+                .map_or(statement.callee.span, |(first, last)| {
+                    first.span.join(last.span)
+                });
+            let type_path = Path {
+                segments: type_segments.to_vec(),
+                span: type_span,
+            };
+            self.reference_type_path(&type_path);
+            self.reference_associated_method(&type_path, name);
+            for argument in &statement.args {
+                self.walk_call_arg(argument, false);
+            }
+            return;
+        }
         let callee = statement.callee.joined();
         let is_anchor_destroy = matches!(callee.as_str(), "anchor.destroy" | "std.anchor.destroy")
             && (callee.starts_with("std.") || self.imports.contains("std.anchor"));
@@ -2182,7 +2883,7 @@ impl<'a> Resolver<'a> {
                 None,
                 Some("builtin anchor.destroy(anchor)".to_owned()),
             );
-        } else {
+        } else if !self.walk_method_callee(&statement.callee) {
             self.reference_callee(&statement.callee);
         }
         let is_tellraw = matches!(callee.as_str(), "tellraw" | "std.exe.tellraw")

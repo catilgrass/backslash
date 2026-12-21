@@ -4,13 +4,14 @@ use crate::{DocumentGraph, DocumentTarget, SourceFile};
 use lang_frontend::modules::{
     ModuleId, ModuleResolution, ModuleSource, ResolvedModule, resolve_modules_with_std,
 };
-use lang_frontend::{ConstDecl, EnumDecl, FnDecl, Program, StructDecl, lex, parse_module};
+use lang_frontend::{ConstDecl, EnumDecl, FnDecl, Path, Program, StructDecl, lex, parse_module};
 use std::collections::BTreeMap;
 
 pub struct GraphModules {
     resolution: ModuleResolution,
     by_id: BTreeMap<ModuleId, usize>,
     by_path: BTreeMap<String, usize>,
+    method_index: BTreeMap<(ModuleId, String, String), (usize, usize, usize)>,
 }
 
 impl GraphModules {
@@ -24,10 +25,27 @@ impl GraphModules {
             by_id.insert(module.id.clone(), index);
             by_path.insert(module.path.clone(), index);
         }
+        let mut method_index = BTreeMap::new();
+        for (module_index, module) in resolution.modules.iter().enumerate() {
+            for (impl_index, implementation) in module.program.impls.iter().enumerate() {
+                let Some((definer, type_name)) =
+                    resolve_impl_target(module, &implementation.target)
+                else {
+                    continue;
+                };
+                for (method_position, method) in implementation.methods.iter().enumerate() {
+                    method_index.insert(
+                        (definer.clone(), type_name.clone(), method.name.text.clone()),
+                        (module_index, impl_index, method_position),
+                    );
+                }
+            }
+        }
         Self {
             resolution,
             by_id,
             by_path,
+            method_index,
         }
     }
 
@@ -142,6 +160,61 @@ impl GraphModules {
         let target = current.imported_type_names.get(name)?;
         self.exported_struct(target, name)
     }
+
+    pub fn method_declaration(
+        &self,
+        definer: &ModuleId,
+        type_name: &str,
+        method: &str,
+    ) -> Option<(&ResolvedModule, &FnDecl)> {
+        let &(module_index, impl_index, method_index) =
+            self.method_index
+                .get(&(definer.clone(), type_name.to_owned(), method.to_owned()))?;
+        let module = self.resolution.modules.get(module_index)?;
+        let implementation = module.program.impls.get(impl_index)?;
+        let declaration = implementation.methods.get(method_index)?;
+        Some((module, declaration))
+    }
+
+    pub fn method_by_name(&self, method: &str) -> Option<(&ResolvedModule, &str, &FnDecl)> {
+        let ((_, type_name, _), &(module_index, impl_index, method_index)) = self
+            .method_index
+            .iter()
+            .find(|((_, _, candidate), _)| candidate == method)?;
+        let module = self.resolution.modules.get(module_index)?;
+        let implementation = module.program.impls.get(impl_index)?;
+        let declaration = implementation.methods.get(method_index)?;
+        Some((module, type_name.as_str(), declaration))
+    }
+}
+
+fn resolve_impl_target(module: &ResolvedModule, target: &Path) -> Option<(ModuleId, String)> {
+    if target.segments.len() == 1 {
+        let name = &target.segments[0].text;
+        if module
+            .program
+            .structs
+            .iter()
+            .any(|structure| structure.name.text == *name)
+            || module
+                .program
+                .enums
+                .iter()
+                .any(|enumeration| enumeration.name.text == *name)
+        {
+            return Some((module.id.clone(), name.clone()));
+        }
+        let definer = module.imported_type_names.get(name)?;
+        return Some((definer.clone(), name.clone()));
+    }
+    if target.segments.len() == 3 {
+        let definer = ModuleId {
+            namespace: target.segments[0].text.clone(),
+            stem: target.segments[1].text.clone(),
+        };
+        return Some((definer, target.segments[2].text.clone()));
+    }
+    None
 }
 
 fn module_source(file: &SourceFile) -> ModuleSource {

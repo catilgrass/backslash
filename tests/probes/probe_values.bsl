@@ -8,6 +8,30 @@ struct ProbePoint {
     y: Int,
 }
 
+impl ProbePoint {
+    fn origin() -> ProbePoint {
+        return ProbePoint { x: 0, y: 0 };
+    }
+    fn shifted(self, dx: Int, dy: Int) -> ProbePoint {
+        self.x = self.x + dx;
+        self.y = self.y + dy;
+        return self;
+    }
+    fn touch(self) {
+        self.x = self.x + 1;
+        set_global_score("method_touch_marker", self.x);
+    }
+}
+
+impl ProbeColor {
+    fn base() -> ProbeColor {
+        return ProbeColor::Red;
+    }
+    fn code(self) -> Int {
+        return self as Int;
+    }
+}
+
 struct ProbePair {
     left: ProbePoint,
     right: ProbePoint,
@@ -204,6 +228,25 @@ fn tree_bump_probe(node: ProbeTree) -> ProbeTree {
     return node;
 }
 
+fn method_probe_value() -> Int {
+    let original = ProbePoint { x: 1, y: 2 };
+    let moved = original.shifted(2, 3);
+    let chained = ProbePoint::origin().shifted(4, 5).shifted(1, 1);
+    let explicit = ProbePoint::shifted(original, 10, 0);
+    let copy = original;
+    copy.touch();
+    let reduced = moved.shifted(-1, -1);
+    let copies_ok = original.x == 1 && original.y == 2 && copy.x == 1 && moved.x == 3 && moved.y == 5 && explicit.x == 11 && explicit.y == 2 && reduced.x == 2 && reduced.y == 4;
+    let color = ProbeColor::base();
+    let color_code = color.code();
+    let color_ok = color == ProbeColor::Red && color_code == 0 && ProbeColor::Blue.code() == 6;
+    let result = 0;
+    if copies_ok && color_ok && chained.x == 5 && chained.y == 6 {
+        result = original.x * 10 + moved.x + moved.y * 10 + chained.x + chained.y * 10 + explicit.x + copy.x + reduced.y + color_code;
+    };
+    return result;
+}
+
 fn unified_probe_value() -> Int {
     let early = side_effect_probe_value(5);
     void_probe(1);
@@ -292,5 +335,11 @@ fn main() {
         execute store result score #unified_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.unified_probe_result;
         execute store result score #side_marker bsc.probe run scoreboard players get #__bs_global bs.probe.g.side_effect_marker;
         execute store result score #void_marker bsc.probe run scoreboard players get #__bs_global bs.probe.g.void_branch_marker;
+    };
+    let method_computed = method_probe_value();
+    set_global_score("method_probe_result", method_computed);
+    raw {
+        execute store result score #method_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.method_probe_result;
+        execute store result score #touch_marker bsc.probe run scoreboard players get #__bs_global bs.probe.g.method_touch_marker;
     };
 }
