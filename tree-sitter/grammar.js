@@ -68,12 +68,19 @@ module.exports = grammar({
       'namespace',
       'use',
       'fn',
+      'enum',
+      'struct',
+      'trait',
+      'for',
+      'impl',
       'hook',
       'state',
       'before',
       'pub',
       'const',
       'let',
+      'raw',
+      'proc',
     )),
 
     control_keyword: _ => token(choice('if', 'else', 'while')),
@@ -140,6 +147,6 @@ module.exports = grammar({
 
     colon: _ => ':',
 
-    punctuation: _ => choice(',', ';', '.'),
+    punctuation: _ => choice(',', ';', '.', '::'),
   },
 });

@@ -104,7 +104,7 @@ The compiler reports unknown condition names and malformed directives, and the s
 
 Structs, enums, functions, methods, and inherent `impl` blocks can now declare Rust-like type parameters such as `struct Box<T> { value: T }`, `enum Option<T> { None, Some }`, `fn identity<T>(value: T) -> T`, `impl<T> Box<T> { ... }`, `impl Box<Int> { ... }`, and `fn map<U>(self, value: U) -> Box<U>`. Generic types are nominal and monomorphized per concrete type arguments. Call, method, associated-call, struct-literal, and enum-variant type arguments are inferred from arguments, fields, receivers, and expected types, or written explicitly with turbofish syntax such as `identity::<Int>(1)`, `Box::<Int>::new(1)`, `value.method::<Bool>(false)`, and `Option::<Int>::Some`. Generic types, functions, and methods can be exported and used across modules with `use` or qualified names. Recursion through arrays remains supported for generic structs, including `Array<Tree<T>>`, while direct recursive containment is rejected.
 
-Trait bounds, traits and trait impls, generic `pub` functions, `main` type parameters, generic templates, generic recursion, and overloading remain unavailable. Document queries, definitions, hover, and signature help now show type parameters and resolve generic type references and generic impl methods.
+Generic `pub` functions, `main` type parameters, generic templates, generic recursion, and overloading remain unavailable. Document queries, definitions, hover, and signature help now show type parameters and resolve generic type references and generic impl methods.
 
 ### 16. [`crates`] [`lang-frontend`] [`bsc-analyzer`] Add the std.position module and canonical Bool declaration
 
@@ -122,39 +122,45 @@ Declared struct and enum types now support top-level inherent `impl Type { ... }
 
 The `self` receiver is copied by value. Assigning to `self`, its fields, or its nested fields and array elements changes only the method's copy; the caller's value is unchanged. To update the caller's value, return a new value and reassign it, as in `p = p.shifted(2, 3);`. Struct and array arguments and results copy by value through the existing runtime value paths. Inside a method body, `self` is a value expression for the receiver, while selector positions such as `execute as self` and `execute at self` keep their current primary-entity meaning.
 
-Impl methods are private runtime functions and cannot be written `pub`. Built-in types and arrays cannot be implemented, method and associated calls are rejected in compile-time constant initializers, compile-time/template method parameters are not supported yet, and duplicate method names on one type are compile errors. Traits, trait impls, associated types, default methods, and function or method overloading remain unavailable. Document queries, definitions/references, hover, and signature help now resolve inherent methods and associated functions locally and across module graphs.
+Impl methods are private runtime functions and cannot be written `pub`. Built-in types and arrays cannot have inherent impl blocks, method and associated calls are rejected in compile-time constant initializers, compile-time/template method parameters are not supported yet, and duplicate method names on one type are compile errors. Traits, trait impls, associated types, and default methods are covered by a separate feature entry; function and method overloading remain unavailable. Document queries, definitions/references, hover, and signature help now resolve inherent methods and associated functions locally and across module graphs.
 
-### 19. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions
+### 19. [`crates`] [`lang-frontend`] [`bsc-analyzer`] [`bsc-lsp`] [`vscode`] [`zed`] Add traits, associated types, default methods, and trait bounds
+
+Traits are now top-level items: `trait Show { type Item; fn show(self) -> Self::Item; fn twice(self) -> Self::Item { return self.show(); } }`. Traits support generic parameters, supertraits, associated types, required methods, default methods, and associated functions. Implement a trait with `impl Show for Point { type Item = Int; fn show(self) -> Self::Item { ... } }`, including generic impls such as `impl<T: Show> Show for Box<T>`; trait impls may target declared structs and enums and built-in `Int`, `Bool`, and `Array<T>` types. Associated types can be projected with `Self::Item`, `T::Item`, and `<T as Trait>::Item`. Trait bounds such as `T: Show` and `T: Show + Labeled` apply to generic functions, methods, structs, enums, traits, and impls, and calls dispatch statically per concrete type. Missing members, signature mismatches, extra impl methods, unknown trait bounds, supertrait violations, duplicate or overlapping impls, and inherent/trait method name conflicts are diagnosed.
+
+Traits live in the type namespace and can be exported and imported like other types. Importing an exported trait with `use` enables `.method(...)` calls in that module; qualified trait names are accepted in bounds and impl headers. Explicit associated calls such as `Type::method(value)` continue to resolve through the type's impls. Document queries resolve traits, associated types, trait impl headers and methods, bounds, and projections locally and across module graphs; `bsc-lsp` reports trait declarations and associated types with trait and type-parameter symbol kinds, completes the `trait`, `impl`, and `for` keywords, and rejects the new keywords in rename. Tree-sitter, Zed, and VS Code highlighting classify the new keywords and `::`. Trait objects, `where` clauses, generic associated types, associated type defaults, compile-time parameters on trait or impl methods, and runtime recursion remain unsupported.
+
+### 20. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions
 
 Functions can now declare compile-time parameters with the `Selector`, `Text`, and `const Int` types, optionally mixed with runtime parameters of any value type. A function with at least one compile-time parameter is a template: calls specialize its compile-time arguments and inline the body at the call site instead of creating a separate Minecraft function. Templates return any runtime value type or `Void` and can be called from ordinary functions, hooks, and execute blocks.
 
 Compile-time arguments accept selector values, compile-time text values, and compile-time integer expressions; runtime locals and query results are rejected. Templates cannot be `pub`, recursive, or contain `await`, and template calls returning a runtime value are runtime values rather than compile-time constants.
 
-### 20. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime arrays with indexing and non-mutating methods
+### 21. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime arrays with indexing and non-mutating methods
 
 `Array<T>` is now a built-in runtime type with elements of `Int`, `Bool`, a unit enum, a struct, or another array. Array literals use `[value, ...]`, empty literals require an `Array<T>` annotation, index reads use `values[index]`, and indexed assignment writes an existing element with `values[index] = value;` or `bag.items[index] = value;` for a struct array field. `len()` returns the length, while `push(value)`, `concat(other)`, and `remove(index)` return new arrays and never mutate the receiver. Arrays and structs containing arrays compare with structural `==` and `!=`; ordered comparisons are rejected. Structs may declare array fields, array values copy on assignment, and out-of-bounds reads, writes, and removals report a provisional runtime failure.
 
 Arrays are runtime locals, compile-time `const` values, and function parameters and return values with an `Array<T>` annotation copied by value; ordinary function-call arguments and unannotated `const` initializers keep the existing NBT list meaning for `[...]`. Nested indexed assignments and field assignment through array elements are not available yet. Textual IR version 3 records arrays as `array(...)`, `array_read`, `array_len`, `value_compare`, `set_index`, and comparison shapes, round-trips through `.bslir`, and generates per-namespace helpers under `__bs/array/` backed by NBT list storage. Document queries resolve `Array<T>` annotations, array element field accesses, and array method occurrences.
 
-### 21. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime Bool locals and compound Bool conditions
+### 22. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime Bool locals and compound Bool conditions
 
 Programs can now declare runtime `Bool` locals with `let flag = expression;` or `let flag: Bool = expression;`; `Int` locals also accept `let name: Int = ...;`. Conditions for `if` and `while` accept `Bool` expressions built from `true`, `false`, comparisons (`<`, `<=`, `>`, `>=`, `==`, `!=`), `!`, `&&`, `||`, and parentheses. Comparisons and boolean locals use the existing scoreboard slots as 0/1 values, and existing comparison conditions remain valid.
 
 There is no implicit conversion between `Int` and `Bool`, so using an `Int` as a condition, a `Bool` in an integer position, or assigning a value of the wrong scalar type is a compile error. Structs, arrays, and traits are not part of this change.
 
-### 22. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Support recursive structs through array fields
+### 23. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Support recursive structs through array fields
 
 A struct can now recurse through an `Array<T>` field, as in `struct Tree { children: Array<Tree>, value: Int }`. Direct or indirect containment through plain struct fields is still rejected. Recursive values are finite trees that copy by value and support `==` and `!=` recursively. Textual IR version 3 records recursive comparison shapes as `shape_named_struct` and `shape_struct_ref`, and generated `__bs/array/` comparison helpers save recursive frames so nested array and struct comparisons remain correct. Document queries resolve fields of recursive struct types.
 
-### 23. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Unify functions and pass structs and arrays by value
+### 24. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Unify functions and pass structs and arrays by value
 
 Functions now use one model: every function can issue commands and side effects, return any runtime value type or no value, and take parameters of any value type (`Int`, `Bool`, a unit enum, a struct, or `Array<T>`). `return` may appear at any depth inside `if` and `while`, and `return;` ends a `Void` function early. Struct and array parameters and results are copied by value across calls, including recursive structs carried through arrays and template runtime parameters; calls pass scalar values through the existing scoreboard slots and aggregate values through typed NBT storage slots, copying results back to the caller. Textual `.bslir` version 3 records parameter types and return types and reads older records with `Int` defaults, and functions still cannot recurse.
 
-### 24. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
+### 25. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
 
 The Backslash grammars now parse JSON objects, NBT compounds, lists, and single-quoted NBT strings. Keys in JSON and NBT objects use the property scope, while string, numeric, and identifier values keep their value scopes. The `json` literal prefix is highlighted as a keyword in both editors.
 
-### 25. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
+### 26. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
 
 VS Code and Zed recognize `#if`, `#elif`, `#else`, and `#endif` directives and highlight them as control keywords. The rest of a condition line is highlighted by each editor's existing rules; Zed's tree-sitter grammar also recognizes `!` as an operator.
 

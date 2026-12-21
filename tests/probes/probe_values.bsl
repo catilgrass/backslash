@@ -298,6 +298,71 @@ fn generic_probe_value() -> Int {
     return result;
 }
 
+trait ProbeShow {
+    type Output;
+    fn show(self) -> Self::Output;
+    fn doubled(self) -> Self::Output {
+        return self.show() + self.show();
+    }
+}
+
+trait ProbeLabel: ProbeShow {
+    fn label(self) -> Int;
+}
+
+trait ProbeFactory {
+    fn build(value: Int) -> Self;
+}
+
+trait ProbeScale {
+    fn scale(self) -> Int;
+}
+
+impl ProbeShow for ProbePoint {
+    type Output = Int;
+    fn show(self) -> Self::Output {
+        return self.x + self.y;
+    }
+}
+
+impl ProbeLabel for ProbePoint {
+    fn label(self) -> Int {
+        return self.show() + 100;
+    }
+}
+
+impl ProbeFactory for ProbePoint {
+    fn build(value: Int) -> Self {
+        return ProbePoint { x: value, y: value + 1 };
+    }
+}
+
+impl ProbeScale for Int {
+    fn scale(self) -> Int {
+        return self * 3;
+    }
+}
+
+fn probe_show_via_bound<T: ProbeShow>(value: T) -> T::Output {
+    return value.show();
+}
+
+fn trait_probe_value() -> Int {
+    let p = ProbePoint { x: 2, y: 3 };
+    let shown = p.show();
+    let doubled = p.doubled();
+    let label = p.label();
+    let built = ProbePoint::build(4);
+    let n = 5;
+    let scaled = n.scale();
+    let via = probe_show_via_bound(p);
+    let result = 0;
+    if shown == 5 && doubled == 10 && label == 105 && built.x == 4 && built.y == 5 && scaled == 15 && via == 5 {
+        result = shown + doubled + label + built.x + built.y + scaled + via;
+    };
+    return result;
+}
+
 fn unified_probe_value() -> Int {
     let early = side_effect_probe_value(5);
     void_probe(1);
@@ -402,5 +467,10 @@ fn main() {
     set_global_score("generic_probe_result", generic_computed);
     raw {
         execute store result score #generic_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.generic_probe_result;
+    };
+    let trait_computed = trait_probe_value();
+    set_global_score("trait_probe_result", trait_computed);
+    raw {
+        execute store result score #trait_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.trait_probe_result;
     };
 }

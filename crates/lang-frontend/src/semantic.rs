@@ -6,8 +6,8 @@ use crate::ast::{
     ConstExpr, ExecuteStmt, FnDecl, HookDecl, IfStmt, ImplDecl, IntExpr, IntOp, LetStmt,
     LetTextStmt, Name, NbtExpr, ParamType, Path, PredicateExpr, ProcStmt, Program, RawBlock,
     RawBlockItem, RawCommand, RawCommandPart, ReturnStmt, SelectExpr, SelectorValue, StateDecl,
-    Stmt, StructDecl, StructFieldInit, TextExpr, TypeParamDecl, TypeRef, ValueExpr, ValueType,
-    WhileStmt,
+    Stmt, StructDecl, StructFieldInit, TextExpr, TraitDecl, TypeParamDecl, TypeRef, ValueExpr,
+    ValueType, WhileStmt,
 };
 use crate::commands;
 use crate::diagnostic::{Diagnostic, codes};
@@ -804,6 +804,14 @@ pub struct DeclarationImports {
     pub template_imports: BTreeMap<String, BTreeSet<String>>,
     /// Standard-library imports for hook declarations in the root module.
     pub hook_imports: BTreeSet<String>,
+    /// Standard-library imports keyed by canonical trait name.
+    pub trait_imports: BTreeMap<String, BTreeSet<String>>,
+    /// Visible trait names keyed by declaration key (function, template, or method).
+    pub declaration_traits: BTreeMap<String, BTreeSet<String>>,
+    /// Visible trait names in the defining module of each trait.
+    pub trait_module_traits: BTreeMap<String, BTreeSet<String>>,
+    /// Visible trait names for hook declarations in the root module.
+    pub hook_traits: BTreeSet<String>,
 }
 
 /// Set of event names a backend can provide exactly.
@@ -1012,6 +1020,15 @@ struct Analyzer {
     generic_enums: BTreeMap<String, GenericEnumTemplate>,
     generic_structs: BTreeMap<String, GenericStructTemplate>,
     invalid_generic_structs: BTreeSet<String>,
+    traits: BTreeMap<String, TraitInfo>,
+    trait_impls: Vec<TraitImplEntry>,
+    trait_impl_indices: BTreeMap<usize, usize>,
+    associated_types: BTreeMap<String, CheckedType>,
+    self_type_binding: Option<CheckedType>,
+    current_trait_name: Option<String>,
+    visible_traits: BTreeSet<String>,
+    specialization_traits: BTreeMap<String, BTreeSet<String>>,
+    checking_bounds: BTreeSet<String>,
     enum_instances: BTreeMap<String, (String, Vec<CheckedType>)>,
     struct_instances: BTreeMap<String, (String, Vec<CheckedType>)>,
     type_bindings: BTreeMap<String, CheckedType>,
@@ -1112,6 +1129,19 @@ fn substitute_type_ref(ty: &TypeRef, bindings: &BTreeMap<String, TypeRef>) -> Ty
                 .map(|argument| substitute_type_ref(argument, bindings))
                 .collect(),
         },
+        TypeRef::Associated {
+            base,
+            trait_ref,
+            name,
+            span,
+        } => TypeRef::Associated {
+            base: Box::new(substitute_type_ref(base, bindings)),
+            trait_ref: trait_ref
+                .as_ref()
+                .map(|trait_ref| Box::new(substitute_type_ref(trait_ref, bindings))),
+            name: name.clone(),
+            span: *span,
+        },
         TypeRef::Array(inner) => TypeRef::Array(Box::new(substitute_type_ref(inner, bindings))),
         TypeRef::Named(_) | TypeRef::Int | TypeRef::Bool => ty.clone(),
     }
@@ -1123,9 +1153,366 @@ fn type_ref_mentions_name(ty: &TypeRef, name: &str) -> bool {
         TypeRef::Generic { args, .. } => args
             .iter()
             .any(|argument| type_ref_mentions_name(argument, name)),
+        TypeRef::Associated {
+            base, trait_ref, ..
+        } => {
+            type_ref_mentions_name(base, name)
+                || trait_ref
+                    .as_ref()
+                    .is_some_and(|trait_ref| type_ref_mentions_name(trait_ref, name))
+        }
         TypeRef::Array(inner) => type_ref_mentions_name(inner, name),
         TypeRef::Int | TypeRef::Bool => false,
     }
+}
+
+const fn bound_span(ty: &TypeRef) -> Span {
+    match ty {
+        TypeRef::Named(path) | TypeRef::Generic { path, .. } => path.span,
+        TypeRef::Associated { span, .. } => *span,
+        TypeRef::Int | TypeRef::Bool | TypeRef::Array(_) => Span::point(0),
+    }
+}
+
+fn implementation_target_type_ref(implementation: &ImplDecl) -> TypeRef {
+    if implementation.target_args.is_empty() {
+        if implementation.target.segments.len() == 1 {
+            match implementation.target.segments[0].text.as_str() {
+                "Int" => return TypeRef::Int,
+                "Bool" => return TypeRef::Bool,
+                _ => {}
+            }
+        }
+        TypeRef::Named(implementation.target.clone())
+    } else if implementation.target.segments.len() == 1
+        && implementation.target.segments[0].text == "Array"
+        && implementation.target_args.len() == 1
+    {
+        TypeRef::Array(Box::new(implementation.target_args[0].clone()))
+    } else {
+        TypeRef::Generic {
+            path: implementation.target.clone(),
+            args: implementation.target_args.clone(),
+        }
+    }
+}
+
+fn method_type_key(ty: &CheckedType) -> String {
+    match ty {
+        CheckedType::Struct(name) | CheckedType::Enum(name) => name.clone(),
+        CheckedType::Int => "Int".to_owned(),
+        CheckedType::Bool => "Bool".to_owned(),
+        CheckedType::Array(inner) => format!("Array<{}>", type_identity_key(inner)),
+    }
+}
+
+fn implementation_target_display(implementation: &ImplDecl) -> String {
+    let base = display_type_name(&implementation.target.joined());
+    if implementation.target_args.is_empty() {
+        base
+    } else {
+        format!(
+            "{base}<{}>",
+            implementation
+                .target_args
+                .iter()
+                .map(|argument| display_type_name(&argument.name()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
+}
+
+fn implementation_target_display_from_ref(target: &TypeRef) -> String {
+    match target {
+        TypeRef::Int => "Int".to_owned(),
+        TypeRef::Bool => "Bool".to_owned(),
+        TypeRef::Named(path) => display_type_name(&path.joined()),
+        TypeRef::Generic { path, args } => format!(
+            "{}<{}>",
+            display_type_name(&path.joined()),
+            args.iter()
+                .map(|argument| display_type_name(&argument.name()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        TypeRef::Array(inner) => format!("Array<{}>", display_type_name(&inner.name())),
+        TypeRef::Associated { .. } => target.name(),
+    }
+}
+
+fn trait_reference_parts(ty: &TypeRef) -> Option<(String, Vec<TypeRef>)> {
+    match ty {
+        TypeRef::Named(path) => Some((path.joined(), Vec::new())),
+        TypeRef::Generic { path, args } => Some((path.joined(), args.clone())),
+        TypeRef::Int | TypeRef::Bool | TypeRef::Array(_) | TypeRef::Associated { .. } => None,
+    }
+}
+
+fn signature_substitute_type_ref(
+    ty: &TypeRef,
+    type_params: &BTreeMap<String, TypeRef>,
+    self_type: &TypeRef,
+    associated_types: &BTreeMap<String, TypeRef>,
+    trait_name: Option<&str>,
+) -> TypeRef {
+    match ty {
+        TypeRef::Named(path) if path.segments.len() == 1 => {
+            let name = &path.segments[0].text;
+            if name == "Self" {
+                return self_type.clone();
+            }
+            if let Some(replacement) = type_params.get(name) {
+                return replacement.clone();
+            }
+            ty.clone()
+        }
+        TypeRef::Generic { path, args } => TypeRef::Generic {
+            path: path.clone(),
+            args: args
+                .iter()
+                .map(|argument| {
+                    signature_substitute_type_ref(
+                        argument,
+                        type_params,
+                        self_type,
+                        associated_types,
+                        trait_name,
+                    )
+                })
+                .collect(),
+        },
+        TypeRef::Array(inner) => TypeRef::Array(Box::new(signature_substitute_type_ref(
+            inner,
+            type_params,
+            self_type,
+            associated_types,
+            trait_name,
+        ))),
+        TypeRef::Associated {
+            base,
+            trait_ref,
+            name,
+            span,
+        } => {
+            let is_self = matches!(
+                base.as_ref(),
+                TypeRef::Named(path)
+                    if path.segments.len() == 1 && path.segments[0].text == "Self"
+            );
+            let matching_trait = trait_ref.as_ref().is_none_or(|trait_ref| {
+                trait_reference_parts(trait_ref).is_some_and(|(name, _)| {
+                    trait_name.is_some_and(|trait_name| trait_name == name)
+                })
+            });
+            if is_self
+                && matching_trait
+                && let Some(replacement) = associated_types.get(&name.text)
+            {
+                return replacement.clone();
+            }
+            if let TypeRef::Named(path) = base.as_ref()
+                && path.segments.len() == 1
+                && let Some(replacement) = type_params.get(&path.segments[0].text)
+            {
+                return TypeRef::Associated {
+                    base: Box::new(replacement.clone()),
+                    trait_ref: trait_ref.as_ref().map(|trait_ref| {
+                        Box::new(signature_substitute_type_ref(
+                            trait_ref,
+                            type_params,
+                            self_type,
+                            associated_types,
+                            trait_name,
+                        ))
+                    }),
+                    name: name.clone(),
+                    span: *span,
+                };
+            }
+            TypeRef::Associated {
+                base: Box::new(signature_substitute_type_ref(
+                    base,
+                    type_params,
+                    self_type,
+                    associated_types,
+                    trait_name,
+                )),
+                trait_ref: trait_ref.as_ref().map(|trait_ref| {
+                    Box::new(signature_substitute_type_ref(
+                        trait_ref,
+                        type_params,
+                        self_type,
+                        associated_types,
+                        trait_name,
+                    ))
+                }),
+                name: name.clone(),
+                span: *span,
+            }
+        }
+        TypeRef::Int | TypeRef::Bool | TypeRef::Named(_) => ty.clone(),
+    }
+}
+
+fn signature_type_string(ty: &TypeRef) -> String {
+    match ty {
+        TypeRef::Int => "Int".to_owned(),
+        TypeRef::Bool => "Bool".to_owned(),
+        TypeRef::Named(path) => path.joined(),
+        TypeRef::Generic { path, args } => format!(
+            "{}<{}>",
+            path.joined(),
+            args.iter()
+                .map(signature_type_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        TypeRef::Array(inner) => format!("Array<{}>", signature_type_string(inner)),
+        TypeRef::Associated {
+            base,
+            trait_ref,
+            name,
+            ..
+        } => trait_ref.as_ref().map_or_else(
+            || format!("{}::{}", signature_type_string(base), name.text),
+            |trait_ref| {
+                format!(
+                    "<{} as {}>::{}",
+                    signature_type_string(base),
+                    signature_type_string(trait_ref),
+                    name.text
+                )
+            },
+        ),
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum TypePattern {
+    Variable(String),
+    Named(String, Vec<Self>),
+    Int,
+    Bool,
+    Array(Box<Self>),
+    Associated(Box<Self>, Option<Box<Self>>, String),
+}
+
+fn type_pattern_from_ref(ty: &TypeRef, params: &[String], prefix: &str) -> TypePattern {
+    match ty {
+        TypeRef::Int => TypePattern::Int,
+        TypeRef::Bool => TypePattern::Bool,
+        TypeRef::Named(path) => {
+            if path.segments.len() == 1 && params.contains(&path.segments[0].text) {
+                TypePattern::Variable(format!("{prefix}{}", path.segments[0].text))
+            } else {
+                TypePattern::Named(path.joined(), Vec::new())
+            }
+        }
+        TypeRef::Generic { path, args } => TypePattern::Named(
+            path.joined(),
+            args.iter()
+                .map(|argument| type_pattern_from_ref(argument, params, prefix))
+                .collect(),
+        ),
+        TypeRef::Array(inner) => {
+            TypePattern::Array(Box::new(type_pattern_from_ref(inner, params, prefix)))
+        }
+        TypeRef::Associated {
+            base,
+            trait_ref,
+            name,
+            ..
+        } => TypePattern::Associated(
+            Box::new(type_pattern_from_ref(base, params, prefix)),
+            trait_ref
+                .as_ref()
+                .map(|trait_ref| Box::new(type_pattern_from_ref(trait_ref, params, prefix))),
+            name.text.clone(),
+        ),
+    }
+}
+
+fn type_pattern_substitute(
+    pattern: &TypePattern,
+    bindings: &BTreeMap<String, TypePattern>,
+) -> TypePattern {
+    match pattern {
+        TypePattern::Variable(name) => bindings
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| pattern.clone()),
+        TypePattern::Named(base, args) => TypePattern::Named(
+            base.clone(),
+            args.iter()
+                .map(|argument| type_pattern_substitute(argument, bindings))
+                .collect(),
+        ),
+        TypePattern::Int => TypePattern::Int,
+        TypePattern::Bool => TypePattern::Bool,
+        TypePattern::Array(inner) => {
+            TypePattern::Array(Box::new(type_pattern_substitute(inner, bindings)))
+        }
+        TypePattern::Associated(base, trait_ref, name) => TypePattern::Associated(
+            Box::new(type_pattern_substitute(base, bindings)),
+            trait_ref
+                .as_ref()
+                .map(|trait_ref| Box::new(type_pattern_substitute(trait_ref, bindings))),
+            name.clone(),
+        ),
+    }
+}
+
+fn unify_type_patterns(
+    left: &TypePattern,
+    right: &TypePattern,
+    bindings: &mut BTreeMap<String, TypePattern>,
+) -> bool {
+    let left = type_pattern_substitute(left, bindings);
+    let right = type_pattern_substitute(right, bindings);
+    match (&left, &right) {
+        (TypePattern::Variable(name), other) | (other, TypePattern::Variable(name)) => {
+            bindings.insert(name.clone(), other.clone());
+            true
+        }
+        (TypePattern::Int, TypePattern::Int) | (TypePattern::Bool, TypePattern::Bool) => true,
+        (TypePattern::Array(left), TypePattern::Array(right)) => {
+            unify_type_patterns(left, right, bindings)
+        }
+        (TypePattern::Named(left_base, left_args), TypePattern::Named(right_base, right_args)) => {
+            left_base == right_base
+                && left_args.len() == right_args.len()
+                && left_args
+                    .iter()
+                    .zip(right_args)
+                    .all(|(left, right)| unify_type_patterns(left, right, bindings))
+        }
+        (
+            TypePattern::Associated(left_base, left_trait, left_name),
+            TypePattern::Associated(right_base, right_trait, right_name),
+        ) => {
+            left_name == right_name
+                && unify_type_patterns(left_base, right_base, bindings)
+                && match (left_trait, right_trait) {
+                    (None, None) => true,
+                    (Some(left), Some(right)) => unify_type_patterns(left, right, bindings),
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
+fn type_patterns_overlap(
+    left: &TypeRef,
+    left_params: &[String],
+    right: &TypeRef,
+    right_params: &[String],
+) -> bool {
+    let left = type_pattern_from_ref(left, left_params, "L:");
+    let right = type_pattern_from_ref(right, right_params, "R:");
+    let mut bindings = BTreeMap::new();
+    unify_type_patterns(&left, &right, &mut bindings)
 }
 
 fn display_type_name(name: &str) -> String {
@@ -1254,13 +1641,35 @@ struct StructFieldInfo {
 #[derive(Clone, Debug)]
 struct GenericEnumTemplate {
     params: Vec<String>,
+    type_params: Vec<TypeParamDecl>,
     info: EnumInfo,
 }
 
 #[derive(Clone, Debug)]
 struct GenericStructTemplate {
     params: Vec<String>,
+    type_params: Vec<TypeParamDecl>,
     fields: Vec<(String, TypeRef)>,
+    span: Span,
+}
+
+#[derive(Clone, Debug)]
+struct TraitInfo {
+    type_params: Vec<TypeParamDecl>,
+    supertraits: Vec<TypeRef>,
+    associated_types: Vec<String>,
+    methods: BTreeMap<String, FnDecl>,
+    span: Span,
+}
+
+#[derive(Clone, Debug)]
+struct TraitImplEntry {
+    trait_name: String,
+    trait_args: Vec<TypeRef>,
+    impl_params: Vec<String>,
+    impl_type_params: Vec<TypeParamDecl>,
+    target: TypeRef,
+    associated_types: BTreeMap<String, TypeRef>,
     span: Span,
 }
 
@@ -1275,10 +1684,16 @@ struct GenericMethodTemplate {
     base_type: String,
     self_type: Option<CheckedType>,
     impl_params: Vec<String>,
+    impl_type_params: Vec<TypeParamDecl>,
     target_args: Vec<TypeRef>,
     method: FnDecl,
     has_receiver: bool,
     declaration_key: String,
+    trait_origin: Option<String>,
+    trait_args: Vec<TypeRef>,
+    associated_types: BTreeMap<String, TypeRef>,
+    trait_type_params: Vec<TypeParamDecl>,
+    is_default: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1289,6 +1704,9 @@ struct PendingGenericFunction {
     receiver_type: Option<CheckedType>,
     origin: String,
     caller_stack: Vec<String>,
+    associated_types: BTreeMap<String, CheckedType>,
+    self_type: Option<CheckedType>,
+    trait_origin: Option<String>,
 }
 
 enum StructAccess {
@@ -1320,6 +1738,7 @@ struct FunctionSignature {
 struct MethodEntry {
     function: String,
     has_receiver: bool,
+    trait_origin: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1327,7 +1746,20 @@ struct MethodDeclaration {
     function: FnDecl,
     canonical_name: String,
     receiver_type: Option<CheckedType>,
+    self_type: Option<CheckedType>,
+    type_bindings: BTreeMap<String, CheckedType>,
+    associated_types: BTreeMap<String, CheckedType>,
+    trait_origin: Option<String>,
     type_display: String,
+}
+
+#[derive(Clone, Debug, Default)]
+struct DeclarationContext {
+    receiver_type: Option<CheckedType>,
+    self_type: Option<CheckedType>,
+    associated_types: BTreeMap<String, CheckedType>,
+    type_bindings: BTreeMap<String, CheckedType>,
+    trait_origin: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1980,6 +2412,15 @@ impl Analyzer {
             generic_enums: BTreeMap::new(),
             generic_structs: BTreeMap::new(),
             invalid_generic_structs: BTreeSet::new(),
+            traits: BTreeMap::new(),
+            trait_impls: Vec::new(),
+            trait_impl_indices: BTreeMap::new(),
+            associated_types: BTreeMap::new(),
+            self_type_binding: None,
+            current_trait_name: None,
+            visible_traits: BTreeSet::new(),
+            specialization_traits: BTreeMap::new(),
+            checking_bounds: BTreeSet::new(),
             enum_instances: BTreeMap::new(),
             struct_instances: BTreeMap::new(),
             type_bindings: BTreeMap::new(),
@@ -2065,11 +2506,15 @@ impl Analyzer {
         let declared = self.collect_functions(&program.functions, program.namespace.as_ref());
         self.declared_functions = declared.clone();
         self.register_top_constants(&program.constants, &declared);
+        self.collect_traits(&program.traits);
+        self.register_trait_impl_heads(&program.impls);
         self.collect_enums(&program.enums);
         self.collect_structs(&program.structs);
-        self.resolve_top_constants();
-        self.signatures = self.build_signatures(&program.functions, &declared, &root_namespace);
         self.collect_impls(&program.impls, &root_namespace);
+        let function_signatures =
+            self.build_signatures(&program.functions, &declared, &root_namespace);
+        self.signatures.extend(function_signatures);
+        self.resolve_top_constants();
         self.collect_templates(&program.functions, &declared);
         self.collect_generic_functions(&program.functions);
         let mut functions = Vec::new();
@@ -2084,7 +2529,7 @@ impl Analyzer {
                 &label,
                 &root_namespace,
                 &declared,
-                None,
+                DeclarationContext::default(),
             ) {
                 functions.push(analyzed);
             }
@@ -2095,13 +2540,20 @@ impl Analyzer {
                 "method `{}::{}`",
                 declaration.type_display, declaration.function.name.text
             );
+            let context = DeclarationContext {
+                receiver_type: declaration.receiver_type,
+                self_type: declaration.self_type,
+                associated_types: declaration.associated_types,
+                type_bindings: declaration.type_bindings,
+                trait_origin: declaration.trait_origin,
+            };
             if let Some(analyzed) = self.analyze_declaration(
                 &declaration.function,
                 &declaration.canonical_name,
                 &label,
                 &root_namespace,
                 &declared,
-                declaration.receiver_type.clone(),
+                context,
             ) {
                 functions.push(analyzed);
             }
@@ -2109,8 +2561,15 @@ impl Analyzer {
         let mut hooks = Vec::new();
         self.namespace.clone_from(&root_namespace);
         self.definition_namespace.clone_from(&root_namespace);
+        self.type_bindings.clear();
+        self.associated_types.clear();
+        self.self_type_binding = None;
+        self.current_trait_name = None;
         if let Some(imports) = self.declaration_imports.as_ref() {
             self.imports = imports.hook_imports.clone();
+            self.visible_traits = imports.hook_traits.clone();
+        } else {
+            self.visible_traits = self.traits.keys().cloned().collect();
         }
         for (index, hook) in program.hooks.iter().enumerate() {
             if let Some(checked) = self.check_hook(hook, index, &declared) {
@@ -2125,15 +2584,21 @@ impl Analyzer {
             self.generic_analysis_stack
                 .extend(pending.caller_stack.iter().cloned());
             self.generic_analysis_stack.push(pending.origin.clone());
-            self.type_bindings.clone_from(&pending.bindings);
             let label = format!("generic function `{}`", display_type_name(&pending.name));
+            let context = DeclarationContext {
+                receiver_type: pending.receiver_type,
+                self_type: pending.self_type,
+                associated_types: pending.associated_types,
+                type_bindings: pending.bindings,
+                trait_origin: pending.trait_origin,
+            };
             if let Some(analyzed) = self.analyze_declaration(
                 &pending.function,
                 &pending.name,
                 &label,
                 &root_namespace,
                 &declared,
-                pending.receiver_type.clone(),
+                context,
             ) {
                 functions.push(analyzed);
             }
@@ -2514,6 +2979,7 @@ impl Analyzer {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn collect_enums(&mut self, declarations: &[crate::ast::EnumDecl]) {
         self.enums.clear();
         self.generic_enums.clear();
@@ -2537,6 +3003,7 @@ impl Analyzer {
                 || self.generic_enums.contains_key(&name)
                 || self.structs.contains_key(&name)
                 || self.generic_structs.contains_key(&name)
+                || self.traits.contains_key(&name)
             {
                 self.error(
                     codes::DUPLICATE_CONSTANT,
@@ -2610,6 +3077,7 @@ impl Analyzer {
                     name.clone(),
                     GenericEnumTemplate {
                         params: type_params,
+                        type_params: declaration.type_params.clone(),
                         info,
                     },
                 );
@@ -2647,18 +3115,267 @@ impl Analyzer {
                 valid = false;
                 continue;
             }
-            if !parameter.bounds.is_empty() {
-                self.error(
-                    codes::UNSUPPORTED,
-                    "type",
-                    parameter.span,
-                    "generic trait bounds are not supported yet",
-                );
-                valid = false;
+            for bound in &parameter.bounds {
+                let Some((trait_name, trait_args)) = trait_reference_parts(bound) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        bound_span(bound),
+                        "a trait bound must name a trait",
+                    );
+                    valid = false;
+                    continue;
+                };
+                match self.traits.get(&trait_name) {
+                    Some(info) if info.type_params.len() == trait_args.len() => {}
+                    Some(info) => {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            bound_span(bound),
+                            format!(
+                                "trait `{}` expects {} type argument(s), found {}",
+                                display_type_name(&trait_name),
+                                info.type_params.len(),
+                                trait_args.len()
+                            ),
+                        );
+                        valid = false;
+                    }
+                    None => {
+                        self.error(
+                            codes::UNKNOWN_NAME,
+                            "name",
+                            bound_span(bound),
+                            format!(
+                                "unknown trait `{}` in bound",
+                                display_type_name(&trait_name)
+                            ),
+                        );
+                        valid = false;
+                    }
+                }
             }
             names.push(name);
         }
         valid.then_some(names)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn collect_traits(&mut self, declarations: &[TraitDecl]) {
+        self.traits.clear();
+        let mut accepted = Vec::new();
+        for declaration in declarations {
+            let name = declaration.name.text.clone();
+            if is_builtin_type_name(&name) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    declaration.name.span,
+                    format!("the built-in type `{name}` cannot be redeclared as a trait"),
+                );
+                continue;
+            }
+            if let Some(previous) = self.traits.get(&name) {
+                let span = previous.span;
+                let _ = span;
+                self.error(
+                    codes::DUPLICATE_CONSTANT,
+                    "name",
+                    declaration.name.span,
+                    format!("duplicate trait `{name}`"),
+                );
+                continue;
+            }
+            self.traits.insert(
+                name.clone(),
+                TraitInfo {
+                    type_params: declaration.type_params.clone(),
+                    supertraits: Vec::new(),
+                    associated_types: Vec::new(),
+                    methods: BTreeMap::new(),
+                    span: declaration.span,
+                },
+            );
+            accepted.push((declaration.clone(), name));
+        }
+        for (declaration, name) in accepted {
+            let Some(type_params) =
+                self.validate_type_params(&declaration.type_params, &format!("trait `{name}`"))
+            else {
+                self.traits.remove(&name);
+                continue;
+            };
+            let _ = type_params;
+            let mut valid = true;
+            let mut supertraits = Vec::with_capacity(declaration.supertraits.len());
+            for supertrait in &declaration.supertraits {
+                let Some((trait_name, trait_args)) = trait_reference_parts(supertrait) else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        bound_span(supertrait),
+                        "a supertrait must name a trait",
+                    );
+                    valid = false;
+                    continue;
+                };
+                match self.traits.get(&trait_name) {
+                    Some(info) if info.type_params.len() == trait_args.len() => {
+                        supertraits.push(supertrait.clone());
+                    }
+                    Some(info) => {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            bound_span(supertrait),
+                            format!(
+                                "supertrait `{}` expects {} type argument(s), found {}",
+                                display_type_name(&trait_name),
+                                info.type_params.len(),
+                                trait_args.len()
+                            ),
+                        );
+                        valid = false;
+                    }
+                    None => {
+                        self.error(
+                            codes::UNKNOWN_NAME,
+                            "name",
+                            bound_span(supertrait),
+                            format!("unknown supertrait `{}`", display_type_name(&trait_name)),
+                        );
+                        valid = false;
+                    }
+                }
+            }
+            let mut associated_types = Vec::new();
+            let mut associated_seen = BTreeSet::new();
+            for associated in &declaration.associated_types {
+                if !associated_seen.insert(associated.name.text.clone()) {
+                    self.error(
+                        codes::DUPLICATE_CONSTANT,
+                        "name",
+                        associated.name.span,
+                        format!(
+                            "duplicate associated type `{}` in trait `{name}`",
+                            associated.name.text
+                        ),
+                    );
+                    valid = false;
+                    continue;
+                }
+                associated_types.push(associated.name.text.clone());
+            }
+            let mut methods = BTreeMap::new();
+            for method in &declaration.methods {
+                if method.public {
+                    self.error(
+                        codes::UNSUPPORTED,
+                        "name",
+                        method.span,
+                        "trait methods cannot be `pub`; `pub` only marks top-level Minecraft functions",
+                    );
+                    valid = false;
+                    continue;
+                }
+                if !self.prevalidated_declarations && method_name_diagnostic(&method.name).is_some()
+                {
+                    self.error(
+                        codes::INVALID_FUNCTION_NAME,
+                        "name",
+                        method.name.span,
+                        format!(
+                            "method name `{}` cannot be used as a runtime function name",
+                            method.name.text
+                        ),
+                    );
+                    valid = false;
+                    continue;
+                }
+                if method.params.iter().any(|parameter| {
+                    matches!(
+                        parameter.ty,
+                        ParamType::Selector | ParamType::Text | ParamType::ConstInt
+                    )
+                }) {
+                    self.error(
+                        codes::UNSUPPORTED,
+                        "type",
+                        method.span,
+                        "trait methods do not support compile-time parameters",
+                    );
+                    valid = false;
+                    continue;
+                }
+                if self
+                    .validate_type_params(
+                        &method.type_params,
+                        &format!("method `{name}::{}`", method.name.text),
+                    )
+                    .is_none()
+                {
+                    valid = false;
+                    continue;
+                }
+                if methods.contains_key(&method.name.text) {
+                    self.error(
+                        codes::DUPLICATE_FUNCTION,
+                        "name",
+                        method.name.span,
+                        format!("duplicate method `{}` in trait `{name}`", method.name.text),
+                    );
+                    valid = false;
+                    continue;
+                }
+                methods.insert(method.name.text.clone(), method.clone());
+            }
+            if valid && let Some(trait_info) = self.traits.get_mut(&name) {
+                trait_info.supertraits = supertraits;
+                trait_info.associated_types = associated_types;
+                trait_info.methods = methods;
+            }
+        }
+        self.check_trait_supertrait_cycles(declarations);
+    }
+
+    fn check_trait_supertrait_cycles(&mut self, declarations: &[TraitDecl]) {
+        let mut spans = BTreeMap::new();
+        for declaration in declarations {
+            spans
+                .entry(declaration.name.text.clone())
+                .or_insert(declaration.span);
+        }
+        let names: Vec<String> = self.traits.keys().cloned().collect();
+        for name in names {
+            let mut stack = vec![(name.clone(), Vec::new())];
+            let mut visited = BTreeSet::new();
+            while let Some((current, mut path)) = stack.pop() {
+                if !path.contains(&current) {
+                    path.push(current.clone());
+                }
+                if let Some(info) = self.traits.get(&current) {
+                    for supertrait in &info.supertraits {
+                        let Some((super_name, _)) = trait_reference_parts(supertrait) else {
+                            continue;
+                        };
+                        if super_name == name {
+                            let span = spans.get(&name).copied().unwrap_or(info.span);
+                            self.error(
+                                codes::INVALID_ARGUMENT,
+                                "type",
+                                span,
+                                format!("trait `{name}` has a supertrait cycle"),
+                            );
+                            return;
+                        }
+                        if visited.insert(super_name.clone()) {
+                            stack.push((super_name, path.clone()));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -2687,6 +3404,7 @@ impl Analyzer {
                 || self.generic_enums.contains_key(&name)
                 || self.structs.contains_key(&name)
                 || self.generic_structs.contains_key(&name)
+                || self.traits.contains_key(&name)
             {
                 self.error(
                     codes::DUPLICATE_CONSTANT,
@@ -2733,6 +3451,7 @@ impl Analyzer {
                     name.clone(),
                     GenericStructTemplate {
                         params: type_params,
+                        type_params: declaration.type_params.clone(),
                         fields,
                         span: declaration.span,
                     },
@@ -2811,6 +3530,14 @@ impl Analyzer {
     ) -> bool {
         match ty {
             TypeRef::Array(_) | TypeRef::Named(_) | TypeRef::Int | TypeRef::Bool => false,
+            TypeRef::Associated {
+                base, trait_ref, ..
+            } => {
+                self.type_ref_reaches_generic_struct(base, target, stack)
+                    || trait_ref.as_ref().is_some_and(|trait_ref| {
+                        self.type_ref_reaches_generic_struct(trait_ref, target, stack)
+                    })
+            }
             TypeRef::Generic { path, args } => {
                 let base = path.joined();
                 if base == target {
@@ -2861,6 +3588,15 @@ impl Analyzer {
             );
             return None;
         }
+        let bindings: BTreeMap<String, CheckedType> = template
+            .params
+            .iter()
+            .cloned()
+            .zip(args.iter().cloned())
+            .collect();
+        if !self.check_type_param_bounds(&template.type_params, &bindings, span) {
+            return None;
+        }
         let key = instance_type_name(base, args);
         if self.structs.contains_key(&key) {
             return Some(key);
@@ -2869,12 +3605,6 @@ impl Analyzer {
             .insert(key.clone(), StructInfo { fields: Vec::new() });
         self.struct_instances
             .insert(key.clone(), (base.to_owned(), args.to_vec()));
-        let bindings: BTreeMap<String, CheckedType> = template
-            .params
-            .iter()
-            .cloned()
-            .zip(args.iter().cloned())
-            .collect();
         let mut fields = Vec::with_capacity(template.fields.len());
         for (field_name, ty_ref) in &template.fields {
             let Some(ty) = self.resolve_type_ref_with(ty_ref, &bindings) else {
@@ -2920,6 +3650,15 @@ impl Analyzer {
                     args.len()
                 ),
             );
+            return None;
+        }
+        let bindings: BTreeMap<String, CheckedType> = template
+            .params
+            .iter()
+            .cloned()
+            .zip(args.iter().cloned())
+            .collect();
+        if !self.check_type_param_bounds(&template.type_params, &bindings, span) {
             return None;
         }
         let key = instance_type_name(base, &args);
@@ -3144,6 +3883,35 @@ impl Analyzer {
         }
     }
 
+    fn declaration_traits_for(&self, canonical_name: &str) -> BTreeSet<String> {
+        let Some(imports) = self.declaration_imports.as_ref() else {
+            return self.traits.keys().cloned().collect();
+        };
+        if let Some(found) = imports.declaration_traits.get(canonical_name) {
+            return found.clone();
+        }
+        if let Some(found) = self.specialization_traits.get(canonical_name) {
+            return found.clone();
+        }
+        if let Some(prefix) = canonical_module_prefix(canonical_name) {
+            if let Some((_, found)) = imports
+                .declaration_traits
+                .iter()
+                .find(|(name, _)| name.starts_with(&prefix))
+            {
+                return found.clone();
+            }
+            if let Some((_, found)) = self
+                .specialization_traits
+                .iter()
+                .find(|(name, _)| name.starts_with(&prefix))
+            {
+                return found.clone();
+            }
+        }
+        self.traits.keys().cloned().collect()
+    }
+
     fn declaration_imports_for(&self, canonical_name: &str) -> Option<BTreeSet<String>> {
         let imports = self.declaration_imports.as_ref()?;
         if let Some(found) = imports.function_imports.get(canonical_name) {
@@ -3167,6 +3935,7 @@ impl Analyzer {
         Some(BTreeSet::new())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn analyze_declaration(
         &mut self,
         function: &FnDecl,
@@ -3174,8 +3943,14 @@ impl Analyzer {
         label: &str,
         root_namespace: &str,
         declared: &BTreeMap<String, bool>,
-        receiver_type: Option<CheckedType>,
+        context: DeclarationContext,
     ) -> Option<AnalyzedFunction> {
+        self.visible_traits = self.declaration_traits_for(canonical_name);
+        self.type_bindings = context.type_bindings;
+        self.associated_types = context.associated_types;
+        self.self_type_binding = context.self_type;
+        self.current_trait_name = context.trait_origin;
+        let receiver_type = context.receiver_type;
         self.local_constants.clear();
         self.local_texts.clear();
         self.local_selectors.clear();
@@ -3256,6 +4031,9 @@ impl Analyzer {
         if let Some((base, _)) = self.enum_instances.get(name) {
             return base.clone();
         }
+        if name.starts_with("Array<") {
+            return "Array".to_owned();
+        }
         name.to_owned()
     }
 
@@ -3321,13 +4099,897 @@ impl Analyzer {
     }
 
     #[allow(clippy::too_many_lines)]
+    fn register_trait_impl_heads(&mut self, impls: &[ImplDecl]) {
+        self.trait_impls.clear();
+        self.trait_impl_indices.clear();
+        for (impl_index, implementation) in impls.iter().enumerate() {
+            let Some(trait_ref) = &implementation.trait_ref else {
+                continue;
+            };
+            let Some((trait_name, trait_args)) = trait_reference_parts(trait_ref) else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    bound_span(trait_ref),
+                    "trait impl must name a trait",
+                );
+                continue;
+            };
+            let Some(trait_info) = self.traits.get(&trait_name).cloned() else {
+                self.error(
+                    codes::UNKNOWN_NAME,
+                    "name",
+                    bound_span(trait_ref),
+                    format!("unknown trait `{}`", display_type_name(&trait_name)),
+                );
+                continue;
+            };
+            if trait_info.type_params.len() != trait_args.len() {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    bound_span(trait_ref),
+                    format!(
+                        "trait `{}` expects {} type argument(s), found {}",
+                        display_type_name(&trait_name),
+                        trait_info.type_params.len(),
+                        trait_args.len()
+                    ),
+                );
+                continue;
+            }
+            let target_display = implementation_target_display(implementation);
+            let Some(impl_params) = self.validate_type_params(
+                &implementation.type_params,
+                &format!(
+                    "impl `{} for {target_display}`",
+                    display_type_name(&trait_name)
+                ),
+            ) else {
+                continue;
+            };
+            let mut associated_types = BTreeMap::new();
+            let mut valid = true;
+            for associated in &implementation.associated_types {
+                if !trait_info.associated_types.contains(&associated.name.text) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        associated.span,
+                        format!(
+                            "trait `{}` has no associated type `{}`",
+                            display_type_name(&trait_name),
+                            associated.name.text
+                        ),
+                    );
+                    valid = false;
+                    continue;
+                }
+                if associated_types
+                    .insert(associated.name.text.clone(), associated.ty.clone())
+                    .is_some()
+                {
+                    self.error(
+                        codes::DUPLICATE_CONSTANT,
+                        "name",
+                        associated.name.span,
+                        format!(
+                            "duplicate associated type `{}` in impl of trait `{}`",
+                            associated.name.text,
+                            display_type_name(&trait_name)
+                        ),
+                    );
+                    valid = false;
+                }
+            }
+            for required in &trait_info.associated_types {
+                if !associated_types.contains_key(required) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        implementation.span,
+                        format!(
+                            "impl of trait `{}` for `{target_display}` must define associated type `{required}`",
+                            display_type_name(&trait_name)
+                        ),
+                    );
+                    valid = false;
+                }
+            }
+            if !valid {
+                continue;
+            }
+            let target = implementation_target_type_ref(implementation);
+            let entry_index = self.trait_impls.len();
+            self.trait_impls.push(TraitImplEntry {
+                trait_name,
+                trait_args,
+                impl_params,
+                impl_type_params: implementation.type_params.clone(),
+                target,
+                associated_types,
+                span: implementation.span,
+            });
+            self.trait_impl_indices.insert(impl_index, entry_index);
+        }
+        self.check_trait_impl_overlaps();
+    }
+
+    fn check_trait_impl_overlaps(&mut self) {
+        let entries = self.trait_impls.clone();
+        for left_index in 0..entries.len() {
+            for right_index in (left_index + 1)..entries.len() {
+                let left = &entries[left_index];
+                let right = &entries[right_index];
+                if left.trait_name != right.trait_name {
+                    continue;
+                }
+                if !type_patterns_overlap(
+                    &left.target,
+                    &left.impl_params,
+                    &right.target,
+                    &right.impl_params,
+                ) {
+                    continue;
+                }
+                if left.trait_args.len() != right.trait_args.len()
+                    || !left.trait_args.iter().zip(&right.trait_args).all(
+                        |(left_args, right_args)| {
+                            type_patterns_overlap(
+                                left_args,
+                                &left.impl_params,
+                                right_args,
+                                &right.impl_params,
+                            )
+                        },
+                    )
+                {
+                    continue;
+                }
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    right.span,
+                    format!(
+                        "conflicting trait impl of `{}` overlaps another implementation",
+                        display_type_name(&left.trait_name)
+                    ),
+                );
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn validate_trait_method_signature(
+        &mut self,
+        entry: &TraitImplEntry,
+        trait_info: &TraitInfo,
+        trait_method: &FnDecl,
+        impl_method: &FnDecl,
+        target_ref: &TypeRef,
+    ) -> bool {
+        if trait_method.receiver.is_some() != impl_method.receiver.is_some() {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                impl_method.span,
+                format!(
+                    "method `{}` must match the `self` receiver of trait `{}`",
+                    impl_method.name.text,
+                    display_type_name(&entry.trait_name)
+                ),
+            );
+            return false;
+        }
+        if trait_method.type_params.len() != impl_method.type_params.len() {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                impl_method.span,
+                format!(
+                    "method `{}` has the wrong number of type parameters for trait `{}`",
+                    impl_method.name.text,
+                    display_type_name(&entry.trait_name)
+                ),
+            );
+            return false;
+        }
+        if trait_method.params.len() != impl_method.params.len() {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                impl_method.span,
+                format!(
+                    "method `{}` has the wrong number of parameters for trait `{}`",
+                    impl_method.name.text,
+                    display_type_name(&entry.trait_name)
+                ),
+            );
+            return false;
+        }
+        let mut trait_type_params: BTreeMap<String, TypeRef> = trait_info
+            .type_params
+            .iter()
+            .map(|parameter| parameter.name.text.clone())
+            .zip(entry.trait_args.iter().cloned())
+            .collect();
+        for (trait_parameter, impl_parameter) in trait_method
+            .type_params
+            .iter()
+            .zip(&impl_method.type_params)
+        {
+            let text = impl_parameter.name.text.clone();
+            let span = impl_parameter.name.span;
+            trait_type_params.insert(
+                trait_parameter.name.text.clone(),
+                TypeRef::Named(Path {
+                    segments: vec![Name { text, span }],
+                    span,
+                }),
+            );
+        }
+        let impl_type_params = BTreeMap::new();
+        let mut valid = true;
+        for (trait_parameter, impl_parameter) in trait_method.params.iter().zip(&impl_method.params)
+        {
+            let (ParamType::Value(trait_ty), ParamType::Value(impl_ty)) =
+                (&trait_parameter.ty, &impl_parameter.ty)
+            else {
+                valid = false;
+                continue;
+            };
+            let trait_ty = signature_substitute_type_ref(
+                trait_ty,
+                &trait_type_params,
+                target_ref,
+                &entry.associated_types,
+                Some(&entry.trait_name),
+            );
+            let impl_ty = signature_substitute_type_ref(
+                impl_ty,
+                &impl_type_params,
+                target_ref,
+                &entry.associated_types,
+                Some(&entry.trait_name),
+            );
+            if signature_type_string(&trait_ty) != signature_type_string(&impl_ty) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    impl_parameter.span,
+                    format!(
+                        "method `{}` parameter `{}` does not match trait `{}`",
+                        impl_method.name.text,
+                        impl_parameter.name.text,
+                        display_type_name(&entry.trait_name)
+                    ),
+                );
+                valid = false;
+            }
+        }
+        let trait_return = match &trait_method.return_type {
+            ValueType::Void => None,
+            ValueType::Value(ty) => Some(signature_substitute_type_ref(
+                ty,
+                &trait_type_params,
+                target_ref,
+                &entry.associated_types,
+                Some(&entry.trait_name),
+            )),
+        };
+        let impl_return = match &impl_method.return_type {
+            ValueType::Void => None,
+            ValueType::Value(ty) => Some(signature_substitute_type_ref(
+                ty,
+                &impl_type_params,
+                target_ref,
+                &entry.associated_types,
+                Some(&entry.trait_name),
+            )),
+        };
+        let trait_return = trait_return.as_ref().map(signature_type_string);
+        let impl_return = impl_return.as_ref().map(signature_type_string);
+        if trait_return != impl_return {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                impl_method.span,
+                format!(
+                    "method `{}` return type does not match trait `{}`",
+                    impl_method.name.text,
+                    display_type_name(&entry.trait_name)
+                ),
+            );
+            valid = false;
+        }
+        for (trait_parameter, impl_parameter) in trait_method
+            .type_params
+            .iter()
+            .zip(&impl_method.type_params)
+        {
+            if trait_parameter.bounds.len() != impl_parameter.bounds.len() {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    impl_method.span,
+                    format!(
+                        "type parameter `{}` on method `{}` does not match trait `{}`",
+                        impl_parameter.name.text,
+                        impl_method.name.text,
+                        display_type_name(&entry.trait_name)
+                    ),
+                );
+                valid = false;
+                continue;
+            }
+            for (trait_bound, impl_bound) in
+                trait_parameter.bounds.iter().zip(&impl_parameter.bounds)
+            {
+                let trait_bound = signature_substitute_type_ref(
+                    trait_bound,
+                    &trait_type_params,
+                    target_ref,
+                    &entry.associated_types,
+                    Some(&entry.trait_name),
+                );
+                let impl_bound = signature_substitute_type_ref(
+                    impl_bound,
+                    &impl_type_params,
+                    target_ref,
+                    &entry.associated_types,
+                    Some(&entry.trait_name),
+                );
+                if signature_type_string(&trait_bound) != signature_type_string(&impl_bound) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        impl_method.span,
+                        format!(
+                            "type parameter `{}` bounds on method `{}` do not match trait `{}`",
+                            impl_parameter.name.text,
+                            impl_method.name.text,
+                            display_type_name(&entry.trait_name)
+                        ),
+                    );
+                    valid = false;
+                }
+            }
+        }
+        valid
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn collect_trait_impl(
+        &mut self,
+        implementation: &ImplDecl,
+        entry: &TraitImplEntry,
+        root_namespace: &str,
+    ) {
+        let Some(trait_info) = self.traits.get(&entry.trait_name).cloned() else {
+            return;
+        };
+        let impl_params = entry.impl_params.clone();
+        let target_base = implementation.target.joined();
+        let target_display = implementation_target_display(implementation);
+        let mut provided = BTreeMap::new();
+        for method in &implementation.methods {
+            if !trait_info.methods.contains_key(&method.name.text) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    method.name.span,
+                    format!(
+                        "method `{}` is not a member of trait `{}`",
+                        method.name.text,
+                        display_type_name(&entry.trait_name)
+                    ),
+                );
+                continue;
+            }
+            if provided
+                .insert(method.name.text.clone(), method.clone())
+                .is_some()
+            {
+                self.error(
+                    codes::DUPLICATE_FUNCTION,
+                    "name",
+                    method.name.span,
+                    format!("duplicate method `{}`", method.name.text),
+                );
+            }
+        }
+        let mut method_defs = Vec::new();
+        for (method_name, trait_method) in &trait_info.methods {
+            if let Some(impl_method) = provided.get(method_name) {
+                if self
+                    .validate_impl_method_header(impl_method, &impl_params, &target_display)
+                    .is_none()
+                {
+                    continue;
+                }
+                if !self.validate_trait_method_signature(
+                    entry,
+                    &trait_info,
+                    trait_method,
+                    impl_method,
+                    &entry.target,
+                ) {
+                    continue;
+                }
+                method_defs.push((impl_method.clone(), false));
+            } else if trait_method.has_body {
+                if self
+                    .validate_impl_method_header(trait_method, &impl_params, &target_display)
+                    .is_none()
+                {
+                    continue;
+                }
+                method_defs.push((trait_method.clone(), true));
+            } else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    implementation.span,
+                    format!(
+                        "missing required method `{method_name}` in impl of trait `{}` for `{target_display}`",
+                        display_type_name(&entry.trait_name)
+                    ),
+                );
+            }
+        }
+        if !impl_params.is_empty() {
+            let is_array_target = target_base == "Array";
+            let is_generic_target = self.generic_structs.contains_key(&target_base)
+                || self.generic_enums.contains_key(&target_base)
+                || is_array_target;
+            if !is_generic_target {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    implementation.target.span,
+                    format!(
+                        "type parameters on `impl` require a generic target type, found `{target_display}`"
+                    ),
+                );
+                return;
+            }
+            let expected_arity = self
+                .generic_structs
+                .get(&target_base)
+                .map(|template| template.params.len())
+                .or_else(|| {
+                    self.generic_enums
+                        .get(&target_base)
+                        .map(|template| template.params.len())
+                })
+                .or_else(|| is_array_target.then_some(1));
+            if expected_arity != Some(implementation.target_args.len()) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    implementation.target.span,
+                    format!(
+                        "generic type `{target_display}` expects {} type argument(s), found {}",
+                        expected_arity.unwrap_or(0),
+                        implementation.target_args.len()
+                    ),
+                );
+                return;
+            }
+            let mut valid = true;
+            for parameter in &impl_params {
+                if !implementation
+                    .target_args
+                    .iter()
+                    .any(|argument| type_ref_mentions_name(argument, parameter))
+                {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        implementation.span,
+                        format!(
+                            "type parameter `{parameter}` is not used in the impl target `{target_display}`"
+                        ),
+                    );
+                    valid = false;
+                }
+            }
+            if !valid {
+                return;
+            }
+            for (method, is_default) in method_defs {
+                let key = (target_base.clone(), method.name.text.clone());
+                if self.generic_methods.contains_key(&key)
+                    || self.generic_method_conflicts_with_base(&target_base, &method.name.text)
+                    || self.concrete_method_conflicts_with_base(&target_base, &method.name.text)
+                {
+                    self.error(
+                        codes::DUPLICATE_FUNCTION,
+                        "name",
+                        method.name.span,
+                        format!(
+                            "duplicate method `{}` on type `{target_display}`",
+                            method.name.text
+                        ),
+                    );
+                    continue;
+                }
+                let has_receiver = method.receiver.is_some();
+                let declaration_key = method_function_name(&target_base, &method.name.text);
+                self.generic_methods.insert(
+                    key,
+                    GenericMethodTemplate {
+                        base_type: target_base.clone(),
+                        self_type: None,
+                        impl_params: impl_params.clone(),
+                        impl_type_params: entry.impl_type_params.clone(),
+                        target_args: implementation.target_args.clone(),
+                        method,
+                        has_receiver,
+                        declaration_key,
+                        trait_origin: Some(entry.trait_name.clone()),
+                        trait_args: entry.trait_args.clone(),
+                        associated_types: entry.associated_types.clone(),
+                        trait_type_params: trait_info.type_params.clone(),
+                        is_default,
+                    },
+                );
+            }
+            return;
+        }
+        let Some(receiver_type) = self.resolve_type_ref(&entry.target) else {
+            return;
+        };
+        let type_name = method_type_key(&receiver_type);
+        let type_display = receiver_type.display();
+        let mut trait_param_bindings = BTreeMap::new();
+        for (parameter, argument) in trait_info.type_params.iter().zip(&entry.trait_args) {
+            let Some(resolved) = self.resolve_type_ref(argument) else {
+                return;
+            };
+            trait_param_bindings.insert(parameter.name.text.clone(), resolved);
+        }
+        if !self.check_type_param_bounds(
+            &trait_info.type_params,
+            &trait_param_bindings,
+            implementation.span,
+        ) {
+            return;
+        }
+        let saved_self = self.self_type_binding.replace(receiver_type.clone());
+        let saved_associated = std::mem::take(&mut self.associated_types);
+        let saved_trait = self.current_trait_name.replace(entry.trait_name.clone());
+        let saved_bindings = std::mem::take(&mut self.type_bindings);
+        let mut associated_resolved = BTreeMap::new();
+        let mut associated_ok = true;
+        for (name, definition) in &entry.associated_types {
+            match self.resolve_type_ref(definition) {
+                Some(resolved) => {
+                    associated_resolved.insert(name.clone(), resolved);
+                }
+                None => associated_ok = false,
+            }
+        }
+        self.self_type_binding = saved_self;
+        self.associated_types = saved_associated;
+        self.current_trait_name = saved_trait;
+        self.type_bindings = saved_bindings;
+        if !associated_ok {
+            return;
+        }
+        for (method, is_default) in method_defs {
+            let has_receiver = method.receiver.is_some();
+            if !method.type_params.is_empty() {
+                let key = (type_name.clone(), method.name.text.clone());
+                if self.generic_methods.contains_key(&key)
+                    || self.methods.contains_key(&key)
+                    || (type_name != target_base
+                        && self
+                            .generic_methods
+                            .contains_key(&(target_base.clone(), method.name.text.clone())))
+                {
+                    self.error(
+                        codes::DUPLICATE_FUNCTION,
+                        "name",
+                        method.name.span,
+                        format!(
+                            "duplicate method `{}` on type `{type_display}`",
+                            method.name.text
+                        ),
+                    );
+                    continue;
+                }
+                let declaration_key = method_function_name(&target_base, &method.name.text);
+                self.generic_methods.insert(
+                    key,
+                    GenericMethodTemplate {
+                        base_type: target_base.clone(),
+                        self_type: Some(receiver_type.clone()),
+                        impl_params: Vec::new(),
+                        impl_type_params: implementation.type_params.clone(),
+                        target_args: Vec::new(),
+                        method,
+                        has_receiver,
+                        declaration_key,
+                        trait_origin: Some(entry.trait_name.clone()),
+                        trait_args: entry.trait_args.clone(),
+                        associated_types: entry.associated_types.clone(),
+                        trait_type_params: trait_info.type_params.clone(),
+                        is_default,
+                    },
+                );
+                continue;
+            }
+            let saved_self = self.self_type_binding.replace(receiver_type.clone());
+            let saved_associated =
+                std::mem::replace(&mut self.associated_types, associated_resolved.clone());
+            let saved_trait = self.current_trait_name.replace(entry.trait_name.clone());
+            let saved_bindings = std::mem::replace(
+                &mut self.type_bindings,
+                if is_default {
+                    trait_param_bindings.clone()
+                } else {
+                    BTreeMap::new()
+                },
+            );
+            let mut parameter_types = Vec::with_capacity(method.params.len() + 1);
+            if has_receiver {
+                parameter_types.push(SignatureParameter::Runtime(receiver_type.clone()));
+            }
+            let mut valid = true;
+            for parameter in &method.params {
+                match &parameter.ty {
+                    ParamType::Value(ty) => {
+                        if let Some(checked) = self.resolve_type_ref(ty) {
+                            parameter_types.push(SignatureParameter::Runtime(checked));
+                        } else {
+                            valid = false;
+                            break;
+                        }
+                    }
+                    ParamType::Selector | ParamType::Text | ParamType::ConstInt => {
+                        self.error(
+                            codes::UNSUPPORTED,
+                            "type",
+                            parameter.span,
+                            "trait impl methods do not support compile-time parameter types",
+                        );
+                        valid = false;
+                        break;
+                    }
+                }
+            }
+            let return_type = if valid {
+                match &method.return_type {
+                    ValueType::Void => None,
+                    ValueType::Value(ty) => self.resolve_type_ref(ty).map_or_else(
+                        || {
+                            valid = false;
+                            None
+                        },
+                        Some,
+                    ),
+                }
+            } else {
+                None
+            };
+            self.self_type_binding = saved_self;
+            self.associated_types = saved_associated;
+            self.current_trait_name = saved_trait;
+            self.type_bindings = saved_bindings;
+            if !valid {
+                continue;
+            }
+            let key = (type_name.clone(), method.name.text.clone());
+            if self.methods.contains_key(&key)
+                || self.generic_methods.contains_key(&key)
+                || (type_name != target_base
+                    && self
+                        .generic_methods
+                        .contains_key(&(target_base.clone(), method.name.text.clone())))
+            {
+                self.error(
+                    codes::DUPLICATE_FUNCTION,
+                    "name",
+                    method.name.span,
+                    format!(
+                        "duplicate method `{}` on type `{type_display}`",
+                        method.name.text
+                    ),
+                );
+                continue;
+            }
+            let canonical_name = method_function_name(&type_name, &method.name.text);
+            let declaration_key = method_function_name(&target_base, &method.name.text);
+            self.methods.insert(
+                key,
+                MethodEntry {
+                    function: canonical_name.clone(),
+                    has_receiver,
+                    trait_origin: Some(entry.trait_name.clone()),
+                },
+            );
+            if let Some(imports) = self.declaration_imports.as_ref() {
+                let found_imports = if is_default {
+                    imports.trait_imports.get(&entry.trait_name).cloned()
+                } else {
+                    imports
+                        .function_imports
+                        .get(&declaration_key)
+                        .cloned()
+                        .or_else(|| imports.template_imports.get(&declaration_key).cloned())
+                };
+                if let Some(found) = found_imports {
+                    self.specialization_imports
+                        .insert(canonical_name.clone(), found);
+                }
+                let found_traits = if is_default {
+                    imports.trait_module_traits.get(&entry.trait_name).cloned()
+                } else {
+                    imports.declaration_traits.get(&declaration_key).cloned()
+                };
+                if let Some(found) = found_traits {
+                    self.specialization_traits
+                        .insert(canonical_name.clone(), found);
+                }
+            }
+            self.signatures.insert(
+                canonical_name.clone(),
+                FunctionSignature {
+                    parameter_types,
+                    return_type,
+                    template: false,
+                    namespace: canonical_namespace(&canonical_name, root_namespace),
+                    public_name: None,
+                },
+            );
+            self.method_declarations.push(MethodDeclaration {
+                function: method,
+                canonical_name,
+                receiver_type: has_receiver.then(|| receiver_type.clone()),
+                self_type: Some(receiver_type.clone()),
+                type_bindings: if is_default {
+                    trait_param_bindings.clone()
+                } else {
+                    BTreeMap::new()
+                },
+                associated_types: associated_resolved.clone(),
+                trait_origin: Some(entry.trait_name.clone()),
+                type_display: type_display.clone(),
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn validate_trait_impl_supertraits(&mut self) {
+        let entries = self.trait_impls.clone();
+        for entry in &entries {
+            let Some(trait_info) = self.traits.get(&entry.trait_name).cloned() else {
+                continue;
+            };
+            let trait_type_params: BTreeMap<String, TypeRef> = trait_info
+                .type_params
+                .iter()
+                .map(|parameter| parameter.name.text.clone())
+                .zip(entry.trait_args.iter().cloned())
+                .collect();
+            for supertrait in &trait_info.supertraits {
+                let Some((super_name, super_args)) = trait_reference_parts(supertrait) else {
+                    continue;
+                };
+                let substituted_args: Vec<TypeRef> = super_args
+                    .iter()
+                    .map(|argument| {
+                        signature_substitute_type_ref(
+                            argument,
+                            &trait_type_params,
+                            &entry.target,
+                            &entry.associated_types,
+                            Some(&entry.trait_name),
+                        )
+                    })
+                    .collect();
+                if entry.impl_params.is_empty() {
+                    let Some(target_type) = self.resolve_type_ref(&entry.target) else {
+                        continue;
+                    };
+                    let mut resolved_args = Vec::with_capacity(substituted_args.len());
+                    let mut resolved = true;
+                    for argument in &substituted_args {
+                        let Some(value) = self.resolve_type_ref(argument) else {
+                            resolved = false;
+                            break;
+                        };
+                        resolved_args.push(value);
+                    }
+                    if resolved
+                        && !self.type_satisfies_trait(&target_type, &super_name, &resolved_args)
+                    {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            entry.span,
+                            format!(
+                                "`impl {} for {}` requires `{}` to implement supertrait `{}`",
+                                display_type_name(&entry.trait_name),
+                                target_type.display(),
+                                target_type.display(),
+                                display_type_name(&super_name)
+                            ),
+                        );
+                    }
+                } else {
+                    let mut satisfied = false;
+                    for candidate in &entries {
+                        if candidate.trait_name != super_name
+                            || candidate.trait_args.len() != substituted_args.len()
+                        {
+                            continue;
+                        }
+                        if !type_patterns_overlap(
+                            &entry.target,
+                            &entry.impl_params,
+                            &candidate.target,
+                            &candidate.impl_params,
+                        ) {
+                            continue;
+                        }
+                        if candidate.trait_args.iter().zip(&substituted_args).all(
+                            |(candidate_arg, requested)| {
+                                type_patterns_overlap(
+                                    candidate_arg,
+                                    &candidate.impl_params,
+                                    requested,
+                                    &entry.impl_params,
+                                )
+                            },
+                        ) {
+                            satisfied = true;
+                            break;
+                        }
+                    }
+                    if !satisfied {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            entry.span,
+                            format!(
+                                "`impl {} for {}` requires the target type to implement supertrait `{}`",
+                                display_type_name(&entry.trait_name),
+                                implementation_target_display_from_ref(&entry.target),
+                                display_type_name(&super_name)
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
     fn collect_impls(&mut self, impls: &[ImplDecl], root_namespace: &str) {
         self.methods.clear();
         self.method_declarations.clear();
         self.generic_methods.clear();
         self.generic_specializations.clear();
         self.specialization_imports.clear();
-        for implementation in impls {
+        for (impl_index, implementation) in impls.iter().enumerate() {
+            if implementation.trait_ref.is_some() {
+                let Some(&entry_index) = self.trait_impl_indices.get(&impl_index) else {
+                    continue;
+                };
+                let entry = self.trait_impls[entry_index].clone();
+                self.collect_trait_impl(implementation, &entry, root_namespace);
+                continue;
+            }
+            if !implementation.associated_types.is_empty() {
+                self.error(
+                    codes::UNSUPPORTED,
+                    "type",
+                    implementation.span,
+                    "inherent impl blocks cannot define associated types",
+                );
+            }
             let target_base = implementation.target.joined();
             let target_display = display_type_name(&target_base);
             let is_generic_target = self.generic_structs.contains_key(&target_base)
@@ -3422,10 +5084,16 @@ impl Analyzer {
                             base_type: target_base.clone(),
                             self_type: None,
                             impl_params: impl_params.clone(),
+                            impl_type_params: implementation.type_params.clone(),
                             target_args: implementation.target_args.clone(),
                             method: method.clone(),
                             has_receiver: method.receiver.is_some(),
                             declaration_key: method_function_name(&target_base, &method.name.text),
+                            trait_origin: None,
+                            trait_args: Vec::new(),
+                            associated_types: BTreeMap::new(),
+                            trait_type_params: Vec::new(),
+                            is_default: false,
                         },
                     );
                 }
@@ -3490,10 +5158,16 @@ impl Analyzer {
                             base_type: target_base.clone(),
                             self_type: Some(receiver_type.clone()),
                             impl_params: impl_params.clone(),
+                            impl_type_params: implementation.type_params.clone(),
                             target_args: Vec::new(),
                             method: method.clone(),
                             has_receiver: method.receiver.is_some(),
                             declaration_key: method_function_name(&target_base, &method.name.text),
+                            trait_origin: None,
+                            trait_args: Vec::new(),
+                            associated_types: BTreeMap::new(),
+                            trait_type_params: Vec::new(),
+                            is_default: false,
                         },
                     );
                     continue;
@@ -3559,6 +5233,7 @@ impl Analyzer {
                     MethodEntry {
                         function: canonical_name.clone(),
                         has_receiver: method.receiver.is_some(),
+                        trait_origin: None,
                     },
                 );
                 if let Some(imports) = self.declaration_imports.as_ref() {
@@ -3586,10 +5261,15 @@ impl Analyzer {
                     function: method.clone(),
                     canonical_name,
                     receiver_type: method.receiver.map(|_| receiver_type.clone()),
+                    self_type: Some(receiver_type.clone()),
+                    type_bindings: BTreeMap::new(),
+                    associated_types: BTreeMap::new(),
+                    trait_origin: None,
                     type_display: type_display.clone(),
                 });
             }
         }
+        self.validate_trait_impl_supertraits();
     }
 
     fn validate_method_name(&mut self, name: &Name) -> bool {
@@ -5623,11 +7303,288 @@ impl Analyzer {
         }
     }
 
+    fn resolve_bound_arguments(
+        &mut self,
+        bound: &TypeRef,
+        bindings: &BTreeMap<String, CheckedType>,
+    ) -> Option<(String, Vec<CheckedType>)> {
+        let Some((trait_name, trait_args)) = trait_reference_parts(bound) else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                bound_span(bound),
+                "a trait bound must name a trait",
+            );
+            return None;
+        };
+        let Some(info) = self.traits.get(&trait_name).cloned() else {
+            self.error(
+                codes::UNKNOWN_NAME,
+                "name",
+                bound_span(bound),
+                format!("unknown trait `{}`", display_type_name(&trait_name)),
+            );
+            return None;
+        };
+        if info.type_params.len() != trait_args.len() {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                bound_span(bound),
+                format!(
+                    "trait `{}` expects {} type argument(s), found {}",
+                    display_type_name(&trait_name),
+                    info.type_params.len(),
+                    trait_args.len()
+                ),
+            );
+            return None;
+        }
+        let mut resolved = Vec::with_capacity(trait_args.len());
+        for argument in &trait_args {
+            resolved.push(self.resolve_type_ref_with(argument, bindings)?);
+        }
+        Some((trait_name, resolved))
+    }
+
+    fn check_type_param_bounds(
+        &mut self,
+        parameters: &[TypeParamDecl],
+        bindings: &BTreeMap<String, CheckedType>,
+        span: Span,
+    ) -> bool {
+        let mut valid = true;
+        for parameter in parameters {
+            let Some(value_type) = bindings.get(&parameter.name.text).cloned() else {
+                continue;
+            };
+            for bound in &parameter.bounds {
+                let Some((trait_name, trait_args)) = self.resolve_bound_arguments(bound, bindings)
+                else {
+                    valid = false;
+                    continue;
+                };
+                if !self.type_satisfies_trait(&value_type, &trait_name, &trait_args) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        span,
+                        format!(
+                            "type `{}` does not implement trait `{}`",
+                            value_type.display(),
+                            display_type_name(&trait_name)
+                        ),
+                    );
+                    valid = false;
+                }
+            }
+        }
+        valid
+    }
+
+    fn type_params_satisfied(
+        &mut self,
+        parameters: &[TypeParamDecl],
+        bindings: &BTreeMap<String, CheckedType>,
+    ) -> bool {
+        for parameter in parameters {
+            let Some(value_type) = bindings.get(&parameter.name.text).cloned() else {
+                continue;
+            };
+            for bound in &parameter.bounds {
+                let Some((trait_name, trait_args)) = self.resolve_bound_arguments(bound, bindings)
+                else {
+                    return false;
+                };
+                if !self.type_satisfies_trait(&value_type, &trait_name, &trait_args) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn find_trait_impl_for(
+        &mut self,
+        ty: &CheckedType,
+        trait_name: &str,
+        trait_args: &[CheckedType],
+    ) -> Option<(TraitImplEntry, BTreeMap<String, CheckedType>)> {
+        let entries = self.trait_impls.clone();
+        for entry in entries {
+            if entry.trait_name != trait_name || entry.trait_args.len() != trait_args.len() {
+                continue;
+            }
+            let mut bindings = BTreeMap::new();
+            let mut matched =
+                self.unify_type_pattern(&entry.target, ty, &entry.impl_params, &mut bindings);
+            if matched {
+                for (pattern, actual) in entry.trait_args.iter().zip(trait_args) {
+                    if !self.unify_type_pattern(pattern, actual, &entry.impl_params, &mut bindings)
+                    {
+                        matched = false;
+                        break;
+                    }
+                }
+            }
+            if !matched {
+                continue;
+            }
+            let key = format!(
+                "{}:{}:{}",
+                trait_name,
+                type_identity_key(ty),
+                type_args_cache_key(trait_args)
+            );
+            if !self.checking_bounds.insert(key.clone()) {
+                return Some((entry, bindings));
+            }
+            let satisfied = self.type_params_satisfied(&entry.impl_type_params, &bindings);
+            self.checking_bounds.remove(&key);
+            if satisfied {
+                return Some((entry, bindings));
+            }
+        }
+        None
+    }
+
+    fn type_satisfies_trait(
+        &mut self,
+        ty: &CheckedType,
+        trait_name: &str,
+        trait_args: &[CheckedType],
+    ) -> bool {
+        self.find_trait_impl_for(ty, trait_name, trait_args)
+            .is_some()
+    }
+
+    fn trait_is_supertrait(&self, sub_trait: &str, target: &str) -> bool {
+        if sub_trait == target {
+            return true;
+        }
+        let mut stack = vec![sub_trait.to_owned()];
+        let mut visited = BTreeSet::new();
+        while let Some(current) = stack.pop() {
+            if !visited.insert(current.clone()) {
+                continue;
+            }
+            let Some(info) = self.traits.get(&current) else {
+                continue;
+            };
+            for supertrait in &info.supertraits {
+                let Some((name, _)) = trait_reference_parts(supertrait) else {
+                    continue;
+                };
+                if name == target {
+                    return true;
+                }
+                stack.push(name);
+            }
+        }
+        false
+    }
+
+    fn trait_is_visible(&self, trait_name: &str) -> bool {
+        self.visible_traits
+            .iter()
+            .any(|visible| self.trait_is_supertrait(visible, trait_name))
+    }
+
+    fn resolve_associated_type_lookup(
+        &mut self,
+        base: &CheckedType,
+        trait_name: Option<&str>,
+        trait_args: Option<&[CheckedType]>,
+        associated: &str,
+        span: Span,
+    ) -> Option<CheckedType> {
+        let entries = self.trait_impls.clone();
+        let mut matches = Vec::new();
+        for entry in entries {
+            if let Some(trait_name) = trait_name
+                && entry.trait_name != trait_name
+            {
+                continue;
+            }
+            let Some(definition) = entry.associated_types.get(associated).cloned() else {
+                continue;
+            };
+            if let Some(trait_args) = trait_args
+                && entry.trait_args.len() != trait_args.len()
+            {
+                continue;
+            }
+            let mut bindings = BTreeMap::new();
+            if !self.unify_type_pattern(&entry.target, base, &entry.impl_params, &mut bindings) {
+                continue;
+            }
+            if let Some(trait_args) = trait_args {
+                let mut all_bound = true;
+                for (pattern, actual) in entry.trait_args.iter().zip(trait_args) {
+                    if !self.unify_type_pattern(pattern, actual, &entry.impl_params, &mut bindings)
+                    {
+                        all_bound = false;
+                        break;
+                    }
+                }
+                if !all_bound {
+                    continue;
+                }
+            }
+            if !self.type_params_satisfied(&entry.impl_type_params, &bindings) {
+                continue;
+            }
+            matches.push((entry, bindings, definition));
+        }
+        if matches.is_empty() {
+            let trait_label = trait_name.map_or_else(String::new, |trait_name| {
+                format!(" from trait `{}`", display_type_name(trait_name))
+            });
+            self.error(
+                codes::UNKNOWN_NAME,
+                "name",
+                span,
+                format!(
+                    "type `{}` has no associated type `{associated}`{trait_label}",
+                    base.display()
+                ),
+            );
+            return None;
+        }
+        if matches.len() > 1 {
+            let traits: Vec<String> = matches
+                .iter()
+                .map(|(entry, _, _)| display_type_name(&entry.trait_name))
+                .collect();
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                span,
+                format!(
+                    "associated type `{associated}` on `{}` is ambiguous between traits {}",
+                    base.display(),
+                    traits.join(", ")
+                ),
+            );
+            return None;
+        }
+        let (_, bindings, definition) = matches.remove(0);
+        let saved_self = self.self_type_binding.replace(base.clone());
+        let saved_associated = std::mem::take(&mut self.associated_types);
+        let saved_trait = self.current_trait_name.take();
+        let result = self.resolve_type_ref_with(&definition, &bindings);
+        self.self_type_binding = saved_self;
+        self.associated_types = saved_associated;
+        self.current_trait_name = saved_trait;
+        result
+    }
+
     fn resolve_type_ref(&mut self, ty: &TypeRef) -> Option<CheckedType> {
         let bindings = self.type_bindings.clone();
         self.resolve_type_ref_with(ty, &bindings)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn resolve_type_ref_with(
         &mut self,
         ty: &TypeRef,
@@ -5637,6 +7594,64 @@ impl Analyzer {
             TypeRef::Int => Some(CheckedType::Int),
             TypeRef::Bool => Some(CheckedType::Bool),
             TypeRef::Named(path) => self.resolve_type_path_with(path, bindings),
+            TypeRef::Associated {
+                base,
+                trait_ref,
+                name,
+                ..
+            } => {
+                let trait_parts = if let Some(trait_ref) = trait_ref {
+                    let Some((trait_name, trait_args)) = trait_reference_parts(trait_ref) else {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            name.span,
+                            "associated type projection must name a trait",
+                        );
+                        return None;
+                    };
+                    let mut resolved_args = Vec::with_capacity(trait_args.len());
+                    for argument in &trait_args {
+                        resolved_args.push(self.resolve_type_ref_with(argument, bindings)?);
+                    }
+                    Some((trait_name, resolved_args))
+                } else {
+                    None
+                };
+                let trait_name = trait_parts
+                    .as_ref()
+                    .map(|(trait_name, _)| trait_name.as_str());
+                let trait_args = trait_parts
+                    .as_ref()
+                    .map(|(_, trait_args)| trait_args.as_slice());
+                if matches!(
+                    base.as_ref(),
+                    TypeRef::Named(path)
+                        if path.segments.len() == 1 && path.segments[0].text == "Self"
+                ) {
+                    let matches_current =
+                        trait_name.is_none() || trait_name == self.current_trait_name.as_deref();
+                    if matches_current && let Some(found) = self.associated_types.get(&name.text) {
+                        return Some(found.clone());
+                    }
+                    if let Some(self_type) = self.self_type_binding.clone() {
+                        return self.resolve_associated_type_lookup(
+                            &self_type, trait_name, trait_args, &name.text, name.span,
+                        );
+                    }
+                    self.error(
+                        codes::UNKNOWN_NAME,
+                        "name",
+                        name.span,
+                        format!("unknown associated type `Self::{}`", name.text),
+                    );
+                    return None;
+                }
+                let base_type = self.resolve_type_ref_with(base, bindings)?;
+                self.resolve_associated_type_lookup(
+                    &base_type, trait_name, trait_args, &name.text, name.span,
+                )
+            }
             TypeRef::Generic { path, args } => {
                 let mut resolved = Vec::with_capacity(args.len());
                 for argument in args {
@@ -5721,6 +7736,18 @@ impl Analyzer {
     ) -> Option<CheckedType> {
         if path.segments.len() == 1 {
             let name = path.segments[0].text.clone();
+            if name == "Self" {
+                if let Some(self_type) = self.self_type_binding.clone() {
+                    return Some(self_type);
+                }
+                self.error(
+                    codes::UNKNOWN_NAME,
+                    "name",
+                    path.span,
+                    "`Self` is only available inside trait and impl declarations",
+                );
+                return None;
+            }
             if let Some(bound) = bindings.get(&name) {
                 return Some(bound.clone());
             }
@@ -6587,6 +8614,14 @@ impl Analyzer {
         match ty {
             TypeRef::Int | TypeRef::Bool => true,
             TypeRef::Array(inner) => self.type_ref_resolvable(inner, bindings),
+            TypeRef::Associated { base, .. } => match base.as_ref() {
+                TypeRef::Named(path)
+                    if path.segments.len() == 1 && path.segments[0].text == "Self" =>
+                {
+                    self.self_type_binding.is_some() && !self.associated_types.is_empty()
+                }
+                _ => self.type_ref_resolvable(base, bindings),
+            },
             TypeRef::Named(path) => {
                 let name = path.joined();
                 bindings.contains_key(&name)
@@ -7930,6 +9965,12 @@ impl Analyzer {
         for ty in &template.target_args {
             args.push(self.resolve_type_ref_with(ty, bindings)?);
         }
+        if template.base_type == "Array" {
+            let [inner] = args.as_slice() else {
+                return None;
+            };
+            return Some(CheckedType::Array(Box::new(inner.clone())));
+        }
         if self.generic_structs.contains_key(&template.base_type) {
             let key = self.instantiate_struct(&template.base_type, &args, span)?;
             Some(CheckedType::Struct(key))
@@ -7941,6 +9982,7 @@ impl Analyzer {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn specialize_generic_method(
         &mut self,
         template: &GenericMethodTemplate,
@@ -7991,22 +10033,96 @@ impl Analyzer {
         if let Some(existing) = self.generic_specializations.get(&cache_key).cloned() {
             return Some(existing);
         }
+        if !self.check_type_param_bounds(&template.impl_type_params, bindings, span) {
+            return None;
+        }
+        if !self.check_type_param_bounds(&template.method.type_params, bindings, span) {
+            return None;
+        }
+        let mut all_bindings = bindings.clone();
+        if !template.trait_type_params.is_empty() {
+            let mut trait_bindings = BTreeMap::new();
+            for (parameter, argument) in template.trait_type_params.iter().zip(&template.trait_args)
+            {
+                let resolved = self.resolve_type_ref_with(argument, bindings)?;
+                trait_bindings.insert(parameter.name.text.clone(), resolved);
+            }
+            if !self.check_type_param_bounds(&template.trait_type_params, &trait_bindings, span) {
+                return None;
+            }
+            if template.is_default {
+                for (name, resolved) in trait_bindings {
+                    all_bindings.insert(name, resolved);
+                }
+            }
+        }
+        let saved_self = self.self_type_binding.replace(self_type.clone());
+        let saved_associated = std::mem::take(&mut self.associated_types);
+        let saved_trait = self
+            .current_trait_name
+            .replace(template.trait_origin.clone().unwrap_or_default());
+        if template.trait_origin.is_none() {
+            self.current_trait_name = None;
+        }
+        let saved_bindings = std::mem::replace(&mut self.type_bindings, all_bindings.clone());
+        let mut associated_types = BTreeMap::new();
+        let mut associated_ok = true;
+        for (name, definition) in &template.associated_types {
+            match self.resolve_type_ref_with(definition, &all_bindings) {
+                Some(resolved) => {
+                    associated_types.insert(name.clone(), resolved);
+                }
+                None => associated_ok = false,
+            }
+        }
+        if !associated_ok {
+            self.self_type_binding = saved_self;
+            self.associated_types = saved_associated;
+            self.current_trait_name = saved_trait;
+            self.type_bindings = saved_bindings;
+            return None;
+        }
+        self.associated_types.clone_from(&associated_types);
         let mut parameter_types = Vec::with_capacity(template.method.params.len() + 1);
         if template.has_receiver {
             parameter_types.push(SignatureParameter::Runtime(self_type.clone()));
         }
+        let mut valid = true;
         for parameter in &template.method.params {
             let ParamType::Value(ty) = &parameter.ty else {
+                self.self_type_binding = saved_self;
+                self.associated_types = saved_associated;
+                self.current_trait_name = saved_trait;
+                self.type_bindings = saved_bindings;
                 return None;
             };
-            parameter_types.push(SignatureParameter::Runtime(
-                self.resolve_type_ref_with(ty, bindings)?,
-            ));
+            let Some(resolved) = self.resolve_type_ref_with(ty, &all_bindings) else {
+                valid = false;
+                break;
+            };
+            parameter_types.push(SignatureParameter::Runtime(resolved));
         }
-        let return_type = match &template.method.return_type {
-            ValueType::Void => None,
-            ValueType::Value(ty) => Some(self.resolve_type_ref_with(ty, bindings)?),
+        let return_type = if valid {
+            match &template.method.return_type {
+                ValueType::Void => None,
+                ValueType::Value(ty) => self.resolve_type_ref_with(ty, &all_bindings).map_or_else(
+                    || {
+                        valid = false;
+                        None
+                    },
+                    Some,
+                ),
+            }
+        } else {
+            None
         };
+        self.self_type_binding = saved_self;
+        self.associated_types = saved_associated;
+        self.current_trait_name = saved_trait;
+        self.type_bindings = saved_bindings;
+        if !valid {
+            return None;
+        }
         let owner_key = if method_type_args.is_empty() {
             type_identity_key(self_type)
         } else {
@@ -8028,24 +10144,100 @@ impl Analyzer {
             .insert(canonical_name.clone(), signature.clone());
         self.generic_specializations
             .insert(cache_key, (canonical_name.clone(), signature.clone()));
-        if let Some(imports) = self.declaration_imports.as_ref()
-            && let Some(found) = imports
+        if let Some(imports) = self.declaration_imports.as_ref() {
+            if let Some(found) = imports
                 .function_imports
                 .get(&template.declaration_key)
                 .or_else(|| imports.template_imports.get(&template.declaration_key))
-        {
-            self.specialization_imports
-                .insert(canonical_name.clone(), found.clone());
+            {
+                self.specialization_imports
+                    .insert(canonical_name.clone(), found.clone());
+            }
+            let found_traits = imports
+                .declaration_traits
+                .get(&template.declaration_key)
+                .cloned()
+                .or_else(|| {
+                    template
+                        .trait_origin
+                        .as_ref()
+                        .and_then(|trait_name| imports.trait_module_traits.get(trait_name).cloned())
+                });
+            if let Some(found) = found_traits {
+                self.specialization_traits
+                    .insert(canonical_name.clone(), found);
+            }
         }
         self.pending_generic_functions.push(PendingGenericFunction {
             name: canonical_name.clone(),
             function: template.method.clone(),
-            bindings: bindings.clone(),
+            bindings: all_bindings,
             receiver_type: template.has_receiver.then(|| self_type.clone()),
             origin,
             caller_stack: self.generic_analysis_stack.clone(),
+            associated_types,
+            self_type: Some(self_type.clone()),
+            trait_origin: template.trait_origin.clone(),
         });
         Some((canonical_name, signature))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn analyze_template_call_arguments(
+        &mut self,
+        template: &GenericMethodTemplate,
+        parameters: &[ParamType],
+        symbolic: &[String],
+        bindings: &mut BTreeMap<String, CheckedType>,
+        args: &[CallArg],
+        label: &str,
+        expected_return: Option<&CheckedType>,
+        span: Span,
+        self_type: Option<&CheckedType>,
+    ) -> Option<Vec<AnalyzedValueExpr>> {
+        let saved_self = self.self_type_binding.clone();
+        let saved_associated = std::mem::take(&mut self.associated_types);
+        let saved_trait = self.current_trait_name.clone();
+        let saved_bindings = self.type_bindings.clone();
+        self.self_type_binding = self_type.cloned();
+        self.current_trait_name.clone_from(&template.trait_origin);
+        self.type_bindings = bindings.clone();
+        let mut associated_types = BTreeMap::new();
+        let mut associated_ok = true;
+        for (name, definition) in &template.associated_types {
+            match self.resolve_type_ref_with(definition, bindings) {
+                Some(resolved) => {
+                    associated_types.insert(name.clone(), resolved);
+                }
+                None => associated_ok = false,
+            }
+        }
+        if associated_ok {
+            self.associated_types = associated_types;
+        }
+        let return_ty = match &template.method.return_type {
+            ValueType::Value(ty) => Some(ty),
+            ValueType::Void => None,
+        };
+        let result = if associated_ok {
+            self.analyze_generic_call_arguments(
+                parameters,
+                symbolic,
+                bindings,
+                args,
+                label,
+                return_ty,
+                expected_return,
+                span,
+            )
+        } else {
+            None
+        };
+        self.self_type_binding = saved_self;
+        self.associated_types = saved_associated;
+        self.current_trait_name = saved_trait;
+        self.type_bindings = saved_bindings;
+        result
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -8077,6 +10269,14 @@ impl Analyzer {
         )?;
         let mut symbolic = template.impl_params.clone();
         symbolic.extend(method_params);
+        if template.is_default && !template.trait_type_params.is_empty() {
+            for (parameter, argument) in template.trait_type_params.iter().zip(&template.trait_args)
+            {
+                let resolved = self.resolve_type_ref_with(argument, &bindings)?;
+                bindings.insert(parameter.name.text.clone(), resolved);
+                symbolic.push(parameter.name.text.clone());
+            }
+        }
         let mut parameters =
             Vec::with_capacity(template.method.params.len() + usize::from(template.has_receiver));
         if template.has_receiver {
@@ -8094,19 +10294,16 @@ impl Analyzer {
                 .iter()
                 .map(|parameter| parameter.ty.clone()),
         );
-        let return_ty = match &template.method.return_type {
-            ValueType::Value(ty) => Some(ty),
-            ValueType::Void => None,
-        };
-        let arguments = self.analyze_generic_call_arguments(
+        let arguments = self.analyze_template_call_arguments(
+            template,
             &parameters,
             &symbolic,
             &mut bindings,
             args,
             &label,
-            return_ty,
             expected_return,
             span,
+            self_type.as_ref(),
         )?;
         let self_type = if let Some(ty) = self_type {
             ty
@@ -8150,7 +10347,8 @@ impl Analyzer {
         match ty {
             CheckedType::Struct(name) => self.struct_instance_info(name),
             CheckedType::Enum(name) => self.enum_instance_info(name),
-            CheckedType::Int | CheckedType::Bool | CheckedType::Array(_) => None,
+            CheckedType::Array(inner) => Some(("Array".to_owned(), vec![inner.as_ref().clone()])),
+            CheckedType::Int | CheckedType::Bool => None,
         }
     }
 
@@ -8163,7 +10361,11 @@ impl Analyzer {
                 }],
                 span,
             })),
-            CheckedType::Int | CheckedType::Bool | CheckedType::Array(_) => None,
+            CheckedType::Int => Some(TypeRef::Int),
+            CheckedType::Bool => Some(TypeRef::Bool),
+            CheckedType::Array(inner) => Some(TypeRef::Array(Box::new(Self::concrete_type_ref(
+                inner, span,
+            )?))),
         }
     }
 
@@ -8176,6 +10378,9 @@ impl Analyzer {
         }
         if template.target_args.is_empty() {
             return None;
+        }
+        if template.base_type == "Array" {
+            return Some(TypeRef::Array(Box::new(template.target_args[0].clone())));
         }
         Some(TypeRef::Generic {
             path: Path {
@@ -8208,6 +10413,26 @@ impl Analyzer {
     }
 
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    fn method_trait_is_visible(&mut self, trait_origin: Option<&String>, method: &Name) -> bool {
+        if let Some(trait_name) = trait_origin
+            && !self.trait_is_visible(trait_name)
+        {
+            self.error(
+                codes::UNKNOWN_CALL,
+                "name",
+                method.span,
+                format!(
+                    "method `{}` comes from trait `{}` which is not in scope; import the trait or call the method with an explicit type path",
+                    method.text,
+                    display_type_name(trait_name)
+                ),
+            );
+            return false;
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     fn resolve_user_method_call(
         &mut self,
         receiver_value: AnalyzedValueExpr,
@@ -8218,113 +10443,117 @@ impl Analyzer {
         span: Span,
         expected_return: Option<&CheckedType>,
     ) -> Option<ResolvedCall> {
-        if let CheckedType::Struct(type_name) | CheckedType::Enum(type_name) = receiver_type {
-            if let Some(entry) = self
-                .methods
-                .get(&(type_name.clone(), method.text.clone()))
-                .cloned()
-            {
-                if !entry.has_receiver {
-                    self.report_method_is_associated(receiver_type, method);
-                    return None;
-                }
-                let signature = self.signatures.get(&entry.function).cloned()?;
-                return self.concrete_method_call(
-                    receiver_value,
-                    receiver_type,
-                    method,
-                    type_args,
-                    args,
-                    span,
-                    entry.function,
-                    signature,
-                );
+        let receiver_key = method_type_key(receiver_type);
+        if let Some(entry) = self
+            .methods
+            .get(&(receiver_key.clone(), method.text.clone()))
+            .cloned()
+        {
+            if !entry.has_receiver {
+                self.report_method_is_associated(receiver_type, method);
+                return None;
             }
-            let base_name = self.type_base_name(type_name);
-            if let Some(template) =
-                self.find_generic_method_template(type_name, &base_name, &method.text)
-            {
-                if !template.has_receiver {
-                    self.report_method_is_associated(receiver_type, method);
+            if !self.method_trait_is_visible(entry.trait_origin.as_ref(), method) {
+                return None;
+            }
+            let signature = self.signatures.get(&entry.function).cloned()?;
+            return self.concrete_method_call(
+                receiver_value,
+                receiver_type,
+                method,
+                type_args,
+                args,
+                span,
+                entry.function,
+                signature,
+            );
+        }
+        let base_name = self.type_base_name(&receiver_key);
+        if let Some(template) =
+            self.find_generic_method_template(&receiver_key, &base_name, &method.text)
+        {
+            if !template.has_receiver {
+                self.report_method_is_associated(receiver_type, method);
+                return None;
+            }
+            if !self.method_trait_is_visible(template.trait_origin.as_ref(), method) {
+                return None;
+            }
+            let mut bindings = BTreeMap::new();
+            if template.self_type.is_none() {
+                let Some((_, instance_args)) = self.type_instance_info(receiver_type) else {
+                    self.report_missing_method(receiver_type, method);
                     return None;
-                }
-                let mut bindings = BTreeMap::new();
-                if template.self_type.is_none() {
-                    let Some((_, instance_args)) = self.type_instance_info(receiver_type) else {
-                        self.report_missing_method(receiver_type, method);
-                        return None;
-                    };
-                    let impl_params = template.impl_params.clone();
-                    let mut matched = instance_args.len() == template.target_args.len();
-                    if matched {
-                        for (pattern, actual) in
-                            template.target_args.iter().zip(instance_args.iter())
-                        {
-                            if !self.unify_type_pattern(
-                                pattern,
-                                actual,
-                                &impl_params,
-                                &mut bindings,
-                            ) {
-                                matched = false;
-                                break;
-                            }
+                };
+                let impl_params = template.impl_params.clone();
+                let mut matched = instance_args.len() == template.target_args.len();
+                if matched {
+                    for (pattern, actual) in template.target_args.iter().zip(instance_args.iter()) {
+                        if !self.unify_type_pattern(pattern, actual, &impl_params, &mut bindings) {
+                            matched = false;
+                            break;
                         }
                     }
-                    if !matched {
-                        self.report_missing_method(receiver_type, method);
-                        return None;
-                    }
                 }
-                let label = format!("method `{}::{}`", receiver_type.display(), method.text);
-                let method_param_names: Vec<String> = template
-                    .method
-                    .type_params
-                    .iter()
-                    .map(|parameter| parameter.name.text.clone())
-                    .collect();
-                self.bind_explicit_type_arguments(
-                    &method_param_names,
-                    type_args,
-                    &mut bindings,
-                    &label,
-                    span,
-                )?;
-                let mut symbolic = template.impl_params.clone();
-                symbolic.extend(method_param_names);
-                let parameters: Vec<ParamType> = template
-                    .method
-                    .params
-                    .iter()
-                    .map(|parameter| parameter.ty.clone())
-                    .collect();
-                let return_ty = match &template.method.return_type {
-                    ValueType::Value(ty) => Some(ty),
-                    ValueType::Void => None,
-                };
-                let arguments = self.analyze_generic_call_arguments(
-                    &parameters,
-                    &symbolic,
-                    &mut bindings,
-                    args,
-                    &label,
-                    return_ty,
-                    expected_return,
-                    span,
-                )?;
-                let (function, signature) =
-                    self.specialize_generic_method(&template, &bindings, receiver_type, span)?;
-                let mut combined = Vec::with_capacity(arguments.len() + 1);
-                combined.push(receiver_value);
-                combined.extend(arguments);
-                return Some(ResolvedCall {
-                    function,
-                    namespace: signature.namespace,
-                    public_name: signature.public_name,
-                    arguments: combined,
-                    return_type: signature.return_type,
-                });
+                if !matched {
+                    self.report_missing_method(receiver_type, method);
+                    return None;
+                }
             }
+            let label = format!("method `{}::{}`", receiver_type.display(), method.text);
+            let method_param_names: Vec<String> = template
+                .method
+                .type_params
+                .iter()
+                .map(|parameter| parameter.name.text.clone())
+                .collect();
+            self.bind_explicit_type_arguments(
+                &method_param_names,
+                type_args,
+                &mut bindings,
+                &label,
+                span,
+            )?;
+            let mut symbolic = template.impl_params.clone();
+            symbolic.extend(method_param_names);
+            if template.is_default && !template.trait_type_params.is_empty() {
+                for (parameter, argument) in
+                    template.trait_type_params.iter().zip(&template.trait_args)
+                {
+                    let resolved = self.resolve_type_ref_with(argument, &bindings)?;
+                    bindings.insert(parameter.name.text.clone(), resolved);
+                    symbolic.push(parameter.name.text.clone());
+                }
+            }
+            let parameters: Vec<ParamType> = template
+                .method
+                .params
+                .iter()
+                .map(|parameter| parameter.ty.clone())
+                .collect();
+            let arguments = self.analyze_template_call_arguments(
+                &template,
+                &parameters,
+                &symbolic,
+                &mut bindings,
+                args,
+                &label,
+                expected_return,
+                span,
+                Some(receiver_type),
+            )?;
+            let (function, signature) =
+                self.specialize_generic_method(&template, &bindings, receiver_type, span)?;
+            let mut combined = Vec::with_capacity(arguments.len() + 1);
+            combined.push(receiver_value);
+            combined.extend(arguments);
+            return Some(ResolvedCall {
+                function,
+                namespace: signature.namespace,
+                public_name: signature.public_name,
+                arguments: combined,
+                return_type: signature.return_type,
+            });
         }
         self.report_missing_method(receiver_type, method);
         None
@@ -8477,39 +10706,18 @@ impl Analyzer {
             return None;
         }
         let receiver_type = self.resolve_type_path(type_path)?;
-        let type_name = match &receiver_type {
-            CheckedType::Struct(type_name) | CheckedType::Enum(type_name) => type_name.clone(),
-            CheckedType::Bool => {
-                if matches!(name.text.as_str(), "True" | "False") {
-                    self.error(
-                        codes::INVALID_CALL,
-                        "type",
-                        name.span,
-                        "enum variants are unit values and cannot be called",
-                    );
-                } else {
-                    self.error(
-                        codes::UNKNOWN_CALL,
-                        "name",
-                        name.span,
-                        format!("type `Bool` has no associated function `{}`", name.text),
-                    );
-                }
-                return None;
-            }
-            CheckedType::Int | CheckedType::Array(_) => {
-                self.error(
-                    codes::UNKNOWN_CALL,
-                    "name",
-                    name.span,
-                    format!(
-                        "type `{}` has no associated functions",
-                        receiver_type.display()
-                    ),
-                );
-                return None;
-            }
-        };
+        if matches!(&receiver_type, CheckedType::Bool)
+            && matches!(name.text.as_str(), "True" | "False")
+        {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                name.span,
+                "enum variants are unit values and cannot be called",
+            );
+            return None;
+        }
+        let type_name = method_type_key(&receiver_type);
         if let Some(entry) = self
             .methods
             .get(&(type_name.clone(), name.text.clone()))
@@ -8544,7 +10752,30 @@ impl Analyzer {
                 expected_return,
             );
         }
-        self.report_missing_associated(&receiver_type, name);
+        match receiver_type {
+            CheckedType::Struct(_) | CheckedType::Enum(_) => {
+                self.report_missing_associated(&receiver_type, name);
+            }
+            CheckedType::Bool => {
+                self.error(
+                    codes::UNKNOWN_CALL,
+                    "name",
+                    name.span,
+                    format!("type `Bool` has no associated function `{}`", name.text),
+                );
+            }
+            CheckedType::Int | CheckedType::Array(_) => {
+                self.error(
+                    codes::UNKNOWN_CALL,
+                    "name",
+                    name.span,
+                    format!(
+                        "type `{}` has no associated functions",
+                        receiver_type.display()
+                    ),
+                );
+            }
+        }
         None
     }
 
@@ -8810,6 +11041,9 @@ impl Analyzer {
             expected_return,
             span,
         )?;
+        if !self.check_type_param_bounds(&function.type_params, &bindings, span) {
+            return None;
+        }
         let type_args: Vec<CheckedType> = params
             .iter()
             .filter_map(|parameter| bindings.get(parameter).cloned())
@@ -8843,14 +11077,19 @@ impl Analyzer {
                 self.signatures.insert(name.clone(), signature.clone());
                 self.generic_specializations
                     .insert(cache_key, (name.clone(), signature.clone()));
-                if let Some(imports) = self.declaration_imports.as_ref()
-                    && let Some(found) = imports
+                if let Some(imports) = self.declaration_imports.as_ref() {
+                    if let Some(found) = imports
                         .function_imports
                         .get(&template.canonical_name)
                         .or_else(|| imports.template_imports.get(&template.canonical_name))
-                {
-                    self.specialization_imports
-                        .insert(name.clone(), found.clone());
+                    {
+                        self.specialization_imports
+                            .insert(name.clone(), found.clone());
+                    }
+                    if let Some(found) = imports.declaration_traits.get(&template.canonical_name) {
+                        self.specialization_traits
+                            .insert(name.clone(), found.clone());
+                    }
                 }
                 self.pending_generic_functions.push(PendingGenericFunction {
                     name: name.clone(),
@@ -8859,6 +11098,9 @@ impl Analyzer {
                     receiver_type: None,
                     origin,
                     caller_stack: self.generic_analysis_stack.clone(),
+                    associated_types: BTreeMap::new(),
+                    self_type: None,
+                    trait_origin: None,
                 });
                 (name, signature)
             };

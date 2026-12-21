@@ -823,6 +823,8 @@ const fn symbol_kind_number(kind: DocumentSymbolKind) -> u32 {
         DocumentSymbolKind::Enum => 10,
         DocumentSymbolKind::EnumMember => 22,
         DocumentSymbolKind::Struct => 23,
+        DocumentSymbolKind::Trait => 11,
+        DocumentSymbolKind::AssociatedType => 26,
         DocumentSymbolKind::Field => 8,
         DocumentSymbolKind::Function => 12,
         DocumentSymbolKind::Parameter
@@ -983,6 +985,9 @@ const KEYWORD_COMPLETIONS: &[(&str, u32, &str)] = &[
     ("const", 14, "compile-time constant"),
     ("enum", 14, "unit enum declaration"),
     ("struct", 14, "struct declaration"),
+    ("trait", 14, "trait declaration"),
+    ("for", 14, "trait implementation target"),
+    ("impl", 14, "implementation block"),
     ("fn", 14, "function declaration"),
     ("let", 14, "runtime local"),
     ("if", 14, "conditional branch"),
@@ -1033,6 +1038,8 @@ const fn completion_kind(kind: DocumentSymbolKind) -> u32 {
         DocumentSymbolKind::Enum => 13,
         DocumentSymbolKind::EnumMember => 20,
         DocumentSymbolKind::Struct => 22,
+        DocumentSymbolKind::Trait => 8,
+        DocumentSymbolKind::AssociatedType => 25,
         DocumentSymbolKind::Field => 5,
         DocumentSymbolKind::Namespace | DocumentSymbolKind::Use => 9,
         DocumentSymbolKind::Hook => 23,
@@ -1297,6 +1304,9 @@ fn valid_rename(name: &str) -> bool {
             | "const"
             | "enum"
             | "struct"
+            | "trait"
+            | "for"
+            | "impl"
             | "fn"
             | "pub"
             | "let"
@@ -2134,6 +2144,75 @@ fn main() { let broken = missing_name; }
                 .unwrap()
                 .iter()
                 .any(|child| child["name"] == "count")
+        );
+    }
+
+    #[test]
+    fn document_symbols_and_completion_cover_traits() {
+        let mut server = Server::new();
+        let uri = "file:///traits.bsl";
+        let source = "namespace traits;\ntrait Show {\n    type Output;\n    fn show(self) -> Self::Output;\n}\nstruct Point {\n    x: Int,\n}\nimpl Show for Point {\n    type Output = Int;\n    fn show(self) -> Self::Output {\n        return self.x;\n    }\n}\nfn main() {\n    let p = Point { x: 1 };\n    let a = p.show();\n}\n";
+        let _ = server.handle(&open(uri, source, 1));
+        let out = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 30,
+            "method": "textDocument/documentSymbol",
+            "params": {"textDocument": {"uri": uri}},
+        }));
+        let symbols = out[0]["result"].as_array().unwrap();
+        let show = symbols
+            .iter()
+            .find(|symbol| symbol["name"] == "Show")
+            .unwrap();
+        assert_eq!(show["kind"], 11);
+        let children = show["children"].as_array().unwrap();
+        let output = children
+            .iter()
+            .find(|child| child["name"] == "Output")
+            .unwrap();
+        assert_eq!(output["kind"], 26);
+        let method = children
+            .iter()
+            .find(|child| child["name"] == "Show::show")
+            .unwrap();
+        assert_eq!(method["kind"], 12);
+        let impl_output = symbols
+            .iter()
+            .find(|symbol| symbol["name"] == "Point::Output")
+            .unwrap();
+        assert_eq!(impl_output["kind"], 26);
+
+        let completion_offset = source.find("let a = p.show();").unwrap();
+        let before = &source[..completion_offset];
+        let completion = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 31,
+            "method": "textDocument/completion",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": {
+                    "line": before.matches('\n').count(),
+                    "character": before.rsplit('\n').next().unwrap().len(),
+                },
+            },
+        }));
+        let items = completion[0]["result"]["items"].as_array().unwrap();
+        let show_completion = items.iter().find(|item| item["label"] == "Show").unwrap();
+        assert_eq!(show_completion["kind"], 8);
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == "trait" && item["kind"] == 14)
+        );
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == "impl" && item["kind"] == 14)
+        );
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == "for" && item["kind"] == 14)
         );
     }
 

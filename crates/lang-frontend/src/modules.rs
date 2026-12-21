@@ -349,6 +349,20 @@ pub fn resolve_modules_with_std(
             }
             type_names.insert(structure.name.text.clone());
         }
+        for trait_declaration in &module.program.traits {
+            if is_builtin_type_name(&trait_declaration.name.text) {
+                file_diagnostics[index].push(Diagnostic::error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    trait_declaration.name.span,
+                    format!(
+                        "the built-in type `{}` cannot be redeclared as a trait",
+                        trait_declaration.name.text
+                    ),
+                ));
+            }
+            type_names.insert(trait_declaration.name.text.clone());
+        }
         let namespace_span = module
             .program
             .namespace

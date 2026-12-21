@@ -205,6 +205,7 @@ pub fn link_modules_with_std(
             export_names,
             visible: BTreeMap::new(),
             visible_types: BTreeMap::new(),
+            visible_traits: BTreeSet::new(),
             preserve_names: resolved.root,
         });
     }
@@ -236,6 +237,18 @@ pub fn link_modules_with_std(
         };
     }
 
+    let all_traits: BTreeSet<String> = modules
+        .iter()
+        .flat_map(|module| {
+            module.program.traits.iter().map(|trait_declaration| {
+                canonical_constant_name(
+                    &module.id,
+                    &trait_declaration.name.text,
+                    module.preserve_names,
+                )
+            })
+        })
+        .collect();
     for module in &mut modules {
         let mut visible = module.local_symbols.clone();
         for (name, target_id) in &module.imported_names {
@@ -256,6 +269,11 @@ pub fn link_modules_with_std(
                 visible_types.insert(name.clone(), canonical.clone());
             }
         }
+        module.visible_traits = visible_types
+            .values()
+            .filter(|canonical| all_traits.contains(*canonical))
+            .cloned()
+            .collect();
         module.visible_types = visible_types;
     }
 
@@ -311,6 +329,7 @@ pub fn link_modules_with_std(
         hooks: Vec::new(),
         enums: Vec::new(),
         structs: Vec::new(),
+        traits: Vec::new(),
         impls: Vec::new(),
     };
     for module in modules {
@@ -319,6 +338,7 @@ pub fn link_modules_with_std(
         program.hooks.extend(module.program.hooks);
         program.enums.extend(module.program.enums);
         program.structs.extend(module.program.structs);
+        program.traits.extend(module.program.traits);
         program.impls.extend(module.program.impls);
     }
 
@@ -554,6 +574,37 @@ fn collect_module_symbols(
                 .insert(structure.name.text.clone(), canonical);
         }
     }
+    for trait_declaration in &module.program.traits {
+        let canonical = canonical_constant_name(
+            &module.id,
+            &trait_declaration.name.text,
+            module.preserve_names,
+        );
+        display_names
+            .entry(canonical.clone())
+            .or_insert_with(|| trait_declaration.name.text.clone());
+        if module
+            .local_type_symbols
+            .contains_key(&trait_declaration.name.text)
+        {
+            let diagnostic = Diagnostic::error(
+                codes::DUPLICATE_CONSTANT,
+                "name",
+                trait_declaration.name.span,
+                format!("duplicate type `{}`", trait_declaration.name.text),
+            );
+            diagnostics.push(module_diagnostic(&module.path, module.base, diagnostic));
+        } else {
+            module
+                .local_type_symbols
+                .insert(trait_declaration.name.text.clone(), canonical);
+        }
+        for method in &trait_declaration.methods {
+            if let Some(diagnostic) = method_name_diagnostic(&method.name) {
+                diagnostics.push(module_diagnostic(&module.path, module.base, diagnostic));
+            }
+        }
+    }
     for implementation in &module.program.impls {
         for method in &implementation.methods {
             if let Some(diagnostic) = method_name_diagnostic(&method.name) {
@@ -651,6 +702,9 @@ fn build_declaration_imports(
         for function in &module.program.functions {
             let template = is_template(function);
             let canonical = canonical_function_name(&module.id, function, module.preserve_names);
+            imports
+                .declaration_traits
+                .insert(canonical.clone(), module.visible_traits.clone());
             if template {
                 imports
                     .template_imports
@@ -661,11 +715,27 @@ fn build_declaration_imports(
                     .insert(canonical, module.std_imports.clone());
             }
         }
+        for trait_declaration in &module.program.traits {
+            let canonical = canonical_constant_name(
+                &module.id,
+                &trait_declaration.name.text,
+                module.preserve_names,
+            );
+            imports
+                .trait_imports
+                .insert(canonical.clone(), module.std_imports.clone());
+            imports
+                .trait_module_traits
+                .insert(canonical, module.visible_traits.clone());
+        }
         for implementation in &module.program.impls {
             let type_name =
                 resolve_module_type_name(module, &implementation.target, type_exports_by_id);
             for method in &implementation.methods {
                 let canonical = method_function_name(&type_name, &method.name.text);
+                imports
+                    .declaration_traits
+                    .insert(canonical.clone(), module.visible_traits.clone());
                 if is_template(method) {
                     imports
                         .template_imports
@@ -679,6 +749,7 @@ fn build_declaration_imports(
         }
         if module.root {
             imports.hook_imports.clone_from(&module.std_imports);
+            imports.hook_traits.clone_from(&module.visible_traits);
         }
     }
     imports
@@ -720,6 +791,7 @@ struct ModuleData {
     export_names: BTreeSet<String>,
     visible: BTreeMap<String, SymbolEntry>,
     visible_types: BTreeMap<String, String>,
+    visible_traits: BTreeSet<String>,
     preserve_names: bool,
 }
 
@@ -773,6 +845,11 @@ impl RewriteContext<'_> {
                 .iter()
                 .map(|parameter| parameter.name.text.clone())
                 .collect();
+            for parameter in &mut enumeration.type_params {
+                for bound in &mut parameter.bounds {
+                    self.rewrite_type_ref(bound);
+                }
+            }
             for variant in &mut enumeration.variants {
                 if let Some(discriminant) = &mut variant.discriminant {
                     self.rewrite_int_expr(discriminant, false);
@@ -790,8 +867,39 @@ impl RewriteContext<'_> {
                 .iter()
                 .map(|parameter| parameter.name.text.clone())
                 .collect();
+            for parameter in &mut structure.type_params {
+                for bound in &mut parameter.bounds {
+                    self.rewrite_type_ref(bound);
+                }
+            }
             for field in &mut structure.fields {
                 self.rewrite_type_ref(&mut field.ty);
+            }
+            self.type_params = saved;
+        }
+        for trait_declaration in &mut program.traits {
+            let canonical = canonical_constant_name(
+                self.module_id,
+                &trait_declaration.name.text,
+                self.preserve_names,
+            );
+            trait_declaration.name.text = canonical;
+            let saved = std::mem::take(&mut self.type_params);
+            self.type_params = trait_declaration
+                .type_params
+                .iter()
+                .map(|parameter| parameter.name.text.clone())
+                .collect();
+            for parameter in &mut trait_declaration.type_params {
+                for bound in &mut parameter.bounds {
+                    self.rewrite_type_ref(bound);
+                }
+            }
+            for supertrait in &mut trait_declaration.supertraits {
+                self.rewrite_type_ref(supertrait);
+            }
+            for method in &mut trait_declaration.methods {
+                self.rewrite_method(method);
             }
             self.type_params = saved;
         }
@@ -805,9 +913,20 @@ impl RewriteContext<'_> {
                 .iter()
                 .map(|parameter| parameter.name.text.clone())
                 .collect();
+            for parameter in &mut implementation.type_params {
+                for bound in &mut parameter.bounds {
+                    self.rewrite_type_ref(bound);
+                }
+            }
+            if let Some(trait_ref) = &mut implementation.trait_ref {
+                self.rewrite_type_ref(trait_ref);
+            }
             self.rewrite_type_path(&mut implementation.target);
             for argument in &mut implementation.target_args {
                 self.rewrite_type_ref(argument);
+            }
+            for associated in &mut implementation.associated_types {
+                self.rewrite_type_ref(&mut associated.ty);
             }
             for method in &mut implementation.methods {
                 self.rewrite_method(method);
@@ -831,6 +950,11 @@ impl RewriteContext<'_> {
             .iter()
             .map(|parameter| parameter.name.text.clone())
             .collect();
+        for parameter in &mut function.type_params {
+            for bound in &mut parameter.bounds {
+                self.rewrite_type_ref(bound);
+            }
+        }
         for parameter in &mut function.params {
             self.check_local_conflict(
                 &parameter.name,
@@ -856,6 +980,11 @@ impl RewriteContext<'_> {
         let saved = self.type_params.clone();
         for parameter in &method.type_params {
             self.type_params.insert(parameter.name.text.clone());
+        }
+        for parameter in &mut method.type_params {
+            for bound in &mut parameter.bounds {
+                self.rewrite_type_ref(bound);
+            }
         }
         for parameter in &mut method.params {
             self.check_local_conflict(
@@ -1353,6 +1482,14 @@ impl RewriteContext<'_> {
                 self.rewrite_type_path(path);
                 for argument in args {
                     self.rewrite_type_ref(argument);
+                }
+            }
+            TypeRef::Associated {
+                base, trait_ref, ..
+            } => {
+                self.rewrite_type_ref(base);
+                if let Some(trait_ref) = trait_ref {
+                    self.rewrite_type_ref(trait_ref);
                 }
             }
             TypeRef::Array(inner) => self.rewrite_type_ref(inner),

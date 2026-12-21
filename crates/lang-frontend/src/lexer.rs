@@ -16,6 +16,10 @@ pub enum Keyword {
     Enum,
     /// `struct`
     Struct,
+    /// `trait`
+    Trait,
+    /// `for`
+    For,
     /// `impl`
     Impl,
     /// `hook`
@@ -70,6 +74,8 @@ impl Keyword {
             "fn" => Self::Fn,
             "enum" => Self::Enum,
             "struct" => Self::Struct,
+            "trait" => Self::Trait,
+            "for" => Self::For,
             "impl" => Self::Impl,
             "hook" => Self::Hook,
             "state" => Self::State,

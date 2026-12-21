@@ -64,7 +64,9 @@ const fn kind_from_symbol(kind: DocumentSymbolKind) -> SemanticTokenKind {
         | DocumentSymbolKind::Enum
         | DocumentSymbolKind::EnumMember
         | DocumentSymbolKind::Struct
-        | DocumentSymbolKind::Field => SemanticTokenKind::Variable,
+        | DocumentSymbolKind::Field
+        | DocumentSymbolKind::Trait
+        | DocumentSymbolKind::AssociatedType => SemanticTokenKind::Variable,
         DocumentSymbolKind::Namespace | DocumentSymbolKind::Use | DocumentSymbolKind::Hook => {
             SemanticTokenKind::Namespace
         }

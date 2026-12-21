@@ -4,7 +4,9 @@ use crate::{DocumentGraph, DocumentTarget, SourceFile};
 use lang_frontend::modules::{
     ModuleId, ModuleResolution, ModuleSource, ResolvedModule, resolve_modules_with_std,
 };
-use lang_frontend::{ConstDecl, EnumDecl, FnDecl, Path, Program, StructDecl, lex, parse_module};
+use lang_frontend::{
+    ConstDecl, EnumDecl, FnDecl, Path, Program, StructDecl, TraitDecl, lex, parse_module,
+};
 use std::collections::BTreeMap;
 
 pub struct GraphModules {
@@ -12,6 +14,7 @@ pub struct GraphModules {
     by_id: BTreeMap<ModuleId, usize>,
     by_path: BTreeMap<String, usize>,
     method_index: BTreeMap<(ModuleId, String, String), (usize, usize, usize)>,
+    trait_method_index: BTreeMap<String, (usize, usize, usize)>,
 }
 
 impl GraphModules {
@@ -26,6 +29,7 @@ impl GraphModules {
             by_path.insert(module.path.clone(), index);
         }
         let mut method_index = BTreeMap::new();
+        let mut trait_method_index = BTreeMap::new();
         for (module_index, module) in resolution.modules.iter().enumerate() {
             for (impl_index, implementation) in module.program.impls.iter().enumerate() {
                 let Some((definer, type_name)) =
@@ -40,12 +44,20 @@ impl GraphModules {
                     );
                 }
             }
+            for (trait_index, declaration) in module.program.traits.iter().enumerate() {
+                for (method_position, method) in declaration.methods.iter().enumerate() {
+                    trait_method_index
+                        .entry(method.name.text.clone())
+                        .or_insert((module_index, trait_index, method_position));
+                }
+            }
         }
         Self {
             resolution,
             by_id,
             by_path,
             method_index,
+            trait_method_index,
         }
     }
 
@@ -185,6 +197,54 @@ impl GraphModules {
         let implementation = module.program.impls.get(impl_index)?;
         let declaration = implementation.methods.get(method_index)?;
         Some((module, type_name.as_str(), declaration))
+    }
+
+    pub fn exported_trait(
+        &self,
+        id: &ModuleId,
+        name: &str,
+    ) -> Option<(&ResolvedModule, &TraitDecl)> {
+        let module = self.module_by_id(id)?;
+        if !module.type_exports.contains(name) {
+            return None;
+        }
+        module
+            .program
+            .traits
+            .iter()
+            .find(|declaration| declaration.name.text == name)
+            .map(|declaration| (module, declaration))
+    }
+
+    pub fn imported_trait(
+        &self,
+        current: &ResolvedModule,
+        name: &str,
+    ) -> Option<(&ResolvedModule, &TraitDecl)> {
+        let target = current.imported_type_names.get(name)?;
+        self.exported_trait(target, name)
+    }
+
+    pub fn trait_method_declaration(
+        &self,
+        definer: &ModuleId,
+        trait_name: &str,
+        method: &str,
+    ) -> Option<(&ResolvedModule, &FnDecl)> {
+        let (module, declaration) = self.exported_trait(definer, trait_name)?;
+        declaration
+            .methods
+            .iter()
+            .find(|candidate| candidate.name.text == method)
+            .map(|candidate| (module, candidate))
+    }
+
+    pub fn trait_method_by_name(&self, method: &str) -> Option<(&ResolvedModule, &str, &FnDecl)> {
+        let &(module_index, trait_index, method_index) = self.trait_method_index.get(method)?;
+        let module = self.resolution.modules.get(module_index)?;
+        let declaration = module.program.traits.get(trait_index)?;
+        let method = declaration.methods.get(method_index)?;
+        Some((module, declaration.name.text.as_str(), method))
     }
 }
 

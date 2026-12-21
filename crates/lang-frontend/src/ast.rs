@@ -51,7 +51,9 @@ pub struct Program {
     pub enums: Vec<EnumDecl>,
     /// Struct declarations in source order.
     pub structs: Vec<StructDecl>,
-    /// Inherent implementation blocks in source order.
+    /// Trait declarations in source order.
+    pub traits: Vec<TraitDecl>,
+    /// Inherent and trait implementation blocks in source order.
     pub impls: Vec<ImplDecl>,
 }
 
@@ -377,7 +379,7 @@ pub struct TypeParamDecl {
     /// Parameter name.
     pub name: Name,
     /// Trait bounds in source order.
-    pub bounds: Vec<Path>,
+    pub bounds: Vec<TypeRef>,
     /// Span of the whole parameter declaration.
     pub span: Span,
 }
@@ -399,6 +401,8 @@ pub struct FnDecl {
     pub return_type: ValueType,
     /// Function body.
     pub body: Block,
+    /// Whether the declaration has a `{ ... }` body; trait signatures end in `;`.
+    pub has_body: bool,
     /// Span of the whole declaration.
     pub span: Span,
 }
@@ -451,17 +455,58 @@ pub struct StructFieldDecl {
     pub span: Span,
 }
 
-/// An inherent `impl Type { ... }` block.
+/// A trait declaration with associated types, methods, and supertraits.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TraitDecl {
+    /// Generic type parameters in declaration order.
+    pub type_params: Vec<TypeParamDecl>,
+    /// Trait name.
+    pub name: Name,
+    /// Supertrait bounds in source order.
+    pub supertraits: Vec<TypeRef>,
+    /// Associated type declarations in source order.
+    pub associated_types: Vec<TraitAssociatedTypeDecl>,
+    /// Method and associated-function declarations in source order.
+    pub methods: Vec<FnDecl>,
+    /// Span of the whole declaration.
+    pub span: Span,
+}
+
+/// One associated type declaration in a trait.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TraitAssociatedTypeDecl {
+    /// Associated type name.
+    pub name: Name,
+    /// Span of the whole declaration.
+    pub span: Span,
+}
+
+/// An inherent `impl Type { ... }` or trait `impl Trait for Type { ... }` block.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImplDecl {
     /// Generic type parameters in declaration order.
     pub type_params: Vec<TypeParamDecl>,
+    /// Implemented trait with optional generic arguments; `None` for an inherent impl.
+    pub trait_ref: Option<TypeRef>,
     /// Implemented type path.
     pub target: Path,
     /// Optional generic arguments on the implemented type path.
     pub target_args: Vec<TypeRef>,
+    /// Associated type definitions in a trait impl.
+    pub associated_types: Vec<AssociatedTypeImplDecl>,
     /// Associated functions and methods in declaration order.
     pub methods: Vec<FnDecl>,
+    /// Span of the whole declaration.
+    pub span: Span,
+}
+
+/// One associated type definition in a trait impl.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssociatedTypeImplDecl {
+    /// Associated type name.
+    pub name: Name,
+    /// Concrete type assigned to the associated type.
+    pub ty: TypeRef,
     /// Span of the whole declaration.
     pub span: Span,
 }
@@ -980,6 +1025,17 @@ pub enum TypeRef {
         /// Type arguments in source order.
         args: Vec<Self>,
     },
+    /// An associated type projection such as `Self::Item`, `T::Item`, or `<T as Trait>::Item`.
+    Associated {
+        /// Base type before `::`.
+        base: Box<Self>,
+        /// Explicit trait in `<Base as Trait>::Item` form.
+        trait_ref: Option<Box<Self>>,
+        /// Associated type name.
+        name: Name,
+        /// Span of the whole projection.
+        span: Span,
+    },
     /// A runtime array of the given element type.
     Array(Box<Self>),
 }
@@ -996,6 +1052,15 @@ impl TypeRef {
                 "{}<{}>",
                 path.joined(),
                 args.iter().map(Self::name).collect::<Vec<_>>().join(", ")
+            ),
+            Self::Associated {
+                base,
+                trait_ref,
+                name,
+                ..
+            } => trait_ref.as_ref().map_or_else(
+                || format!("{}::{}", base.name(), name.text),
+                |trait_ref| format!("<{} as {}>::{}", base.name(), trait_ref.name(), name.text),
             ),
             Self::Array(inner) => format!("Array<{}>", inner.name()),
         }

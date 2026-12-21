@@ -181,6 +181,11 @@ fn collect_program(context: &SignatureContext<'_>, candidates: &mut Vec<Candidat
             collect_block(&method.body, context, candidates);
         }
     }
+    for declaration in &context.program.traits {
+        for method in &declaration.methods {
+            collect_block(&method.body, context, candidates);
+        }
+    }
     for hook in &context.program.hooks {
         if let Some(period) = &hook.period {
             collect_expression(period, context, candidates);
@@ -660,6 +665,15 @@ impl SignatureContext<'_> {
         if let Some((label, method)) = self.local_method_for_type(type_path, name) {
             return Some(method_signature(&label, method));
         }
+        if let Some(declaration) = self.program.traits.iter().find(|declaration| {
+            type_path.segments.len() == 1 && declaration.name.text == type_path.segments[0].text
+        }) && let Some(method) = declaration
+            .methods
+            .iter()
+            .find(|method| method.name.text == name)
+        {
+            return Some(method_signature(&declaration.name.text, method));
+        }
         let graph = self.module_graph?;
         let current = self.current_module?;
         let type_name = type_path.segments.last()?.text.as_str();
@@ -687,7 +701,10 @@ impl SignatureContext<'_> {
         } else {
             return None;
         };
-        let (_, method) = graph.method_declaration(&definer, type_name, name)?;
+        if let Some((_, method)) = graph.method_declaration(&definer, type_name, name) {
+            return Some(method_signature(&type_label, method));
+        }
+        let (_, method) = graph.trait_method_declaration(&definer, type_name, name)?;
         Some(method_signature(&type_label, method))
     }
 
@@ -704,9 +721,21 @@ impl SignatureContext<'_> {
                 ));
             }
         }
+        for declaration in &self.program.traits {
+            if let Some(method) = declaration
+                .methods
+                .iter()
+                .find(|method| method.name.text == name)
+            {
+                return Some(method_signature(&declaration.name.text, method));
+            }
+        }
         let graph = self.module_graph?;
-        let (_, type_name, method) = graph.method_by_name(name)?;
-        Some(method_signature(type_name, method))
+        if let Some((_, type_name, method)) = graph.method_by_name(name) {
+            return Some(method_signature(type_name, method));
+        }
+        let (_, trait_name, method) = graph.trait_method_by_name(name)?;
+        Some(method_signature(trait_name, method))
     }
 
     fn module_signature(&self, path: &Path) -> Option<(String, Vec<String>)> {

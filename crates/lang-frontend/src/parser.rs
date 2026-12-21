@@ -7,8 +7,8 @@ use crate::ast::{
     IntOp, LetStmt, LetTextStmt, Name, NbtEntry, NbtExpr, NearestBlockTarget, Param, ParamType,
     Path, PredicateExpr, ProcStmt, Program, RawBlock, RawBlockItem, RawCommand, RawCommandPart,
     ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, StructDecl,
-    StructFieldDecl, StructFieldInit, TargetBlockTarget, TextExpr, TypeParamDecl, TypeRef, UseDecl,
-    ValueExpr, ValueType, WhileStmt,
+    StructFieldDecl, StructFieldInit, TargetBlockTarget, TextExpr, TraitAssociatedTypeDecl,
+    TraitDecl, TypeParamDecl, TypeRef, UseDecl, ValueExpr, ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{
@@ -157,6 +157,19 @@ impl<'tokens> Parser<'tokens> {
         matches!(self.current().kind, TokenKind::Keyword(found) if found == keyword)
     }
 
+    fn check_contextual_word(&self, word: &str) -> bool {
+        matches!(&self.current().kind, TokenKind::Identifier(text) if text == word)
+    }
+
+    fn eat_contextual_word(&mut self, word: &str) -> bool {
+        if self.check_contextual_word(word) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
     fn check_kind(&self, kind: &TokenKind) -> bool {
         &self.current().kind == kind
     }
@@ -263,6 +276,10 @@ impl<'tokens> Parser<'tokens> {
                 if let Some(declaration) = self.parse_struct() {
                     program.structs.push(declaration);
                 }
+            } else if self.check_keyword(Keyword::Trait) {
+                if let Some(declaration) = self.parse_trait() {
+                    program.traits.push(declaration);
+                }
             } else if self.check_keyword(Keyword::Impl) {
                 if let Some(declaration) = self.parse_impl() {
                     program.impls.push(declaration);
@@ -274,9 +291,9 @@ impl<'tokens> Parser<'tokens> {
         if !self.at_eof() {
             let span = self.current().span;
             let expected = if self.module_items {
-                "`namespace`, `use`, `export`, `const`, `fn`, `pub fn`, `hook`, `enum`, `struct`, or `impl`"
+                "`namespace`, `use`, `export`, `const`, `fn`, `pub fn`, `hook`, `enum`, `struct`, `trait`, or `impl`"
             } else {
-                "`namespace`, `use`, `const`, `fn`, `pub fn`, `hook`, `enum`, `struct`, or `impl`"
+                "`namespace`, `use`, `const`, `fn`, `pub fn`, `hook`, `enum`, `struct`, `trait`, or `impl`"
             };
             self.error(
                 codes::SYNTAX,
@@ -788,11 +805,15 @@ impl<'tokens> Parser<'tokens> {
     }
 
     fn parse_function(&mut self) -> Option<FnDecl> {
-        self.parse_function_decl(false)
+        self.parse_function_decl(false, false)
     }
 
     #[allow(clippy::too_many_lines)]
-    fn parse_function_decl(&mut self, allow_receiver: bool) -> Option<FnDecl> {
+    fn parse_function_decl(
+        &mut self,
+        allow_receiver: bool,
+        allow_signature_only: bool,
+    ) -> Option<FnDecl> {
         let start = self.current().span;
         let public = if self.check_keyword(Keyword::Pub) {
             self.bump();
@@ -880,6 +901,24 @@ impl<'tokens> Parser<'tokens> {
         } else {
             ValueType::Void
         };
+        if allow_signature_only && self.check_kind(&TokenKind::Semicolon) {
+            let end = self.current().span;
+            self.bump();
+            return Some(FnDecl {
+                public,
+                receiver,
+                type_params,
+                name,
+                params,
+                return_type,
+                body: Block {
+                    statements: Vec::new(),
+                    span: Span::point(end.start),
+                },
+                has_body: false,
+                span: start.join(end),
+            });
+        }
         if !self.check_kind(&TokenKind::LBrace) {
             let span = self.current().span;
             self.error(
@@ -902,6 +941,108 @@ impl<'tokens> Parser<'tokens> {
             params,
             return_type,
             body,
+            has_body: true,
+            span: start.join(end),
+        })
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn parse_trait(&mut self) -> Option<TraitDecl> {
+        let start = self.current().span;
+        self.bump();
+        let name = self.expect_name("a trait name after `trait`")?;
+        let type_params = self.parse_type_params();
+        let mut supertraits = Vec::new();
+        if self.eat_kind(&TokenKind::Colon) {
+            loop {
+                let supertrait = self.parse_type_ref("a supertrait after `:`")?;
+                supertraits.push(supertrait);
+                if !self.eat_kind(&TokenKind::Plus) {
+                    break;
+                }
+            }
+        }
+        if !self.expect_kind(&TokenKind::LBrace, "`{` after the trait header") {
+            self.synchronize_to_block_or_item();
+            return None;
+        }
+        let mut associated_types = Vec::new();
+        let mut methods = Vec::new();
+        loop {
+            if self.at_eof() {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "unclosed trait; expected `}`");
+                break;
+            }
+            if self.eat_kind(&TokenKind::RBrace) {
+                break;
+            }
+            if self.check_keyword(Keyword::Pub) {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "trait methods cannot be `pub`; `pub` only marks top-level Minecraft functions",
+                );
+                self.bump();
+                if !self.check_keyword(Keyword::Fn) {
+                    let span = self.current().span;
+                    self.error(codes::SYNTAX, span, "expected `fn` after `pub`");
+                    self.skip_to_impl_end();
+                    break;
+                }
+            }
+            if self.eat_contextual_word("type") {
+                let Some(associated_name) = self.expect_name("an associated type name") else {
+                    self.skip_to_impl_end();
+                    break;
+                };
+                if self.check_kind(&TokenKind::Lt) {
+                    let span = self.current().span;
+                    self.error(
+                        codes::UNSUPPORTED,
+                        span,
+                        "generic associated types are not supported",
+                    );
+                    self.skip_to_impl_end();
+                    break;
+                }
+                let start_span = associated_name.span;
+                if !self.expect_semicolon("after the associated type declaration") {
+                    self.skip_to_impl_end();
+                    break;
+                }
+                let end = self.previous_span();
+                associated_types.push(TraitAssociatedTypeDecl {
+                    name: associated_name,
+                    span: start_span.join(end),
+                });
+                continue;
+            }
+            if !self.check_keyword(Keyword::Fn) {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "expected `fn`, `type`, or `}` in trait block",
+                );
+                self.skip_to_impl_end();
+                break;
+            }
+            if let Some(method) = self.parse_function_decl(true, true) {
+                methods.push(method);
+            } else {
+                self.skip_to_impl_end();
+                break;
+            }
+        }
+        let end = self.previous_span();
+        Some(TraitDecl {
+            type_params,
+            name,
+            supertraits,
+            associated_types,
+            methods,
             span: start.join(end),
         })
     }
@@ -911,16 +1052,37 @@ impl<'tokens> Parser<'tokens> {
         let start = self.current().span;
         self.bump();
         let type_params = self.parse_type_params();
-        let target = self.parse_path("a type name after `impl`")?;
-        let target_args = if self.check_kind(&TokenKind::Lt) {
+        let first_path = self.parse_path("a trait or type name after `impl`")?;
+        let first_args = if self.check_kind(&TokenKind::Lt) {
             self.parse_type_arguments()?
         } else {
             Vec::new()
+        };
+        let (trait_ref, target, target_args) = if self.check_keyword(Keyword::For) {
+            self.bump();
+            let trait_ref = if first_args.is_empty() {
+                TypeRef::Named(first_path)
+            } else {
+                TypeRef::Generic {
+                    path: first_path,
+                    args: first_args,
+                }
+            };
+            let target = self.parse_path("a type name after `for`")?;
+            let target_args = if self.check_kind(&TokenKind::Lt) {
+                self.parse_type_arguments()?
+            } else {
+                Vec::new()
+            };
+            (Some(trait_ref), target, target_args)
+        } else {
+            (None, first_path, first_args)
         };
         if !self.expect_kind(&TokenKind::LBrace, "`{` after the impl type") {
             self.synchronize_to_block_or_item();
             return None;
         }
+        let mut associated_types = Vec::new();
         let mut methods = Vec::new();
         loop {
             if self.at_eof() {
@@ -946,13 +1108,52 @@ impl<'tokens> Parser<'tokens> {
                     break;
                 }
             }
+            if self.eat_contextual_word("type") {
+                let Some(associated_name) = self.expect_name("an associated type name") else {
+                    self.skip_to_impl_end();
+                    break;
+                };
+                if self.check_kind(&TokenKind::Lt) {
+                    let span = self.current().span;
+                    self.error(
+                        codes::UNSUPPORTED,
+                        span,
+                        "generic associated types are not supported",
+                    );
+                    self.skip_to_impl_end();
+                    break;
+                }
+                if !self.expect_kind(&TokenKind::Equal, "`=` after the associated type name") {
+                    self.skip_to_impl_end();
+                    break;
+                }
+                let Some(ty) = self.parse_type_ref("an associated type after `=`") else {
+                    self.skip_to_impl_end();
+                    break;
+                };
+                let end = self.previous_span();
+                if !self.expect_semicolon("after the associated type definition") {
+                    self.skip_to_impl_end();
+                    break;
+                }
+                associated_types.push(crate::ast::AssociatedTypeImplDecl {
+                    name: associated_name.clone(),
+                    ty,
+                    span: associated_name.span.join(end),
+                });
+                continue;
+            }
             if !self.check_keyword(Keyword::Fn) {
                 let span = self.current().span;
-                self.error(codes::SYNTAX, span, "expected `fn` or `}` in impl block");
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "expected `fn`, `type`, or `}` in impl block",
+                );
                 self.skip_to_impl_end();
                 break;
             }
-            if let Some(method) = self.parse_function_decl(true) {
+            if let Some(method) = self.parse_function_decl(true, false) {
                 methods.push(method);
             } else {
                 self.skip_to_impl_end();
@@ -962,8 +1163,10 @@ impl<'tokens> Parser<'tokens> {
         let end = self.previous_span();
         Some(ImplDecl {
             type_params,
+            trait_ref,
             target,
             target_args,
+            associated_types,
             methods,
             span: start.join(end),
         })
@@ -1904,7 +2107,7 @@ impl<'tokens> Parser<'tokens> {
             let start = name.span;
             let mut bounds = Vec::new();
             if self.eat_kind(&TokenKind::Colon) {
-                while let Some(bound) = self.parse_path("a trait bound after `:`") {
+                while let Some(bound) = self.parse_type_ref("a trait bound after `:`") {
                     bounds.push(bound);
                     if !self.eat_kind(&TokenKind::Plus) {
                         break;
@@ -1974,9 +2177,42 @@ impl<'tokens> Parser<'tokens> {
         self.parse_type_arguments()
     }
 
+    #[allow(clippy::too_many_lines)]
     fn parse_type_ref(&mut self, role: &str) -> Option<TypeRef> {
-        let path = self.parse_path(role)?;
         if self.check_kind(&TokenKind::Lt) {
+            let start = self.current().span;
+            self.bump();
+            let base = self.parse_type_ref("a type before `as`")?;
+            if !self.eat_kind(&TokenKind::Keyword(Keyword::As)) {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "expected `as` in qualified type projection",
+                );
+                return None;
+            }
+            let trait_ref = self.parse_type_ref("a trait after `as`")?;
+            if !self.expect_kind(&TokenKind::Gt, "`>` after the qualified type projection") {
+                return None;
+            }
+            if !self.expect_kind(
+                &TokenKind::DoubleColon,
+                "`::` after the qualified type projection",
+            ) {
+                return None;
+            }
+            let name = self.expect_name("an associated type name after `::`")?;
+            let span = start.join(name.span);
+            return Some(TypeRef::Associated {
+                base: Box::new(base),
+                trait_ref: Some(Box::new(trait_ref)),
+                name,
+                span,
+            });
+        }
+        let path = self.parse_path(role)?;
+        let base = if self.check_kind(&TokenKind::Lt) {
             let args = self.parse_type_arguments()?;
             if path.segments.len() == 1 && path.segments[0].text == "Array" {
                 if args.len() != 1 {
@@ -1990,18 +2226,35 @@ impl<'tokens> Parser<'tokens> {
                 }
                 let mut args = args;
                 let inner = args.pop()?;
-                return Some(TypeRef::Array(Box::new(inner)));
+                TypeRef::Array(Box::new(inner))
+            } else {
+                TypeRef::Generic { path, args }
             }
-            return Some(TypeRef::Generic { path, args });
-        }
-        if path.segments.len() == 1 {
+        } else if path.segments.len() == 1 {
             match path.segments[0].text.as_str() {
-                "Int" => return Some(TypeRef::Int),
-                "Bool" => return Some(TypeRef::Bool),
-                _ => {}
+                "Int" => TypeRef::Int,
+                "Bool" => TypeRef::Bool,
+                _ => TypeRef::Named(path),
             }
+        } else {
+            TypeRef::Named(path)
+        };
+        if self.eat_kind(&TokenKind::DoubleColon) {
+            let name = self.expect_name("an associated type name after `::`")?;
+            let span = self.previous_span();
+            let span = match &base {
+                TypeRef::Named(path) | TypeRef::Generic { path, .. } => path.span.join(name.span),
+                TypeRef::Associated { span, .. } => span.join(name.span),
+                TypeRef::Int | TypeRef::Bool | TypeRef::Array(_) => span,
+            };
+            return Some(TypeRef::Associated {
+                base: Box::new(base),
+                trait_ref: None,
+                name,
+                span,
+            });
         }
-        Some(TypeRef::Named(path))
+        Some(base)
     }
 
     fn parse_value_expr(&mut self) -> Option<ValueExpr> {

@@ -24,6 +24,7 @@
 "]" @punctuation.bracket
 "(" @punctuation.bracket
 ")" @punctuation.bracket
+"::" @punctuation.delimiter
 
 (identifier) @variable
 
@@ -51,6 +52,21 @@
   .
   (identifier) @constant
   (#eq? @_const "const"))
+
+((declaration_keyword) @_struct
+  .
+  (identifier) @type
+  (#eq? @_struct "struct"))
+
+((declaration_keyword) @_enum
+  .
+  (identifier) @type
+  (#eq? @_enum "enum"))
+
+((declaration_keyword) @_trait
+  .
+  (identifier) @type
+  (#eq? @_trait "trait"))
 
 ((declaration_keyword) @_state
   .

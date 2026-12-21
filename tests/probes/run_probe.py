@@ -56,6 +56,7 @@ EXPECTED_SCORES = {
     "touch_marker": 2,
     "position_result": 1,
     "generic_result": 1,
+    "trait_result": 149,
 }
 ERROR_MARKERS = (
     "Failed to load",

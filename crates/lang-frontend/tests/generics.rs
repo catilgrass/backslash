@@ -380,7 +380,7 @@ fn invalid_generic_declarations_are_rejected() {
     );
     assert!(
         codes_for("namespace generics; fn id<T: Show>(value: T) -> T { return value; } fn main() { let x = id(1); }\n")
-            .contains(&codes::UNSUPPORTED)
+            .contains(&codes::UNKNOWN_NAME)
     );
     assert!(
         codes_for("namespace generics; pub fn id<T>(value: T) -> T { return value; } fn main() { let x = id(1); }\n")

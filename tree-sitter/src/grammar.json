@@ -301,6 +301,26 @@
           },
           {
             "type": "STRING",
+            "value": "enum"
+          },
+          {
+            "type": "STRING",
+            "value": "struct"
+          },
+          {
+            "type": "STRING",
+            "value": "trait"
+          },
+          {
+            "type": "STRING",
+            "value": "for"
+          },
+          {
+            "type": "STRING",
+            "value": "impl"
+          },
+          {
+            "type": "STRING",
             "value": "hook"
           },
           {
@@ -322,6 +342,14 @@
           {
             "type": "STRING",
             "value": "let"
+          },
+          {
+            "type": "STRING",
+            "value": "raw"
+          },
+          {
+            "type": "STRING",
+            "value": "proc"
           }
         ]
       }
@@ -593,6 +621,10 @@
         {
           "type": "STRING",
           "value": "."
+        },
+        {
+          "type": "STRING",
+          "value": "::"
         }
       ]
     }

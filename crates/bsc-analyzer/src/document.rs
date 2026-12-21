@@ -10,8 +10,8 @@ use lang_frontend::{
     Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, ConstExpr, Diagnostic, EnumDecl,
     ExecuteStmt, FnDecl, HookDecl, ImplDecl, IntExpr, Name, NbtExpr, ParamType, Path,
     PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr, SelectorValue, Span,
-    StateDecl, Stmt, StructDecl, TextExpr, TokenKind, TypeParamDecl, TypeRef, ValueExpr, ValueType,
-    WhileStmt, codes, lex, parse,
+    StateDecl, Stmt, StructDecl, TextExpr, TokenKind, TraitDecl, TypeParamDecl, TypeRef, ValueExpr,
+    ValueType, WhileStmt, codes, lex, parse,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,6 +49,10 @@ pub enum DocumentSymbolKind {
     Struct,
     /// A struct field declaration.
     Field,
+    /// A trait declaration.
+    Trait,
+    /// A trait associated type declaration or implementation.
+    AssociatedType,
     /// A function declaration.
     Function,
     /// A function parameter or hook binding.
@@ -567,11 +571,27 @@ fn collect_program(program: &Program) -> Vec<DocumentSymbol> {
     for declaration in &program.structs {
         symbols.push(struct_symbol(declaration));
     }
+    for declaration in &program.traits {
+        symbols.push(trait_symbol(declaration));
+    }
     for declaration in &program.functions {
         symbols.push(function_symbol(declaration));
     }
     for implementation in &program.impls {
         let type_label = impl_type_label(implementation);
+        for associated in &implementation.associated_types {
+            symbols.push(DocumentSymbol {
+                name: format!("{type_label}::{}", associated.name.text),
+                detail: Some(format!(
+                    "associated type = {}",
+                    type_ref_name(&associated.ty)
+                )),
+                kind: DocumentSymbolKind::AssociatedType,
+                range: associated.span,
+                selection_range: associated.name.span,
+                children: Vec::new(),
+            });
+        }
         for method in &implementation.methods {
             symbols.push(impl_method_symbol(&type_label, method));
         }
@@ -627,6 +647,13 @@ fn type_params_suffix(parameters: &[TypeParamDecl]) -> String {
     }
 }
 
+fn type_param_bounds(parameters: &[TypeParamDecl]) -> BTreeMap<String, Vec<TypeRef>> {
+    parameters
+        .iter()
+        .map(|parameter| (parameter.name.text.clone(), parameter.bounds.clone()))
+        .collect()
+}
+
 fn type_args_suffix(arguments: &[TypeRef]) -> String {
     if arguments.is_empty() {
         String::new()
@@ -653,7 +680,7 @@ fn impl_type_label(implementation: &ImplDecl) -> String {
 const fn type_ref_path(ty: &TypeRef) -> Option<&Path> {
     match ty {
         TypeRef::Named(path) | TypeRef::Generic { path, .. } => Some(path),
-        TypeRef::Array(_) | TypeRef::Int | TypeRef::Bool => None,
+        TypeRef::Array(_) | TypeRef::Int | TypeRef::Bool | TypeRef::Associated { .. } => None,
     }
 }
 
@@ -703,6 +730,40 @@ fn struct_symbol(declaration: &StructDecl) -> DocumentSymbol {
             type_params_suffix(&declaration.type_params)
         )),
         kind: DocumentSymbolKind::Struct,
+        range: declaration.span,
+        selection_range: declaration.name.span,
+        children,
+    }
+}
+
+fn trait_symbol(declaration: &TraitDecl) -> DocumentSymbol {
+    let trait_label = declaration.name.text.clone();
+    let mut children = declaration
+        .associated_types
+        .iter()
+        .map(|associated| DocumentSymbol {
+            name: associated.name.text.clone(),
+            detail: Some("associated type".to_owned()),
+            kind: DocumentSymbolKind::AssociatedType,
+            range: associated.span,
+            selection_range: associated.name.span,
+            children: Vec::new(),
+        })
+        .collect::<Vec<_>>();
+    children.extend(
+        declaration
+            .methods
+            .iter()
+            .map(|method| impl_method_symbol(&trait_label, method)),
+    );
+    children.sort_by_key(|symbol| (symbol.range.start, symbol.range.end));
+    DocumentSymbol {
+        name: declaration.name.text.clone(),
+        detail: Some(format!(
+            "trait{}",
+            type_params_suffix(&declaration.type_params)
+        )),
+        kind: DocumentSymbolKind::Trait,
         range: declaration.span,
         selection_range: declaration.name.span,
         children,
@@ -975,6 +1036,12 @@ struct Resolver<'a> {
     structs: BTreeMap<String, Span>,
     struct_fields: BTreeMap<(String, String), Span>,
     struct_field_types: BTreeMap<(String, String), TypeRef>,
+    traits: BTreeMap<String, Span>,
+    trait_supertraits: BTreeMap<String, Vec<TypeRef>>,
+    trait_methods: BTreeMap<(String, String), (Span, String)>,
+    trait_associated_types: BTreeMap<(String, String), Span>,
+    current_trait: Option<String>,
+    current_type_param_bounds: BTreeMap<String, Vec<TypeRef>>,
     methods: BTreeMap<(String, String), (Span, String)>,
     method_returns: BTreeMap<(String, String), MethodReturnInfo>,
     top_constant_struct_types: BTreeMap<String, StructTypeRef>,
@@ -1018,6 +1085,11 @@ fn resolve_document(
             resolver.walk_impl_method(implementation, method);
         }
     }
+    for declaration in &program.traits {
+        for method in &declaration.methods {
+            resolver.walk_trait_method(declaration, method);
+        }
+    }
     for hook in &program.hooks {
         resolver.walk_hook(hook);
     }
@@ -1057,6 +1129,12 @@ impl<'a> Resolver<'a> {
             structs: BTreeMap::new(),
             struct_fields: BTreeMap::new(),
             struct_field_types: BTreeMap::new(),
+            traits: BTreeMap::new(),
+            trait_supertraits: BTreeMap::new(),
+            trait_methods: BTreeMap::new(),
+            trait_associated_types: BTreeMap::new(),
+            current_trait: None,
+            current_type_param_bounds: BTreeMap::new(),
             methods: BTreeMap::new(),
             method_returns: BTreeMap::new(),
             top_constant_struct_types: BTreeMap::new(),
@@ -1102,6 +1180,19 @@ impl<'a> Resolver<'a> {
                     scope,
                     visible_from: 0,
                     detail: format!("struct {name}"),
+                });
+            } else if let Some((module, declaration)) = context.graph.exported_trait(target, name) {
+                self.imported_definitions.push(DocumentDefinition {
+                    name: name.clone(),
+                    kind: DocumentSymbolKind::Trait,
+                    range: declaration.name.span,
+                    path: Some(module.path.clone()),
+                    scope,
+                    visible_from: 0,
+                    detail: format!(
+                        "trait {name}{}",
+                        type_params_suffix(&declaration.type_params)
+                    ),
                 });
             }
         }
@@ -1149,6 +1240,7 @@ impl<'a> Resolver<'a> {
                 .insert(declaration.name.text.clone(), range);
         }
         for enumeration in &program.enums {
+            self.reference_type_params(&enumeration.type_params);
             let range = enumeration.name.span;
             self.definitions.push(DocumentDefinition {
                 name: enumeration.name.text.clone(),
@@ -1175,6 +1267,7 @@ impl<'a> Resolver<'a> {
             }
         }
         for structure in &program.structs {
+            self.reference_type_params(&structure.type_params);
             let range = structure.name.span;
             self.definitions.push(DocumentDefinition {
                 name: structure.name.text.clone(),
@@ -1215,6 +1308,66 @@ impl<'a> Resolver<'a> {
                 self.reference_type_ref(&field.ty);
             }
         }
+        for declaration in &program.traits {
+            let range = declaration.name.span;
+            self.definitions.push(DocumentDefinition {
+                name: declaration.name.text.clone(),
+                kind: DocumentSymbolKind::Trait,
+                range,
+                path: None,
+                scope: file_scope,
+                visible_from: 0,
+                detail: format!(
+                    "trait {}{}",
+                    declaration.name.text,
+                    type_params_suffix(&declaration.type_params)
+                ),
+            });
+            self.traits.insert(declaration.name.text.clone(), range);
+            self.trait_supertraits.insert(
+                declaration.name.text.clone(),
+                declaration.supertraits.clone(),
+            );
+            for associated in &declaration.associated_types {
+                self.definitions.push(DocumentDefinition {
+                    name: associated.name.text.clone(),
+                    kind: DocumentSymbolKind::AssociatedType,
+                    range: associated.name.span,
+                    path: None,
+                    scope: declaration.span,
+                    visible_from: declaration.span.start,
+                    detail: format!(
+                        "associated type {}::{}",
+                        declaration.name.text, associated.name.text
+                    ),
+                });
+                self.trait_associated_types.insert(
+                    (declaration.name.text.clone(), associated.name.text.clone()),
+                    associated.name.span,
+                );
+            }
+            self.reference_type_params(&declaration.type_params);
+            for supertrait in &declaration.supertraits {
+                self.reference_type_ref(supertrait);
+            }
+            let trait_label = declaration.name.text.clone();
+            for method in &declaration.methods {
+                let detail = method_detail(&trait_label, method);
+                self.definitions.push(DocumentDefinition {
+                    name: method.name.text.clone(),
+                    kind: DocumentSymbolKind::Function,
+                    range: method.name.span,
+                    path: None,
+                    scope: declaration.span,
+                    visible_from: declaration.span.start,
+                    detail: detail.clone(),
+                });
+                self.trait_methods.insert(
+                    (declaration.name.text.clone(), method.name.text.clone()),
+                    (method.name.span, detail),
+                );
+            }
+        }
         for function in &program.functions {
             let detail = function_detail(function);
             let range = function.name.span;
@@ -1230,6 +1383,10 @@ impl<'a> Resolver<'a> {
             self.functions.insert(function.name.text.clone(), range);
         }
         for implementation in &program.impls {
+            self.reference_type_params(&implementation.type_params);
+            if let Some(trait_ref) = &implementation.trait_ref {
+                self.reference_type_ref(trait_ref);
+            }
             self.reference_type_path(&implementation.target);
             for argument in &implementation.target_args {
                 self.reference_type_ref(argument);
@@ -1240,6 +1397,22 @@ impl<'a> Resolver<'a> {
                 .segments
                 .last()
                 .map_or_else(String::new, |segment| segment.text.clone());
+            for associated in &implementation.associated_types {
+                self.definitions.push(DocumentDefinition {
+                    name: associated.name.text.clone(),
+                    kind: DocumentSymbolKind::AssociatedType,
+                    range: associated.name.span,
+                    path: None,
+                    scope: implementation.span,
+                    visible_from: implementation.span.start,
+                    detail: format!(
+                        "associated type {type_label}::{} = {}",
+                        associated.name.text,
+                        type_ref_name(&associated.ty)
+                    ),
+                });
+                self.reference_type_ref(&associated.ty);
+            }
             for method in &implementation.methods {
                 let detail = method_detail(&type_label, method);
                 self.definitions.push(DocumentDefinition {
@@ -1282,18 +1455,52 @@ impl<'a> Resolver<'a> {
     }
 
     fn walk_function(&mut self, function: &FnDecl) {
-        self.walk_function_with_receiver(function, None);
+        self.walk_function_with_receiver(function, None, &[], None);
     }
 
     fn walk_impl_method(&mut self, implementation: &ImplDecl, method: &FnDecl) {
-        self.walk_function_with_receiver(method, Some((&implementation.target, method.receiver)));
+        let trait_name = implementation
+            .trait_ref
+            .as_ref()
+            .and_then(type_ref_path)
+            .and_then(|path| path.segments.last())
+            .map(|segment| segment.text.clone());
+        self.walk_function_with_receiver(
+            method,
+            Some((&implementation.target, method.receiver)),
+            &implementation.type_params,
+            trait_name.as_deref(),
+        );
+    }
+
+    fn walk_trait_method(&mut self, declaration: &TraitDecl, method: &FnDecl) {
+        let trait_path = Path {
+            segments: vec![declaration.name.clone()],
+            span: declaration.name.span,
+        };
+        self.walk_function_with_receiver(
+            method,
+            Some((&trait_path, method.receiver)),
+            &declaration.type_params,
+            Some(&declaration.name.text),
+        );
     }
 
     fn walk_function_with_receiver(
         &mut self,
         function: &FnDecl,
         receiver: Option<(&Path, Option<Span>)>,
+        outer_type_params: &[TypeParamDecl],
+        trait_name: Option<&str>,
     ) {
+        let previous_trait = self.current_trait.take();
+        self.current_trait = trait_name.map(str::to_owned);
+        let previous_bounds = std::mem::take(&mut self.current_type_param_bounds);
+        self.current_type_param_bounds = type_param_bounds(outer_type_params);
+        for (name, bounds) in type_param_bounds(&function.type_params) {
+            self.current_type_param_bounds.insert(name, bounds);
+        }
+        self.reference_type_params(&function.type_params);
         self.scopes.clear();
         self.hook_bindings.clear();
         self.hook_primary = None;
@@ -1351,6 +1558,8 @@ impl<'a> Resolver<'a> {
         }
         self.walk_statements(&function.body.statements, function.body.span);
         self.scopes.pop();
+        self.current_trait = previous_trait;
+        self.current_type_param_bounds = previous_bounds;
     }
 
     fn walk_hook(&mut self, hook: &HookDecl) {
@@ -1962,7 +2171,9 @@ impl<'a> Resolver<'a> {
                     enum_type: None,
                 }
             }
-            TypeRef::Int | TypeRef::Bool => MethodReturnInfo::default(),
+            TypeRef::Int | TypeRef::Bool | TypeRef::Associated { .. } => {
+                MethodReturnInfo::default()
+            }
         }
     }
 
@@ -2302,6 +2513,11 @@ impl<'a> Resolver<'a> {
                     .enums
                     .iter()
                     .any(|enumeration| enumeration.name.text == *name)
+                || current
+                    .program
+                    .traits
+                    .iter()
+                    .any(|declaration| declaration.name.text == *name)
             {
                 return Some(current.id.clone());
             }
@@ -2321,9 +2537,9 @@ impl<'a> Resolver<'a> {
         method: &Name,
         type_label: &str,
         type_name: &str,
-        definer: Option<ModuleId>,
+        definer: Option<&ModuleId>,
     ) {
-        let local_eligible = match (&definer, self.module_context) {
+        let local_eligible = match (definer, self.module_context) {
             (None, None) => true,
             (Some(definer), Some(context)) => context
                 .current
@@ -2339,35 +2555,61 @@ impl<'a> Resolver<'a> {
             self.add_occurrence(&method.text, method.span, Some(span), Some(detail));
             return;
         }
-        if let (Some(context), Some(definer)) = (self.module_context, definer)
-            && let Some((module, declaration)) =
-                context
-                    .graph
-                    .method_declaration(&definer, type_name, &method.text)
-        {
-            let detail = method_detail(type_label, declaration);
-            if context
-                .current
-                .is_some_and(|current| current.id == module.id)
-            {
-                self.add_occurrence(
-                    &method.text,
-                    method.span,
-                    Some(declaration.name.span),
-                    Some(detail),
-                );
-            } else {
-                self.add_external_occurrence(
-                    &method.text,
-                    method.span,
-                    ExternalTarget {
-                        path: module.path.clone(),
-                        range: declaration.name.span,
+        if let Some(context) = self.module_context {
+            let method_lookup = || {
+                definer
+                    .and_then(|definer| {
+                        context
+                            .graph
+                            .method_declaration(definer, type_name, &method.text)
+                    })
+                    .map(|(module, declaration)| {
+                        (
+                            module.path.clone(),
+                            module.id.clone(),
+                            declaration.name.span,
+                            method_detail(type_label, declaration),
+                        )
+                    })
+                    .or_else(|| {
+                        context.graph.trait_method_by_name(&method.text).map(
+                            |(module, trait_name, declaration)| {
+                                (
+                                    module.path.clone(),
+                                    module.id.clone(),
+                                    declaration.name.span,
+                                    method_detail(trait_name, declaration),
+                                )
+                            },
+                        )
+                    })
+            };
+            if let Some((path, module_id, range, detail)) = method_lookup() {
+                if context
+                    .current
+                    .is_some_and(|current| current.id == module_id)
+                {
+                    self.add_occurrence(&method.text, method.span, Some(range), Some(detail));
+                } else {
+                    let target = ExternalTarget {
+                        path,
+                        range,
                         kind: DocumentSymbolKind::Function,
                         detail,
-                    },
-                );
+                    };
+                    self.add_external_occurrence(&method.text, method.span, target);
+                }
+                return;
             }
+        }
+        let trait_matches = self
+            .trait_methods
+            .iter()
+            .filter(|((_, candidate), _)| candidate == &method.text)
+            .map(|(_, (span, detail))| (*span, detail.clone()))
+            .collect::<Vec<_>>();
+        if let [(span, detail)] = trait_matches.as_slice() {
+            self.add_occurrence(&method.text, method.span, Some(*span), Some(detail.clone()));
             return;
         }
         self.add_occurrence(
@@ -2385,7 +2627,7 @@ impl<'a> Resolver<'a> {
             .last()
             .map_or_else(String::new, |segment| segment.text.clone());
         let definer = self.resolve_type_definer(type_path);
-        self.reference_resolved_method(method, &type_label, &type_name, definer);
+        self.reference_resolved_method(method, &type_label, &type_name, definer.as_ref());
     }
 
     fn reference_method_by_receiver_type(
@@ -2393,6 +2635,12 @@ impl<'a> Resolver<'a> {
         receiver_type: Option<&StructTypeRef>,
         method: &Name,
     ) {
+        if receiver_type.is_none()
+            && let Some(trait_name) = self.current_trait.clone()
+            && self.reference_trait_method(&trait_name, method)
+        {
+            return;
+        }
         let (type_label, type_name, definer) = match receiver_type {
             Some(StructTypeRef::Local(name)) => (
                 name.clone(),
@@ -2406,7 +2654,7 @@ impl<'a> Resolver<'a> {
             }
             None => ("value".to_owned(), "value".to_owned(), None),
         };
-        self.reference_resolved_method(method, &type_label, &type_name, definer);
+        self.reference_resolved_method(method, &type_label, &type_name, definer.as_ref());
     }
 
     fn reference_method_by_enum_type(&mut self, receiver_type: &EnumTypeRef, method: &Name) {
@@ -2422,7 +2670,73 @@ impl<'a> Resolver<'a> {
                 (name.clone(), name.clone(), Some(module_id.clone()))
             }
         };
-        self.reference_resolved_method(method, &type_label, &type_name, definer);
+        self.reference_resolved_method(method, &type_label, &type_name, definer.as_ref());
+    }
+
+    fn reference_trait_method(&mut self, trait_name: &str, method: &Name) -> bool {
+        if let Some((span, detail)) = self.lookup_local_trait_method(trait_name, &method.text) {
+            self.add_occurrence(&method.text, method.span, Some(span), Some(detail));
+            return true;
+        }
+        let current_id = self
+            .module_context
+            .and_then(|context| context.current)
+            .map(|current| current.id.clone());
+        let external = self
+            .external_trait_by_name(trait_name)
+            .and_then(|(module, declaration)| {
+                let trait_method = declaration
+                    .methods
+                    .iter()
+                    .find(|candidate| candidate.name.text == method.text)?;
+                Some((
+                    module.path.clone(),
+                    module.id.clone(),
+                    trait_method.name.span,
+                    method_detail(&declaration.name.text, trait_method),
+                ))
+            });
+        let Some((path, module_id, range, detail)) = external else {
+            return false;
+        };
+        if current_id.as_ref() == Some(&module_id) {
+            self.add_occurrence(&method.text, method.span, Some(range), Some(detail));
+        } else {
+            let target = ExternalTarget {
+                path,
+                range,
+                kind: DocumentSymbolKind::Function,
+                detail,
+            };
+            self.add_external_occurrence(&method.text, method.span, target);
+        }
+        true
+    }
+
+    fn lookup_local_trait_method(&self, trait_name: &str, method: &str) -> Option<(Span, String)> {
+        let mut stack = vec![trait_name.to_owned()];
+        let mut seen = BTreeSet::new();
+        while let Some(current) = stack.pop() {
+            if !seen.insert(current.clone()) {
+                continue;
+            }
+            if let Some((span, detail)) = self
+                .trait_methods
+                .get(&(current.clone(), method.to_owned()))
+            {
+                return Some((*span, detail.clone()));
+            }
+            if let Some(supertraits) = self.trait_supertraits.get(&current) {
+                for supertrait in supertraits {
+                    if let Some(path) = type_ref_path(supertrait)
+                        && let Some(segment) = path.segments.last()
+                    {
+                        stack.push(segment.text.clone());
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn walk_method_callee(&mut self, callee: &Path) -> bool {
@@ -2498,6 +2812,14 @@ impl<'a> Resolver<'a> {
         });
     }
 
+    fn reference_type_params(&mut self, parameters: &[TypeParamDecl]) {
+        for parameter in parameters {
+            for bound in &parameter.bounds {
+                self.reference_type_ref(bound);
+            }
+        }
+    }
+
     fn reference_type_ref(&mut self, ty: &TypeRef) {
         match ty {
             TypeRef::Named(path) => self.reference_type_path(path),
@@ -2508,8 +2830,113 @@ impl<'a> Resolver<'a> {
                 }
             }
             TypeRef::Array(inner) => self.reference_type_ref(inner),
+            TypeRef::Associated {
+                base,
+                trait_ref,
+                name,
+                ..
+            } => {
+                self.reference_type_ref(base);
+                if let Some(trait_ref) = trait_ref {
+                    self.reference_type_ref(trait_ref);
+                }
+                self.reference_associated_type(base, trait_ref.as_deref(), name);
+            }
             TypeRef::Int | TypeRef::Bool => {}
         }
+    }
+
+    fn reference_associated_type(
+        &mut self,
+        base: &TypeRef,
+        trait_ref: Option<&TypeRef>,
+        name: &Name,
+    ) {
+        let trait_names = self.associated_trait_candidates(base, trait_ref);
+        for trait_name in &trait_names {
+            if let Some(target) = self
+                .trait_associated_types
+                .get(&(trait_name.clone(), name.text.clone()))
+                .copied()
+            {
+                self.add_occurrence(
+                    &name.text,
+                    name.span,
+                    Some(target),
+                    Some(format!("associated type {trait_name}::{}", name.text)),
+                );
+                return;
+            }
+            let external =
+                self.external_trait_by_name(trait_name)
+                    .and_then(|(module, declaration)| {
+                        let associated = declaration
+                            .associated_types
+                            .iter()
+                            .find(|candidate| candidate.name.text == name.text)?;
+                        Some((module.path.clone(), associated.name.span))
+                    });
+            if let Some((path, range)) = external {
+                let target = ExternalTarget {
+                    path,
+                    range,
+                    kind: DocumentSymbolKind::AssociatedType,
+                    detail: format!("associated type {trait_name}::{}", name.text),
+                };
+                self.add_external_occurrence(&name.text, name.span, target);
+                return;
+            }
+        }
+        let detail = trait_names.first().map_or_else(
+            || format!("associated type {}::{}", base.name(), name.text),
+            |trait_name| format!("associated type {trait_name}::{}", name.text),
+        );
+        self.add_occurrence(&name.text, name.span, None, Some(detail));
+    }
+
+    fn associated_trait_candidates(
+        &self,
+        base: &TypeRef,
+        trait_ref: Option<&TypeRef>,
+    ) -> Vec<String> {
+        if let Some(trait_ref) = trait_ref {
+            return type_ref_path(trait_ref)
+                .and_then(|path| path.segments.last())
+                .map_or_else(Vec::new, |segment| vec![segment.text.clone()]);
+        }
+        let Some(base_name) = type_ref_path(base)
+            .and_then(|path| path.segments.last())
+            .map(|segment| segment.text.as_str())
+        else {
+            return Vec::new();
+        };
+        let mut candidates = Vec::new();
+        if base_name == "Self" {
+            if let Some(current) = &self.current_trait {
+                candidates.push(current.clone());
+            }
+            return candidates;
+        }
+        if self.traits.contains_key(base_name) {
+            candidates.push(base_name.to_owned());
+        }
+        if let Some(bounds) = self.current_type_param_bounds.get(base_name) {
+            for bound in bounds {
+                if let Some(trait_path) = type_ref_path(bound)
+                    && let Some(segment) = trait_path.segments.last()
+                    && !candidates.contains(&segment.text)
+                {
+                    candidates.push(segment.text.clone());
+                }
+            }
+        }
+        candidates
+    }
+
+    fn external_trait_by_name(&self, name: &str) -> Option<(&ResolvedModule, &TraitDecl)> {
+        let context = self.module_context?;
+        let current = context.current?;
+        context.graph.imported_trait(current, name)
     }
 
     fn reference_type_path(&mut self, path: &Path) {
@@ -2520,6 +2947,10 @@ impl<'a> Resolver<'a> {
                 return;
             }
             if let Some(target) = self.structs.get(&segment.text).copied() {
+                self.add_occurrence(&segment.text, path.span, Some(target), None);
+                return;
+            }
+            if let Some(target) = self.traits.get(&segment.text).copied() {
                 self.add_occurrence(&segment.text, path.span, Some(target), None);
                 return;
             }
@@ -2552,6 +2983,16 @@ impl<'a> Resolver<'a> {
                 range: structure.name.span,
                 kind: DocumentSymbolKind::Struct,
                 detail: format!("struct {name}"),
+            };
+            self.add_external_occurrence(&name, span, target);
+            return;
+        }
+        if let Some((module, declaration, name, span)) = self.external_trait_target(path) {
+            let target = ExternalTarget {
+                path: module.path.clone(),
+                range: declaration.name.span,
+                kind: DocumentSymbolKind::Trait,
+                detail: format!("trait {name}"),
             };
             self.add_external_occurrence(&name, span, target);
             return;
@@ -2609,6 +3050,29 @@ impl<'a> Resolver<'a> {
         let detail = (path.joined() == "Bool")
             .then(|| format!("builtin enum variant Bool::{}", variant.text));
         self.add_occurrence(&variant.text, variant.span, None, detail);
+    }
+
+    fn external_trait_target(
+        &self,
+        path: &Path,
+    ) -> Option<(&ResolvedModule, &TraitDecl, String, Span)> {
+        let context = self.module_context?;
+        if path.segments.len() == 1 {
+            let name = &path.segments[0];
+            let current = context.current?;
+            let (module, declaration) = context.graph.imported_trait(current, &name.text)?;
+            return Some((module, declaration, name.text.clone(), name.span));
+        }
+        if path.segments.len() == 3 {
+            let id = ModuleId {
+                namespace: path.segments[0].text.clone(),
+                stem: path.segments[1].text.clone(),
+            };
+            let name = &path.segments[2];
+            let (module, declaration) = context.graph.exported_trait(&id, &name.text)?;
+            return Some((module, declaration, name.text.clone(), name.span));
+        }
+        None
     }
 
     fn external_struct_target(
@@ -2696,6 +3160,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn walk_int_expr(&mut self, expression: &IntExpr) {
         match expression {
             IntExpr::Literal { .. }
@@ -2741,14 +3206,24 @@ impl<'a> Resolver<'a> {
                 } else if let Some(receiver_enum) = receiver_enum.as_ref() {
                     self.reference_method_by_enum_type(receiver_enum, method);
                 } else {
-                    let detail = match method.text.as_str() {
-                        "len" => "array method len() -> Int",
-                        "push" => "array method push(value) -> Array<T>",
-                        "concat" => "array method concat(other) -> Array<T>",
-                        "remove" => "array method remove(index) -> Array<T>",
-                        _ => "method",
-                    };
-                    self.add_occurrence(&method.text, method.span, None, Some(detail.to_owned()));
+                    match method.text.as_str() {
+                        "len" | "push" | "concat" | "remove" => {
+                            let detail = match method.text.as_str() {
+                                "len" => "array method len() -> Int",
+                                "push" => "array method push(value) -> Array<T>",
+                                "concat" => "array method concat(other) -> Array<T>",
+                                "remove" => "array method remove(index) -> Array<T>",
+                                _ => "method",
+                            };
+                            self.add_occurrence(
+                                &method.text,
+                                method.span,
+                                None,
+                                Some(detail.to_owned()),
+                            );
+                        }
+                        _ => self.reference_method_by_receiver_type(None, method),
+                    }
                 }
                 for argument in args {
                     self.walk_value_expr(argument);
