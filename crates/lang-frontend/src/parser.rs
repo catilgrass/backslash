@@ -1592,20 +1592,38 @@ impl<'tokens> Parser<'tokens> {
             return false;
         }
         let mut index = self.position + 1;
-        while matches!(
-            self.tokens.get(index),
-            Some(Token {
-                kind: TokenKind::Dot,
-                ..
-            })
-        ) && matches!(
-            self.tokens.get(index + 1),
-            Some(Token {
-                kind: TokenKind::Identifier(_),
-                ..
-            })
-        ) {
-            index += 2;
+        loop {
+            match self.tokens.get(index).map(|token| &token.kind) {
+                Some(TokenKind::Dot) => {
+                    if matches!(
+                        self.tokens.get(index + 1).map(|token| &token.kind),
+                        Some(TokenKind::Identifier(_))
+                    ) {
+                        index += 2;
+                    } else {
+                        break;
+                    }
+                }
+                Some(TokenKind::LBracket) => {
+                    let mut depth = 1_usize;
+                    index += 1;
+                    while depth > 0 {
+                        match self.tokens.get(index).map(|token| &token.kind) {
+                            Some(TokenKind::LBracket) => {
+                                depth += 1;
+                                index += 1;
+                            }
+                            Some(TokenKind::RBracket) => {
+                                depth -= 1;
+                                index += 1;
+                            }
+                            Some(TokenKind::Eof) | None => return false,
+                            Some(_) => index += 1,
+                        }
+                    }
+                }
+                _ => break,
+            }
         }
         matches!(
             self.tokens.get(index),
@@ -1662,6 +1680,40 @@ impl<'tokens> Parser<'tokens> {
         let mut segments = target.segments.into_iter();
         let name = segments.next()?;
         let fields: Vec<Name> = segments.collect();
+        let index = if self.check_kind(&TokenKind::LBracket) {
+            self.bump();
+            let Some(index) = self.parse_int_expr() else {
+                self.skip_to_statement_end();
+                return None;
+            };
+            if !self.expect_kind(&TokenKind::RBracket, "`]` after the array index") {
+                self.skip_to_statement_end();
+                return None;
+            }
+            if self.check_kind(&TokenKind::LBracket) {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "nested indexed assignments are not supported yet",
+                );
+                self.skip_to_statement_end();
+                return None;
+            }
+            if self.check_kind(&TokenKind::Dot) {
+                let span = self.current().span;
+                self.error(
+                    codes::SYNTAX,
+                    span,
+                    "field assignment through an array element is not supported yet",
+                );
+                self.skip_to_statement_end();
+                return None;
+            }
+            Some(index)
+        } else {
+            None
+        };
         if !self.expect_kind(&TokenKind::Equal, "`=` after the variable name") {
             self.skip_to_statement_end();
             return None;
@@ -1675,12 +1727,30 @@ impl<'tokens> Parser<'tokens> {
         Some(AssignStmt {
             name,
             fields,
+            index,
             value,
             span: start.join(before_semicolon),
         })
     }
 
     fn parse_type_ref(&mut self, role: &str) -> Option<TypeRef> {
+        if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "Array")
+            && matches!(
+                self.tokens.get(self.position + 1),
+                Some(Token {
+                    kind: TokenKind::Lt,
+                    ..
+                })
+            )
+        {
+            self.bump();
+            self.bump();
+            let inner = self.parse_type_ref("an array element type")?;
+            if !self.expect_kind(&TokenKind::Gt, "`>` after the array element type") {
+                return None;
+            }
+            return Some(TypeRef::Array(Box::new(inner)));
+        }
         let path = self.parse_path(role)?;
         if path.segments.len() == 1 {
             match path.segments[0].text.as_str() {
@@ -2836,29 +2906,29 @@ impl<'tokens> Parser<'tokens> {
     #[allow(clippy::too_many_lines)]
     fn parse_factor(&mut self) -> Option<IntExpr> {
         let token = self.current().clone();
-        match token.kind {
+        let expression = match token.kind {
             TokenKind::Integer(value) => {
                 self.bump();
-                Some(IntExpr::Literal {
+                IntExpr::Literal {
                     value: self.integer_literal(value, token.span),
                     span: token.span,
-                })
+                }
             }
             TokenKind::Keyword(Keyword::True | Keyword::False) => {
                 self.bump();
-                Some(IntExpr::BoolLiteral {
+                IntExpr::BoolLiteral {
                     value: matches!(token.kind, TokenKind::Keyword(Keyword::True)),
                     span: token.span,
-                })
+                }
             }
             TokenKind::Minus => {
                 self.bump();
                 let operand = self.parse_factor()?;
                 let span = token.span.join(operand.span());
-                Some(IntExpr::Neg {
+                IntExpr::Neg {
                     operand: Box::new(operand),
                     span,
-                })
+                }
             }
             TokenKind::LParen => {
                 self.bump();
@@ -2867,17 +2937,18 @@ impl<'tokens> Parser<'tokens> {
                     return None;
                 }
                 let span = token.span.join(self.previous_span());
-                Some(IntExpr::Group {
+                IntExpr::Group {
                     inner: Box::new(inner),
                     span,
-                })
+                }
             }
+            TokenKind::LBracket => self.parse_array_literal()?,
             TokenKind::Identifier(_) => {
                 let callee = self.parse_path("a constant or function name")?;
                 if self.check_kind(&TokenKind::LBrace) && self.is_struct_literal_body() {
-                    return self.parse_struct_literal(callee);
-                }
-                if self.eat_kind(&TokenKind::DoubleColon) {
+                    self.parse_struct_literal(callee)?
+                } else if self.check_kind(&TokenKind::DoubleColon) {
+                    self.bump();
                     let variant = self.expect_name("an enum variant after `::`")?;
                     let span = callee.span.join(variant.span);
                     if self.check_kind(&TokenKind::LParen) {
@@ -2888,110 +2959,32 @@ impl<'tokens> Parser<'tokens> {
                         );
                         return None;
                     }
-                    return Some(IntExpr::EnumVariant {
+                    IntExpr::EnumVariant {
                         path: callee,
                         variant,
                         span,
-                    });
-                }
-                if !self.eat_kind(&TokenKind::LParen) {
-                    return Some(IntExpr::Constant(callee));
-                }
-                if callee.joined() == "entity_nbt_int" {
-                    return self.parse_entity_nbt_int(&callee);
-                }
-                if callee.joined() == "block_nbt_int" {
-                    return self.parse_block_nbt_int(&callee);
-                }
-                if callee.joined() == "entity_score" {
-                    return self.parse_entity_score(&callee);
-                }
-                if callee.joined() == "entity_count" {
-                    let selector = self.parse_selector_value()?;
-                    if !self.expect_kind(&TokenKind::RParen, "`)` after entity_count selector") {
-                        return None;
                     }
-                    return Some(IntExpr::EntityCount {
-                        selector: Box::new(selector),
-                        span: callee.span.join(self.previous_span()),
-                    });
-                }
-                if callee.joined() == "block_matches" {
-                    let (block, _block_span) = self.parse_text_literal()?;
-                    if !self.expect_kind(&TokenKind::RParen, "`)` after block_matches block state")
-                    {
-                        return None;
-                    }
-                    return Some(IntExpr::BlockMatches {
-                        block,
-                        span: callee.span.join(self.previous_span()),
-                    });
-                }
-                if callee.joined() == "block_nbt_matches" {
-                    return self.parse_block_nbt_matches(&callee);
-                }
-                if callee.joined() == "position_int" {
-                    let (axis, _axis_span) = self.parse_text_literal()?;
-                    if !self.expect_kind(&TokenKind::RParen, "`)` after position_int axis") {
-                        return None;
-                    }
-                    return Some(IntExpr::PositionInt {
-                        axis,
-                        span: callee.span.join(self.previous_span()),
-                    });
-                }
-                if callee.joined() == "location_score" {
-                    return self.parse_location_score(&callee);
-                }
-                if callee.joined() == "global_score" {
-                    return self.parse_global_score(&callee);
-                }
-                if callee.joined() == "predicate_matches" {
-                    return self.parse_predicate_matches(&callee);
-                }
-                if callee.joined() == "game_time" {
-                    if !self.expect_kind(&TokenKind::RParen, "`)` after game_time") {
-                        return None;
-                    }
-                    return Some(IntExpr::GameTime {
-                        span: callee.span.join(self.previous_span()),
-                    });
-                }
-                if callee.joined() == "gamerule_int" {
-                    let (rule, _rule_span) = self.parse_text_literal()?;
-                    if !self.expect_kind(&TokenKind::RParen, "`)` after gamerule_int rule name") {
-                        return None;
-                    }
-                    return Some(IntExpr::GameRule {
-                        rule,
-                        span: callee.span.join(self.previous_span()),
-                    });
-                }
-                let mut args = Vec::new();
-                if !self.check_kind(&TokenKind::RParen) {
-                    loop {
-                        let argument = self.parse_call_argument()?;
-                        args.push(argument);
-                        if self.eat_kind(&TokenKind::Comma) {
-                            if self.check_kind(&TokenKind::RParen) {
-                                let span = self.current().span;
-                                self.error(codes::SYNTAX, span, "expected an argument after `,`");
-                                return None;
-                            }
-                            continue;
+                } else if self.check_kind(&TokenKind::LParen) {
+                    if let Some((receiver, method)) = Self::method_path_parts(&callee) {
+                        let args = self.parse_method_args()?;
+                        let span = callee.span.join(self.previous_span());
+                        IntExpr::MethodCall {
+                            receiver: Box::new(IntExpr::Constant(receiver)),
+                            method,
+                            args,
+                            span,
                         }
-                        break;
+                    } else {
+                        self.bump();
+                        self.parse_int_call(&callee)?
                     }
+                } else {
+                    IntExpr::Constant(callee)
                 }
-                if !self.expect_kind(&TokenKind::RParen, "`)` after the call arguments") {
-                    return None;
-                }
-                let span = callee.span.join(self.previous_span());
-                Some(IntExpr::Call { callee, args, span })
             }
             TokenKind::Eof => {
                 self.error(codes::SYNTAX, token.span, "expected an integer expression");
-                None
+                return None;
             }
             _ => {
                 self.error(
@@ -2999,9 +2992,247 @@ impl<'tokens> Parser<'tokens> {
                     token.span,
                     "expected an integer literal, constant, or parenthesized expression",
                 );
-                None
+                return None;
+            }
+        };
+        self.parse_postfix(expression)
+    }
+
+    fn parse_int_call(&mut self, callee: &Path) -> Option<IntExpr> {
+        if callee.joined() == "entity_nbt_int" {
+            return self.parse_entity_nbt_int(callee);
+        }
+        if callee.joined() == "block_nbt_int" {
+            return self.parse_block_nbt_int(callee);
+        }
+        if callee.joined() == "entity_score" {
+            return self.parse_entity_score(callee);
+        }
+        if callee.joined() == "entity_count" {
+            let selector = self.parse_selector_value()?;
+            if !self.expect_kind(&TokenKind::RParen, "`)` after entity_count selector") {
+                return None;
+            }
+            return Some(IntExpr::EntityCount {
+                selector: Box::new(selector),
+                span: callee.span.join(self.previous_span()),
+            });
+        }
+        if callee.joined() == "block_matches" {
+            let (block, _block_span) = self.parse_text_literal()?;
+            if !self.expect_kind(&TokenKind::RParen, "`)` after block_matches block state") {
+                return None;
+            }
+            return Some(IntExpr::BlockMatches {
+                block,
+                span: callee.span.join(self.previous_span()),
+            });
+        }
+        if callee.joined() == "block_nbt_matches" {
+            return self.parse_block_nbt_matches(callee);
+        }
+        if callee.joined() == "position_int" {
+            let (axis, _axis_span) = self.parse_text_literal()?;
+            if !self.expect_kind(&TokenKind::RParen, "`)` after position_int axis") {
+                return None;
+            }
+            return Some(IntExpr::PositionInt {
+                axis,
+                span: callee.span.join(self.previous_span()),
+            });
+        }
+        if callee.joined() == "location_score" {
+            return self.parse_location_score(callee);
+        }
+        if callee.joined() == "global_score" {
+            return self.parse_global_score(callee);
+        }
+        if callee.joined() == "predicate_matches" {
+            return self.parse_predicate_matches(callee);
+        }
+        if callee.joined() == "game_time" {
+            if !self.expect_kind(&TokenKind::RParen, "`)` after game_time") {
+                return None;
+            }
+            return Some(IntExpr::GameTime {
+                span: callee.span.join(self.previous_span()),
+            });
+        }
+        if callee.joined() == "gamerule_int" {
+            let (rule, _rule_span) = self.parse_text_literal()?;
+            if !self.expect_kind(&TokenKind::RParen, "`)` after gamerule_int rule name") {
+                return None;
+            }
+            return Some(IntExpr::GameRule {
+                rule,
+                span: callee.span.join(self.previous_span()),
+            });
+        }
+        let mut args = Vec::new();
+        if !self.check_kind(&TokenKind::RParen) {
+            loop {
+                let argument = self.parse_call_argument()?;
+                args.push(argument);
+                if self.eat_kind(&TokenKind::Comma) {
+                    if self.check_kind(&TokenKind::RParen) {
+                        let span = self.current().span;
+                        self.error(codes::SYNTAX, span, "expected an argument after `,`");
+                        return None;
+                    }
+                    continue;
+                }
+                break;
             }
         }
+        if !self.expect_kind(&TokenKind::RParen, "`)` after the call arguments") {
+            return None;
+        }
+        let span = callee.span.join(self.previous_span());
+        Some(IntExpr::Call {
+            callee: callee.clone(),
+            args,
+            span,
+        })
+    }
+
+    fn method_path_parts(callee: &Path) -> Option<(Path, Name)> {
+        if callee.segments.len() < 2 {
+            return None;
+        }
+        let last = callee.segments.last()?.clone();
+        if !matches!(last.text.as_str(), "len" | "push" | "concat" | "remove") {
+            return None;
+        }
+        let prefix = &callee.segments[..callee.segments.len() - 1];
+        let start = prefix.first()?.span;
+        let end = prefix.last()?.span;
+        Some((
+            Path {
+                segments: prefix.to_vec(),
+                span: start.join(end),
+            },
+            last,
+        ))
+    }
+
+    fn parse_method_args(&mut self) -> Option<Vec<ValueExpr>> {
+        if !self.expect_kind(&TokenKind::LParen, "`(` after the method name") {
+            return None;
+        }
+        let mut args = Vec::new();
+        if self.check_kind(&TokenKind::RParen) {
+            self.bump();
+            return Some(args);
+        }
+        loop {
+            if self.at_eof() {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "unclosed method call; expected `)`");
+                return None;
+            }
+            let argument = self.parse_value_expr()?;
+            args.push(argument);
+            if self.eat_kind(&TokenKind::Comma) {
+                if self.check_kind(&TokenKind::RParen) {
+                    let span = self.current().span;
+                    self.error(codes::SYNTAX, span, "expected an argument after `,`");
+                    return None;
+                }
+                continue;
+            }
+            if self.eat_kind(&TokenKind::RParen) {
+                return Some(args);
+            }
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "expected `,` or `)` in the method arguments",
+            );
+            return None;
+        }
+    }
+
+    fn parse_array_literal(&mut self) -> Option<IntExpr> {
+        let start = self.current().span;
+        self.bump();
+        let mut elements = Vec::new();
+        loop {
+            if self.at_eof() {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "unclosed array literal; expected `]`");
+                return None;
+            }
+            if self.eat_kind(&TokenKind::RBracket) {
+                break;
+            }
+            let value = self.parse_value_expr()?;
+            elements.push(value);
+            if self.eat_kind(&TokenKind::Comma) {
+                if self.eat_kind(&TokenKind::RBracket) {
+                    break;
+                }
+                continue;
+            }
+            if self.eat_kind(&TokenKind::RBracket) {
+                break;
+            }
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "expected `,` or `]` after the array element",
+            );
+            return None;
+        }
+        let end = self.previous_span();
+        Some(IntExpr::ArrayLiteral {
+            elements,
+            span: start.join(end),
+        })
+    }
+
+    fn parse_postfix(&mut self, mut expression: IntExpr) -> Option<IntExpr> {
+        loop {
+            if self.check_kind(&TokenKind::LBracket) {
+                self.bump();
+                let index = self.parse_int_expr()?;
+                if !self.expect_kind(&TokenKind::RBracket, "`]` after the array index") {
+                    return None;
+                }
+                let span = expression.span().join(self.previous_span());
+                expression = IntExpr::Index {
+                    base: Box::new(expression),
+                    index: Box::new(index),
+                    span,
+                };
+                continue;
+            }
+            if self.check_kind(&TokenKind::Dot) {
+                self.bump();
+                let field = self.expect_name("a field or method name after `.`")?;
+                if self.check_kind(&TokenKind::LParen) {
+                    let args = self.parse_method_args()?;
+                    let span = expression.span().join(self.previous_span());
+                    expression = IntExpr::MethodCall {
+                        receiver: Box::new(expression),
+                        method: field,
+                        args,
+                        span,
+                    };
+                } else {
+                    let span = expression.span().join(field.span);
+                    expression = IntExpr::Field {
+                        base: Box::new(expression),
+                        field,
+                        span,
+                    };
+                }
+                continue;
+            }
+            break;
+        }
+        Some(expression)
     }
 
     fn is_struct_literal_body(&self) -> bool {

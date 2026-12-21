@@ -350,6 +350,7 @@ impl Program {
         | Operation::LetValue { slot, .. }
         | Operation::AssignValue { slot, .. }
         | Operation::SetField { slot, .. }
+        | Operation::SetIndex { slot, .. }
         | Operation::ResetLoopCounter { slot, .. }
         | Operation::DecrementLoopCounter { slot } = operation
             && *slot >= function.local_count
@@ -625,6 +626,17 @@ pub enum Operation {
         /// Field path below the local.
         fields: Vec<String>,
         /// Runtime field value.
+        value: AnalyzedValueExpr,
+    },
+    /// Write one indexed element below a runtime array field or local.
+    SetIndex {
+        /// Local slot index.
+        slot: u32,
+        /// Field path below the local selecting the array field.
+        fields: Vec<String>,
+        /// Runtime integer element index.
+        index: AnalyzedIntExpr,
+        /// Runtime element value.
         value: AnalyzedValueExpr,
     },
     /// Initialize one generated loop counter.
@@ -1008,6 +1020,20 @@ impl BlockBuilder {
                     self.blocks[current].operations.push(Operation::SetField {
                         slot: *slot,
                         fields: fields.clone(),
+                        value: value.clone(),
+                    });
+                }
+                AnalyzedStmt::SetIndex {
+                    slot,
+                    fields,
+                    index,
+                    value,
+                    ..
+                } => {
+                    self.blocks[current].operations.push(Operation::SetIndex {
+                        slot: *slot,
+                        fields: fields.clone(),
+                        index: index.clone(),
                         value: value.clone(),
                     });
                 }

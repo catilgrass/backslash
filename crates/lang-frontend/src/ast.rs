@@ -914,15 +914,17 @@ pub struct LetStmt {
     pub span: Span,
 }
 
-/// Surface type annotation for runtime scalar locals and casts.
+/// Surface type annotation for runtime locals, fields, and casts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypeRef {
     /// Runtime 32-bit integer.
     Int,
     /// Runtime boolean.
     Bool,
-    /// A named unit enum type.
+    /// A named unit enum or struct type.
     Named(Path),
+    /// A runtime array of the given element type.
+    Array(Box<Self>),
 }
 
 /// A runtime value expression.
@@ -956,13 +958,16 @@ pub struct LetTextStmt {
     pub span: Span,
 }
 
-/// An `name = expression;` or `name.field = expression;` assignment.
+/// An `name = expression;`, `name.field = expression;`, or
+/// `name.field[index] = expression;` assignment.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AssignStmt {
     /// Assigned variable name.
     pub name: Name,
     /// Field path below the variable, empty for a whole-local assignment.
     pub fields: Vec<Name>,
+    /// Optional trailing array index assignment target.
+    pub index: Option<IntExpr>,
     /// Runtime value.
     pub value: ValueExpr,
     /// Span of the whole statement.
@@ -1098,6 +1103,42 @@ pub enum IntExpr {
         path: Path,
         /// Field initializers in source order.
         fields: Vec<StructFieldInit>,
+        /// Source span.
+        span: Span,
+    },
+    /// An array literal such as `[1, 2, 3]`.
+    ArrayLiteral {
+        /// Element expressions in source order.
+        elements: Vec<ValueExpr>,
+        /// Source span.
+        span: Span,
+    },
+    /// An indexed array read such as `values[index]`.
+    Index {
+        /// Array value being indexed.
+        base: Box<Self>,
+        /// Runtime integer index.
+        index: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
+    /// A postfix field access such as `points[index].x`.
+    Field {
+        /// Value containing the field.
+        base: Box<Self>,
+        /// Field name.
+        field: Name,
+        /// Source span.
+        span: Span,
+    },
+    /// A built-in array method call such as `values.push(item)`.
+    MethodCall {
+        /// Array receiver.
+        receiver: Box<Self>,
+        /// Method name.
+        method: Name,
+        /// Runtime value arguments in source order.
+        args: Vec<ValueExpr>,
         /// Source span.
         span: Span,
     },
@@ -1264,6 +1305,10 @@ impl IntExpr {
         match self {
             Self::Literal { span, .. }
             | Self::StructLiteral { span, .. }
+            | Self::ArrayLiteral { span, .. }
+            | Self::Index { span, .. }
+            | Self::Field { span, .. }
+            | Self::MethodCall { span, .. }
             | Self::BoolLiteral { span, .. }
             | Self::EnumVariant { span, .. }
             | Self::Cast { span, .. }

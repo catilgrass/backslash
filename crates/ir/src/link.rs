@@ -2,7 +2,8 @@
 
 use crate::{Function, Operation, Program, Terminator, ValidationError};
 use lang_frontend::{
-    AnalyzedCondition, AnalyzedIntExpr, AnalyzedStructExpr, AnalyzedTextPart, AnalyzedValueExpr,
+    AnalyzedArrayExpr, AnalyzedCondition, AnalyzedIntExpr, AnalyzedStructExpr, AnalyzedTextPart,
+    AnalyzedValueExpr,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -166,6 +167,17 @@ fn validate_expression_call_targets(
             validate_struct_call_targets(left, current_namespace, targets, caller)?;
             validate_struct_call_targets(right, current_namespace, targets, caller)?;
         }
+        AnalyzedIntExpr::ArrayIndex { base, index } => {
+            validate_array_call_targets(base, current_namespace, targets, caller)?;
+            validate_expression_call_targets(index, current_namespace, targets, caller)?;
+        }
+        AnalyzedIntExpr::ArrayLen { base } => {
+            validate_array_call_targets(base, current_namespace, targets, caller)?;
+        }
+        AnalyzedIntExpr::ValueCompare { left, right, .. } => {
+            validate_value_call_targets(left, current_namespace, targets, caller)?;
+            validate_value_call_targets(right, current_namespace, targets, caller)?;
+        }
         AnalyzedIntExpr::Binary { left, right, .. }
         | AnalyzedIntExpr::Compare { left, right, .. }
         | AnalyzedIntExpr::And(left, right)
@@ -189,11 +201,47 @@ fn validate_struct_call_targets(
         AnalyzedStructExpr::Field { base, .. } => {
             validate_struct_call_targets(base, current_namespace, targets, caller)
         }
+        AnalyzedStructExpr::ArrayElement { base, index } => {
+            validate_array_call_targets(base, current_namespace, targets, caller)?;
+            validate_expression_call_targets(index, current_namespace, targets, caller)
+        }
         AnalyzedStructExpr::Construct { fields, .. } => {
             for field in fields {
                 validate_value_call_targets(&field.value, current_namespace, targets, caller)?;
             }
             Ok(())
+        }
+    }
+}
+
+fn validate_array_call_targets(
+    expression: &AnalyzedArrayExpr,
+    current_namespace: &str,
+    targets: &BTreeMap<&str, BTreeSet<&str>>,
+    caller: &str,
+) -> Result<(), ValidationError> {
+    match expression {
+        AnalyzedArrayExpr::Local(_) => Ok(()),
+        AnalyzedArrayExpr::Field { base, .. } => {
+            validate_struct_call_targets(base, current_namespace, targets, caller)
+        }
+        AnalyzedArrayExpr::Index { base, index } | AnalyzedArrayExpr::Remove { base, index } => {
+            validate_array_call_targets(base, current_namespace, targets, caller)?;
+            validate_expression_call_targets(index, current_namespace, targets, caller)
+        }
+        AnalyzedArrayExpr::Literal(elements) => {
+            for element in elements {
+                validate_value_call_targets(element, current_namespace, targets, caller)?;
+            }
+            Ok(())
+        }
+        AnalyzedArrayExpr::Push { base, value } => {
+            validate_array_call_targets(base, current_namespace, targets, caller)?;
+            validate_value_call_targets(value, current_namespace, targets, caller)
+        }
+        AnalyzedArrayExpr::Concat { left, right } => {
+            validate_array_call_targets(left, current_namespace, targets, caller)?;
+            validate_array_call_targets(right, current_namespace, targets, caller)
         }
     }
 }
@@ -210,6 +258,9 @@ fn validate_value_call_targets(
         }
         AnalyzedValueExpr::Struct(expression) => {
             validate_struct_call_targets(expression, current_namespace, targets, caller)
+        }
+        AnalyzedValueExpr::Array(expression) => {
+            validate_array_call_targets(expression, current_namespace, targets, caller)
         }
     }
 }
@@ -430,6 +481,10 @@ fn rewrite_calls(function: &mut Function, names: &BTreeMap<String, String>) {
                 Operation::LetValue { value, .. }
                 | Operation::AssignValue { value, .. }
                 | Operation::SetField { value, .. } => rewrite_value_calls(value, names),
+                Operation::SetIndex { index, value, .. } => {
+                    rewrite_expression_calls(index, names);
+                    rewrite_value_calls(value, names);
+                }
                 _ => {}
             }
         }
@@ -465,6 +520,15 @@ fn rewrite_expression_calls(expression: &mut AnalyzedIntExpr, names: &BTreeMap<S
             rewrite_struct_calls(left, names);
             rewrite_struct_calls(right, names);
         }
+        AnalyzedIntExpr::ArrayIndex { base, index } => {
+            rewrite_array_calls(base, names);
+            rewrite_expression_calls(index, names);
+        }
+        AnalyzedIntExpr::ArrayLen { base } => rewrite_array_calls(base, names),
+        AnalyzedIntExpr::ValueCompare { left, right, .. } => {
+            rewrite_value_calls(left, names);
+            rewrite_value_calls(right, names);
+        }
         AnalyzedIntExpr::Binary { left, right, .. }
         | AnalyzedIntExpr::Compare { left, right, .. }
         | AnalyzedIntExpr::And(left, right)
@@ -480,6 +544,7 @@ fn rewrite_value_calls(value: &mut AnalyzedValueExpr, names: &BTreeMap<String, S
     match value {
         AnalyzedValueExpr::Scalar(expression) => rewrite_expression_calls(expression, names),
         AnalyzedValueExpr::Struct(expression) => rewrite_struct_calls(expression, names),
+        AnalyzedValueExpr::Array(expression) => rewrite_array_calls(expression, names),
     }
 }
 
@@ -487,10 +552,38 @@ fn rewrite_struct_calls(expression: &mut AnalyzedStructExpr, names: &BTreeMap<St
     match expression {
         AnalyzedStructExpr::Local(_) => {}
         AnalyzedStructExpr::Field { base, .. } => rewrite_struct_calls(base, names),
+        AnalyzedStructExpr::ArrayElement { base, index } => {
+            rewrite_array_calls(base, names);
+            rewrite_expression_calls(index, names);
+        }
         AnalyzedStructExpr::Construct { fields, .. } => {
             for field in fields {
                 rewrite_value_calls(&mut field.value, names);
             }
+        }
+    }
+}
+
+fn rewrite_array_calls(expression: &mut AnalyzedArrayExpr, names: &BTreeMap<String, String>) {
+    match expression {
+        AnalyzedArrayExpr::Local(_) => {}
+        AnalyzedArrayExpr::Field { base, .. } => rewrite_struct_calls(base, names),
+        AnalyzedArrayExpr::Index { base, index } | AnalyzedArrayExpr::Remove { base, index } => {
+            rewrite_array_calls(base, names);
+            rewrite_expression_calls(index, names);
+        }
+        AnalyzedArrayExpr::Literal(elements) => {
+            for element in elements {
+                rewrite_value_calls(element, names);
+            }
+        }
+        AnalyzedArrayExpr::Push { base, value } => {
+            rewrite_array_calls(base, names);
+            rewrite_value_calls(value, names);
+        }
+        AnalyzedArrayExpr::Concat { left, right } => {
+            rewrite_array_calls(left, names);
+            rewrite_array_calls(right, names);
         }
     }
 }
@@ -649,6 +742,15 @@ fn collect_expression_calls(expression: &AnalyzedIntExpr, calls: &mut BTreeSet<S
             collect_struct_calls(left, calls);
             collect_struct_calls(right, calls);
         }
+        AnalyzedIntExpr::ArrayIndex { base, index } => {
+            collect_array_calls(base, calls);
+            collect_expression_calls(index, calls);
+        }
+        AnalyzedIntExpr::ArrayLen { base } => collect_array_calls(base, calls),
+        AnalyzedIntExpr::ValueCompare { left, right, .. } => {
+            collect_value_calls(left, calls);
+            collect_value_calls(right, calls);
+        }
         AnalyzedIntExpr::Binary { left, right, .. }
         | AnalyzedIntExpr::Compare { left, right, .. }
         | AnalyzedIntExpr::And(left, right)
@@ -664,6 +766,7 @@ fn collect_value_calls(value: &AnalyzedValueExpr, calls: &mut BTreeSet<String>) 
     match value {
         AnalyzedValueExpr::Scalar(expression) => collect_expression_calls(expression, calls),
         AnalyzedValueExpr::Struct(expression) => collect_struct_calls(expression, calls),
+        AnalyzedValueExpr::Array(expression) => collect_array_calls(expression, calls),
     }
 }
 
@@ -671,10 +774,38 @@ fn collect_struct_calls(expression: &AnalyzedStructExpr, calls: &mut BTreeSet<St
     match expression {
         AnalyzedStructExpr::Local(_) => {}
         AnalyzedStructExpr::Field { base, .. } => collect_struct_calls(base, calls),
+        AnalyzedStructExpr::ArrayElement { base, index } => {
+            collect_array_calls(base, calls);
+            collect_expression_calls(index, calls);
+        }
         AnalyzedStructExpr::Construct { fields, .. } => {
             for field in fields {
                 collect_value_calls(&field.value, calls);
             }
+        }
+    }
+}
+
+fn collect_array_calls(expression: &AnalyzedArrayExpr, calls: &mut BTreeSet<String>) {
+    match expression {
+        AnalyzedArrayExpr::Local(_) => {}
+        AnalyzedArrayExpr::Field { base, .. } => collect_struct_calls(base, calls),
+        AnalyzedArrayExpr::Index { base, index } | AnalyzedArrayExpr::Remove { base, index } => {
+            collect_array_calls(base, calls);
+            collect_expression_calls(index, calls);
+        }
+        AnalyzedArrayExpr::Literal(elements) => {
+            for element in elements {
+                collect_value_calls(element, calls);
+            }
+        }
+        AnalyzedArrayExpr::Push { base, value } => {
+            collect_array_calls(base, calls);
+            collect_value_calls(value, calls);
+        }
+        AnalyzedArrayExpr::Concat { left, right } => {
+            collect_array_calls(left, calls);
+            collect_array_calls(right, calls);
         }
     }
 }
@@ -686,6 +817,10 @@ fn struct_expression_refs<'a>(
     match expression {
         AnalyzedStructExpr::Local(_) => {}
         AnalyzedStructExpr::Field { base, .. } => struct_expression_refs(base, expressions),
+        AnalyzedStructExpr::ArrayElement { base, index } => {
+            array_expression_refs(base, expressions);
+            expressions.push(index);
+        }
         AnalyzedStructExpr::Construct { fields, .. } => {
             for field in fields {
                 value_expression_refs(&field.value, expressions);
@@ -701,6 +836,34 @@ fn value_expression_refs<'a>(
     match value {
         AnalyzedValueExpr::Scalar(expression) => expressions.push(expression),
         AnalyzedValueExpr::Struct(expression) => struct_expression_refs(expression, expressions),
+        AnalyzedValueExpr::Array(expression) => array_expression_refs(expression, expressions),
+    }
+}
+
+fn array_expression_refs<'a>(
+    expression: &'a AnalyzedArrayExpr,
+    expressions: &mut Vec<&'a AnalyzedIntExpr>,
+) {
+    match expression {
+        AnalyzedArrayExpr::Local(_) => {}
+        AnalyzedArrayExpr::Field { base, .. } => struct_expression_refs(base, expressions),
+        AnalyzedArrayExpr::Index { base, index } | AnalyzedArrayExpr::Remove { base, index } => {
+            array_expression_refs(base, expressions);
+            expressions.push(index);
+        }
+        AnalyzedArrayExpr::Literal(elements) => {
+            for element in elements {
+                value_expression_refs(element, expressions);
+            }
+        }
+        AnalyzedArrayExpr::Push { base, value } => {
+            array_expression_refs(base, expressions);
+            value_expression_refs(value, expressions);
+        }
+        AnalyzedArrayExpr::Concat { left, right } => {
+            array_expression_refs(left, expressions);
+            array_expression_refs(right, expressions);
+        }
     }
 }
 
@@ -723,6 +886,11 @@ fn operation_expressions(operation: &Operation) -> Vec<&AnalyzedIntExpr> {
         | Operation::AssignValue { value, .. }
         | Operation::SetField { value, .. } => {
             let mut expressions = Vec::new();
+            value_expression_refs(value, &mut expressions);
+            expressions
+        }
+        Operation::SetIndex { index, value, .. } => {
+            let mut expressions = vec![index];
             value_expression_refs(value, &mut expressions);
             expressions
         }
@@ -806,6 +974,15 @@ fn collect_expression_resources(expression: &AnalyzedIntExpr, used: &mut UsedRes
             collect_struct_resources(left, used);
             collect_struct_resources(right, used);
         }
+        AnalyzedIntExpr::ArrayIndex { base, index } => {
+            collect_array_resources(base, used);
+            collect_expression_resources(index, used);
+        }
+        AnalyzedIntExpr::ArrayLen { base } => collect_array_resources(base, used),
+        AnalyzedIntExpr::ValueCompare { left, right, .. } => {
+            collect_value_resources(left, used);
+            collect_value_resources(right, used);
+        }
         AnalyzedIntExpr::Binary { left, right, .. }
         | AnalyzedIntExpr::Compare { left, right, .. }
         | AnalyzedIntExpr::And(left, right)
@@ -826,6 +1003,7 @@ fn collect_value_resources(value: &AnalyzedValueExpr, used: &mut UsedResources) 
     match value {
         AnalyzedValueExpr::Scalar(expression) => collect_expression_resources(expression, used),
         AnalyzedValueExpr::Struct(expression) => collect_struct_resources(expression, used),
+        AnalyzedValueExpr::Array(expression) => collect_array_resources(expression, used),
     }
 }
 
@@ -833,10 +1011,38 @@ fn collect_struct_resources(expression: &AnalyzedStructExpr, used: &mut UsedReso
     match expression {
         AnalyzedStructExpr::Local(_) => {}
         AnalyzedStructExpr::Field { base, .. } => collect_struct_resources(base, used),
+        AnalyzedStructExpr::ArrayElement { base, index } => {
+            collect_array_resources(base, used);
+            collect_expression_resources(index, used);
+        }
         AnalyzedStructExpr::Construct { fields, .. } => {
             for field in fields {
                 collect_value_resources(&field.value, used);
             }
+        }
+    }
+}
+
+fn collect_array_resources(expression: &AnalyzedArrayExpr, used: &mut UsedResources) {
+    match expression {
+        AnalyzedArrayExpr::Local(_) => {}
+        AnalyzedArrayExpr::Field { base, .. } => collect_struct_resources(base, used),
+        AnalyzedArrayExpr::Index { base, index } | AnalyzedArrayExpr::Remove { base, index } => {
+            collect_array_resources(base, used);
+            collect_expression_resources(index, used);
+        }
+        AnalyzedArrayExpr::Literal(elements) => {
+            for element in elements {
+                collect_value_resources(element, used);
+            }
+        }
+        AnalyzedArrayExpr::Push { base, value } => {
+            collect_array_resources(base, used);
+            collect_value_resources(value, used);
+        }
+        AnalyzedArrayExpr::Concat { left, right } => {
+            collect_array_resources(left, used);
+            collect_array_resources(right, used);
         }
     }
 }
@@ -926,6 +1132,10 @@ fn remap_operation_predicates(operation: &mut Operation, remap: &BTreeMap<usize,
         Operation::LetValue { value, .. }
         | Operation::AssignValue { value, .. }
         | Operation::SetField { value, .. } => remap_value(value, remap),
+        Operation::SetIndex { index, value, .. } => {
+            remap_expression(index, remap);
+            remap_value(value, remap);
+        }
         Operation::Call { arguments, .. } => {
             for argument in arguments {
                 remap_expression(argument, remap);
@@ -950,6 +1160,15 @@ fn remap_expression(expression: &mut AnalyzedIntExpr, remap: &BTreeMap<usize, us
             remap_struct(left, remap);
             remap_struct(right, remap);
         }
+        AnalyzedIntExpr::ArrayIndex { base, index } => {
+            remap_array(base, remap);
+            remap_expression(index, remap);
+        }
+        AnalyzedIntExpr::ArrayLen { base } => remap_array(base, remap),
+        AnalyzedIntExpr::ValueCompare { left, right, .. } => {
+            remap_value(left, remap);
+            remap_value(right, remap);
+        }
         AnalyzedIntExpr::Binary { left, right, .. }
         | AnalyzedIntExpr::Compare { left, right, .. }
         | AnalyzedIntExpr::And(left, right)
@@ -970,6 +1189,7 @@ fn remap_value(value: &mut AnalyzedValueExpr, remap: &BTreeMap<usize, usize>) {
     match value {
         AnalyzedValueExpr::Scalar(expression) => remap_expression(expression, remap),
         AnalyzedValueExpr::Struct(expression) => remap_struct(expression, remap),
+        AnalyzedValueExpr::Array(expression) => remap_array(expression, remap),
     }
 }
 
@@ -977,10 +1197,38 @@ fn remap_struct(expression: &mut AnalyzedStructExpr, remap: &BTreeMap<usize, usi
     match expression {
         AnalyzedStructExpr::Local(_) => {}
         AnalyzedStructExpr::Field { base, .. } => remap_struct(base, remap),
+        AnalyzedStructExpr::ArrayElement { base, index } => {
+            remap_array(base, remap);
+            remap_expression(index, remap);
+        }
         AnalyzedStructExpr::Construct { fields, .. } => {
             for field in fields {
                 remap_value(&mut field.value, remap);
             }
+        }
+    }
+}
+
+fn remap_array(expression: &mut AnalyzedArrayExpr, remap: &BTreeMap<usize, usize>) {
+    match expression {
+        AnalyzedArrayExpr::Local(_) => {}
+        AnalyzedArrayExpr::Field { base, .. } => remap_struct(base, remap),
+        AnalyzedArrayExpr::Index { base, index } | AnalyzedArrayExpr::Remove { base, index } => {
+            remap_array(base, remap);
+            remap_expression(index, remap);
+        }
+        AnalyzedArrayExpr::Literal(elements) => {
+            for element in elements {
+                remap_value(element, remap);
+            }
+        }
+        AnalyzedArrayExpr::Push { base, value } => {
+            remap_array(base, remap);
+            remap_value(value, remap);
+        }
+        AnalyzedArrayExpr::Concat { left, right } => {
+            remap_array(left, remap);
+            remap_array(right, remap);
         }
     }
 }

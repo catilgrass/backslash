@@ -14,6 +14,11 @@ struct ProbePair {
     aligned: Bool,
 }
 
+struct ProbeBag {
+    points: Array<ProbePoint>,
+    tags: Array<Int>,
+}
+
 fn identity_value(n: Int) -> Int {
     return n;
 }
@@ -67,6 +72,50 @@ fn bool_probe_value() -> Int {
     return result + count;
 }
 
+fn array_probe_value() -> Int {
+    let values = [3, 1, 4, 1, 5];
+    let pushed = values.push(9);
+    let removed = pushed.remove(2);
+    let joined = removed.concat([7, 8]);
+    let edited = joined;
+    edited[0] = 10;
+    edited[5] = 70;
+    let len = edited.len();
+    let equal = edited == [10, 1, 1, 5, 9, 70, 8];
+    let changed = edited != joined;
+    let sum = 0;
+    let i = 0;
+    while i < len {
+        sum = sum + edited[i];
+        i = i + 1;
+    };
+    let grid = [[1, 2], [3, 4, 5]];
+    let cell = grid[1][2];
+    let row = grid[0];
+    let row_len = row.len();
+    let empty: Array<Int> = [];
+    let head = ProbePoint { x: 1, y: 2 };
+    let tail = ProbePoint { x: 3, y: 4 };
+    let bag = ProbeBag { points: [head, tail], tags: [5, 6] };
+    let copy = bag;
+    let replacement = ProbePoint { x: 30, y: 40 };
+    copy.points[1] = replacement;
+    copy.tags[0] = 55;
+    let first_x = copy.points[0].x;
+    let changed_x = copy.points[1].x;
+    let tag_zero = copy.tags[0];
+    let original_ok = bag.points[1].x == 3 && bag.tags[0] == 5;
+    let same = bag == ProbeBag { points: [head, tail], tags: [5, 6] };
+    let different = copy != bag;
+    let extra = bag.points.push(replacement);
+    let extra_ok = extra.len() == 3 && extra[2].y == 40;
+    let result = 0;
+    if equal && changed && len == 7 && sum == 104 && cell == 5 && row_len == 2 && empty.len() == 0 && original_ok && same && different && extra_ok && first_x == 1 && changed_x == 30 && tag_zero == 55 {
+        result = len * 100 + sum;
+    };
+    return result;
+}
+
 fn main() {
     raw {
         scoreboard objectives add bsc.probe dummy;
@@ -108,5 +157,10 @@ fn main() {
     set_global_score("struct_probe_result", struct_computed);
     raw {
         execute store result score #struct_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.struct_probe_result;
+    };
+    let array_computed = array_probe_value();
+    set_global_score("array_probe_result", array_computed);
+    raw {
+        execute store result score #array_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.array_probe_result;
     };
 }

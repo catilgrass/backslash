@@ -15,9 +15,9 @@
 
 use crate::{Block, Function, Hook, HookState, Limits, Operation, Program, Terminator};
 use lang_frontend::{
-    AnalyzedCondition, AnalyzedDimensionFilter, AnalyzedHookPayloadSlot, AnalyzedIntExpr,
-    AnalyzedStatHook, AnalyzedStructExpr, AnalyzedStructField, AnalyzedTextPart, AnalyzedValueExpr,
-    CompareOp, IntOp, Span,
+    AnalyzedArrayExpr, AnalyzedCompareShape, AnalyzedCondition, AnalyzedDimensionFilter,
+    AnalyzedHookPayloadSlot, AnalyzedIntExpr, AnalyzedStatHook, AnalyzedStructExpr,
+    AnalyzedStructField, AnalyzedTextPart, AnalyzedValueExpr, CompareOp, IntOp, Span,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -512,6 +512,23 @@ fn format_operation(operation: &Operation) -> String {
                 format_value(value)
             )
         }
+        Operation::SetIndex {
+            slot,
+            fields,
+            index,
+            value,
+        } => {
+            let paths = fields
+                .iter()
+                .map(|field| quote(field))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "set_index slot={slot} fields=[{paths}] index={} value={}",
+                format_expr(index),
+                format_value(value)
+            )
+        }
         Operation::ResetLoopCounter { slot, limit } => {
             format!("reset_loop_counter slot={slot} limit={limit}")
         }
@@ -632,6 +649,23 @@ fn format_expr(expression: &AnalyzedIntExpr) -> String {
                 format_struct_expr(right)
             )
         }
+        AnalyzedIntExpr::ArrayIndex { base, index } => format!(
+            "array_read({}, {})",
+            format_array_expr(base),
+            format_expr(index)
+        ),
+        AnalyzedIntExpr::ArrayLen { base } => format!("array_len({})", format_array_expr(base)),
+        AnalyzedIntExpr::ValueCompare {
+            left,
+            right,
+            shape,
+            negated,
+        } => format!(
+            "value_compare({}, {}, {}, {negated})",
+            format_value(left),
+            format_value(right),
+            format_shape(shape)
+        ),
         AnalyzedIntExpr::Binary { op, left, right } => {
             let name = match op {
                 IntOp::Add => "add",
@@ -685,6 +719,63 @@ fn format_value(value: &AnalyzedValueExpr) -> String {
         AnalyzedValueExpr::Struct(expression) => {
             format!("struct({})", format_struct_expr(expression))
         }
+        AnalyzedValueExpr::Array(expression) => {
+            format!("array({})", format_array_expr(expression))
+        }
+    }
+}
+
+fn format_array_expr(expression: &AnalyzedArrayExpr) -> String {
+    match expression {
+        AnalyzedArrayExpr::Local(slot) => format!("array_local({slot})"),
+        AnalyzedArrayExpr::Field { base, field } => format!(
+            "array_field({}, {})",
+            format_struct_expr(base),
+            quote(field)
+        ),
+        AnalyzedArrayExpr::Index { base, index } => format!(
+            "array_index({}, {})",
+            format_array_expr(base),
+            format_expr(index)
+        ),
+        AnalyzedArrayExpr::Literal(elements) => {
+            let items = elements
+                .iter()
+                .map(format_value)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("array_literal([{items}])")
+        }
+        AnalyzedArrayExpr::Push { base, value } => format!(
+            "array_push({}, {})",
+            format_array_expr(base),
+            format_value(value)
+        ),
+        AnalyzedArrayExpr::Concat { left, right } => format!(
+            "array_concat({}, {})",
+            format_array_expr(left),
+            format_array_expr(right)
+        ),
+        AnalyzedArrayExpr::Remove { base, index } => format!(
+            "array_remove({}, {})",
+            format_array_expr(base),
+            format_expr(index)
+        ),
+    }
+}
+
+fn format_shape(shape: &AnalyzedCompareShape) -> String {
+    match shape {
+        AnalyzedCompareShape::Scalar => "shape_scalar()".to_owned(),
+        AnalyzedCompareShape::Struct(fields) => {
+            let fields = fields
+                .iter()
+                .map(|(name, shape)| format!("field({}, {})", quote(name), format_shape(shape)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("shape_struct([{fields}])")
+        }
+        AnalyzedCompareShape::Array(inner) => format!("shape_array({})", format_shape(inner)),
     }
 }
 
@@ -695,6 +786,11 @@ fn format_struct_expr(expression: &AnalyzedStructExpr) -> String {
             "struct_access({}, {})",
             format_struct_expr(base),
             quote(field)
+        ),
+        AnalyzedStructExpr::ArrayElement { base, index } => format!(
+            "array_element({}, {})",
+            format_array_expr(base),
+            format_expr(index)
         ),
         AnalyzedStructExpr::Construct { ty, fields } => {
             let items = fields
@@ -1810,10 +1906,239 @@ fn value_value(value: Value, context: &str) -> Result<AnalyzedValueExpr, String>
             argument, context,
         )?)),
         "struct" => Ok(AnalyzedValueExpr::Struct(struct_value(argument, context)?)),
+        "array" => Ok(AnalyzedValueExpr::Array(array_value(argument, context)?)),
         _ => Err(format!("unknown value wrapper `{name}` in {context}")),
     }
 }
 
+#[allow(clippy::too_many_lines)]
+fn array_value(value: Value, context: &str) -> Result<AnalyzedArrayExpr, String> {
+    let Value::Call { name, arguments } = value else {
+        return Err(format!("expected an array value for {context}"));
+    };
+    let argument_count = arguments.len();
+    let mut arguments = arguments.into_iter();
+    match name.as_str() {
+        "array_local" => {
+            if argument_count != 1 {
+                return Err(format!(
+                    "`array_local` expects one slot in {context}, found {argument_count}"
+                ));
+            }
+            let slot = u32_value(arguments.next().unwrap_or(Value::None), context)?;
+            Ok(AnalyzedArrayExpr::Local(slot))
+        }
+        "array_field" => {
+            if argument_count != 2 {
+                return Err(format!(
+                    "`array_field` expects a struct base and field in {context}, found {argument_count}"
+                ));
+            }
+            let base = struct_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing array field base".to_owned())?,
+                context,
+            )?;
+            let field = string_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing array field name".to_owned())?,
+                context,
+            )?;
+            Ok(AnalyzedArrayExpr::Field {
+                base: Box::new(base),
+                field,
+            })
+        }
+        "array_index" => {
+            if argument_count != 2 {
+                return Err(format!(
+                    "`array_index` expects a base array and index in {context}, found {argument_count}"
+                ));
+            }
+            let base = array_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing array index base".to_owned())?,
+                context,
+            )?;
+            let index = expression_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing array index".to_owned())?,
+                context,
+            )?;
+            Ok(AnalyzedArrayExpr::Index {
+                base: Box::new(base),
+                index: Box::new(index),
+            })
+        }
+        "array_literal" => {
+            if argument_count != 1 {
+                return Err(format!(
+                    "`array_literal` expects one element list in {context}, found {argument_count}"
+                ));
+            }
+            let elements = list_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing array literal elements".to_owned())?,
+                context,
+            )?
+            .into_iter()
+            .map(|element| value_value(element, context))
+            .collect::<Result<Vec<_>, _>>()?;
+            Ok(AnalyzedArrayExpr::Literal(elements))
+        }
+        "array_push" => {
+            if argument_count != 2 {
+                return Err(format!(
+                    "`array_push` expects a base array and value in {context}, found {argument_count}"
+                ));
+            }
+            let base = array_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing array push base".to_owned())?,
+                context,
+            )?;
+            let value = value_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing array push value".to_owned())?,
+                context,
+            )?;
+            Ok(AnalyzedArrayExpr::Push {
+                base: Box::new(base),
+                value: Box::new(value),
+            })
+        }
+        "array_concat" => {
+            if argument_count != 2 {
+                return Err(format!(
+                    "`array_concat` expects two arrays in {context}, found {argument_count}"
+                ));
+            }
+            let left = array_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing left array".to_owned())?,
+                context,
+            )?;
+            let right = array_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing right array".to_owned())?,
+                context,
+            )?;
+            Ok(AnalyzedArrayExpr::Concat {
+                left: Box::new(left),
+                right: Box::new(right),
+            })
+        }
+        "array_remove" => {
+            if argument_count != 2 {
+                return Err(format!(
+                    "`array_remove` expects a base array and index in {context}, found {argument_count}"
+                ));
+            }
+            let base = array_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing array remove base".to_owned())?,
+                context,
+            )?;
+            let index = expression_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing array remove index".to_owned())?,
+                context,
+            )?;
+            Ok(AnalyzedArrayExpr::Remove {
+                base: Box::new(base),
+                index: Box::new(index),
+            })
+        }
+        _ => Err(format!("unknown array value `{name}` in {context}")),
+    }
+}
+
+fn shape_value(value: Value, context: &str) -> Result<AnalyzedCompareShape, String> {
+    let Value::Call { name, arguments } = value else {
+        return Err(format!("expected a comparison shape for {context}"));
+    };
+    let argument_count = arguments.len();
+    let mut arguments = arguments.into_iter();
+    match name.as_str() {
+        "shape_scalar" => {
+            if argument_count != 0 {
+                return Err(format!(
+                    "`shape_scalar` expects no arguments in {context}, found {argument_count}"
+                ));
+            }
+            Ok(AnalyzedCompareShape::Scalar)
+        }
+        "shape_array" => {
+            if argument_count != 1 {
+                return Err(format!(
+                    "`shape_array` expects one element shape in {context}, found {argument_count}"
+                ));
+            }
+            let inner = shape_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing array element shape".to_owned())?,
+                context,
+            )?;
+            Ok(AnalyzedCompareShape::Array(Box::new(inner)))
+        }
+        "shape_struct" => {
+            if argument_count != 1 {
+                return Err(format!(
+                    "`shape_struct` expects one field list in {context}, found {argument_count}"
+                ));
+            }
+            let field_values = list_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing struct shape fields".to_owned())?,
+                context,
+            )?;
+            let mut fields = Vec::with_capacity(field_values.len());
+            for field_value in field_values {
+                let Value::Call {
+                    name: field_name,
+                    arguments: field_arguments,
+                } = field_value
+                else {
+                    return Err(format!("expected a struct shape field in {context}"));
+                };
+                if field_name != "field" || field_arguments.len() != 2 {
+                    return Err(format!("expected `field(name, shape)` in {context}"));
+                }
+                let mut field_arguments = field_arguments.into_iter();
+                let name = string_value(
+                    field_arguments
+                        .next()
+                        .ok_or_else(|| "missing shape field name".to_owned())?,
+                    context,
+                )?;
+                let shape = shape_value(
+                    field_arguments
+                        .next()
+                        .ok_or_else(|| "missing shape field value".to_owned())?,
+                    context,
+                )?;
+                fields.push((name, shape));
+            }
+            Ok(AnalyzedCompareShape::Struct(fields))
+        }
+        _ => Err(format!("unknown comparison shape `{name}` in {context}")),
+    }
+}
+
+#[allow(clippy::too_many_lines)]
 fn struct_value(value: Value, context: &str) -> Result<AnalyzedStructExpr, String> {
     let Value::Call { name, arguments } = value else {
         return Err(format!("expected a struct value for {context}"));
@@ -1852,6 +2177,31 @@ fn struct_value(value: Value, context: &str) -> Result<AnalyzedStructExpr, Strin
             Ok(AnalyzedStructExpr::Field {
                 base: Box::new(base),
                 field,
+            })
+        }
+        "array_element" => {
+            if arguments.len() != 2 {
+                return Err(format!(
+                    "`array_element` expects an array and index in {context}, found {}",
+                    arguments.len()
+                ));
+            }
+            let mut arguments = arguments.into_iter();
+            let base = array_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing array element base".to_owned())?,
+                context,
+            )?;
+            let index = expression_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing array element index".to_owned())?,
+                context,
+            )?;
+            Ok(AnalyzedStructExpr::ArrayElement {
+                base: Box::new(base),
+                index: Box::new(index),
             })
         }
         "struct_construct" => {
@@ -2145,6 +2495,12 @@ fn operation_from(name: &str, mut fields: Fields) -> Result<Operation, String> {
             fields: string_list_value(fields.take("fields")?, "field `fields`")?,
             value: value_value(fields.take("value")?, "field `value`")?,
         },
+        "set_index" => Operation::SetIndex {
+            slot: u32_value(fields.take("slot")?, "field `slot`")?,
+            fields: string_list_value(fields.take("fields")?, "field `fields`")?,
+            index: expression_value(fields.take("index")?, "field `index`")?,
+            value: value_value(fields.take("value")?, "field `value`")?,
+        },
         "reset_loop_counter" => Operation::ResetLoopCounter {
             slot: u32_value(fields.take("slot")?, "field `slot`")?,
             limit: u32_value(fields.take("limit")?, "field `limit`")?,
@@ -2421,6 +2777,82 @@ fn expression_call(
                 left: Box::new(left),
                 right: Box::new(right),
                 leaves,
+                negated,
+            })
+        }
+        "array_read" => {
+            if argument_count != 2 {
+                return Err(format!(
+                    "`array_read` expects an array and index in {context}, found {argument_count} arguments"
+                ));
+            }
+            let base = array_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing array read base".to_owned())?,
+                context,
+            )?;
+            let index = expression_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing array read index".to_owned())?,
+                context,
+            )?;
+            Ok(AnalyzedIntExpr::ArrayIndex {
+                base: Box::new(base),
+                index: Box::new(index),
+            })
+        }
+        "array_len" => {
+            if argument_count != 1 {
+                return Err(format!(
+                    "`array_len` expects one array in {context}, found {argument_count} arguments"
+                ));
+            }
+            let base = array_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing array length base".to_owned())?,
+                context,
+            )?;
+            Ok(AnalyzedIntExpr::ArrayLen {
+                base: Box::new(base),
+            })
+        }
+        "value_compare" => {
+            if argument_count != 4 {
+                return Err(format!(
+                    "`value_compare` expects two values, a shape, and a negation flag in {context}, found {argument_count} arguments"
+                ));
+            }
+            let left = value_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing left value".to_owned())?,
+                context,
+            )?;
+            let right = value_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing right value".to_owned())?,
+                context,
+            )?;
+            let shape = shape_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing comparison shape".to_owned())?,
+                context,
+            )?;
+            let negated = bool_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing compare negation flag".to_owned())?,
+                context,
+            )?;
+            Ok(AnalyzedIntExpr::ValueCompare {
+                left: Box::new(left),
+                right: Box::new(right),
+                shape,
                 negated,
             })
         }

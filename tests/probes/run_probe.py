@@ -46,6 +46,7 @@ EXPECTED_SCORES = {
     "bool_result": 43,
     "enum_result": 9,
     "struct_result": 70,
+    "array_result": 804,
 }
 ERROR_MARKERS = (
     "Failed to load",

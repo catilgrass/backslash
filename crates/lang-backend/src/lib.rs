@@ -12,13 +12,14 @@
 
 use ir::{Block, Function, Operation, Program, Terminator};
 use lang_frontend::{
-    AnalyzedCondition, AnalyzedIntExpr, AnalyzedStructExpr, AnalyzedTextPart, AnalyzedValueExpr,
-    CompareOp, IntOp,
+    AnalyzedArrayExpr, AnalyzedCompareShape, AnalyzedCondition, AnalyzedIntExpr,
+    AnalyzedStructExpr, AnalyzedTextPart, AnalyzedValueExpr, CompareOp, IntOp,
 };
 use mc_profile::{BackendProfile, PackFormat, ProfileId};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+mod array;
 mod optimize;
 mod text;
 
@@ -262,6 +263,7 @@ impl NamespaceEmitter<'_> {
                 || hook.function.local_count > 0
                 || hook.function.returns_int
         });
+        let uses_arrays = array::program_uses_arrays(self.program);
         let has_locals = self
             .program
             .functions
@@ -269,6 +271,7 @@ impl NamespaceEmitter<'_> {
             .any(|function| function.local_count > 0 || function.returns_int)
             || has_hook_vars
             || program_uses_player_health(self.program)
+            || uses_arrays
             || !self.program.entity_score_keys.is_empty()
             || !self.program.location_score_keys.is_empty()
             || !self.program.global_score_keys.is_empty();
@@ -301,6 +304,14 @@ impl NamespaceEmitter<'_> {
         for (index, hook) in hooks.iter().enumerate() {
             self.emit_sync_function(&hook.function, &vars_objective);
             self.emit_event_hook(index, hook);
+        }
+        if uses_arrays {
+            self.files.extend(array::helper_files(
+                self.program,
+                namespace,
+                &vars_objective,
+                self.profile,
+            ));
         }
         if has_tick_dispatch {
             let mut lines = Vec::new();
@@ -833,7 +844,10 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::GameTime
         | AnalyzedIntExpr::GameRule { .. }
         | AnalyzedIntExpr::StructField { .. }
-        | AnalyzedIntExpr::StructCompare { .. } => true,
+        | AnalyzedIntExpr::StructCompare { .. }
+        | AnalyzedIntExpr::ArrayIndex { .. }
+        | AnalyzedIntExpr::ArrayLen { .. }
+        | AnalyzedIntExpr::ValueCompare { .. } => true,
         AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) => false,
         AnalyzedIntExpr::Neg(inner)
         | AnalyzedIntExpr::Not(inner)
@@ -866,7 +880,8 @@ fn function_uses_player_health(function: &Function) -> bool {
             | Operation::SetGlobalScore { value, .. } => uses_player_health(value),
             Operation::LetValue { .. }
             | Operation::AssignValue { .. }
-            | Operation::SetField { .. } => true,
+            | Operation::SetField { .. }
+            | Operation::SetIndex { .. } => true,
             Operation::TellrawParts { parts, .. } | Operation::Actionbar { parts, .. } => {
                 parts.iter().any(|part| match part {
                     AnalyzedTextPart::Text(_) | AnalyzedTextPart::EntityNbtText { .. } => false,
@@ -1228,6 +1243,24 @@ fn append_operations(
                     next_temp,
                     &storage,
                     &destination,
+                );
+            }
+            Operation::SetIndex {
+                slot,
+                fields,
+                index,
+                value,
+            } => {
+                emit_set_index(
+                    lines,
+                    program,
+                    function,
+                    vars_objective,
+                    next_temp,
+                    *slot,
+                    fields,
+                    index,
+                    value,
                 );
             }
             Operation::Let { slot, value } | Operation::Assign { slot, value } => {
@@ -2016,7 +2049,29 @@ fn direct_struct_path(expression: &AnalyzedStructExpr, function: &str) -> Option
         AnalyzedStructExpr::Field { base, field } => {
             direct_struct_path(base, function).map(|path| format!("{path}.{field}"))
         }
-        AnalyzedStructExpr::Construct { .. } => None,
+        AnalyzedStructExpr::ArrayElement { .. } | AnalyzedStructExpr::Construct { .. } => None,
+    }
+}
+
+fn direct_array_path(expression: &AnalyzedArrayExpr, function: &str) -> Option<String> {
+    match expression {
+        AnalyzedArrayExpr::Local(slot) => Some(aggregate_slot_path(function, *slot)),
+        AnalyzedArrayExpr::Field { base, field } => {
+            direct_struct_path(base, function).map(|path| format!("{path}.{field}"))
+        }
+        AnalyzedArrayExpr::Index { .. }
+        | AnalyzedArrayExpr::Literal(_)
+        | AnalyzedArrayExpr::Push { .. }
+        | AnalyzedArrayExpr::Concat { .. }
+        | AnalyzedArrayExpr::Remove { .. } => None,
+    }
+}
+
+fn copy_storage_value(lines: &mut Vec<String>, storage: &str, destination: &str, source: &str) {
+    if destination != source {
+        lines.push(format!(
+            "data modify storage {storage} {destination} set from storage {storage} {source}"
+        ));
     }
 }
 
@@ -2060,11 +2115,12 @@ fn emit_struct_into(
 ) {
     match expression {
         AnalyzedStructExpr::Construct { fields, .. } => {
+            let built = allocate_aggregate_temp(next_temp, function);
             lines.push(format!(
-                "data modify storage {storage} {destination} set value {{}}"
+                "data modify storage {storage} {built} set value {{}}"
             ));
             for field in fields {
-                let field_path = format!("{destination}.{}", field.name);
+                let field_path = format!("{built}.{}", field.name);
                 match &field.value {
                     AnalyzedValueExpr::Scalar(value) => {
                         let operand = emit_int_expression(
@@ -2082,27 +2138,42 @@ fn emit_struct_into(
                         storage,
                         &field_path,
                     ),
+                    AnalyzedValueExpr::Array(value) => emit_array_into(
+                        lines,
+                        program,
+                        value,
+                        function,
+                        objective,
+                        next_temp,
+                        storage,
+                        &field_path,
+                    ),
                 }
             }
+            copy_storage_value(lines, storage, destination, &built);
         }
         AnalyzedStructExpr::Local(slot) => {
             let source = aggregate_slot_path(function, *slot);
-            if source != destination {
-                lines.push(format!(
-                    "data modify storage {storage} {destination} set from storage {storage} {source}"
-                ));
-            }
+            copy_storage_value(lines, storage, destination, &source);
         }
         AnalyzedStructExpr::Field { base, field } => {
             let base_path = emit_struct_source_path(
                 lines, program, function, objective, next_temp, storage, base,
             );
             let source = format!("{base_path}.{field}");
-            if source != destination {
-                lines.push(format!(
-                    "data modify storage {storage} {destination} set from storage {storage} {source}"
-                ));
-            }
+            copy_storage_value(lines, storage, destination, &source);
+        }
+        AnalyzedStructExpr::ArrayElement { base, index } => {
+            let index_operand =
+                emit_int_expression(lines, program, index, function, objective, next_temp, false);
+            let base_path = allocate_aggregate_temp(next_temp, function);
+            emit_array_into(
+                lines, program, base, function, objective, next_temp, storage, &base_path,
+            );
+            copy_storage_value(lines, storage, array::WORK_PATH, &base_path);
+            assign_holder(lines, array::HOLDER_INDEX, index_operand, objective);
+            lines.push(format!("function {}:__bs/array/select", program.namespace));
+            copy_storage_value(lines, storage, destination, array::RESULT_PATH);
         }
     }
 }
@@ -2135,7 +2206,301 @@ fn emit_value_into_storage(
             storage,
             destination,
         ),
+        AnalyzedValueExpr::Array(expression) => emit_array_into(
+            lines,
+            program,
+            expression,
+            function,
+            objective,
+            next_temp,
+            storage,
+            destination,
+        ),
     }
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn emit_array_into(
+    lines: &mut Vec<String>,
+    program: &Program,
+    expression: &AnalyzedArrayExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+    storage: &str,
+    destination: &str,
+) {
+    match expression {
+        AnalyzedArrayExpr::Local(slot) => {
+            let source = aggregate_slot_path(function, *slot);
+            copy_storage_value(lines, storage, destination, &source);
+        }
+        AnalyzedArrayExpr::Field { base, field } => {
+            let base_path = emit_struct_source_path(
+                lines, program, function, objective, next_temp, storage, base,
+            );
+            let source = format!("{base_path}.{field}");
+            copy_storage_value(lines, storage, destination, &source);
+        }
+        AnalyzedArrayExpr::Index { base, index } => {
+            let index_operand =
+                emit_int_expression(lines, program, index, function, objective, next_temp, false);
+            let base_path = allocate_aggregate_temp(next_temp, function);
+            emit_array_into(
+                lines, program, base, function, objective, next_temp, storage, &base_path,
+            );
+            copy_storage_value(lines, storage, array::WORK_PATH, &base_path);
+            assign_holder(lines, array::HOLDER_INDEX, index_operand, objective);
+            lines.push(format!("function {}:__bs/array/select", program.namespace));
+            copy_storage_value(lines, storage, destination, array::RESULT_PATH);
+        }
+        AnalyzedArrayExpr::Literal(elements) => {
+            let built = allocate_aggregate_temp(next_temp, function);
+            lines.push(format!(
+                "data modify storage {storage} {built} set value []"
+            ));
+            for element in elements {
+                let element_path = allocate_aggregate_temp(next_temp, function);
+                emit_value_into_storage(
+                    lines,
+                    program,
+                    element,
+                    function,
+                    objective,
+                    next_temp,
+                    storage,
+                    &element_path,
+                );
+                lines.push(format!(
+                    "data modify storage {storage} {built} append from storage {storage} {element_path}"
+                ));
+            }
+            copy_storage_value(lines, storage, destination, &built);
+        }
+        AnalyzedArrayExpr::Push { base, value } => {
+            let built = allocate_aggregate_temp(next_temp, function);
+            emit_array_into(
+                lines, program, base, function, objective, next_temp, storage, &built,
+            );
+            let value_path = allocate_aggregate_temp(next_temp, function);
+            emit_value_into_storage(
+                lines,
+                program,
+                value,
+                function,
+                objective,
+                next_temp,
+                storage,
+                &value_path,
+            );
+            lines.push(format!(
+                "data modify storage {storage} {built} append from storage {storage} {value_path}"
+            ));
+            copy_storage_value(lines, storage, destination, &built);
+        }
+        AnalyzedArrayExpr::Concat { left, right } => {
+            let left_path = allocate_aggregate_temp(next_temp, function);
+            emit_array_into(
+                lines, program, left, function, objective, next_temp, storage, &left_path,
+            );
+            let right_path = allocate_aggregate_temp(next_temp, function);
+            emit_array_into(
+                lines,
+                program,
+                right,
+                function,
+                objective,
+                next_temp,
+                storage,
+                &right_path,
+            );
+            copy_storage_value(lines, storage, array::WORK_PATH, &left_path);
+            copy_storage_value(lines, storage, array::OTHER_PATH, &right_path);
+            lines.push(format!("function {}:__bs/array/concat", program.namespace));
+            copy_storage_value(lines, storage, destination, array::BUILT_PATH);
+        }
+        AnalyzedArrayExpr::Remove { base, index } => {
+            let index_operand =
+                emit_int_expression(lines, program, index, function, objective, next_temp, false);
+            let base_path = allocate_aggregate_temp(next_temp, function);
+            emit_array_into(
+                lines, program, base, function, objective, next_temp, storage, &base_path,
+            );
+            copy_storage_value(lines, storage, array::WORK_PATH, &base_path);
+            assign_holder(lines, array::HOLDER_INDEX, index_operand, objective);
+            lines.push(format!("function {}:__bs/array/remove", program.namespace));
+            copy_storage_value(lines, storage, destination, array::BUILT_PATH);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_array_index_operand(
+    lines: &mut Vec<String>,
+    program: &Program,
+    base: &AnalyzedArrayExpr,
+    index: &AnalyzedIntExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let storage = aggregate_storage_id(&program.namespace);
+    let index_operand =
+        emit_int_expression(lines, program, index, function, objective, next_temp, false);
+    let base_path = allocate_aggregate_temp(next_temp, function);
+    emit_array_into(
+        lines, program, base, function, objective, next_temp, &storage, &base_path,
+    );
+    copy_storage_value(lines, &storage, array::WORK_PATH, &base_path);
+    assign_holder(lines, array::HOLDER_INDEX, index_operand, objective);
+    lines.push(format!("function {}:__bs/array/select", program.namespace));
+    let destination = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players set {destination} {objective} 0"
+    ));
+    lines.push(format!(
+        "execute store result score {destination} {objective} run data get storage {storage} {}",
+        array::RESULT_PATH
+    ));
+    Operand::Temp(destination)
+}
+
+fn emit_array_len_operand(
+    lines: &mut Vec<String>,
+    program: &Program,
+    base: &AnalyzedArrayExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let storage = aggregate_storage_id(&program.namespace);
+    let path = direct_array_path(base, function).unwrap_or_else(|| {
+        let temp = allocate_aggregate_temp(next_temp, function);
+        emit_array_into(
+            lines, program, base, function, objective, next_temp, &storage, &temp,
+        );
+        temp
+    });
+    let destination = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players set {destination} {objective} 0"
+    ));
+    lines.push(format!(
+        "execute store result score {destination} {objective} run data get storage {storage} {path}"
+    ));
+    Operand::Temp(destination)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_value_compare_operand(
+    lines: &mut Vec<String>,
+    program: &Program,
+    left: &AnalyzedValueExpr,
+    right: &AnalyzedValueExpr,
+    shape: &AnalyzedCompareShape,
+    negated: bool,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let storage = aggregate_storage_id(&program.namespace);
+    let left_path = allocate_aggregate_temp(next_temp, function);
+    emit_value_into_storage(
+        lines, program, left, function, objective, next_temp, &storage, &left_path,
+    );
+    let right_path = allocate_aggregate_temp(next_temp, function);
+    emit_value_into_storage(
+        lines,
+        program,
+        right,
+        function,
+        objective,
+        next_temp,
+        &storage,
+        &right_path,
+    );
+    let shape_id = array::compare_shape_id(shape);
+    let left_scratch = array::compare_scratch_left(&shape_id);
+    let right_scratch = array::compare_scratch_right(&shape_id);
+    lines.push(format!(
+        "data modify storage {storage} {left_scratch} set from storage {storage} {left_path}"
+    ));
+    lines.push(format!(
+        "data modify storage {storage} {right_scratch} set from storage {storage} {right_path}"
+    ));
+    lines.push(format!(
+        "function {}:__bs/array/cmp_{shape_id}",
+        program.namespace
+    ));
+    let helper_result = array::compare_result_holder(&shape_id);
+    let destination = allocate_temp(next_temp, function);
+    if negated {
+        lines.push(format!(
+            "scoreboard players set {destination} {objective} 0"
+        ));
+        lines.push(format!(
+            "execute unless score {helper_result} {objective} matches 1 run scoreboard players set {destination} {objective} 1"
+        ));
+    } else {
+        lines.push(format!(
+            "scoreboard players operation {destination} {objective} = {helper_result} {objective}"
+        ));
+    }
+    Operand::Temp(destination)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_set_index(
+    lines: &mut Vec<String>,
+    program: &Program,
+    function: &Function,
+    objective: &str,
+    next_temp: &mut u32,
+    slot: u32,
+    fields: &[String],
+    index: &AnalyzedIntExpr,
+    value: &AnalyzedValueExpr,
+) {
+    let storage = aggregate_storage_id(&program.namespace);
+    let mut target = aggregate_slot_path(&function.name, slot);
+    for field in fields {
+        target.push('.');
+        target.push_str(field);
+    }
+    let index_operand = emit_int_expression(
+        lines,
+        program,
+        index,
+        &function.name,
+        objective,
+        next_temp,
+        false,
+    );
+    let value_path = allocate_aggregate_temp(next_temp, &function.name);
+    emit_value_into_storage(
+        lines,
+        program,
+        value,
+        &function.name,
+        objective,
+        next_temp,
+        &storage,
+        &value_path,
+    );
+    lines.push(format!(
+        "data modify storage {storage} {} set from storage {storage} {target}",
+        array::WORK_PATH
+    ));
+    assign_holder(lines, array::HOLDER_INDEX, index_operand, objective);
+    lines.push(format!(
+        "data modify storage {storage} {} set from storage {storage} {value_path}",
+        array::VALUE_PATH
+    ));
+    lines.push(format!("function {}:__bs/array/write", program.namespace));
+    lines.push(format!(
+        "data modify storage {storage} {target} set from storage {storage} {}",
+        array::BUILT_PATH
+    ));
 }
 
 fn emit_struct_field_operand(
@@ -2407,6 +2772,20 @@ fn emit_int_expression(
             negated,
         } => emit_struct_compare_operand(
             lines, program, left, right, leaves, *negated, function, objective, next_temp,
+        ),
+        AnalyzedIntExpr::ArrayIndex { base, index } => {
+            emit_array_index_operand(lines, program, base, index, function, objective, next_temp)
+        }
+        AnalyzedIntExpr::ArrayLen { base } => {
+            emit_array_len_operand(lines, program, base, function, objective, next_temp)
+        }
+        AnalyzedIntExpr::ValueCompare {
+            left,
+            right,
+            shape,
+            negated,
+        } => emit_value_compare_operand(
+            lines, program, left, right, shape, *negated, function, objective, next_temp,
         ),
         AnalyzedIntExpr::Compare { .. }
         | AnalyzedIntExpr::Not(_)
@@ -2830,6 +3209,20 @@ fn emit_int_expression_optimized(
         } => emit_struct_compare_operand(
             lines, program, left, right, leaves, *negated, function, objective, next_temp,
         ),
+        AnalyzedIntExpr::ArrayIndex { base, index } => own_operand(emit_array_index_operand(
+            lines, program, base, index, function, objective, next_temp,
+        )),
+        AnalyzedIntExpr::ArrayLen { base } => own_operand(emit_array_len_operand(
+            lines, program, base, function, objective, next_temp,
+        )),
+        AnalyzedIntExpr::ValueCompare {
+            left,
+            right,
+            shape,
+            negated,
+        } => own_operand(emit_value_compare_operand(
+            lines, program, left, right, shape, *negated, function, objective, next_temp,
+        )),
         AnalyzedIntExpr::Compare { .. }
         | AnalyzedIntExpr::Not(_)
         | AnalyzedIntExpr::And(_, _)

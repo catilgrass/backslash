@@ -106,17 +106,23 @@ Functions can now declare compile-time parameters with the `Selector`, `Text`, a
 
 Compile-time arguments accept selector values, compile-time text values, and compile-time integer expressions; runtime locals and query results are rejected. Templates cannot be `pub`, recursive, or contain `await`, and template calls returning `Int` are runtime values rather than compile-time constants.
 
-### 16. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime Bool locals and compound Bool conditions
+### 16. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime arrays with indexing and non-mutating methods
+
+`Array<T>` is now a built-in runtime type with elements of `Int`, `Bool`, a unit enum, a struct, or another array. Array literals use `[value, ...]`, empty literals require an `Array<T>` annotation, index reads use `values[index]`, and indexed assignment writes an existing element with `values[index] = value;` or `bag.items[index] = value;` for a struct array field. `len()` returns the length, while `push(value)`, `concat(other)`, and `remove(index)` return new arrays and never mutate the receiver. Arrays and structs containing arrays compare with structural `==` and `!=`; ordered comparisons are rejected. Structs may declare array fields, array values copy on assignment, and out-of-bounds reads, writes, and removals report a provisional runtime failure.
+
+Arrays are runtime-only locals: `const` initializers and ordinary function-call arguments keep the existing NBT list meaning for `[...]`; compile-time arrays, function parameters, return types, nested indexed assignments, and field assignment through array elements are not available yet, and recursive structs through arrays remain rejected. Textual IR version 3 records arrays as `array(...)`, `array_read`, `array_len`, `value_compare`, `set_index`, and comparison shapes, round-trips through `.bslir`, and generates per-namespace helpers under `__bs/array/` backed by NBT list storage. Document queries resolve `Array<T>` annotations, array element field accesses, and array method occurrences.
+
+### 17. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime Bool locals and compound Bool conditions
 
 Programs can now declare runtime `Bool` locals with `let flag = expression;` or `let flag: Bool = expression;`; `Int` locals also accept `let name: Int = ...;`. Conditions for `if` and `while` accept `Bool` expressions built from `true`, `false`, comparisons (`<`, `<=`, `>`, `>=`, `==`, `!=`), `!`, `&&`, `||`, and parentheses. Comparisons and boolean locals use the existing scoreboard slots as 0/1 values, and existing comparison conditions remain valid.
 
 There is no implicit conversion between `Int` and `Bool`, so using an `Int` as a condition, a `Bool` in an integer position, or assigning a value of the wrong scalar type is a compile error. `Bool` function parameters and return types, structs, arrays, and traits are not part of this change.
 
-### 17. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
+### 18. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
 
 The Backslash grammars now parse JSON objects, NBT compounds, lists, and single-quoted NBT strings. Keys in JSON and NBT objects use the property scope, while string, numeric, and identifier values keep their value scopes. The `json` literal prefix is highlighted as a keyword in both editors.
 
-### 18. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
+### 19. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
 
 VS Code and Zed recognize `#if`, `#elif`, `#else`, and `#endif` directives and highlight them as control keywords. The rest of a condition line is highlighted by each editor's existing rules; Zed's tree-sitter grammar also recognizes `!` as an operator.
 

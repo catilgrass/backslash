@@ -653,6 +653,7 @@ fn type_ref_name(ty: &TypeRef) -> String {
         TypeRef::Int => "Int".to_owned(),
         TypeRef::Bool => "Bool".to_owned(),
         TypeRef::Named(path) => path.joined(),
+        TypeRef::Array(inner) => format!("Array<{}>", type_ref_name(inner)),
     }
 }
 
@@ -791,6 +792,7 @@ struct Scope {
     constants: BTreeMap<String, Span>,
     anchors: BTreeMap<String, Span>,
     struct_types: BTreeMap<String, StructTypeRef>,
+    array_element_struct_types: BTreeMap<String, StructTypeRef>,
 }
 
 #[derive(Clone, Copy)]
@@ -1148,6 +1150,10 @@ impl<'a> Resolver<'a> {
                         self.walk_value_expr(&declaration.value);
                         let struct_type =
                             self.infer_struct_type(declaration.ty.as_ref(), &declaration.value);
+                        let array_element_type = self.infer_array_element_struct_type(
+                            declaration.ty.as_ref(),
+                            &declaration.value,
+                        );
                         let type_name = match (&declaration.ty, &struct_type, &declaration.value) {
                             (Some(ty), _, _) => type_ref_name(ty),
                             (None, Some(struct_type), _) => Self::struct_type_name(struct_type),
@@ -1168,6 +1174,13 @@ impl<'a> Resolver<'a> {
                             scope
                                 .struct_types
                                 .insert(declaration.name.text.clone(), struct_type);
+                        }
+                        if let Some(array_element_type) = array_element_type
+                            && let Some(scope) = self.scopes.last_mut()
+                        {
+                            scope
+                                .array_element_struct_types
+                                .insert(declaration.name.text.clone(), array_element_type);
                         }
                     }
                 }
@@ -1192,6 +1205,9 @@ impl<'a> Resolver<'a> {
                         }
                     }
                     self.walk_value_expr(&statement.value);
+                    if let Some(index) = &statement.index {
+                        self.walk_int_expr(index);
+                    }
                 }
                 Stmt::State(declaration) => {
                     self.walk_int_expr(&declaration.value);
@@ -1344,6 +1360,13 @@ impl<'a> Resolver<'a> {
             .find_map(|scope| scope.struct_types.get(name))
     }
 
+    fn lookup_array_element_struct_type(&self, name: &str) -> Option<&StructTypeRef> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.array_element_struct_types.get(name))
+    }
+
     fn struct_type_name(ty: &StructTypeRef) -> String {
         match ty {
             StructTypeRef::Local(name) | StructTypeRef::External(_, name) => name.clone(),
@@ -1363,15 +1386,154 @@ impl<'a> Resolver<'a> {
         self.infer_struct_int_type(expression)
     }
 
+    fn infer_array_element_struct_type(
+        &self,
+        ty: Option<&TypeRef>,
+        value: &ValueExpr,
+    ) -> Option<StructTypeRef> {
+        if let Some(TypeRef::Array(inner)) = ty {
+            return self.struct_type_from_type_ref(None, inner);
+        }
+        if ty.is_some() {
+            return None;
+        }
+        let ValueExpr::Int(expression) = value else {
+            return None;
+        };
+        match expression {
+            IntExpr::ArrayLiteral { elements, .. } => elements
+                .first()
+                .and_then(|element| self.value_expr_struct_type(element)),
+            _ => self.int_expr_array_element_struct_type(expression),
+        }
+    }
+
+    fn value_expr_struct_type(&self, value: &ValueExpr) -> Option<StructTypeRef> {
+        match value {
+            ValueExpr::Int(expression) => self.int_expr_struct_type(expression),
+            ValueExpr::Bool(_) => None,
+        }
+    }
+
     fn infer_struct_int_type(&self, expression: &IntExpr) -> Option<StructTypeRef> {
+        self.int_expr_struct_type(expression)
+    }
+
+    fn int_expr_struct_type(&self, expression: &IntExpr) -> Option<StructTypeRef> {
         match expression {
             IntExpr::StructLiteral { path, .. } => self.resolve_struct_type_path(path),
-            IntExpr::Group { inner, .. } => self.infer_struct_int_type(inner),
-            IntExpr::Constant(path) if path.segments.len() == 1 => self
-                .lookup_value_struct_type(&path.segments[0].text)
-                .cloned(),
+            IntExpr::Group { inner, .. } => self.int_expr_struct_type(inner),
+            IntExpr::Constant(path) => {
+                if path.segments.len() == 1 {
+                    self.lookup_value_struct_type(&path.segments[0].text)
+                        .cloned()
+                } else if self.struct_local_path(path) {
+                    let first = path.segments.first()?;
+                    let mut current = self.lookup_value_struct_type(&first.text).cloned();
+                    for segment in &path.segments[1..] {
+                        current = self.struct_field_next_type(current.as_ref(), &segment.text);
+                    }
+                    current
+                } else {
+                    None
+                }
+            }
+            IntExpr::Field { base, field, .. } => {
+                let base_type = self.int_expr_struct_type(base);
+                self.struct_field_next_type(base_type.as_ref(), &field.text)
+            }
+            IntExpr::Index { base, .. } => self.int_expr_array_element_struct_type(base),
+            IntExpr::MethodCall {
+                receiver, method, ..
+            } if matches!(method.text.as_str(), "push" | "concat" | "remove") => {
+                self.int_expr_array_element_struct_type(receiver)
+            }
             _ => None,
         }
+    }
+
+    fn int_expr_array_element_struct_type(&self, expression: &IntExpr) -> Option<StructTypeRef> {
+        match expression {
+            IntExpr::Constant(path) if path.segments.len() == 1 => self
+                .lookup_array_element_struct_type(&path.segments[0].text)
+                .cloned(),
+            IntExpr::Field { base, field, .. } => {
+                let base_type = self.int_expr_struct_type(base)?;
+                self.struct_field_array_element_type(&base_type, &field.text)
+            }
+            IntExpr::ArrayLiteral { elements, .. } => elements
+                .first()
+                .and_then(|element| self.value_expr_struct_type(element)),
+            IntExpr::MethodCall {
+                receiver, method, ..
+            } if matches!(method.text.as_str(), "push" | "concat" | "remove") => {
+                self.int_expr_array_element_struct_type(receiver)
+            }
+            IntExpr::Group { inner, .. } => self.int_expr_array_element_struct_type(inner),
+            _ => None,
+        }
+    }
+
+    fn struct_type_from_type_ref(
+        &self,
+        owner: Option<&StructTypeRef>,
+        ty: &TypeRef,
+    ) -> Option<StructTypeRef> {
+        let TypeRef::Named(path) = ty else {
+            return None;
+        };
+        match owner {
+            Some(StructTypeRef::External(module_id, _)) => {
+                let context = self.module_context?;
+                let module = context.graph.module_by_id(module_id)?;
+                self.resolve_relative_struct_type(module, path)
+            }
+            _ => self.resolve_struct_type_path(path),
+        }
+    }
+
+    fn struct_field_declared_type(&self, current: &StructTypeRef, name: &str) -> Option<TypeRef> {
+        match current {
+            StructTypeRef::Local(struct_name) => self
+                .struct_field_types
+                .get(&(struct_name.clone(), name.to_owned()))
+                .cloned(),
+            StructTypeRef::External(module_id, struct_name) => {
+                let context = self.module_context?;
+                let module = context.graph.module_by_id(module_id)?;
+                module
+                    .program
+                    .structs
+                    .iter()
+                    .find(|structure| structure.name.text == *struct_name)?
+                    .fields
+                    .iter()
+                    .find(|field| field.name.text == name)
+                    .map(|field| field.ty.clone())
+            }
+        }
+    }
+
+    fn struct_field_next_type(
+        &self,
+        current: Option<&StructTypeRef>,
+        name: &str,
+    ) -> Option<StructTypeRef> {
+        let current = current?;
+        let ty = self.struct_field_declared_type(current, name)?;
+        self.struct_type_from_type_ref(Some(current), &ty)
+    }
+
+    fn struct_field_array_element_type(
+        &self,
+        current: &StructTypeRef,
+        name: &str,
+    ) -> Option<StructTypeRef> {
+        let ty = self.struct_field_declared_type(current, name)?;
+        let TypeRef::Array(inner) = ty else {
+            return None;
+        };
+        self.struct_type_from_type_ref(Some(current), &inner)
     }
 
     fn resolve_struct_type_path(&self, path: &Path) -> Option<StructTypeRef> {
@@ -1544,8 +1706,10 @@ impl<'a> Resolver<'a> {
     }
 
     fn reference_type_ref(&mut self, ty: &TypeRef) {
-        if let TypeRef::Named(path) = ty {
-            self.reference_type_path(path);
+        match ty {
+            TypeRef::Named(path) => self.reference_type_path(path),
+            TypeRef::Array(inner) => self.reference_type_ref(inner),
+            _ => {}
         }
     }
 
@@ -1721,6 +1885,39 @@ impl<'a> Resolver<'a> {
             IntExpr::EntityCount { selector, .. } => self.walk_selector(selector),
             IntExpr::PredicateMatches { condition, .. } => self.walk_text_expr(condition),
             IntExpr::Constant(path) => self.reference_constant(path),
+            IntExpr::ArrayLiteral { elements, .. } => {
+                for element in elements {
+                    self.walk_value_expr(element);
+                }
+            }
+            IntExpr::Index { base, index, .. } => {
+                self.walk_int_expr(base);
+                self.walk_int_expr(index);
+            }
+            IntExpr::Field { base, field, .. } => {
+                self.walk_int_expr(base);
+                let base_type = self.int_expr_struct_type(base);
+                let _ = self.reference_struct_field(base_type.as_ref(), field);
+            }
+            IntExpr::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } => {
+                self.walk_int_expr(receiver);
+                let detail = match method.text.as_str() {
+                    "len" => "array method len() -> Int",
+                    "push" => "array method push(value) -> Array<T>",
+                    "concat" => "array method concat(other) -> Array<T>",
+                    "remove" => "array method remove(index) -> Array<T>",
+                    _ => "array method",
+                };
+                self.add_occurrence(&method.text, method.span, None, Some(detail.to_owned()));
+                for argument in args {
+                    self.walk_value_expr(argument);
+                }
+            }
             IntExpr::StructLiteral { path, fields, .. } => {
                 self.reference_type_path(path);
                 let struct_type = self.resolve_struct_type_path(path);

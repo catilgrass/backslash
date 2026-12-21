@@ -6,8 +6,8 @@
 //! declarations, and preserves enough source mapping for later diagnostics.
 
 use crate::ast::{
-    Block, CallArgValue, CallStmt, Condition, ConstExpr, ExecuteStmt, FnDecl, HookDecl, IntExpr,
-    Name, NbtExpr, Path, PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr,
+    Block, CallArg, CallArgValue, CallStmt, Condition, ConstExpr, ExecuteStmt, FnDecl, HookDecl,
+    IntExpr, Name, NbtExpr, Path, PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr,
     SelectorValue, Stmt, TextExpr, TypeRef, ValueExpr,
 };
 use crate::commands;
@@ -786,7 +786,12 @@ impl RewriteContext<'_> {
                 self.check_local_conflict(&variable.name, LocalKind::Variable);
                 self.rewrite_text_expr(&mut variable.value, false);
             }
-            Stmt::Assign(assignment) => self.rewrite_value_expr(&mut assignment.value, false),
+            Stmt::Assign(assignment) => {
+                if let Some(index) = &mut assignment.index {
+                    self.rewrite_int_expr(index, false);
+                }
+                self.rewrite_value_expr(&mut assignment.value, false);
+            }
             Stmt::If(branch) => {
                 self.rewrite_condition(&mut branch.condition);
                 self.rewrite_block(&mut branch.then_branch);
@@ -876,11 +881,90 @@ impl RewriteContext<'_> {
 
     #[allow(clippy::too_many_lines)]
     fn rewrite_int_expr(&mut self, expression: &mut IntExpr, allow_std_constants: bool) {
+        let replacement = if let IntExpr::MethodCall {
+            receiver,
+            method,
+            args,
+            span,
+        } = expression
+            && let IntExpr::Constant(path) = receiver.as_ref()
+            && path.segments.len() == 2
+        {
+            let mut combined = Path {
+                segments: path
+                    .segments
+                    .iter()
+                    .cloned()
+                    .chain(std::iter::once(method.clone()))
+                    .collect(),
+                span: path.span.join(method.span),
+            };
+            let canonical = self
+                .qualified_symbol(&combined)
+                .filter(|entry| matches!(entry.kind, SymbolKind::Function | SymbolKind::Template))
+                .map(|entry| entry.canonical.clone());
+            if let Some(canonical) = canonical
+                && args
+                    .iter()
+                    .all(|argument| matches!(argument, ValueExpr::Int(_)))
+            {
+                set_canonical_path(&mut combined, &canonical);
+                let converted = args
+                    .iter()
+                    .cloned()
+                    .map(|argument| {
+                        let span = argument.span();
+                        let value = match argument {
+                            ValueExpr::Int(expression) => CallArgValue::Int(expression),
+                            ValueExpr::Bool(_) => {
+                                unreachable!("non-Int arguments were rejected above")
+                            }
+                        };
+                        CallArg { value, span }
+                    })
+                    .collect();
+                Some(IntExpr::Call {
+                    callee: combined,
+                    args: converted,
+                    span: *span,
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(replacement) = replacement {
+            *expression = replacement;
+        }
         match expression {
             IntExpr::StructLiteral { path, fields, .. } => {
                 self.rewrite_type_path(path);
                 for field in fields {
                     self.rewrite_value_expr(&mut field.value, false);
+                }
+            }
+            IntExpr::ArrayLiteral { elements, .. } => {
+                for element in elements {
+                    self.rewrite_value_expr(element, false);
+                }
+            }
+            IntExpr::Index { base, index, .. } => {
+                self.rewrite_int_expr(base, allow_std_constants);
+                self.rewrite_int_expr(index, allow_std_constants);
+            }
+            IntExpr::Field { base, .. } => {
+                self.rewrite_int_expr(base, allow_std_constants);
+            }
+            IntExpr::MethodCall {
+                receiver,
+                args,
+                method: _,
+                span: _,
+            } => {
+                self.rewrite_int_expr(receiver, allow_std_constants);
+                for argument in args {
+                    self.rewrite_value_expr(argument, false);
                 }
             }
             IntExpr::Literal { .. }
@@ -1050,8 +1134,10 @@ impl RewriteContext<'_> {
     }
 
     fn rewrite_type_ref(&self, ty: &mut TypeRef) {
-        if let TypeRef::Named(path) = ty {
-            self.rewrite_type_path(path);
+        match ty {
+            TypeRef::Named(path) => self.rewrite_type_path(path),
+            TypeRef::Array(inner) => self.rewrite_type_ref(inner),
+            TypeRef::Int | TypeRef::Bool => {}
         }
     }
 

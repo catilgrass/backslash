@@ -97,15 +97,16 @@ Rust-shaped forms:
 
 - Function declarations and calls: `fn name(value: Int) -> Int { ... }`, `fn name() { ... }`, `pub fn`, and `name(1)`.
 - Braces, `//` comments, and semicolons at statement boundaries.
-- `let x = expression;` or `let x: Type = expression;`, assignment `x = expression;`, `if condition { ... } else { ... }`, and `while condition { ... }`. Runtime locals can be `Int`, `Bool`, a unit enum type, or a struct type. `Bool` locals support `true`, `false`, `!`, `&&`, `||`, comparisons, and parentheses.
+- `let x = expression;` or `let x: Type = expression;`, assignment `x = expression;`, `if condition { ... } else { ... }`, and `while condition { ... }`. Runtime locals can be `Int`, `Bool`, a unit enum type, a struct type, or an `Array<T>` type. `Bool` locals support `true`, `false`, `!`, `&&`, `||`, comparisons, and parentheses.
 - Integer expressions with `+`, `-`, `*`, `/`, `%`, parentheses, and comparisons.
 - Top-level `const`, `enum`, `struct`, and `use` declarations. Unit enums look like `enum Color { Red, Green = 5, Blue }`.
 - Structs look like `struct Point { x: Int, y: Int }` with literals `Point { x: 1, y: 2 }`, field access `p.x`, field assignment `p.x = 3;`, and equality `p == q`.
+- Arrays look like `Array<Int>`, with literals `[1, 2, 3]`, indexing `values[0]`, index assignment `values[0] = 9;`, and the non-mutating methods `len()`, `push(value)`, `concat(other)`, and `remove(index)`.
 
 Important differences from Rust:
 
 - The root source file starts with `namespace <name>;`, then its `use` declarations, then items. Exactly one `fn main()` is required in the root source; it has no parameters and no return value. Included module files must not declare `main`; see Source modules.
-- Return types are `Int` and `Void`; ordinary parameters are `Int`. Template parameter types can also be `Selector`, `Text`, and `const Int`. Runtime locals can be `Int`, `Bool`, a unit enum type, or a struct type; `Bool`, enum, and struct types are not yet allowed as function parameters or return types. There is no `String`, float, tuple, array, slice, reference, lifetime, ownership or borrowing system, `trait`, `impl`, or generic type parameter. Enums are unit-only: variants have no payloads, and an enum is a distinct nominal type, not an `Int` alias. Structs are plain non-recursive records with named fields; they have no methods, `impl` blocks, generics, or recursive fields. Templates use compile-time value parameters, not Rust-style type generics.
+- Return types are `Int` and `Void`; ordinary parameters are `Int`. Template parameter types can also be `Selector`, `Text`, and `const Int`. Runtime locals can be `Int`, `Bool`, a unit enum type, a struct type, or an `Array<T>` type; `Bool`, enum, struct, and array types are not yet allowed as function parameters or return types. There is no `String`, float, tuple, slice, reference, lifetime, ownership or borrowing system, `trait`, `impl`, or generic type parameter. Enums are unit-only: variants have no payloads, and an enum is a distinct nominal type, not an `Int` alias. Structs are plain records and recursive struct types are not supported yet even through `Array<T>` fields; structs and arrays have no user-defined methods, `impl` blocks, or generics. Templates use compile-time value parameters, not Rust-style type generics.
 - `if` and `while` conditions are `Bool` expressions. Comparisons from `<`, `<=`, `>`, `>=`, `==`, and `!=` produce `Bool`; combine them with `!`, `&&`, `||`, and parentheses. Selector predicates use `&&` and are a separate form.
 - `if` and `while` are statements, not expressions. There is no `match`, `for`, `loop`, `break`, or `continue`. A `while` stops after 1000 iterations per entry.
 - `return` is allowed only in pure `fn ... -> Int` functions and only at the top level of the function, not inside `if` or `while`. Recursion is rejected.
@@ -115,7 +116,7 @@ Important differences from Rust:
 - A JSON object or array literal is written `json { ... }` or `json [ ... ]`. The `json` prefix is required; a bare `{ ... }` or `[ ... ]` is an NBT literal. JSON literal bodies use strict JSON, including `true`, `false`, and `null`.
 - String literals allow only `\"` and `\\` escapes. Comments are `//` only. Integer literals are decimal and do not take underscores.
 - `Int` is signed 32-bit. Arithmetic wraps, and `/` and `%` use floor semantics: `-7 / 2` is `-4`, and `-7 % 3` is `2`.
-- There are no methods, closures, macros, or `format!`. `select(@a, p => ...)` is a selector predicate, not a general closure.
+- The only methods are the built-in array methods `len`, `push`, `concat`, and `remove`. There are no closures, macros, or `format!`. `select(@a, p => ...)` is a selector predicate, not a general closure.
 - `await` is only `await wait(<compile-time ticks>)` or `await std.time.wait(<compile-time ticks>)` inside `main`; there are no async functions.
 - `self` is the current primary Minecraft entity, not a Rust receiver.
 - `use` imports standard-library modules (`std.exe`, `std.time`, `std.anchor`, and the generated `std.minecraft_*` constant modules) and user modules supplied with includes. Standard modules load automatically when referenced through `use` or a fully qualified name. `use ns.file;` imports every exported value and type name from a module; `ns.file.name` and `ns.file.Type` are fully qualified references. There are no selective imports, aliases, wildcards, or re-exports. See Source modules. `pub fn` exports a Minecraft function in its module's namespace; module visibility uses `export name;`, which exports that name from both the value and type namespaces.
@@ -202,7 +203,8 @@ Modules do not have to use the root namespace. A file `util.bsl` containing `nam
 - `Int` is the integer type used in arithmetic and comparisons. `Void` denotes no return value. Integer expressions use decimal literals, constants, runtime locals, function parameters, pure function calls, and runtime queries. They support unary `-` and binary `+`, `-`, `*`, `/`, `%`, parentheses, and Rust-like precedence. There are no bitwise or boolean operators in integer expressions.
 - `Bool` is the boolean type for conditions and runtime locals. Its literal values are `true` and `false`. Comparisons from `<`, `<=`, `>`, `>=`, `==`, and `!=` between two expressions of the same type produce `Bool`; `!`, `&&`, `||`, and parentheses combine `Bool` expressions. `if` and `while` conditions must be `Bool`, and there is no implicit conversion between `Int` and `Bool`. Comparisons bind tighter than `&&`, which binds tighter than `||`; `!` negates the condition that follows it. `else if` is allowed.
 - `const NAME = value;` declares a compile-time value. The value may be an `Int` expression, a `Bool` literal, an enum value or enum cast, a selector (`@a` or `select(...)`), an NBT literal, or a compile-time text expression. `const` can appear at top level or inside a function or hook.
-- `let name = expression;` declares a runtime value with an inferred type (`Int`, `Bool`, a unit enum, or a struct type). `let name: Type = expression;` annotates it; `Int`, `Bool`, and declared enum and struct types are accepted. Assign to it with `name = <same-type expression>;`. There is no `mut` and no shadowing. Names are block-scoped.
+- `let name = expression;` declares a runtime value with an inferred type (`Int`, `Bool`, a unit enum, a struct type, or an `Array<T>` type). `let name: Type = expression;` annotates it; `Int`, `Bool`, declared enum and struct types, and `Array<T>` (including nested arrays) are accepted. Assign to it with `name = <same-type expression>;`. There is no `mut` and no shadowing. Names are block-scoped.
+- Array literals use `[element, ...]` in runtime value expressions. A bare `[ ... ]` in a `const` initializer or an ordinary function-call argument is still an NBT list literal, not a language array value; array method arguments such as `values.concat([6, 7])` are value expressions, so `[ ... ]` there is an array literal. See Arrays.
 - `let name = <compile-time text expression>;` and `const NAME = <compile-time text expression>;` bind compile-time text. The initializer starts with a string literal or a `json` object/array literal; further `+` operands may be compile-time text or compile-time integers. A text constant may be used as a complete text argument to `tellraw`, `actionbar`, or an `mc_*` wrapper, as the `predicate_matches` argument, or after a string or JSON literal in a text expression. Text bindings and text constants are compile-time values only: they cannot contain runtime values, cannot be stored as runtime strings, and cannot be reassigned.
 - `json { ... }` and `json [ ... ]` are explicit compile-time JSON literals. The body is strict JSON: object keys and strings are double-quoted, and comments and trailing commas are rejected. JSON escapes such as `\"`, `\\`, `\n`, and `\uXXXX` work inside the literal, and the original formatting is preserved.
 - Use the `json` prefix. A bare `{ ... }` or `[ ... ]` is an NBT literal, not JSON. JSON literals are compile-time text, not NBT values, and can be used in the text positions above, including text constants, text bindings, text concatenations, and the `predicate_matches` argument. JSON arrays are text data, not a language array type.
@@ -305,19 +307,65 @@ fn main() {
 }
 ```
 
-- A struct value is created with `Name { field: value, ... }`. Every field must appear exactly once; missing, unknown, and duplicate fields are compile errors, and field value types must match the declared field types. Fields may be `Int`, `Bool`, a unit enum type, or another struct type.
-- Structs are nominal and non-recursive: direct or indirect recursive struct types are rejected because arrays are not available yet.
+- A struct value is created with `Name { field: value, ... }`. Every field must appear exactly once; missing, unknown, and duplicate fields are compile errors, and field value types must match the declared field types. Fields may be `Int`, `Bool`, a unit enum type, another struct type, or an `Array<T>` type.
+- Structs are nominal and non-recursive: direct or indirect recursive struct types are rejected, including through `Array<T>` fields, because recursive types are not supported yet.
 - Field access uses dot paths such as `p.x` and `segment.start.x`. A path ending at a struct field is a struct value; a path ending at a scalar field is a scalar value usable where that scalar type is accepted.
 - `let q = p;` copies a struct value, and `q = p;` copies a struct value into an existing struct local; later field assignments to `q` do not change `p`. Assign fields with `p.x = value;`, nested fields with `pair.left.y = value;`, and a whole nested struct with `pair.left = point;`. Field assignments require the same field type.
-- Struct equality supports only `==` and `!=` between two values of the same struct type. Equality compares every scalar field, including nested struct fields; ordered comparisons (`<`, `<=`, `>`, `>=`), arithmetic, and mixing a struct with a scalar are compile errors.
+- Struct equality supports only `==` and `!=` between two values of the same struct type. Equality compares every field, including nested struct fields and array fields; ordered comparisons (`<`, `<=`, `>`, `>=`), arithmetic, and mixing a struct with a scalar are compile errors.
 - Struct values are runtime values only. They cannot be used in `const` initializers, compile-time expressions, function parameters, or function return types, and there is no implicit conversion to or from `Int`.
-- Structs participate in the type namespace like enums: export a struct type with `export name;`, import it with `use ns.file;`, or qualify it as `ns.file.Point` in annotations and struct literals.
+- Structs participate in the type namespace like enums: export a struct type with `export name;`, import it with `use ns.file;`, or qualify it as `ns.file.Point` in annotations, struct literals, and `Array<ns.file.Point>`.
+
+### Arrays
+
+Arrays use the built-in generic type `Array<T>` with a dynamic length. The element type `T` can be `Int`, `Bool`, a unit enum, a struct, or another `Array<U>`.
+
+```bsl
+namespace arrays;
+
+struct Item {
+    id: Int,
+    weight: Int,
+}
+
+fn main() {
+    let values: Array<Int> = [3, 1, 4];
+    let pushed = values.push(5);
+    let joined = pushed.concat([6, 7]);
+    let removed = joined.remove(1);
+    let count = removed.len();
+    let first = removed[0];
+    removed[0] = 9;
+    let grid: Array<Array<Int>> = [[1, 2], [3, 4]];
+    let cell = grid[1][0];
+    let empty: Array<Int> = [];
+    let items = [Item { id: 1, weight: 2 }];
+    let extra = items.push(Item { id: 3, weight: 4 });
+    let same = removed == [9, 4, 5, 6, 7];
+    let total = 0;
+    let index = 0;
+    while index < removed.len() {
+        total = total + removed[index];
+        index = index + 1;
+    };
+}
+```
+
+- Array literals are written `[value, value, ...]`; a trailing comma is allowed. Every element must have the same type. An empty literal `[]` has no inferable element type, so write an annotation such as `let empty: Array<Int> = [];`; otherwise it is a compile error.
+- Index reads use `values[index]`, where the index is an `Int` expression and indexing starts at 0. Index reads, index assignment, and `remove` require `0 <= index < len`; an out-of-bounds index is a runtime failure. Indexing a non-array value or using a non-`Int` index is a compile error.
+- Indexed assignment writes an existing element: `values[index] = value;`. For an array field of a struct, write `bag.tags[0] = 7;` or `bag.items[1] = Item { id: 3, weight: 4 };`. Indexed assignment never grows an array; use `push`. Nested indexed assignment such as `grid[0][0] = 1;` and field assignment through an array element such as `items[0].id = 5;` are not supported yet; assign the whole element instead with `items[0] = Item { id: 5, weight: 4 };`.
+- Array methods return new arrays and never mutate the receiver: `len()` returns the length as `Int`; `push(value)` appends one element; `concat(other)` appends all elements of another array of the same type; `remove(index)` returns the array without the element at `index`. Wrong argument counts, wrong element or array types, non-`Int` `remove` indexes, and unknown methods are compile errors.
+- Arrays have value semantics: `let copy = values;` creates an independent copy, and changing `copy[0]` or reassigning `copy` does not change `values`. Struct copies also copy their array fields.
+- Traverse arrays with `while` and an index counter, as in the example. There is no `for` loop, iterator, slice, in-place push/pop, sorting, or array length type parameter.
+- Arrays and structs containing arrays support `==` and `!=` between values of the same type, comparing lengths and elements in order. Ordered comparisons (`<`, `<=`, `>`, `>=`) and arithmetic on arrays are compile errors.
+- Structs can have `Array<T>` fields. Read a field array with `bag.tags`, read an element field with `bag.items[0].id`, and pass a field array to methods such as `bag.tags.push(8)`. Assigning a whole struct or array copies it.
+- Array values are runtime values only: they cannot appear in `const` initializers, compile-time expressions, function parameters, or function return types, and there are no compile-time arrays or array matrices yet. Inside a `const` initializer or an ordinary function-call argument, `[ ... ]` keeps its NBT list literal meaning; array method arguments such as `concat([6, 7])` or `push([1, 2])` accept array literals as runtime values.
+- Arrays participate in the type namespace: export/import/qualify a struct or enum type used as an element type, as in `Array<Point>` or `Array<ns.file.Point>`.
 
 ### Compile-time versus runtime
 
 The compiler needs to know the shape of the data pack before it emits commands. These positions are compile-time: `namespace` and `use` names, `const` initial values, enum discriminants, selector predicates, hook event names and filters, hook periods, stat thresholds, `wait` ticks, `mc_*` wrapper arguments, raw command interpolation, NBT literals and paths, `execute positioned` coordinates, and anchor spawn coordinates. Template arguments for compile-time parameters must also be compile-time values, and inside a template those compile-time parameters can be used in these positions.
 
-Runtime values come from `let` locals (including `Bool`, enum, and struct locals and struct fields), runtime `Int` parameters (including template parameters declared `Int`), hook payloads, query expressions, and template calls returning `Int`. They can be used in expressions, conditions, message text, score writes, and command effect arguments where noted. A runtime value cannot be placed in a compile-time position. `bsc check` reports these mismatches.
+Runtime values come from `let` locals (including `Bool`, enum, struct, and array locals and struct fields), runtime `Int` parameters (including template parameters declared `Int`), hook payloads, query expressions, and template calls returning `Int`. They can be used in expressions, conditions, message text, score writes, and command effect arguments where noted. A runtime value cannot be placed in a compile-time position. `bsc check` reports these mismatches.
 
 ## Functions and control flow
 
@@ -751,7 +799,10 @@ To run the pack, load it into a world (or use `--level`), run `/reload`, and sta
 - Duplicate enum variants or duplicate discriminants fail, and `Int as Enum` fails at compile time when the literal value is not a discriminant of that enum.
 - A struct literal must list every declared field exactly once with matching value types: missing fields, unknown fields, duplicate fields, and wrong field types fail. A duplicate struct or field name also fails.
 - Ordered comparisons, arithmetic, and mixed comparisons on structs fail: structs support only `==` and `!=` between two values of the same struct type.
-- Struct values are runtime only: `const P = Point { x: 1 };` fails, and struct types are not allowed as function parameters or return types. A struct that directly or indirectly contains itself is rejected because arrays are not available yet.
+- Struct values are runtime only: `const P = Point { x: 1 };` fails, and struct types are not allowed as function parameters or return types. A struct that directly or indirectly contains itself is rejected, including through an `Array<T>` field; recursive structs are not supported yet.
+- Array values are runtime only: `const A = [1, 2];` is an NBT list constant, not a language array value, and array types are not allowed as function parameters or return types. In an ordinary function-call argument, `[...]` is still NBT; in array method arguments such as `concat([6, 7])` it is an array literal. Empty array literals need an annotation (`let empty: Array<Int> = [];`), and mixed element types fail.
+- Indexing a non-array value, using a non-`Int` index, calling an unknown array method, or passing the wrong type to `push`/`concat`/`remove` fails at compile time. `[]` cannot be passed where a specific `Array<T>` is expected without an annotation.
+- Out-of-bounds array indexing, indexed assignment, or `remove` is a runtime failure. Indexed assignment does not extend arrays, and `<`, `<=`, `>`, or `>=` on arrays is a compile error.
 - `let x = "text" + runtimeValue;` fails: compile-time text bindings cannot contain runtime values. Write the message expression directly in `tellraw` or `actionbar`.
 - `const x = "text" + runtimeValue;` fails the same way: text constants are compile-time only.
 - Using a text constant as an `Int`, selector, or NBT value fails; it is valid only in compile-time text positions.

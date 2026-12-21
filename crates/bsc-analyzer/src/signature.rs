@@ -309,6 +309,22 @@ fn collect_expression(
         | IntExpr::BlockNbtMatches { .. }
         | IntExpr::GameTime { .. }
         | IntExpr::GameRule { .. } => {}
+        IntExpr::ArrayLiteral { elements, .. } => {
+            for element in elements {
+                collect_value_expression(element, context, candidates);
+            }
+        }
+        IntExpr::Index { base, index, .. } => {
+            collect_expression(base, context, candidates);
+            collect_expression(index, context, candidates);
+        }
+        IntExpr::Field { base, .. } => collect_expression(base, context, candidates),
+        IntExpr::MethodCall { receiver, args, .. } => {
+            collect_expression(receiver, context, candidates);
+            for argument in args {
+                collect_value_expression(argument, context, candidates);
+            }
+        }
         IntExpr::PredicateMatches { condition, .. } => {
             collect_text_expression(condition, context, candidates);
         }
