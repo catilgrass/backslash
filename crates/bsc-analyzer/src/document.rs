@@ -10,7 +10,7 @@ use lang_frontend::{
     Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, ConstExpr, Diagnostic,
     ExecuteStmt, FnDecl, HookDecl, IntExpr, NbtExpr, ParamType, Path, PredicateExpr, Program,
     RawBlockItem, RawCommandPart, SelectExpr, SelectorValue, Span, StateDecl, Stmt, TextExpr,
-    TokenKind, ValueType, WhileStmt, codes, lex, parse,
+    TokenKind, TypeRef, ValueExpr, ValueType, WhileStmt, codes, lex, parse,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -975,13 +975,17 @@ impl<'a> Resolver<'a> {
                             ValueBucket::Anchor,
                         );
                     } else {
-                        self.walk_int_expr(&declaration.value);
+                        self.walk_value_expr(&declaration.value);
+                        let type_name = match (&declaration.ty, &declaration.value) {
+                            (Some(TypeRef::Bool), _) | (None, ValueExpr::Bool(_)) => "Bool",
+                            _ => "Int",
+                        };
                         self.define_value(
                             &declaration.name.text,
                             declaration.name.span,
                             scope_span,
                             declaration.span.end,
-                            format!("let {}: Int", declaration.name.text),
+                            format!("let {}: {type_name}", declaration.name.text),
                             ValueBucket::Value,
                         );
                     }
@@ -999,7 +1003,7 @@ impl<'a> Resolver<'a> {
                 }
                 Stmt::Assign(statement) => {
                     self.reference_value(&statement.name.text, statement.name.span);
-                    self.walk_int_expr(&statement.value);
+                    self.walk_value_expr(&statement.value);
                 }
                 Stmt::State(declaration) => {
                     self.walk_int_expr(&declaration.value);
@@ -1209,6 +1213,13 @@ impl<'a> Resolver<'a> {
         self.add_occurrence(&path.joined(), path.span, None, detail);
     }
 
+    fn walk_value_expr(&mut self, expression: &ValueExpr) {
+        match expression {
+            ValueExpr::Int(expression) => self.walk_int_expr(expression),
+            ValueExpr::Bool(condition) => self.walk_condition(condition),
+        }
+    }
+
     fn walk_int_expr(&mut self, expression: &IntExpr) {
         match expression {
             IntExpr::Literal { .. }
@@ -1396,8 +1407,8 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn anchor_spawn_args(expression: &IntExpr) -> Option<&[CallArg]> {
-        let IntExpr::Call { callee, args, .. } = expression else {
+    fn anchor_spawn_args(expression: &ValueExpr) -> Option<&[CallArg]> {
+        let ValueExpr::Int(IntExpr::Call { callee, args, .. }) = expression else {
             return None;
         };
         matches!(
@@ -1571,9 +1582,18 @@ impl<'a> Resolver<'a> {
     }
 
     fn walk_condition(&mut self, condition: &Condition) {
-        if let Condition::Compare { left, right, .. } = condition {
-            self.walk_int_expr(left);
-            self.walk_int_expr(right);
+        match condition {
+            Condition::Bool { .. } => {}
+            Condition::Compare { left, right, .. } => {
+                self.walk_int_expr(left);
+                self.walk_int_expr(right);
+            }
+            Condition::Value { expression, .. } => self.walk_int_expr(expression),
+            Condition::Not { operand, .. } => self.walk_condition(operand),
+            Condition::And { left, right, .. } | Condition::Or { left, right, .. } => {
+                self.walk_condition(left);
+                self.walk_condition(right);
+            }
         }
     }
 }

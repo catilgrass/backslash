@@ -43,6 +43,7 @@ EXPECTED_SCORES = {
     "marker_y": 100,
     "marker_removed": 1,
     "done": 1,
+    "bool_result": 43,
 }
 ERROR_MARKERS = (
     "Failed to load",

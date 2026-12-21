@@ -6,7 +6,7 @@ use lang_frontend::modules::{ModuleId, ResolvedModule};
 use lang_frontend::{
     Block, CallArgValue, CallStmt, Condition, ConstExpr, FnDecl, HookDecl, IntExpr, ParamType,
     Path, PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr, SelectorValue, Span,
-    Stmt, TextExpr, ValueType, lex, parse_module,
+    Stmt, TextExpr, ValueExpr, ValueType, lex, parse_module,
 };
 
 /// One active call signature with parameter labels and the active parameter.
@@ -168,11 +168,13 @@ fn collect_statement(
 ) {
     match statement {
         Stmt::Const(declaration) => collect_const_expr(&declaration.value, context, candidates),
-        Stmt::Let(declaration) => collect_expression(&declaration.value, context, candidates),
+        Stmt::Let(declaration) => collect_value_expression(&declaration.value, context, candidates),
         Stmt::LetText(declaration) => {
             collect_text_expression(&declaration.value, context, candidates);
         }
-        Stmt::Assign(declaration) => collect_expression(&declaration.value, context, candidates),
+        Stmt::Assign(declaration) => {
+            collect_value_expression(&declaration.value, context, candidates);
+        }
         Stmt::State(declaration) => collect_expression(&declaration.value, context, candidates),
         Stmt::Await(await_statement) => {
             if let Some((label, parameters)) = context.signature_for_path(&await_statement.callee) {
@@ -344,14 +346,36 @@ fn collect_expression(
     }
 }
 
+fn collect_value_expression(
+    expression: &ValueExpr,
+    context: &SignatureContext<'_>,
+    candidates: &mut Vec<Candidate>,
+) {
+    match expression {
+        ValueExpr::Int(expression) => collect_expression(expression, context, candidates),
+        ValueExpr::Bool(condition) => collect_condition(condition, context, candidates),
+    }
+}
+
 fn collect_condition(
     condition: &Condition,
     context: &SignatureContext<'_>,
     candidates: &mut Vec<Candidate>,
 ) {
-    if let Condition::Compare { left, right, .. } = condition {
-        collect_expression(left, context, candidates);
-        collect_expression(right, context, candidates);
+    match condition {
+        Condition::Bool { .. } => {}
+        Condition::Compare { left, right, .. } => {
+            collect_expression(left, context, candidates);
+            collect_expression(right, context, candidates);
+        }
+        Condition::Value { expression, .. } => {
+            collect_expression(expression, context, candidates);
+        }
+        Condition::Not { operand, .. } => collect_condition(operand, context, candidates),
+        Condition::And { left, right, .. } | Condition::Or { left, right, .. } => {
+            collect_condition(left, context, candidates);
+            collect_condition(right, context, candidates);
+        }
     }
 }
 

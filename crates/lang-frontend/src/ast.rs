@@ -770,7 +770,7 @@ pub enum CompareOp {
     Ne,
 }
 
-/// A compile-time or runtime conditional expression.
+/// A boolean expression used by conditions and boolean locals.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Condition {
     /// A literal `true` or `false`.
@@ -780,14 +780,46 @@ pub enum Condition {
         /// Source span.
         span: Span,
     },
-    /// An integer comparison.
+    /// A comparison of two runtime scalar expressions.
     Compare {
-        /// Left integer expression.
+        /// Left expression.
         left: IntExpr,
         /// Comparison operator.
         op: CompareOp,
-        /// Right integer expression.
+        /// Right expression.
         right: IntExpr,
+        /// Source span.
+        span: Span,
+    },
+    /// A bare runtime expression whose type must be `Bool`.
+    Value {
+        /// Runtime expression.
+        expression: IntExpr,
+        /// Source span.
+        span: Span,
+    },
+    /// Logical negation.
+    Not {
+        /// Operand.
+        operand: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
+    /// Short-circuiting conjunction.
+    And {
+        /// Left operand.
+        left: Box<Self>,
+        /// Right operand.
+        right: Box<Self>,
+        /// Source span.
+        span: Span,
+    },
+    /// Short-circuiting disjunction.
+    Or {
+        /// Left operand.
+        left: Box<Self>,
+        /// Right operand.
+        right: Box<Self>,
         /// Source span.
         span: Span,
     },
@@ -798,7 +830,12 @@ impl Condition {
     #[must_use]
     pub const fn span(&self) -> Span {
         match self {
-            Self::Bool { span, .. } | Self::Compare { span, .. } => *span,
+            Self::Bool { span, .. }
+            | Self::Compare { span, .. }
+            | Self::Value { span, .. }
+            | Self::Not { span, .. }
+            | Self::And { span, .. }
+            | Self::Or { span, .. } => *span,
         }
     }
 }
@@ -816,15 +853,46 @@ pub struct IfStmt {
     pub span: Span,
 }
 
-/// A `let name = expression;` declaration.
+/// A `let name[: Type] = expression;` declaration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LetStmt {
     /// Variable name.
     pub name: Name,
-    /// Runtime integer initializer.
-    pub value: IntExpr,
+    /// Optional explicit type annotation.
+    pub ty: Option<TypeRef>,
+    /// Runtime initializer.
+    pub value: ValueExpr,
     /// Span of the whole statement.
     pub span: Span,
+}
+
+/// Surface type annotation for runtime scalar locals.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TypeRef {
+    /// Runtime 32-bit integer.
+    Int,
+    /// Runtime boolean.
+    Bool,
+}
+
+/// A runtime value expression.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ValueExpr {
+    /// An integer expression.
+    Int(IntExpr),
+    /// A boolean expression.
+    Bool(Condition),
+}
+
+impl ValueExpr {
+    /// Returns the source span of the expression.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Int(expression) => expression.span(),
+            Self::Bool(expression) => expression.span(),
+        }
+    }
 }
 
 /// A compile-time text local declaration such as `let msg = "value: " + value;`.
@@ -843,8 +911,8 @@ pub struct LetTextStmt {
 pub struct AssignStmt {
     /// Assigned variable name.
     pub name: Name,
-    /// Runtime integer value.
-    pub value: IntExpr,
+    /// Runtime value.
+    pub value: ValueExpr,
     /// Span of the whole statement.
     pub span: Span,
 }

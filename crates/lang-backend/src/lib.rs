@@ -830,10 +830,11 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::GameTime
         | AnalyzedIntExpr::GameRule { .. } => true,
         AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) => false,
-        AnalyzedIntExpr::Neg(inner) => uses_player_health(inner),
-        AnalyzedIntExpr::Binary { left, right, .. } => {
-            uses_player_health(left) || uses_player_health(right)
-        }
+        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => uses_player_health(inner),
+        AnalyzedIntExpr::Binary { left, right, .. }
+        | AnalyzedIntExpr::Compare { left, right, .. }
+        | AnalyzedIntExpr::And(left, right)
+        | AnalyzedIntExpr::Or(left, right) => uses_player_health(left) || uses_player_health(right),
         AnalyzedIntExpr::Call { arguments, .. } => arguments.iter().any(uses_player_health),
     }
 }
@@ -1797,6 +1798,97 @@ fn render_text_components(
     components
 }
 
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn emit_boolean_expression(
+    lines: &mut Vec<String>,
+    program: &Program,
+    expression: &AnalyzedIntExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    match expression {
+        AnalyzedIntExpr::Compare { op, left, right } => {
+            let left =
+                emit_int_expression(lines, program, left, function, objective, next_temp, false);
+            let right =
+                emit_int_expression(lines, program, right, function, objective, next_temp, false);
+            if let (Operand::Literal(left), Operand::Literal(right)) = (&left, &right) {
+                return Operand::Literal(i32::from(compare_literal_ints(*op, *left, *right)));
+            }
+            let left = materialize(lines, left, function, objective, next_temp);
+            let right = materialize(lines, right, function, objective, next_temp);
+            let destination = allocate_temp(next_temp, function);
+            lines.push(format!(
+                "scoreboard players set {destination} {objective} 0"
+            ));
+            let test = match op {
+                CompareOp::Lt => format!("if score {left} {objective} < {right} {objective}"),
+                CompareOp::Le => format!("if score {left} {objective} <= {right} {objective}"),
+                CompareOp::Gt => format!("if score {left} {objective} > {right} {objective}"),
+                CompareOp::Ge => format!("if score {left} {objective} >= {right} {objective}"),
+                CompareOp::Eq => format!("if score {left} {objective} = {right} {objective}"),
+                CompareOp::Ne => format!("unless score {left} {objective} = {right} {objective}"),
+            };
+            lines.push(format!(
+                "execute {test} run scoreboard players set {destination} {objective} 1"
+            ));
+            Operand::Temp(destination)
+        }
+        AnalyzedIntExpr::Not(inner) => {
+            let inner =
+                emit_int_expression(lines, program, inner, function, objective, next_temp, false);
+            if let Operand::Literal(value) = inner {
+                return Operand::Literal(i32::from(value == 0));
+            }
+            let inner = materialize(lines, inner, function, objective, next_temp);
+            let destination = allocate_temp(next_temp, function);
+            lines.push(format!(
+                "scoreboard players set {destination} {objective} 0"
+            ));
+            lines.push(format!(
+                "execute if score {inner} {objective} matches 0 run scoreboard players set {destination} {objective} 1"
+            ));
+            Operand::Temp(destination)
+        }
+        AnalyzedIntExpr::And(left, right) | AnalyzedIntExpr::Or(left, right) => {
+            let is_and = matches!(expression, AnalyzedIntExpr::And(..));
+            let left =
+                emit_int_expression(lines, program, left, function, objective, next_temp, false);
+            let right =
+                emit_int_expression(lines, program, right, function, objective, next_temp, false);
+            if let (Operand::Literal(left), Operand::Literal(right)) = (&left, &right) {
+                let value = if is_and {
+                    *left != 0 && *right != 0
+                } else {
+                    *left != 0 || *right != 0
+                };
+                return Operand::Literal(i32::from(value));
+            }
+            let left = materialize(lines, left, function, objective, next_temp);
+            let right = materialize(lines, right, function, objective, next_temp);
+            let destination = allocate_temp(next_temp, function);
+            lines.push(format!(
+                "scoreboard players set {destination} {objective} 0"
+            ));
+            if is_and {
+                lines.push(format!(
+                    "execute if score {left} {objective} matches 1 if score {right} {objective} matches 1 run scoreboard players set {destination} {objective} 1"
+                ));
+            } else {
+                lines.push(format!(
+                    "execute if score {left} {objective} matches 1 run scoreboard players set {destination} {objective} 1"
+                ));
+                lines.push(format!(
+                    "execute if score {right} {objective} matches 1 run scoreboard players set {destination} {objective} 1"
+                ));
+            }
+            Operand::Temp(destination)
+        }
+        _ => unreachable!("emit_boolean_expression only handles boolean expressions"),
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn emit_int_expression(
     lines: &mut Vec<String>,
@@ -1969,6 +2061,12 @@ fn emit_int_expression(
                 "scoreboard players operation {destination} {objective} = {result} {target_objective}"
             ));
             Operand::Holder(destination)
+        }
+        AnalyzedIntExpr::Compare { .. }
+        | AnalyzedIntExpr::Not(_)
+        | AnalyzedIntExpr::And(_, _)
+        | AnalyzedIntExpr::Or(_, _) => {
+            emit_boolean_expression(lines, program, expression, function, objective, next_temp)
         }
     }
 }
@@ -2359,14 +2457,25 @@ fn emit_int_expression_optimized(
             ));
             Operand::Temp(destination)
         }
+        AnalyzedIntExpr::Compare { .. }
+        | AnalyzedIntExpr::Not(_)
+        | AnalyzedIntExpr::And(_, _)
+        | AnalyzedIntExpr::Or(_, _) => own_operand(emit_boolean_expression(
+            lines, program, expression, function, objective, next_temp,
+        )),
     }
 }
 
 fn expression_reads_local(expression: &AnalyzedIntExpr, slot: u32) -> bool {
     match expression {
         AnalyzedIntExpr::Local(candidate) => *candidate == slot,
-        AnalyzedIntExpr::Neg(inner) => expression_reads_local(inner, slot),
-        AnalyzedIntExpr::Binary { left, right, .. } => {
+        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
+            expression_reads_local(inner, slot)
+        }
+        AnalyzedIntExpr::Binary { left, right, .. }
+        | AnalyzedIntExpr::Compare { left, right, .. }
+        | AnalyzedIntExpr::And(left, right)
+        | AnalyzedIntExpr::Or(left, right) => {
             expression_reads_local(left, slot) || expression_reads_local(right, slot)
         }
         AnalyzedIntExpr::Call { arguments, .. } => arguments
@@ -2379,8 +2488,13 @@ fn expression_reads_local(expression: &AnalyzedIntExpr, slot: u32) -> bool {
 fn expression_contains_call(expression: &AnalyzedIntExpr) -> bool {
     match expression {
         AnalyzedIntExpr::Call { .. } => true,
-        AnalyzedIntExpr::Neg(inner) => expression_contains_call(inner),
-        AnalyzedIntExpr::Binary { left, right, .. } => {
+        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
+            expression_contains_call(inner)
+        }
+        AnalyzedIntExpr::Binary { left, right, .. }
+        | AnalyzedIntExpr::Compare { left, right, .. }
+        | AnalyzedIntExpr::And(left, right)
+        | AnalyzedIntExpr::Or(left, right) => {
             expression_contains_call(left) || expression_contains_call(right)
         }
         _ => false,
@@ -2390,8 +2504,13 @@ fn expression_contains_call(expression: &AnalyzedIntExpr) -> bool {
 fn expression_observes_scores(expression: &AnalyzedIntExpr) -> bool {
     match expression {
         AnalyzedIntExpr::PredicateMatches { .. } | AnalyzedIntExpr::EntityCount { .. } => true,
-        AnalyzedIntExpr::Neg(inner) => expression_observes_scores(inner),
-        AnalyzedIntExpr::Binary { left, right, .. } => {
+        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
+            expression_observes_scores(inner)
+        }
+        AnalyzedIntExpr::Binary { left, right, .. }
+        | AnalyzedIntExpr::Compare { left, right, .. }
+        | AnalyzedIntExpr::And(left, right)
+        | AnalyzedIntExpr::Or(left, right) => {
             expression_observes_scores(left) || expression_observes_scores(right)
         }
         AnalyzedIntExpr::Call { arguments, .. } => arguments.iter().any(expression_observes_scores),
@@ -2808,8 +2927,13 @@ impl ScoreTarget<'_> {
             return true;
         }
         match expression {
-            AnalyzedIntExpr::Neg(inner) => self.expression_reads(inner),
-            AnalyzedIntExpr::Binary { left, right, .. } => {
+            AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
+                self.expression_reads(inner)
+            }
+            AnalyzedIntExpr::Binary { left, right, .. }
+            | AnalyzedIntExpr::Compare { left, right, .. }
+            | AnalyzedIntExpr::And(left, right)
+            | AnalyzedIntExpr::Or(left, right) => {
                 self.expression_reads(left) || self.expression_reads(right)
             }
             AnalyzedIntExpr::Call { arguments, .. } => arguments

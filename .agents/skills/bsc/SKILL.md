@@ -151,7 +151,7 @@ The workspace version lives in `[workspace.package] version` of `Cargo.toml`. Th
 - Raw interpolation `{{ expression }}` evaluates compile-time Selector, Text, and Int values from constants, compile-time text bindings, and template compile-time parameters. Text is rendered with the selected profile's text-component encoding; runtime locals, runtime bindings, `self`, and NBT values are rejected. The NbtPath and Position parameter types and their interpolation remain pending from the template phase.
 - `proc { ... };` injects decoded literal text using `\}` and `\\` escapes and skips BSL lexing, target checks, and interpolation. Interior source line breaks, indentation, and spaces are preserved. It lowers to IR `Operation::Proc`, is serialized as `proc text=...` in BSLIR v3, emits literal function lines, and is treated as a raw-like optimization barrier by both optimizers. It deliberately does not set `has_opaque_function_calls`, and link-time module pruning does not analyze proc content, so functions referenced only from proc text can be pruned. Nested proc items inside a raw block need no extra semicolon.
 - Linker rewriting and document queries walk raw interpolation expressions. Raw/proc tests live in `crates/lang-frontend/tests/raw_proc.rs`, `crates/ir/tests/raw_proc.rs`, `crates/bsc-analyzer/tests/raw_proc.rs`, and the document-query tests. The old raw validator/appearance tests were removed after their relevant guard cases moved into the raw/proc test files.
-- LSP keyword completions include `raw` and `proc`, but the tree-sitter/TextMate grammars and semantic-token classifier do not yet highlight raw or proc blocks. Document queries still resolve interpolation occurrences, and formatting leaves raw block bodies untouched.
+- LSP keyword completions include `raw` and `proc`, but the tree-sitter/TextMate grammars and semantic-token classifier do not yet highlight raw or proc blocks. Document queries still resolve interpolation occurrences, and formatting leaves raw block bodies untouched. Bool local syntax and `Bool` type names are not yet mapped to dedicated semantic-token kinds.
 
 ## CLI and help
 
@@ -179,6 +179,8 @@ Command results use stdout; diagnostics, errors, and runtime logs use stderr. Ma
 - Compiler core crates stay independent of Node, editor APIs, and UI frameworks. Shared Rust dependency versions use `[workspace.dependencies]`; `dev/` and `vscode/` stay outside the root Cargo workspace.
 
 ## Language and runtime
+
+- Runtime `Bool` locals share scoreboard slots with `Int`, using 1 for `true` and 0 for `false`. Conditions accept `Bool` expressions with `!`, `&&`, `||`, and parentheses; comparisons produce `Bool` and reject mixed types. Boolean expression values lower to `AnalyzedIntExpr::Compare`, `Not`, `And`, and `Or`; simple top-level comparisons still use `AnalyzedCondition::Compare`. Enum declarations, `as` conversions, structs, arrays, traits, and non-`Int` function parameters or returns remain pending Phase 1 work.
 
 New syntax and runtime behavior use general language primitives lowered by `lang-backend`. A dedicated primitive is justified when the same need appears in at least 8 of 10 scripts; otherwise compose existing primitives in scripts or libraries.
 

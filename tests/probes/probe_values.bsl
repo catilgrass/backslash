@@ -1,4 +1,19 @@
 namespace probe;
+use std.exe;
+
+fn bool_probe_value() -> Int {
+    let x = 2;
+    let flag = x < 5 && !(x == 0);
+    let result = 0;
+    if flag { result = 40; };
+    let count = 0;
+    let keep = true;
+    while keep && count < 3 {
+        count = count + 1;
+        if count == 3 { keep = false; };
+    };
+    return result + count;
+}
 
 fn main() {
     raw {
@@ -26,5 +41,10 @@ fn main() {
         kill @e[type=minecraft:marker,tag=bsc-probe-marker];
         execute unless entity @e[type=minecraft:marker,tag=bsc-probe-marker,limit=1] run scoreboard players set #marker_removed bsc.probe 1;
         scoreboard players set #done bsc.probe 1;
+    };
+    let computed = bool_probe_value();
+    set_global_score("bool_probe_result", computed);
+    raw {
+        execute store result score #bool_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.bool_probe_result;
     };
 }

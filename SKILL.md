@@ -97,15 +97,15 @@ Rust-shaped forms:
 
 - Function declarations and calls: `fn name(value: Int) -> Int { ... }`, `fn name() { ... }`, `pub fn`, and `name(1)`.
 - Braces, `//` comments, and semicolons at statement boundaries.
-- `let x = expression;`, assignment `x = expression;`, `if condition { ... } else { ... }`, and `while condition { ... }`.
+- `let x = expression;` or `let x: Bool = expression;`, assignment `x = expression;`, `if condition { ... } else { ... }`, and `while condition { ... }`. Runtime locals can be `Int` or `Bool`; `Bool` locals support `true`, `false`, `!`, `&&`, `||`, comparisons, and parentheses.
 - Integer expressions with `+`, `-`, `*`, `/`, `%`, parentheses, and comparisons.
 - Top-level `const` and `use` declarations.
 
 Important differences from Rust:
 
 - The root source file starts with `namespace <name>;`, then its `use` declarations, then items. Exactly one `fn main()` is required in the root source; it has no parameters and no return value. Included module files must not declare `main`; see Source modules.
-- Return types are `Int` and `Void`. Template parameter types can also be `Selector`, `Text`, and `const Int`; these are parameter types only, because locals still have no type annotations. There is no `bool`, `String`, float, tuple, array, slice, reference, lifetime, ownership or borrowing system, struct, enum, trait, generic type parameter, or `impl`. Templates use compile-time value parameters, not Rust-style type generics.
-- `if` and `while` conditions are one comparison without parentheses: `if count > 0`, not `if (count > 0)`. There are no `&&`, `||`, or `!` boolean expressions in `if` or `while`; nest `if` blocks instead. Selector predicates use `&&` and are a separate form.
+- Return types are `Int` and `Void`; ordinary parameters are `Int`. Template parameter types can also be `Selector`, `Text`, and `const Int`. Runtime locals can be `Int` or `Bool`; `Bool` is not yet allowed as a function parameter or return type. There is no `String`, float, tuple, array, slice, reference, lifetime, ownership or borrowing system, struct, enum, trait, generic type parameter, or `impl`. Templates use compile-time value parameters, not Rust-style type generics.
+- `if` and `while` conditions are `Bool` expressions. Comparisons from `<`, `<=`, `>`, `>=`, `==`, and `!=` produce `Bool`; combine them with `!`, `&&`, `||`, and parentheses. Selector predicates use `&&` and are a separate form.
 - `if` and `while` are statements, not expressions. There is no `match`, `for`, `loop`, `break`, or `continue`. A `while` stops after 1000 iterations per entry.
 - `return` is allowed only in pure `fn ... -> Int` functions and only at the top level of the function, not inside `if` or `while`. Recursion is rejected.
 - There is no `mut`, and a new declaration cannot shadow a visible name. Runtime locals are assigned with `name = expression;`.
@@ -197,9 +197,9 @@ Modules do not have to use the root namespace. A file `util.bsl` containing `nam
 ## Values, variables, and text
 
 - `Int` is the integer type used in arithmetic and comparisons. `Void` denotes no return value. Integer expressions use decimal literals, constants, runtime locals, function parameters, pure function calls, and runtime queries. They support unary `-` and binary `+`, `-`, `*`, `/`, `%`, parentheses, and Rust-like precedence. There are no bitwise or boolean operators in integer expressions.
-- A condition for `if` or `while` is either `true`, `false`, or exactly one comparison from `<`, `<=`, `>`, `>=`, `==`, or `!=` between two `Int` expressions. Do not wrap the condition in parentheses. To combine conditions, nest `if` blocks. `else if` is allowed.
+- `Bool` is the boolean type for conditions and runtime locals. Its literal values are `true` and `false`. Comparisons from `<`, `<=`, `>`, `>=`, `==`, and `!=` between two expressions of the same type produce `Bool`; `!`, `&&`, `||`, and parentheses combine `Bool` expressions. `if` and `while` conditions must be `Bool`, and there is no implicit conversion between `Int` and `Bool`. Comparisons bind tighter than `&&`, which binds tighter than `||`; `!` negates the condition that follows it. `else if` is allowed.
 - `const NAME = value;` declares a compile-time value. The value may be an `Int` expression, a selector (`@a` or `select(...)`), an NBT literal, or a compile-time text expression. `const` can appear at top level or inside a function or hook.
-- `let name = <int expression>;` declares a runtime `Int`. Assign to it with `name = <int expression>;`. There is no `mut`, no type annotation, and no shadowing. Names are block-scoped.
+- `let name = <int expression>;` declares a runtime `Int`. `let name = <bool expression>;` or `let name: Bool = <bool expression>;` declares a runtime `Bool`; `let name: Int = <int expression>;` is also accepted. Assign to it with `name = <same-type expression>;`. There is no `mut` and no shadowing. Names are block-scoped.
 - `let name = <compile-time text expression>;` and `const NAME = <compile-time text expression>;` bind compile-time text. The initializer starts with a string literal or a `json` object/array literal; further `+` operands may be compile-time text or compile-time integers. A text constant may be used as a complete text argument to `tellraw`, `actionbar`, or an `mc_*` wrapper, as the `predicate_matches` argument, or after a string or JSON literal in a text expression. Text bindings and text constants are compile-time values only: they cannot contain runtime values, cannot be stored as runtime strings, and cannot be reassigned.
 - `json { ... }` and `json [ ... ]` are explicit compile-time JSON literals. The body is strict JSON: object keys and strings are double-quoted, and comments and trailing commas are rejected. JSON escapes such as `\"`, `\\`, `\n`, and `\uXXXX` work inside the literal, and the original formatting is preserved.
 - Use the `json` prefix. A bare `{ ... }` or `[ ... ]` is an NBT literal, not JSON. JSON literals are compile-time text, not NBT values, and can be used in the text positions above, including text constants, text bindings, text concatenations, and the `predicate_matches` argument. JSON arrays are text data, not a language array type.
@@ -669,8 +669,8 @@ To run the pack, load it into a world (or use `--level`), run `/reload`, and sta
 - `tellraw`, `actionbar`, `play_sound`, `fill_relative`, `translate`, and the `set_*_score` functions are unavailable: add `use std.exe;` or use the fully qualified `std.exe.<name>` spelling.
 - `wait` is unavailable: add `use std.time;` or use `await std.time.wait(...)`. Under `--no-std`, `wait` remains unavailable even with a replacement `std.time` module.
 - Standard APIs are unavailable with `--no-std`: embedded standard modules (including generated `std.minecraft_*` constant modules) and built-in standard APIs are disabled. Supply explicit modules declaring `namespace std;` with `--include`, or omit `--no-std`.
-- `if (x > 0)` fails: write `if x > 0`. `if` and `while` conditions take no parentheses.
-- `if a && b` or `if a || b` fails: nest conditions with separate `if` blocks. `&&` is valid only inside a `select` predicate.
+- `if 1 { ... }` or `let flag: Bool = 1;` fails: conditions and `Bool` locals require `Bool` expressions, with no implicit conversion from `Int`.
+- `if (x > 0)` and `if a && b` are valid: parenthesized and combined `Bool` conditions are supported. Use `!` to negate a condition.
 - `let x = "text" + runtimeValue;` fails: compile-time text bindings cannot contain runtime values. Write the message expression directly in `tellraw` or `actionbar`.
 - `const x = "text" + runtimeValue;` fails the same way: text constants are compile-time only.
 - Using a text constant as an `Int`, selector, or NBT value fails; it is valid only in compile-time text positions.

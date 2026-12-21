@@ -527,6 +527,69 @@ fn typed_function_type_errors_are_reported() {
 }
 
 #[test]
+fn bool_locals_conditions_and_arithmetic_parentheses_are_analyzed() {
+    let source = "\
+namespace ns;
+fn main() {
+    let x = (1 + 2) * 3;
+    let a = true;
+    let b = x < 12;
+    let c: Bool = a && b;
+    let d = !c || (x == 9);
+    if d && a { x = x + 1; };
+    let flag: Bool = false;
+    while flag { flag = true; };
+}";
+    let result = analyze_source(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let analyzed = result.analyzed.unwrap_or_else(|| unreachable!());
+    let main = analyzed.main_function();
+    assert_eq!(main.local_count, 6);
+    let AnalyzedStmt::If { condition, .. } = &main.statements[5] else {
+        unreachable!("expected if statement");
+    };
+    assert!(matches!(
+        condition,
+        lang_frontend::AnalyzedCondition::Compare { .. }
+    ));
+    let AnalyzedStmt::While {
+        condition, body, ..
+    } = &main.statements[7]
+    else {
+        unreachable!("expected while statement");
+    };
+    assert!(matches!(
+        condition,
+        lang_frontend::AnalyzedCondition::Compare { .. }
+    ));
+    assert_eq!(body.len(), 1);
+}
+
+#[test]
+fn bool_type_errors_are_reported() {
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() { let x = 1; if x {} }"),
+        vec![codes::INVALID_ARGUMENT]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() { let b: Bool = 1; }"),
+        vec![codes::INVALID_ARGUMENT]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() { let b = true; b = 1; }"),
+        vec![codes::INVALID_ARGUMENT]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() { while 1 {} }"),
+        vec![codes::INVALID_ARGUMENT]
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn main() { let x = 1; if true && x {} }"),
+        vec![codes::INVALID_ARGUMENT]
+    );
+}
+
+#[test]
 fn while_conditions_and_body_scopes_are_analyzed() {
     let source = "\
 namespace ns;

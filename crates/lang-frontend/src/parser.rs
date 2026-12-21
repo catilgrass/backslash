@@ -6,8 +6,8 @@ use crate::ast::{
     HookDimensionFilter, HookTextFilter, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name,
     NbtEntry, NbtExpr, NearestBlockTarget, Param, ParamType, Path, PredicateExpr, ProcStmt,
     Program, RawBlock, RawBlockItem, RawCommand, RawCommandPart, ReturnStmt, SelectExpr,
-    SelectorValue, StatHookSpec, StateDecl, Stmt, TargetBlockTarget, TextExpr, UseDecl, ValueType,
-    WhileStmt,
+    SelectorValue, StatHookSpec, StateDecl, Stmt, TargetBlockTarget, TextExpr, TypeRef, UseDecl,
+    ValueExpr, ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{
@@ -1461,11 +1461,31 @@ impl<'tokens> Parser<'tokens> {
         let start = self.current().span;
         self.bump();
         let name = self.expect_name("a variable name after `let`")?;
+        let ty = if self.eat_kind(&TokenKind::Colon) {
+            let type_name = self.expect_name("`Int` or `Bool` after `:`")?;
+            match type_name.text.as_str() {
+                "Int" => Some(TypeRef::Int),
+                "Bool" => Some(TypeRef::Bool),
+                _ => {
+                    self.error(
+                        codes::SYNTAX,
+                        type_name.span,
+                        format!(
+                            "unknown local type `{}`; expected `Int` or `Bool`",
+                            type_name.text
+                        ),
+                    );
+                    return None;
+                }
+            }
+        } else {
+            None
+        };
         if !self.expect_kind(&TokenKind::Equal, "`=` after the variable name") {
             self.skip_to_statement_end();
             return None;
         }
-        if self.is_text_literal_start() {
+        if ty.is_none() && self.is_text_literal_start() {
             let Some(value) = self.parse_text_expr() else {
                 self.skip_to_statement_end();
                 return None;
@@ -1478,7 +1498,7 @@ impl<'tokens> Parser<'tokens> {
                 span: start.join(before_semicolon),
             }));
         }
-        let Some(value) = self.parse_int_expr() else {
+        let Some(value) = self.parse_value_expr() else {
             self.skip_to_statement_end();
             return None;
         };
@@ -1486,6 +1506,7 @@ impl<'tokens> Parser<'tokens> {
         self.expect_semicolon("after the let declaration");
         Some(Stmt::Let(LetStmt {
             name,
+            ty,
             value,
             span: start.join(before_semicolon),
         }))
@@ -1498,7 +1519,7 @@ impl<'tokens> Parser<'tokens> {
             self.skip_to_statement_end();
             return None;
         }
-        let Some(value) = self.parse_int_expr() else {
+        let Some(value) = self.parse_value_expr() else {
             self.skip_to_statement_end();
             return None;
         };
@@ -1509,6 +1530,19 @@ impl<'tokens> Parser<'tokens> {
             value,
             span: start.join(before_semicolon),
         })
+    }
+
+    fn parse_value_expr(&mut self) -> Option<ValueExpr> {
+        let condition = self.parse_bool_expr()?;
+        if let Condition::Value {
+            expression,
+            span: _,
+        } = condition
+        {
+            Some(ValueExpr::Int(expression))
+        } else {
+            Some(ValueExpr::Bool(condition))
+        }
     }
 
     fn parse_if(&mut self) -> Option<IfStmt> {
@@ -2252,6 +2286,127 @@ impl<'tokens> Parser<'tokens> {
     }
 
     fn parse_condition(&mut self) -> Option<Condition> {
+        let condition = self.parse_bool_expr()?;
+        Some(condition)
+    }
+
+    fn parse_bool_expr(&mut self) -> Option<Condition> {
+        let mut left = self.parse_bool_and()?;
+        while self.eat_kind(&TokenKind::OrOr) {
+            let right = self.parse_bool_and()?;
+            let span = left.span().join(right.span());
+            left = Condition::Or {
+                left: Box::new(left),
+                right: Box::new(right),
+                span,
+            };
+        }
+        Some(left)
+    }
+
+    fn parse_bool_and(&mut self) -> Option<Condition> {
+        let mut left = self.parse_bool_not()?;
+        while self.eat_kind(&TokenKind::AmpAmp) {
+            let right = self.parse_bool_not()?;
+            let span = left.span().join(right.span());
+            left = Condition::And {
+                left: Box::new(left),
+                right: Box::new(right),
+                span,
+            };
+        }
+        Some(left)
+    }
+
+    fn parse_bool_not(&mut self) -> Option<Condition> {
+        if self.check_kind(&TokenKind::Bang) {
+            let start = self.current().span;
+            self.bump();
+            let operand = self.parse_bool_not()?;
+            let span = start.join(operand.span());
+            return Some(Condition::Not {
+                operand: Box::new(operand),
+                span,
+            });
+        }
+        self.parse_bool_comparison()
+    }
+
+    fn parse_bool_comparison(&mut self) -> Option<Condition> {
+        if self.check_kind(&TokenKind::LParen) {
+            let saved = self.position;
+            let diagnostics = self.diagnostics.len();
+            let start = self.current().span;
+            self.bump();
+            if let Some(inner) = self.parse_bool_expr()
+                && self.eat_kind(&TokenKind::RParen)
+            {
+                let end = self.previous_span();
+                if !matches!(
+                    self.current().kind,
+                    TokenKind::Star | TokenKind::Slash | TokenKind::Percent
+                ) {
+                    self.diagnostics.truncate(diagnostics);
+                    let span = start.join(end);
+                    return Some(match inner {
+                        Condition::Value { expression, .. } => Condition::Value {
+                            expression: IntExpr::Group {
+                                inner: Box::new(expression),
+                                span,
+                            },
+                            span,
+                        },
+                        other => other,
+                    });
+                }
+            }
+            self.position = saved;
+            self.diagnostics.truncate(diagnostics);
+        }
+        let left = self.parse_bool_atom()?;
+        let op = match self.current().kind {
+            TokenKind::Lt => CompareOp::Lt,
+            TokenKind::Le => CompareOp::Le,
+            TokenKind::Gt => CompareOp::Gt,
+            TokenKind::Ge => CompareOp::Ge,
+            TokenKind::EqEq => CompareOp::Eq,
+            TokenKind::NotEq => CompareOp::Ne,
+            _ => return Some(left),
+        };
+        self.bump();
+        let right = self.parse_bool_atom()?;
+        let right_expression = match right {
+            Condition::Value { expression, .. } => expression,
+            other => {
+                self.error(
+                    codes::SYNTAX,
+                    other.span(),
+                    "comparison operands must be scalar expressions",
+                );
+                return None;
+            }
+        };
+        let left_expression = match left {
+            Condition::Value { expression, .. } => expression,
+            other => {
+                self.error(
+                    codes::SYNTAX,
+                    other.span(),
+                    "comparison operands must be scalar expressions",
+                );
+                return None;
+            }
+        };
+        let span = left_expression.span().join(right_expression.span());
+        Some(Condition::Compare {
+            left: left_expression,
+            op,
+            right: right_expression,
+            span,
+        })
+    }
+
+    fn parse_bool_atom(&mut self) -> Option<Condition> {
         let start = self.current().span;
         if self.check_keyword(Keyword::True) {
             self.bump();
@@ -2267,33 +2422,9 @@ impl<'tokens> Parser<'tokens> {
                 span: start,
             });
         }
-        let left = self.parse_int_expr()?;
-        let op = match self.current().kind {
-            TokenKind::Lt => CompareOp::Lt,
-            TokenKind::Le => CompareOp::Le,
-            TokenKind::Gt => CompareOp::Gt,
-            TokenKind::Ge => CompareOp::Ge,
-            TokenKind::EqEq => CompareOp::Eq,
-            TokenKind::NotEq => CompareOp::Ne,
-            _ => {
-                let span = self.current().span;
-                self.error(
-                    codes::SYNTAX,
-                    span,
-                    "expected a comparison operator (`<`, `<=`, `>`, `>=`, `==`, or `!=`)",
-                );
-                return None;
-            }
-        };
-        self.bump();
-        let right = self.parse_int_expr()?;
-        let span = start.join(right.span());
-        Some(Condition::Compare {
-            left,
-            op,
-            right,
-            span,
-        })
+        let expression = self.parse_int_expr()?;
+        let span = expression.span();
+        Some(Condition::Value { expression, span })
     }
 
     fn parse_await(&mut self) -> Option<AwaitStmt> {

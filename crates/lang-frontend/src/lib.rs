@@ -27,8 +27,8 @@ pub use ast::{
     ConstExpr, ExecuteStmt, ExportDecl, FnDecl, HookBinding, HookDecl, IfStmt, IntExpr, IntOp,
     LetStmt, LetTextStmt, Name, NbtEntry, NbtExpr, Param, ParamType, Path, PredicateExpr, ProcStmt,
     Program, RawBlock, RawBlockItem, RawCommand, RawCommandPart, ReturnStmt, SelectExpr,
-    SelectorValue, StatHookSpec, StateDecl, Stmt, TargetBlockTarget, TextExpr, UseDecl, ValueType,
-    WhileStmt,
+    SelectorValue, StatHookSpec, StateDecl, Stmt, TargetBlockTarget, TextExpr, TypeRef, UseDecl,
+    ValueExpr, ValueType, WhileStmt,
 };
 pub use diagnostic::{Diagnostic, Severity, codes};
 pub use lexer::{Keyword, LexOutput, Token, TokenKind, lex};

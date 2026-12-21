@@ -25,8 +25,9 @@ User-visible changes to the bsc compiler and its editor clients.
 11. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants. [See details](dev/changelog/details.md#11-crates-lang-frontend-allow-strings-and-json-as-compile-time-constants)
 12. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version. [See details](dev/changelog/details.md#12-crates-lang-frontend-conditionally-compile-source-for-the-selected-backend-version)
 13. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions. [See details](dev/changelog/details.md#13-crates-lang-frontend-ir-bsc-analyzer-add-compile-time-template-functions)
-14. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting. [See details](dev/changelog/details.md#14-vscode-zed-distinguish-json-and-nbt-keys-from-values-in-editor-highlighting)
-15. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed. [See details](dev/changelog/details.md#15-vscode-zed-highlight-target-conditional-directives-in-vs-code-and-zed)
+14. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime Bool locals and compound Bool conditions. [See details](dev/changelog/details.md#14-crates-lang-frontend-ir-lang-backend-bsc-analyzer-add-runtime-bool-locals-and-compound-bool-conditions)
+15. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting. [See details](dev/changelog/details.md#15-vscode-zed-distinguish-json-and-nbt-keys-from-values-in-editor-highlighting)
+16. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed. [See details](dev/changelog/details.md#16-vscode-zed-highlight-target-conditional-directives-in-vs-code-and-zed)
 
 # 0.1.0 (2026-12-20)
 

@@ -192,8 +192,11 @@ const fn compare_ints(op: CompareOp, left: i32, right: i32) -> bool {
 
 fn simplify_expression(expression: &mut AnalyzedIntExpr) -> bool {
     let mut changed = match expression {
-        AnalyzedIntExpr::Neg(inner) => simplify_expression(inner),
-        AnalyzedIntExpr::Binary { left, right, .. } => {
+        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => simplify_expression(inner),
+        AnalyzedIntExpr::Binary { left, right, .. }
+        | AnalyzedIntExpr::Compare { left, right, .. }
+        | AnalyzedIntExpr::And(left, right)
+        | AnalyzedIntExpr::Or(left, right) => {
             let left_changed = simplify_expression(left);
             let right_changed = simplify_expression(right);
             left_changed || right_changed
@@ -223,6 +226,32 @@ fn simplified_replacement(expression: &AnalyzedIntExpr) -> Option<AnalyzedIntExp
             _ => None,
         },
         AnalyzedIntExpr::Binary { op, left, right } => simplified_binary(*op, left, right),
+        AnalyzedIntExpr::Compare { op, left, right } => match (&**left, &**right) {
+            (AnalyzedIntExpr::Literal(left), AnalyzedIntExpr::Literal(right)) => Some(
+                AnalyzedIntExpr::Literal(i32::from(compare_ints(*op, *left, *right))),
+            ),
+            _ => None,
+        },
+        AnalyzedIntExpr::Not(inner) => match &**inner {
+            AnalyzedIntExpr::Literal(value) => {
+                Some(AnalyzedIntExpr::Literal(i32::from(*value == 0)))
+            }
+            _ => None,
+        },
+        AnalyzedIntExpr::And(left, right) | AnalyzedIntExpr::Or(left, right) => {
+            let is_and = matches!(expression, AnalyzedIntExpr::And(_, _));
+            match (&**left, &**right) {
+                (AnalyzedIntExpr::Literal(left), AnalyzedIntExpr::Literal(right)) => {
+                    let value = if is_and {
+                        *left != 0 && *right != 0
+                    } else {
+                        *left != 0 || *right != 0
+                    };
+                    Some(AnalyzedIntExpr::Literal(i32::from(value)))
+                }
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -262,8 +291,11 @@ fn simplified_binary(
 fn is_side_effect_free(expression: &AnalyzedIntExpr) -> bool {
     match expression {
         AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) => true,
-        AnalyzedIntExpr::Neg(inner) => is_side_effect_free(inner),
-        AnalyzedIntExpr::Binary { left, right, .. } => {
+        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => is_side_effect_free(inner),
+        AnalyzedIntExpr::Binary { left, right, .. }
+        | AnalyzedIntExpr::Compare { left, right, .. }
+        | AnalyzedIntExpr::And(left, right)
+        | AnalyzedIntExpr::Or(left, right) => {
             is_side_effect_free(left) && is_side_effect_free(right)
         }
         _ => false,
@@ -757,8 +789,13 @@ fn collect_expression_reads(expression: &AnalyzedIntExpr, reads: &mut BTreeSet<u
         AnalyzedIntExpr::Local(slot) => {
             reads.insert(*slot);
         }
-        AnalyzedIntExpr::Neg(inner) => collect_expression_reads(inner, reads),
-        AnalyzedIntExpr::Binary { left, right, .. } => {
+        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
+            collect_expression_reads(inner, reads);
+        }
+        AnalyzedIntExpr::Binary { left, right, .. }
+        | AnalyzedIntExpr::Compare { left, right, .. }
+        | AnalyzedIntExpr::And(left, right)
+        | AnalyzedIntExpr::Or(left, right) => {
             collect_expression_reads(left, reads);
             collect_expression_reads(right, reads);
         }
@@ -969,10 +1006,13 @@ fn collect_expression_references(
                 collect_expression_references(argument, scope, block, container, references);
             }
         }
-        AnalyzedIntExpr::Neg(inner) => {
+        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
             collect_expression_references(inner, scope, block, container, references);
         }
-        AnalyzedIntExpr::Binary { left, right, .. } => {
+        AnalyzedIntExpr::Binary { left, right, .. }
+        | AnalyzedIntExpr::Compare { left, right, .. }
+        | AnalyzedIntExpr::And(left, right)
+        | AnalyzedIntExpr::Or(left, right) => {
             collect_expression_references(left, scope, block, container, references);
             collect_expression_references(right, scope, block, container, references);
         }
@@ -1443,8 +1483,13 @@ fn remap_expression(expression: &mut AnalyzedIntExpr, local_base: u32) {
         AnalyzedIntExpr::Local(slot) => {
             *slot += local_base;
         }
-        AnalyzedIntExpr::Neg(inner) => remap_expression(inner, local_base),
-        AnalyzedIntExpr::Binary { left, right, .. } => {
+        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
+            remap_expression(inner, local_base);
+        }
+        AnalyzedIntExpr::Binary { left, right, .. }
+        | AnalyzedIntExpr::Compare { left, right, .. }
+        | AnalyzedIntExpr::And(left, right)
+        | AnalyzedIntExpr::Or(left, right) => {
             remap_expression(left, local_base);
             remap_expression(right, local_base);
         }
@@ -1540,8 +1585,13 @@ fn replace_expression_call(
             }
             replaced
         }
-        AnalyzedIntExpr::Neg(inner) => replace_expression_call(inner, target, replacement),
-        AnalyzedIntExpr::Binary { left, right, .. } => {
+        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
+            replace_expression_call(inner, target, replacement)
+        }
+        AnalyzedIntExpr::Binary { left, right, .. }
+        | AnalyzedIntExpr::Compare { left, right, .. }
+        | AnalyzedIntExpr::And(left, right)
+        | AnalyzedIntExpr::Or(left, right) => {
             replace_expression_call(left, target, replacement)
                 + replace_expression_call(right, target, replacement)
         }

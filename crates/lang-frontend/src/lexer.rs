@@ -153,6 +153,8 @@ pub enum TokenKind {
     AmpAmp,
     /// `||`
     OrOr,
+    /// `!`
+    Bang,
     /// `+`
     Plus,
     /// `-`
@@ -1212,6 +1214,7 @@ const fn punctuation(character: char) -> Option<TokenKind> {
         '*' => TokenKind::Star,
         '/' => TokenKind::Slash,
         '%' => TokenKind::Percent,
+        '!' => TokenKind::Bang,
         _ => return None,
     })
 }

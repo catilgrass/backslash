@@ -5,8 +5,8 @@ use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
     ConstExpr, ExecuteStmt, FnDecl, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name,
     NbtExpr, ParamType, Path, PredicateExpr, ProcStmt, Program, RawBlock, RawBlockItem, RawCommand,
-    RawCommandPart, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, TextExpr, ValueType,
-    WhileStmt,
+    RawCommandPart, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, TextExpr, TypeRef,
+    ValueExpr, ValueType, WhileStmt,
 };
 use crate::commands;
 use crate::diagnostic::{Diagnostic, codes};
@@ -506,6 +506,21 @@ pub enum AnalyzedIntExpr {
     },
     /// Wrapping unary minus.
     Neg(Box<Self>),
+    /// Comparison producing `1` for true and `0` for false.
+    Compare {
+        /// Comparison operator.
+        op: CompareOp,
+        /// Left operand.
+        left: Box<Self>,
+        /// Right operand.
+        right: Box<Self>,
+    },
+    /// Logical negation of a `Bool` value (`0` or `1`).
+    Not(Box<Self>),
+    /// Logical conjunction of two `Bool` values.
+    And(Box<Self>, Box<Self>),
+    /// Logical disjunction of two `Bool` values.
+    Or(Box<Self>, Box<Self>),
     /// Wrapping arithmetic or guarded floor division/remainder.
     Binary {
         /// Operator.
@@ -774,6 +789,7 @@ struct Analyzer {
     top_nbt_values: BTreeMap<String, NbtValue>,
     top_nbt_state: BTreeMap<String, u8>,
     variables: BTreeMap<String, u32>,
+    bool_variables: BTreeMap<String, u32>,
     next_local: u32,
     current_function: String,
     returns_int: bool,
@@ -800,6 +816,12 @@ struct Analyzer {
     global_score_keys: BTreeSet<String>,
     predicate_conditions: Vec<String>,
     predicate_indices: BTreeMap<String, usize>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ScalarType {
+    Int,
+    Bool,
 }
 
 #[derive(Clone, Debug)]
@@ -897,9 +919,9 @@ impl<'a> TemplateBodyScan<'a> {
                 self.scan_call_args(&statement.args);
             }
             Stmt::Const(declaration) => self.scan_const_expr(&declaration.value),
-            Stmt::Let(statement) => self.scan_int_expr(&statement.value),
+            Stmt::Let(statement) => self.scan_value_expr(&statement.value),
             Stmt::LetText(statement) => self.scan_text_expr(&statement.value),
-            Stmt::Assign(statement) => self.scan_int_expr(&statement.value),
+            Stmt::Assign(statement) => self.scan_value_expr(&statement.value),
             Stmt::If(statement) => {
                 self.scan_condition(&statement.condition);
                 self.scan_block(&statement.then_branch);
@@ -954,10 +976,26 @@ impl<'a> TemplateBodyScan<'a> {
         }
     }
 
+    fn scan_value_expr(&mut self, expression: &ValueExpr) {
+        match expression {
+            ValueExpr::Int(expression) => self.scan_int_expr(expression),
+            ValueExpr::Bool(condition) => self.scan_condition(condition),
+        }
+    }
+
     fn scan_condition(&mut self, condition: &Condition) {
-        if let Condition::Compare { left, right, .. } = condition {
-            self.scan_int_expr(left);
-            self.scan_int_expr(right);
+        match condition {
+            Condition::Bool { .. } => {}
+            Condition::Compare { left, right, .. } => {
+                self.scan_int_expr(left);
+                self.scan_int_expr(right);
+            }
+            Condition::Value { expression, .. } => self.scan_int_expr(expression),
+            Condition::Not { operand, .. } => self.scan_condition(operand),
+            Condition::And { left, right, .. } | Condition::Or { left, right, .. } => {
+                self.scan_condition(left);
+                self.scan_condition(right);
+            }
         }
     }
 
@@ -1259,6 +1297,7 @@ impl Analyzer {
             top_nbt_values: BTreeMap::new(),
             top_nbt_state: BTreeMap::new(),
             variables: BTreeMap::new(),
+            bool_variables: BTreeMap::new(),
             next_local: 0,
             current_function: String::new(),
             returns_int: false,
@@ -1342,6 +1381,7 @@ impl Analyzer {
             self.local_selectors.clear();
             self.local_nbt.clear();
             self.variables.clear();
+            self.bool_variables.clear();
             self.next_local = 0;
             self.anchors.clear();
             self.next_anchor = 0;
@@ -1704,6 +1744,7 @@ impl Analyzer {
             || self.local_selectors.contains_key(&name)
             || self.local_nbt.contains_key(&name)
             || self.variables.contains_key(&name)
+            || self.bool_variables.contains_key(&name)
             || self.anchors.contains_key(&name)
             || self.top_constants.contains_key(&name)
             || self.top_texts.contains_key(&name)
@@ -1776,6 +1817,7 @@ impl Analyzer {
                 continue;
             }
             if self.variables.contains_key(name)
+                || self.bool_variables.contains_key(name)
                 || self.anchors.contains_key(name)
                 || self.local_constants.contains_key(name)
                 || self.local_selectors.contains_key(name)
@@ -1914,6 +1956,7 @@ impl Analyzer {
         };
         let function_name = format!("__bs_hook_{index}");
         let saved_variables = self.variables.clone();
+        let saved_bool_variables = self.bool_variables.clone();
         let saved_constants = self.local_constants.clone();
         let saved_texts = self.local_texts.clone();
         let saved_selectors = self.local_selectors.clone();
@@ -1932,6 +1975,7 @@ impl Analyzer {
         self.local_selectors.clear();
         self.local_nbt.clear();
         self.variables.clear();
+        self.bool_variables.clear();
         self.anchors.clear();
         self.next_local = 0;
         self.next_anchor = 0;
@@ -1965,6 +2009,7 @@ impl Analyzer {
         let local_count = self.next_local;
         let anchor_count = self.next_anchor;
         self.variables = saved_variables;
+        self.bool_variables = saved_bool_variables;
         self.local_constants = saved_constants;
         self.local_texts = saved_texts;
         self.local_selectors = saved_selectors;
@@ -2284,6 +2329,7 @@ impl Analyzer {
             return;
         }
         if self.variables.contains_key(name)
+            || self.bool_variables.contains_key(name)
             || self.anchors.contains_key(name)
             || self.local_constants.contains_key(name)
             || self.local_texts.contains_key(name)
@@ -2323,6 +2369,7 @@ impl Analyzer {
     ) -> Option<AnalyzedStmt> {
         let condition = self.analyze_condition(&statement.condition)?;
         let outer_variables = self.variables.clone();
+        let outer_bool_variables = self.bool_variables.clone();
         let outer_constants = self.local_constants.clone();
         let outer_texts = self.local_texts.clone();
         let outer_selectors = self.local_selectors.clone();
@@ -2331,6 +2378,7 @@ impl Analyzer {
         self.control_depth += 1;
         let then_branch = self.check_statements(&statement.then_branch.statements, declared);
         self.variables = outer_variables.clone();
+        self.bool_variables = outer_bool_variables.clone();
         self.local_constants = outer_constants.clone();
         self.local_texts = outer_texts.clone();
         self.local_selectors = outer_selectors.clone();
@@ -2344,6 +2392,7 @@ impl Analyzer {
             });
         self.control_depth -= 1;
         self.variables = outer_variables;
+        self.bool_variables = outer_bool_variables;
         self.local_constants = outer_constants;
         self.local_texts = outer_texts;
         self.local_selectors = outer_selectors;
@@ -2364,6 +2413,7 @@ impl Analyzer {
     ) -> Option<AnalyzedStmt> {
         let condition = self.analyze_condition(&statement.condition)?;
         let outer_variables = self.variables.clone();
+        let outer_bool_variables = self.bool_variables.clone();
         let outer_constants = self.local_constants.clone();
         let outer_texts = self.local_texts.clone();
         let outer_selectors = self.local_selectors.clone();
@@ -2373,6 +2423,7 @@ impl Analyzer {
         let body = self.check_statements(&statement.body.statements, declared);
         self.control_depth -= 1;
         self.variables = outer_variables;
+        self.bool_variables = outer_bool_variables;
         self.local_constants = outer_constants;
         self.local_texts = outer_texts;
         self.local_selectors = outer_selectors;
@@ -2413,7 +2464,7 @@ impl Analyzer {
             );
             return None;
         };
-        let value = self.analyze_runtime_expr(expression)?;
+        let value = self.analyze_int_runtime_expr(expression)?;
         Some(AnalyzedStmt::Return {
             value,
             span: statement.span,
@@ -2588,6 +2639,7 @@ impl Analyzer {
         let function = format!("__bs_block_{}", self.block_counter);
         self.block_counter += 1;
         let saved_variables = self.variables.clone();
+        let saved_bool_variables = self.bool_variables.clone();
         let saved_constants = self.local_constants.clone();
         let saved_texts = self.local_texts.clone();
         let saved_selectors = self.local_selectors.clone();
@@ -2600,6 +2652,7 @@ impl Analyzer {
         let saved_control_depth = self.control_depth;
         let saved_in_execute_block = self.in_execute_block;
         self.variables.clear();
+        self.bool_variables.clear();
         self.anchors.clear();
         self.next_local = 0;
         self.next_anchor = 0;
@@ -2623,6 +2676,7 @@ impl Analyzer {
             span: statement.span,
         });
         self.variables = saved_variables;
+        self.bool_variables = saved_bool_variables;
         self.local_constants = saved_constants;
         self.local_texts = saved_texts;
         self.local_selectors = saved_selectors;
@@ -3112,7 +3166,9 @@ impl Analyzer {
     fn selector_bound_uses_runtime_local(&self, value: &IntExpr) -> bool {
         match value {
             IntExpr::Constant(path) => {
-                path.segments.len() == 1 && self.variables.contains_key(&path.segments[0].text)
+                path.segments.len() == 1
+                    && (self.variables.contains_key(&path.segments[0].text)
+                        || self.bool_variables.contains_key(&path.segments[0].text))
             }
             IntExpr::Neg { operand, .. } => self.selector_bound_uses_runtime_local(operand),
             IntExpr::Group { inner, .. } => self.selector_bound_uses_runtime_local(inner),
@@ -3144,10 +3200,19 @@ impl Analyzer {
                 left,
                 op,
                 right,
-                span: _,
+                span,
             } => {
-                let left = self.analyze_runtime_expr(left)?;
-                let right = self.analyze_runtime_expr(right)?;
+                let (left, left_type) = self.analyze_scalar_int_expr(left)?;
+                let (right, right_type) = self.analyze_scalar_int_expr(right)?;
+                if left_type != right_type {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        "comparison operands must have the same type",
+                    );
+                    return None;
+                }
                 if let (
                     AnalyzedIntExpr::Literal(left_literal),
                     AnalyzedIntExpr::Literal(right_literal),
@@ -3165,6 +3230,140 @@ impl Analyzer {
                     right,
                 })
             }
+            _ => {
+                let value = self.analyze_bool_value(condition)?;
+                if let AnalyzedIntExpr::Literal(value) = value {
+                    Some(AnalyzedCondition::Bool(value != 0))
+                } else {
+                    Some(AnalyzedCondition::Compare {
+                        op: CompareOp::Eq,
+                        left: value,
+                        right: AnalyzedIntExpr::Literal(1),
+                    })
+                }
+            }
+        }
+    }
+
+    fn analyze_bool_value(&mut self, condition: &Condition) -> Option<AnalyzedIntExpr> {
+        match condition {
+            Condition::Bool { value, .. } => Some(AnalyzedIntExpr::Literal(i32::from(*value))),
+            Condition::Value { expression, span } => {
+                let (value, ty) = self.analyze_scalar_int_expr(expression)?;
+                if ty != ScalarType::Bool {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        "condition must be a `Bool` expression",
+                    );
+                    return None;
+                }
+                Some(value)
+            }
+            Condition::Compare {
+                left,
+                op,
+                right,
+                span,
+            } => {
+                let (left, left_type) = self.analyze_scalar_int_expr(left)?;
+                let (right, right_type) = self.analyze_scalar_int_expr(right)?;
+                if left_type != right_type {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        *span,
+                        "comparison operands must have the same type",
+                    );
+                    return None;
+                }
+                if let (
+                    AnalyzedIntExpr::Literal(left_literal),
+                    AnalyzedIntExpr::Literal(right_literal),
+                ) = (&left, &right)
+                {
+                    return Some(AnalyzedIntExpr::Literal(i32::from(compare_ints(
+                        *op,
+                        *left_literal,
+                        *right_literal,
+                    ))));
+                }
+                Some(AnalyzedIntExpr::Compare {
+                    op: *op,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                })
+            }
+            Condition::Not { operand, span: _ } => {
+                let operand = self.analyze_bool_value(operand)?;
+                if let AnalyzedIntExpr::Literal(value) = operand {
+                    Some(AnalyzedIntExpr::Literal(i32::from(value == 0)))
+                } else {
+                    Some(AnalyzedIntExpr::Not(Box::new(operand)))
+                }
+            }
+            Condition::And { left, right, .. } => {
+                let left = self.analyze_bool_value(left)?;
+                let right = self.analyze_bool_value(right)?;
+                if let (
+                    AnalyzedIntExpr::Literal(left_value),
+                    AnalyzedIntExpr::Literal(right_value),
+                ) = (&left, &right)
+                {
+                    return Some(AnalyzedIntExpr::Literal(i32::from(
+                        *left_value != 0 && *right_value != 0,
+                    )));
+                }
+                Some(AnalyzedIntExpr::And(Box::new(left), Box::new(right)))
+            }
+            Condition::Or { left, right, .. } => {
+                let left = self.analyze_bool_value(left)?;
+                let right = self.analyze_bool_value(right)?;
+                if let (
+                    AnalyzedIntExpr::Literal(left_value),
+                    AnalyzedIntExpr::Literal(right_value),
+                ) = (&left, &right)
+                {
+                    return Some(AnalyzedIntExpr::Literal(i32::from(
+                        *left_value != 0 || *right_value != 0,
+                    )));
+                }
+                Some(AnalyzedIntExpr::Or(Box::new(left), Box::new(right)))
+            }
+        }
+    }
+
+    fn bool_local_expression(&self, expression: &IntExpr) -> Option<u32> {
+        match expression {
+            IntExpr::Constant(path) if path.segments.len() == 1 => {
+                self.bool_variables.get(&path.segments[0].text).copied()
+            }
+            IntExpr::Group { inner, .. } => self.bool_local_expression(inner),
+            _ => None,
+        }
+    }
+
+    fn analyze_scalar_int_expr(
+        &mut self,
+        expression: &IntExpr,
+    ) -> Option<(AnalyzedIntExpr, ScalarType)> {
+        if let Some(slot) = self.bool_local_expression(expression) {
+            return Some((AnalyzedIntExpr::Local(slot), ScalarType::Bool));
+        }
+        self.analyze_int_runtime_expr(expression)
+            .map(|value| (value, ScalarType::Int))
+    }
+
+    fn analyze_value_expr(
+        &mut self,
+        expression: &ValueExpr,
+    ) -> Option<(AnalyzedIntExpr, ScalarType)> {
+        match expression {
+            ValueExpr::Int(expression) => self.analyze_scalar_int_expr(expression),
+            ValueExpr::Bool(condition) => self
+                .analyze_bool_value(condition)
+                .map(|value| (value, ScalarType::Bool)),
         }
     }
 
@@ -3201,6 +3400,7 @@ impl Analyzer {
             return None;
         }
         if self.variables.contains_key(name)
+            || self.bool_variables.contains_key(name)
             || self.anchors.contains_key(name)
             || self.local_constants.contains_key(name)
             || self.local_texts.contains_key(name)
@@ -3220,20 +3420,51 @@ impl Analyzer {
             );
             return None;
         }
-        if let IntExpr::Call { callee, args, .. } = &statement.value
+        if let ValueExpr::Int(IntExpr::Call { callee, args, .. }) = &statement.value
             && matches!(self.anchor_builtin(callee), Some(AnchorBuiltin::Spawn))
         {
             return self.check_anchor_spawn(statement, args);
         }
-        let value = self.analyze_runtime_expr(&statement.value)?;
+        let (value, actual) = self.analyze_value_expr(&statement.value)?;
+        let expected = statement.ty.map_or(actual, |ty| match ty {
+            TypeRef::Int => ScalarType::Int,
+            TypeRef::Bool => ScalarType::Bool,
+        });
+        if expected != actual {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.span,
+                format!(
+                    "variable `{name}` expects `{}`, found `{}`",
+                    Self::scalar_type_name(expected),
+                    Self::scalar_type_name(actual)
+                ),
+            );
+            return None;
+        }
         let slot = self.next_local;
         self.next_local += 1;
-        self.variables.insert(name.to_owned(), slot);
+        match expected {
+            ScalarType::Int => {
+                self.variables.insert(name.to_owned(), slot);
+            }
+            ScalarType::Bool => {
+                self.bool_variables.insert(name.to_owned(), slot);
+            }
+        }
         Some(AnalyzedStmt::Let {
             slot,
             value,
             span: statement.span,
         })
+    }
+
+    const fn scalar_type_name(scalar: ScalarType) -> &'static str {
+        match scalar {
+            ScalarType::Int => "Int",
+            ScalarType::Bool => "Bool",
+        }
     }
 
     fn evaluate_text_expr(&mut self, expression: &TextExpr) -> Option<String> {
@@ -3262,7 +3493,10 @@ impl Analyzer {
                         let value = self.resolve_top_nbt(name, *span)?;
                         return Some(value.to_snbt());
                     }
-                    if self.variables.contains_key(name) || self.anchors.contains_key(name) {
+                    if self.variables.contains_key(name)
+                        || self.bool_variables.contains_key(name)
+                        || self.anchors.contains_key(name)
+                    {
                         self.error(
                             codes::INVALID_ARGUMENT,
                             "type",
@@ -3298,6 +3532,7 @@ impl Analyzer {
             return None;
         }
         if self.variables.contains_key(name)
+            || self.bool_variables.contains_key(name)
             || self.anchors.contains_key(name)
             || self.local_constants.contains_key(name)
             || self.local_texts.contains_key(name)
@@ -3408,7 +3643,11 @@ impl Analyzer {
             );
             return None;
         }
-        let Some(slot) = self.variables.get(&statement.name.text).copied() else {
+        let (slot, expected) = if let Some(slot) = self.bool_variables.get(&statement.name.text) {
+            (*slot, ScalarType::Bool)
+        } else if let Some(slot) = self.variables.get(&statement.name.text) {
+            (*slot, ScalarType::Int)
+        } else {
             self.error(
                 codes::UNKNOWN_VARIABLE,
                 "name",
@@ -3417,7 +3656,21 @@ impl Analyzer {
             );
             return None;
         };
-        let value = self.analyze_runtime_expr(&statement.value)?;
+        let (value, actual) = self.analyze_value_expr(&statement.value)?;
+        if expected != actual {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                statement.span,
+                format!(
+                    "variable `{}` expects `{}`, found `{}`",
+                    statement.name.text,
+                    Self::scalar_type_name(expected),
+                    Self::scalar_type_name(actual)
+                ),
+            );
+            return None;
+        }
         Some(AnalyzedStmt::Assign {
             slot,
             value,
@@ -3426,7 +3679,16 @@ impl Analyzer {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn analyze_runtime_expr(&mut self, expression: &IntExpr) -> Option<AnalyzedIntExpr> {
+    fn analyze_int_runtime_expr(&mut self, expression: &IntExpr) -> Option<AnalyzedIntExpr> {
+        if self.bool_local_expression(expression).is_some() {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                expression.span(),
+                "expected an `Int` expression, found `Bool`",
+            );
+            return None;
+        }
         match expression {
             IntExpr::Literal { value, .. } => Some(AnalyzedIntExpr::Literal(*value)),
             IntExpr::Constant(path) => {
@@ -3453,7 +3715,7 @@ impl Analyzer {
                     .map(AnalyzedIntExpr::Literal)
             }
             IntExpr::Neg { operand, .. } => {
-                let inner = self.analyze_runtime_expr(operand)?;
+                let inner = self.analyze_int_runtime_expr(operand)?;
                 match inner {
                     AnalyzedIntExpr::Literal(value) => {
                         Some(AnalyzedIntExpr::Literal(value.wrapping_neg()))
@@ -3461,7 +3723,7 @@ impl Analyzer {
                     other => Some(AnalyzedIntExpr::Neg(Box::new(other))),
                 }
             }
-            IntExpr::Group { inner, .. } => self.analyze_runtime_expr(inner),
+            IntExpr::Group { inner, .. } => self.analyze_int_runtime_expr(inner),
             IntExpr::EntityNbtInt { path, span } => {
                 if !is_valid_nbt_path(path) {
                     self.error(
@@ -3589,8 +3851,8 @@ impl Analyzer {
                 right,
                 span,
             } => {
-                let left_value = self.analyze_runtime_expr(left)?;
-                let right_value = self.analyze_runtime_expr(right)?;
+                let left_value = self.analyze_int_runtime_expr(left)?;
+                let right_value = self.analyze_int_runtime_expr(right)?;
                 if let (
                     AnalyzedIntExpr::Literal(left_literal),
                     AnalyzedIntExpr::Literal(right_literal),
@@ -3689,7 +3951,7 @@ impl Analyzer {
                 );
                 return None;
             };
-            arguments.push(self.analyze_runtime_expr(expression)?);
+            arguments.push(self.analyze_int_runtime_expr(expression)?);
         }
         Some(AnalyzedIntExpr::Call {
             function: name.to_owned(),
@@ -4163,7 +4425,7 @@ impl Analyzer {
                         );
                         return None;
                     };
-                    arguments.push(self.analyze_runtime_expr(expression)?);
+                    arguments.push(self.analyze_int_runtime_expr(expression)?);
                 }
                 return Some(AnalyzedStmt::Call {
                     function: target.text.clone(),
@@ -4234,7 +4496,7 @@ impl Analyzer {
                         );
                         return None;
                     };
-                    TemplateArgument::RuntimeInt(self.analyze_runtime_expr(expression)?)
+                    TemplateArgument::RuntimeInt(self.analyze_int_runtime_expr(expression)?)
                 }
                 ParamType::ConstInt => {
                     let CallArgValue::Int(expression) = &argument.value else {
@@ -4295,6 +4557,7 @@ impl Analyzer {
             self.imports = template_imports;
         }
         let saved_variables = std::mem::take(&mut self.variables);
+        let saved_bool_variables = std::mem::take(&mut self.bool_variables);
         let saved_constants = std::mem::take(&mut self.local_constants);
         let saved_texts = std::mem::take(&mut self.local_texts);
         let saved_selectors = std::mem::take(&mut self.local_selectors);
@@ -4333,6 +4596,7 @@ impl Analyzer {
                 continue;
             }
             if self.variables.contains_key(parameter_name)
+                || self.bool_variables.contains_key(parameter_name)
                 || self.anchors.contains_key(parameter_name)
                 || self.local_constants.contains_key(parameter_name)
                 || self.local_texts.contains_key(parameter_name)
@@ -4411,6 +4675,7 @@ impl Analyzer {
         };
 
         self.variables = saved_variables;
+        self.bool_variables = saved_bool_variables;
         self.local_constants = saved_constants;
         self.local_texts = saved_texts;
         self.local_selectors = saved_selectors;
@@ -4621,7 +4886,10 @@ impl Analyzer {
                     if self.top_selectors.contains_key(name) {
                         return None;
                     }
-                    if self.variables.contains_key(name) || self.anchors.contains_key(name) {
+                    if self.variables.contains_key(name)
+                        || self.bool_variables.contains_key(name)
+                        || self.anchors.contains_key(name)
+                    {
                         self.error(
                             codes::INVALID_ARGUMENT,
                             "type",
@@ -5096,7 +5364,7 @@ impl Analyzer {
             );
             return None;
         };
-        let value = self.analyze_runtime_expr(expression)?;
+        let value = self.analyze_int_runtime_expr(expression)?;
         self.location_score_keys.insert(key.clone());
         Some(AnalyzedStmt::SetLocationScore {
             key,
@@ -5143,7 +5411,7 @@ impl Analyzer {
             );
             return None;
         };
-        let value = self.analyze_runtime_expr(expression)?;
+        let value = self.analyze_int_runtime_expr(expression)?;
         self.entity_score_keys.insert(key.clone());
         Some(AnalyzedStmt::SetEntityScore {
             key,
@@ -5190,7 +5458,7 @@ impl Analyzer {
             );
             return None;
         };
-        let value = self.analyze_runtime_expr(expression)?;
+        let value = self.analyze_int_runtime_expr(expression)?;
         self.global_score_keys.insert(key.clone());
         Some(AnalyzedStmt::SetGlobalScore {
             key,
@@ -5237,7 +5505,9 @@ impl Analyzer {
             IntExpr::Constant(path) => {
                 if path.segments.len() == 1 {
                     let name = path.segments[0].text.as_str();
-                    return self.variables.contains_key(name) || self.anchors.contains_key(name);
+                    return self.variables.contains_key(name)
+                        || self.bool_variables.contains_key(name)
+                        || self.anchors.contains_key(name);
                 }
                 path.segments.len() == 2
                     && path.segments[0].text == "player"
@@ -5292,7 +5562,7 @@ impl Analyzer {
                     return Some(vec![AnalyzedTextPart::Text(text)]);
                 }
                 if self.int_expr_has_runtime_value(value) {
-                    let score = self.analyze_runtime_expr(value)?;
+                    let score = self.analyze_int_runtime_expr(value)?;
                     return Some(vec![AnalyzedTextPart::Score(score)]);
                 }
                 let number = self.evaluate(value)?;
@@ -5461,6 +5731,7 @@ impl Analyzer {
                 let name = path.segments[0].text.as_str();
                 let span = argument.span;
                 if self.variables.contains_key(name)
+                    || self.bool_variables.contains_key(name)
                     || self.anchors.contains_key(name)
                     || self.hook_entity_bindings.contains(name)
                 {
@@ -6060,8 +6331,13 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
         | AnalyzedIntExpr::PredicateMatches { .. }
         | AnalyzedIntExpr::GameTime
         | AnalyzedIntExpr::GameRule { .. } => {}
-        AnalyzedIntExpr::Neg(inner) => collect_expression_call(caller, inner, calls),
-        AnalyzedIntExpr::Binary { left, right, .. } => {
+        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
+            collect_expression_call(caller, inner, calls);
+        }
+        AnalyzedIntExpr::Binary { left, right, .. }
+        | AnalyzedIntExpr::Compare { left, right, .. }
+        | AnalyzedIntExpr::And(left, right)
+        | AnalyzedIntExpr::Or(left, right) => {
             collect_expression_call(caller, left, calls);
             collect_expression_call(caller, right, calls);
         }

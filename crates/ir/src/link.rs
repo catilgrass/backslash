@@ -152,10 +152,13 @@ fn validate_expression_call_targets(
                 validate_expression_call_targets(argument, current_namespace, targets, caller)?;
             }
         }
-        AnalyzedIntExpr::Neg(inner) => {
+        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
             validate_expression_call_targets(inner, current_namespace, targets, caller)?;
         }
-        AnalyzedIntExpr::Binary { left, right, .. } => {
+        AnalyzedIntExpr::Binary { left, right, .. }
+        | AnalyzedIntExpr::Compare { left, right, .. }
+        | AnalyzedIntExpr::And(left, right)
+        | AnalyzedIntExpr::Or(left, right) => {
             validate_expression_call_targets(left, current_namespace, targets, caller)?;
             validate_expression_call_targets(right, current_namespace, targets, caller)?;
         }
@@ -402,8 +405,13 @@ fn rewrite_expression_calls(expression: &mut AnalyzedIntExpr, names: &BTreeMap<S
                 rewrite_expression_calls(argument, names);
             }
         }
-        AnalyzedIntExpr::Neg(inner) => rewrite_expression_calls(inner, names),
-        AnalyzedIntExpr::Binary { left, right, .. } => {
+        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
+            rewrite_expression_calls(inner, names);
+        }
+        AnalyzedIntExpr::Binary { left, right, .. }
+        | AnalyzedIntExpr::Compare { left, right, .. }
+        | AnalyzedIntExpr::And(left, right)
+        | AnalyzedIntExpr::Or(left, right) => {
             rewrite_expression_calls(left, names);
             rewrite_expression_calls(right, names);
         }
@@ -555,8 +563,13 @@ fn collect_expression_calls(expression: &AnalyzedIntExpr, calls: &mut BTreeSet<S
                 collect_expression_calls(argument, calls);
             }
         }
-        AnalyzedIntExpr::Neg(inner) => collect_expression_calls(inner, calls),
-        AnalyzedIntExpr::Binary { left, right, .. } => {
+        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
+            collect_expression_calls(inner, calls);
+        }
+        AnalyzedIntExpr::Binary { left, right, .. }
+        | AnalyzedIntExpr::Compare { left, right, .. }
+        | AnalyzedIntExpr::And(left, right)
+        | AnalyzedIntExpr::Or(left, right) => {
             collect_expression_calls(left, calls);
             collect_expression_calls(right, calls);
         }
@@ -647,8 +660,13 @@ fn collect_expression_resources(expression: &AnalyzedIntExpr, used: &mut UsedRes
         AnalyzedIntExpr::PredicateMatches { index } => {
             used.predicate_indices.insert(*index);
         }
-        AnalyzedIntExpr::Neg(inner) => collect_expression_resources(inner, used),
-        AnalyzedIntExpr::Binary { left, right, .. } => {
+        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
+            collect_expression_resources(inner, used);
+        }
+        AnalyzedIntExpr::Binary { left, right, .. }
+        | AnalyzedIntExpr::Compare { left, right, .. }
+        | AnalyzedIntExpr::And(left, right)
+        | AnalyzedIntExpr::Or(left, right) => {
             collect_expression_resources(left, used);
             collect_expression_resources(right, used);
         }
@@ -759,8 +777,11 @@ fn remap_expression(expression: &mut AnalyzedIntExpr, remap: &BTreeMap<usize, us
                 *index = *target;
             }
         }
-        AnalyzedIntExpr::Neg(inner) => remap_expression(inner, remap),
-        AnalyzedIntExpr::Binary { left, right, .. } => {
+        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => remap_expression(inner, remap),
+        AnalyzedIntExpr::Binary { left, right, .. }
+        | AnalyzedIntExpr::Compare { left, right, .. }
+        | AnalyzedIntExpr::And(left, right)
+        | AnalyzedIntExpr::Or(left, right) => {
             remap_expression(left, remap);
             remap_expression(right, remap);
         }

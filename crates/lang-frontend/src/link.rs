@@ -8,7 +8,7 @@
 use crate::ast::{
     Block, CallArgValue, CallStmt, Condition, ConstExpr, ExecuteStmt, FnDecl, HookDecl, IntExpr,
     Name, NbtExpr, Path, PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr,
-    SelectorValue, Stmt, TextExpr,
+    SelectorValue, Stmt, TextExpr, ValueExpr,
 };
 use crate::commands;
 use crate::conditional;
@@ -674,13 +674,13 @@ impl RewriteContext<'_> {
             }
             Stmt::Let(variable) => {
                 self.check_local_conflict(&variable.name, LocalKind::Variable);
-                self.rewrite_int_expr(&mut variable.value, false);
+                self.rewrite_value_expr(&mut variable.value, false);
             }
             Stmt::LetText(variable) => {
                 self.check_local_conflict(&variable.name, LocalKind::Variable);
                 self.rewrite_text_expr(&mut variable.value, false);
             }
-            Stmt::Assign(assignment) => self.rewrite_int_expr(&mut assignment.value, false),
+            Stmt::Assign(assignment) => self.rewrite_value_expr(&mut assignment.value, false),
             Stmt::If(branch) => {
                 self.rewrite_condition(&mut branch.condition);
                 self.rewrite_block(&mut branch.then_branch);
@@ -745,10 +745,26 @@ impl RewriteContext<'_> {
         self.rewrite_block(&mut execute.body);
     }
 
+    fn rewrite_value_expr(&mut self, expression: &mut ValueExpr, allow_std_constants: bool) {
+        match expression {
+            ValueExpr::Int(expression) => self.rewrite_int_expr(expression, allow_std_constants),
+            ValueExpr::Bool(condition) => self.rewrite_condition(condition),
+        }
+    }
+
     fn rewrite_condition(&mut self, condition: &mut Condition) {
-        if let Condition::Compare { left, right, .. } = condition {
-            self.rewrite_int_expr(left, false);
-            self.rewrite_int_expr(right, false);
+        match condition {
+            Condition::Bool { .. } => {}
+            Condition::Compare { left, right, .. } => {
+                self.rewrite_int_expr(left, false);
+                self.rewrite_int_expr(right, false);
+            }
+            Condition::Value { expression, .. } => self.rewrite_int_expr(expression, false),
+            Condition::Not { operand, .. } => self.rewrite_condition(operand),
+            Condition::And { left, right, .. } | Condition::Or { left, right, .. } => {
+                self.rewrite_condition(left);
+                self.rewrite_condition(right);
+            }
         }
     }
 

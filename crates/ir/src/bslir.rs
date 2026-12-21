@@ -556,6 +556,24 @@ fn format_expr(expression: &AnalyzedIntExpr) -> String {
         AnalyzedIntExpr::GameTime => "game_time()".to_owned(),
         AnalyzedIntExpr::GameRule { rule } => format!("gamerule_int({})", quote(rule)),
         AnalyzedIntExpr::Neg(operand) => format!("neg({})", format_expr(operand)),
+        AnalyzedIntExpr::Compare { op, left, right } => {
+            let name = match op {
+                CompareOp::Lt => "lt",
+                CompareOp::Le => "le",
+                CompareOp::Gt => "gt",
+                CompareOp::Ge => "ge",
+                CompareOp::Eq => "eq",
+                CompareOp::Ne => "ne",
+            };
+            format!("{name}({}, {})", format_expr(left), format_expr(right))
+        }
+        AnalyzedIntExpr::Not(operand) => format!("not({})", format_expr(operand)),
+        AnalyzedIntExpr::And(left, right) => {
+            format!("and({}, {})", format_expr(left), format_expr(right))
+        }
+        AnalyzedIntExpr::Or(left, right) => {
+            format!("or({}, {})", format_expr(left), format_expr(right))
+        }
         AnalyzedIntExpr::Binary { op, left, right } => {
             let name = match op {
                 IntOp::Add => "add",
@@ -2073,6 +2091,66 @@ fn expression_call(
                 left: Box::new(left),
                 right: Box::new(right),
             })
+        }
+        "lt" | "le" | "gt" | "ge" | "eq" | "ne" => {
+            if argument_count != 2 {
+                return Err(format!(
+                    "`{name}` expects two arguments in {context}, found {argument_count}"
+                ));
+            }
+            let left = expression_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing left operand".to_owned())?,
+                context,
+            )?;
+            let right = expression_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing right operand".to_owned())?,
+                context,
+            )?;
+            let op = match name {
+                "lt" => CompareOp::Lt,
+                "le" => CompareOp::Le,
+                "gt" => CompareOp::Gt,
+                "ge" => CompareOp::Ge,
+                "eq" => CompareOp::Eq,
+                _ => CompareOp::Ne,
+            };
+            Ok(AnalyzedIntExpr::Compare {
+                op,
+                left: Box::new(left),
+                right: Box::new(right),
+            })
+        }
+        "not" => Ok(AnalyzedIntExpr::Not(Box::new(expression_value(
+            one_argument()?,
+            context,
+        )?))),
+        "and" | "or" => {
+            if argument_count != 2 {
+                return Err(format!(
+                    "`{name}` expects two arguments in {context}, found {argument_count}"
+                ));
+            }
+            let left = expression_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing left operand".to_owned())?,
+                context,
+            )?;
+            let right = expression_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing right operand".to_owned())?,
+                context,
+            )?;
+            if name == "and" {
+                Ok(AnalyzedIntExpr::And(Box::new(left), Box::new(right)))
+            } else {
+                Ok(AnalyzedIntExpr::Or(Box::new(left), Box::new(right)))
+            }
         }
         "call" => {
             if argument_count != 2 && argument_count != 4 {
