@@ -3,6 +3,17 @@ use std.exe;
 
 enum ProbeColor { Red, Green = 5, Blue }
 
+struct ProbePoint {
+    x: Int,
+    y: Int,
+}
+
+struct ProbePair {
+    left: ProbePoint,
+    right: ProbePoint,
+    aligned: Bool,
+}
+
 fn identity_value(n: Int) -> Int {
     return n;
 }
@@ -16,6 +27,30 @@ fn enum_probe_value() -> Int {
         computed = numeric + 3;
     };
     return computed;
+}
+
+fn struct_probe_value() -> Int {
+    let p = ProbePoint { x: 3, y: 4 };
+    let q = p;
+    q.x = 10;
+    let pair = ProbePair { left: p, right: q, aligned: true };
+    pair.right.y = p.x + 1;
+    let pair_copy = pair;
+    pair_copy.left.x = 9;
+    let copy = ProbePoint { x: 0, y: 0 };
+    copy = pair.left;
+    copy.x = 7;
+    let same = pair == ProbePair { left: p, right: q, aligned: true };
+    let different = pair != pair_copy;
+    let copy_ok = copy != pair.left && pair.left == p && pair_copy.left.x == 9;
+    let replacement = ProbePoint { x: 5, y: 6 };
+    pair.left = replacement;
+    let replaced = pair.left == replacement && pair.left != p;
+    let result = 0;
+    if same && different && copy_ok && replaced && pair.left.x == 5 && pair.right.x == 10 && pair.right.y == 4 && copy.x == 7 {
+        result = p.x * 10 + p.y + q.x + pair.right.y + copy.x + pair_copy.left.x + replacement.y;
+    };
+    return result;
 }
 
 fn bool_probe_value() -> Int {
@@ -68,5 +103,10 @@ fn main() {
     set_global_score("enum_probe_result", enum_computed);
     raw {
         execute store result score #enum_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.enum_probe_result;
+    };
+    let struct_computed = struct_probe_value();
+    set_global_score("struct_probe_result", struct_computed);
+    raw {
+        execute store result score #struct_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.struct_probe_result;
     };
 }

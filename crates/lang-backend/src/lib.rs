@@ -11,7 +11,10 @@
 //! environment-dependent text.
 
 use ir::{Block, Function, Operation, Program, Terminator};
-use lang_frontend::{AnalyzedCondition, AnalyzedIntExpr, AnalyzedTextPart, CompareOp, IntOp};
+use lang_frontend::{
+    AnalyzedCondition, AnalyzedIntExpr, AnalyzedStructExpr, AnalyzedTextPart, AnalyzedValueExpr,
+    CompareOp, IntOp,
+};
 use mc_profile::{BackendProfile, PackFormat, ProfileId};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -828,7 +831,9 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::GlobalScore { .. }
         | AnalyzedIntExpr::PredicateMatches { .. }
         | AnalyzedIntExpr::GameTime
-        | AnalyzedIntExpr::GameRule { .. } => true,
+        | AnalyzedIntExpr::GameRule { .. }
+        | AnalyzedIntExpr::StructField { .. }
+        | AnalyzedIntExpr::StructCompare { .. } => true,
         AnalyzedIntExpr::Literal(_) | AnalyzedIntExpr::Local(_) => false,
         AnalyzedIntExpr::Neg(inner)
         | AnalyzedIntExpr::Not(inner)
@@ -859,6 +864,9 @@ fn function_uses_player_health(function: &Function) -> bool {
             | Operation::SetLocationScore { value, .. }
             | Operation::SetEntityScore { value, .. }
             | Operation::SetGlobalScore { value, .. } => uses_player_health(value),
+            Operation::LetValue { .. }
+            | Operation::AssignValue { .. }
+            | Operation::SetField { .. } => true,
             Operation::TellrawParts { parts, .. } | Operation::Actionbar { parts, .. } => {
                 parts.iter().any(|part| match part {
                     AnalyzedTextPart::Text(_) | AnalyzedTextPart::EntityNbtText { .. } => false,
@@ -1186,6 +1194,42 @@ fn append_operations(
                 block,
                 function: callee,
             } => append_execute_at_target_block(lines, program, block, callee),
+            Operation::LetValue { slot, value } | Operation::AssignValue { slot, value } => {
+                let storage = aggregate_storage_id(&program.namespace);
+                let destination = aggregate_slot_path(&function.name, *slot);
+                emit_value_into_storage(
+                    lines,
+                    program,
+                    value,
+                    &function.name,
+                    vars_objective,
+                    next_temp,
+                    &storage,
+                    &destination,
+                );
+            }
+            Operation::SetField {
+                slot,
+                fields,
+                value,
+            } => {
+                let storage = aggregate_storage_id(&program.namespace);
+                let mut destination = aggregate_slot_path(&function.name, *slot);
+                for field in fields {
+                    destination.push('.');
+                    destination.push_str(field);
+                }
+                emit_value_into_storage(
+                    lines,
+                    program,
+                    value,
+                    &function.name,
+                    vars_objective,
+                    next_temp,
+                    &storage,
+                    &destination,
+                );
+            }
             Operation::Let { slot, value } | Operation::Assign { slot, value } => {
                 if optimize
                     && emit_local_store_optimized(
@@ -1923,6 +1967,249 @@ fn emit_enum_cast_operand(
     Operand::Temp(destination)
 }
 
+fn aggregate_storage_id(namespace: &str) -> String {
+    format!("bs:__values/{namespace}")
+}
+
+fn aggregate_function_key(function: &str) -> String {
+    let mut key = String::from("f");
+    for byte in function.as_bytes() {
+        let _ = write!(key, "{byte:02x}");
+    }
+    key
+}
+
+fn aggregate_slot_path(function: &str, slot: u32) -> String {
+    format!("slots.{}.v{slot}", aggregate_function_key(function))
+}
+
+fn allocate_aggregate_temp(next_temp: &mut u32, function: &str) -> String {
+    let index = *next_temp;
+    *next_temp += 1;
+    format!("tmp.{}.t{index}", aggregate_function_key(function))
+}
+
+fn store_operand_to_storage(
+    lines: &mut Vec<String>,
+    storage: &str,
+    path: &str,
+    operand: Operand,
+    vars_objective: &str,
+) {
+    match operand {
+        Operand::Literal(value) => {
+            lines.push(format!(
+                "data modify storage {storage} {path} set value {value}"
+            ));
+        }
+        Operand::Holder(holder) | Operand::Temp(holder) => {
+            lines.push(format!(
+                "execute store result storage {storage} {path} int 1 run scoreboard players get {holder} {vars_objective}"
+            ));
+        }
+    }
+}
+
+fn direct_struct_path(expression: &AnalyzedStructExpr, function: &str) -> Option<String> {
+    match expression {
+        AnalyzedStructExpr::Local(slot) => Some(aggregate_slot_path(function, *slot)),
+        AnalyzedStructExpr::Field { base, field } => {
+            direct_struct_path(base, function).map(|path| format!("{path}.{field}"))
+        }
+        AnalyzedStructExpr::Construct { .. } => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_struct_source_path(
+    lines: &mut Vec<String>,
+    program: &Program,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+    storage: &str,
+    expression: &AnalyzedStructExpr,
+) -> String {
+    if let Some(path) = direct_struct_path(expression, function) {
+        return path;
+    }
+    let destination = allocate_aggregate_temp(next_temp, function);
+    emit_struct_into(
+        lines,
+        program,
+        expression,
+        function,
+        objective,
+        next_temp,
+        storage,
+        &destination,
+    );
+    destination
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_struct_into(
+    lines: &mut Vec<String>,
+    program: &Program,
+    expression: &AnalyzedStructExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+    storage: &str,
+    destination: &str,
+) {
+    match expression {
+        AnalyzedStructExpr::Construct { fields, .. } => {
+            lines.push(format!(
+                "data modify storage {storage} {destination} set value {{}}"
+            ));
+            for field in fields {
+                let field_path = format!("{destination}.{}", field.name);
+                match &field.value {
+                    AnalyzedValueExpr::Scalar(value) => {
+                        let operand = emit_int_expression(
+                            lines, program, value, function, objective, next_temp, false,
+                        );
+                        store_operand_to_storage(lines, storage, &field_path, operand, objective);
+                    }
+                    AnalyzedValueExpr::Struct(value) => emit_struct_into(
+                        lines,
+                        program,
+                        value,
+                        function,
+                        objective,
+                        next_temp,
+                        storage,
+                        &field_path,
+                    ),
+                }
+            }
+        }
+        AnalyzedStructExpr::Local(slot) => {
+            let source = aggregate_slot_path(function, *slot);
+            if source != destination {
+                lines.push(format!(
+                    "data modify storage {storage} {destination} set from storage {storage} {source}"
+                ));
+            }
+        }
+        AnalyzedStructExpr::Field { base, field } => {
+            let base_path = emit_struct_source_path(
+                lines, program, function, objective, next_temp, storage, base,
+            );
+            let source = format!("{base_path}.{field}");
+            if source != destination {
+                lines.push(format!(
+                    "data modify storage {storage} {destination} set from storage {storage} {source}"
+                ));
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_value_into_storage(
+    lines: &mut Vec<String>,
+    program: &Program,
+    value: &AnalyzedValueExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+    storage: &str,
+    destination: &str,
+) {
+    match value {
+        AnalyzedValueExpr::Scalar(expression) => {
+            let operand = emit_int_expression(
+                lines, program, expression, function, objective, next_temp, false,
+            );
+            store_operand_to_storage(lines, storage, destination, operand, objective);
+        }
+        AnalyzedValueExpr::Struct(expression) => emit_struct_into(
+            lines,
+            program,
+            expression,
+            function,
+            objective,
+            next_temp,
+            storage,
+            destination,
+        ),
+    }
+}
+
+fn emit_struct_field_operand(
+    lines: &mut Vec<String>,
+    program: &Program,
+    base: &AnalyzedStructExpr,
+    field: &str,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let storage = aggregate_storage_id(&program.namespace);
+    let base_path = emit_struct_source_path(
+        lines, program, function, objective, next_temp, &storage, base,
+    );
+    let path = format!("{base_path}.{field}");
+    let destination = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players set {destination} {objective} 0"
+    ));
+    lines.push(format!(
+        "execute store result score {destination} {objective} run data get storage {storage} {path}"
+    ));
+    Operand::Temp(destination)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_struct_compare_operand(
+    lines: &mut Vec<String>,
+    program: &Program,
+    left: &AnalyzedStructExpr,
+    right: &AnalyzedStructExpr,
+    leaves: &[String],
+    negated: bool,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+) -> Operand {
+    let storage = aggregate_storage_id(&program.namespace);
+    let left_path = emit_struct_source_path(
+        lines, program, function, objective, next_temp, &storage, left,
+    );
+    let right_path = emit_struct_source_path(
+        lines, program, function, objective, next_temp, &storage, right,
+    );
+    let result = allocate_temp(next_temp, function);
+    lines.push(format!("scoreboard players set {result} {objective} 1"));
+    for leaf in leaves {
+        let lhs = allocate_temp(next_temp, function);
+        let rhs = allocate_temp(next_temp, function);
+        lines.push(format!("scoreboard players set {lhs} {objective} 0"));
+        lines.push(format!(
+            "execute store result score {lhs} {objective} run data get storage {storage} {left_path}.{leaf}"
+        ));
+        lines.push(format!("scoreboard players set {rhs} {objective} 0"));
+        lines.push(format!(
+            "execute store result score {rhs} {objective} run data get storage {storage} {right_path}.{leaf}"
+        ));
+        lines.push(format!(
+            "execute unless score {lhs} {objective} = {rhs} {objective} run scoreboard players set {result} {objective} 0"
+        ));
+    }
+    if negated {
+        let flipped = allocate_temp(next_temp, function);
+        lines.push(format!("scoreboard players set {flipped} {objective} 0"));
+        lines.push(format!(
+            "execute if score {result} {objective} matches 0 run scoreboard players set {flipped} {objective} 1"
+        ));
+        Operand::Temp(flipped)
+    } else {
+        Operand::Temp(result)
+    }
+}
+
 // WORKAROUND: Phase 2 freezes the shared runtime-failure channel and wording.
 // Until then an invalid enum cast reports one provisional chat line and keeps
 // evaluating; all selectable profiles encode text as JSON.
@@ -2110,6 +2397,17 @@ fn emit_int_expression(
                 emit_int_expression(lines, program, value, function, objective, next_temp, false);
             emit_enum_cast_operand(lines, inner, discriminants, function, objective, next_temp)
         }
+        AnalyzedIntExpr::StructField { base, field } => {
+            emit_struct_field_operand(lines, program, base, field, function, objective, next_temp)
+        }
+        AnalyzedIntExpr::StructCompare {
+            left,
+            right,
+            leaves,
+            negated,
+        } => emit_struct_compare_operand(
+            lines, program, left, right, leaves, *negated, function, objective, next_temp,
+        ),
         AnalyzedIntExpr::Compare { .. }
         | AnalyzedIntExpr::Not(_)
         | AnalyzedIntExpr::And(_, _)
@@ -2521,6 +2819,17 @@ fn emit_int_expression_optimized(
                 next_temp,
             ))
         }
+        AnalyzedIntExpr::StructField { base, field } => {
+            emit_struct_field_operand(lines, program, base, field, function, objective, next_temp)
+        }
+        AnalyzedIntExpr::StructCompare {
+            left,
+            right,
+            leaves,
+            negated,
+        } => emit_struct_compare_operand(
+            lines, program, left, right, leaves, *negated, function, objective, next_temp,
+        ),
         AnalyzedIntExpr::Compare { .. }
         | AnalyzedIntExpr::Not(_)
         | AnalyzedIntExpr::And(_, _)

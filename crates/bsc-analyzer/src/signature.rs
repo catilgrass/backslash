@@ -312,6 +312,11 @@ fn collect_expression(
         IntExpr::PredicateMatches { condition, .. } => {
             collect_text_expression(condition, context, candidates);
         }
+        IntExpr::StructLiteral { fields, .. } => {
+            for field in fields {
+                collect_value_expression(&field.value, context, candidates);
+            }
+        }
         IntExpr::Neg { operand, .. }
         | IntExpr::Group { inner: operand, .. }
         | IntExpr::Cast { value: operand, .. } => {

@@ -1,6 +1,6 @@
 ---
 name: bsc
-description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition data packs (default backend 1.20.1; 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, and 1.21.1 previews). Covers Rust-like syntax and its differences, source modules, unit enums and casts, target-conditional compilation, compile-time constants and JSON literals, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
+description: Use when writing, changing, or compiling backslash (.bsl) programs with bsc for Minecraft Java Edition data packs (default backend 1.20.1; 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, and 1.21.1 previews). Covers Rust-like syntax and its differences, source modules, unit enums, structs, and casts, target-conditional compilation, compile-time constants and JSON literals, hooks, selectors, NBT, commands, runtime queries, and the check/build workflow.
 ---
 
 # bsc
@@ -97,14 +97,15 @@ Rust-shaped forms:
 
 - Function declarations and calls: `fn name(value: Int) -> Int { ... }`, `fn name() { ... }`, `pub fn`, and `name(1)`.
 - Braces, `//` comments, and semicolons at statement boundaries.
-- `let x = expression;` or `let x: Type = expression;`, assignment `x = expression;`, `if condition { ... } else { ... }`, and `while condition { ... }`. Runtime locals can be `Int`, `Bool`, or a unit enum type. `Bool` locals support `true`, `false`, `!`, `&&`, `||`, comparisons, and parentheses.
+- `let x = expression;` or `let x: Type = expression;`, assignment `x = expression;`, `if condition { ... } else { ... }`, and `while condition { ... }`. Runtime locals can be `Int`, `Bool`, a unit enum type, or a struct type. `Bool` locals support `true`, `false`, `!`, `&&`, `||`, comparisons, and parentheses.
 - Integer expressions with `+`, `-`, `*`, `/`, `%`, parentheses, and comparisons.
-- Top-level `const`, `enum`, and `use` declarations. Unit enums look like `enum Color { Red, Green = 5, Blue }`.
+- Top-level `const`, `enum`, `struct`, and `use` declarations. Unit enums look like `enum Color { Red, Green = 5, Blue }`.
+- Structs look like `struct Point { x: Int, y: Int }` with literals `Point { x: 1, y: 2 }`, field access `p.x`, field assignment `p.x = 3;`, and equality `p == q`.
 
 Important differences from Rust:
 
 - The root source file starts with `namespace <name>;`, then its `use` declarations, then items. Exactly one `fn main()` is required in the root source; it has no parameters and no return value. Included module files must not declare `main`; see Source modules.
-- Return types are `Int` and `Void`; ordinary parameters are `Int`. Template parameter types can also be `Selector`, `Text`, and `const Int`. Runtime locals can be `Int`, `Bool`, or a unit enum type; `Bool` and enum types are not yet allowed as function parameters or return types. There is no `String`, float, tuple, array, slice, reference, lifetime, ownership or borrowing system, `struct`, `trait`, `impl`, or generic type parameter. Enums are unit-only: variants have no payloads, and an enum is a distinct nominal type, not an `Int` alias. Templates use compile-time value parameters, not Rust-style type generics.
+- Return types are `Int` and `Void`; ordinary parameters are `Int`. Template parameter types can also be `Selector`, `Text`, and `const Int`. Runtime locals can be `Int`, `Bool`, a unit enum type, or a struct type; `Bool`, enum, and struct types are not yet allowed as function parameters or return types. There is no `String`, float, tuple, array, slice, reference, lifetime, ownership or borrowing system, `trait`, `impl`, or generic type parameter. Enums are unit-only: variants have no payloads, and an enum is a distinct nominal type, not an `Int` alias. Structs are plain non-recursive records with named fields; they have no methods, `impl` blocks, generics, or recursive fields. Templates use compile-time value parameters, not Rust-style type generics.
 - `if` and `while` conditions are `Bool` expressions. Comparisons from `<`, `<=`, `>`, `>=`, `==`, and `!=` produce `Bool`; combine them with `!`, `&&`, `||`, and parentheses. Selector predicates use `&&` and are a separate form.
 - `if` and `while` are statements, not expressions. There is no `match`, `for`, `loop`, `break`, or `continue`. A `while` stops after 1000 iterations per entry.
 - `return` is allowed only in pure `fn ... -> Int` functions and only at the top level of the function, not inside `if` or `while`. Recursion is rejected.
@@ -122,21 +123,21 @@ Important differences from Rust:
 ## Program structure
 
 - A source file begins with one `namespace` declaration. Namespaces use lowercase letters, digits, `_`, or `-` and start with a lowercase letter or `_`. The namespace becomes the data-pack namespace for that file's declarations and the prefix in `/function <namespace>:name`. Different modules in one compilation may use different namespaces; the root namespace remains the pack entry.
-- `use` declarations come before the `const`, `enum`, `fn`, `pub fn`, and `hook` items. They can import `std.exe`, `std.time`, `std.anchor`, a generated `std.minecraft_*` module, or any included user module, including one in another namespace. See Source modules.
-- Then come any number of `const`, `enum`, `fn`, `pub fn`, and `hook` items. `export name;` statements can appear anywhere among top-level items, including before `use`. `hook` is allowed only in the root source. Declaration order does not matter after the imports.
+- `use` declarations come before the `const`, `enum`, `struct`, `fn`, `pub fn`, and `hook` items. They can import `std.exe`, `std.time`, `std.anchor`, a generated `std.minecraft_*` module, or any included user module, including one in another namespace. See Source modules.
+- Then come any number of `const`, `enum`, `struct`, `fn`, `pub fn`, and `hook` items. `export name;` statements can appear anywhere among top-level items, including before `use`. `hook` is allowed only in the root source. Declaration order does not matter after the imports.
 - Exactly one `fn main()` is required in the root source. It has no parameters and no return value. It can be empty. Included module files must not declare `main`.
-- `fn`, `enum`, `export`, and `hook` are top-level items and cannot be nested. User functions can call functions in the same file and, through imports or fully qualified names, functions exported by other included modules, including modules in other namespaces. Included files are modules, not separate programs.
+- `fn`, `enum`, `struct`, `export`, and `hook` are top-level items and cannot be nested. User functions can call functions in the same file and, through imports or fully qualified names, functions exported by other included modules, including modules in other namespaces. Included files are modules, not separate programs.
 - Use lowercase ASCII names. `snake_case` for functions and variables and `UPPER_SNAKE_CASE` for constants is the common style. Function names beginning with `mc_` are reserved, and a declaration cannot shadow a visible name.
 - `//` runs to the end of the line. There are no block comments.
-- Semicolons end statements; `fn`, `enum`, and `hook` declarations do not take a trailing semicolon. The examples show `;` after `if`, `while`, and `execute` blocks; use that style.
+- Semicolons end statements; `fn`, `enum`, `struct`, and `hook` declarations do not take a trailing semicolon. The examples show `;` after `if`, `while`, and `execute` blocks; use that style.
 
 ## Source modules
 
 Every source file, including the root, has a module identity `<namespace>.<file stem>`. The file path must end in `.bsl`, and its stem must use lowercase ASCII letters, digits, `_`, or `-` and start with a letter or `_`. For example, `app/util.bsl` with `namespace app;` is module `app.util`. The source given directly to `bsc`, `bsc check`, or `bsc build` is the root module. Extra files loaded with `--include` (repeatable for check, build, and direct compilation) or with `backslash.json` `includes` (for build) are included modules.
 
-The root module is the compilation entry. Only the root may declare `main` and hooks. Included module files contain top-level constants, unit enums, functions, templates, `pub fn`, and `export` items, and may declare different namespaces. The root namespace is the pack entry namespace; functions declared in each namespace are emitted under that namespace. The same public function name may exist in different namespaces, while two public functions with the same name in one namespace conflict (BSL3009).
+The root module is the compilation entry. Only the root may declare `main` and hooks. Included module files contain top-level constants, unit enums, structs, functions, templates, `pub fn`, and `export` items, and may declare different namespaces. The root namespace is the pack entry namespace; functions declared in each namespace are emitted under that namespace. The same public function name may exist in different namespaces, while two public functions with the same name in one namespace conflict (BSL3009).
 
-Top-level declarations are private to their module unless exported. Export a function, template, constant, or enum type with a separate top-level statement, which can appear anywhere among top-level items:
+Top-level declarations are private to their module unless exported. Export a function, template, constant, enum type, or struct type with a separate top-level statement, which can appear anywhere among top-level items:
 
 ```bsl
 export announce;
@@ -144,11 +145,11 @@ export LIMIT;
 export Color;
 ```
 
-Only functions, templates, constants, and enum types can be exported; `main` and hooks cannot. The compiler keeps value and type namespaces separate: a constant or function and an enum type may share the same name. `export name;` exports that name from both namespaces, and `use` imports both. Exporting the same name twice is a warning (BSL3024) and is deduplicated. `export` controls source-module visibility only. `pub fn` still controls whether a procedure is emitted as the Minecraft function `<namespace>:<name>`; a `pub fn` is not available to another source module unless it is also exported.
+Only functions, templates, constants, enum types, and struct types can be exported; `main` and hooks cannot. The compiler keeps value and type namespaces separate: a constant or function and an enum or struct type may share the same name. `export name;` exports that name from both namespaces, and `use` imports both. Exporting the same name twice is a warning (BSL3024) and is deduplicated. `export` controls source-module visibility only. `pub fn` still controls whether a procedure is emitted as the Minecraft function `<namespace>:<name>`; a `pub fn` is not available to another source module unless it is also exported.
 
 `use ns.file;` at the top of a file imports every name exported by that module, so you can use the names unqualified. There are no selective imports, aliases, wildcard imports, or re-exports. User modules must already be loaded in the compilation with `--include` or build includes; standard modules are loaded automatically. The root is also a module with identity `<namespace>.<root file stem>`; included files can import exported root names the same way, including across namespaces.
 
-An exported name can also be referenced without `use`. Values use `ns.file.name`, types use `ns.file.Type`, and enum variants use `Enum::Variant` or `ns.file.Enum::Variant`. Value references work for functions, templates, constants, and selector constants wherever that kind of name is accepted, including selector positions such as `execute as`, `execute at`, and `entity_count`. Type references work in local type annotations and `as` casts.
+An exported name can also be referenced without `use`. Values use `ns.file.name`, types use `ns.file.Type`, and enum variants use `Enum::Variant` or `ns.file.Enum::Variant`. Value references work for functions, templates, constants, and selector constants wherever that kind of name is accepted, including selector positions such as `execute as`, `execute at`, and `entity_count`. Type references work in local type annotations, struct field types and struct literals, and `as` casts.
 
 Imported value names conflict with local top-level value declarations and with each other (BSL3026); imported type names similarly conflict in the type namespace. Unknown modules are BSL3002, duplicate module identities are BSL3025, and invalid module file names are BSL3027. Two public functions with the same name in one namespace are BSL3009; the same public name in different namespaces is allowed. As with any visible top-level name, local variables, parameters, local constants, hook bindings, and hook state cannot shadow imported names. Import cycles are allowed, but function and template recursion remain forbidden across all namespaces.
 
@@ -201,7 +202,7 @@ Modules do not have to use the root namespace. A file `util.bsl` containing `nam
 - `Int` is the integer type used in arithmetic and comparisons. `Void` denotes no return value. Integer expressions use decimal literals, constants, runtime locals, function parameters, pure function calls, and runtime queries. They support unary `-` and binary `+`, `-`, `*`, `/`, `%`, parentheses, and Rust-like precedence. There are no bitwise or boolean operators in integer expressions.
 - `Bool` is the boolean type for conditions and runtime locals. Its literal values are `true` and `false`. Comparisons from `<`, `<=`, `>`, `>=`, `==`, and `!=` between two expressions of the same type produce `Bool`; `!`, `&&`, `||`, and parentheses combine `Bool` expressions. `if` and `while` conditions must be `Bool`, and there is no implicit conversion between `Int` and `Bool`. Comparisons bind tighter than `&&`, which binds tighter than `||`; `!` negates the condition that follows it. `else if` is allowed.
 - `const NAME = value;` declares a compile-time value. The value may be an `Int` expression, a `Bool` literal, an enum value or enum cast, a selector (`@a` or `select(...)`), an NBT literal, or a compile-time text expression. `const` can appear at top level or inside a function or hook.
-- `let name = expression;` declares a runtime value with an inferred type (`Int`, `Bool`, or a unit enum). `let name: Type = expression;` annotates it; `Int`, `Bool`, and declared enum types are accepted. Assign to it with `name = <same-type expression>;`. There is no `mut` and no shadowing. Names are block-scoped.
+- `let name = expression;` declares a runtime value with an inferred type (`Int`, `Bool`, a unit enum, or a struct type). `let name: Type = expression;` annotates it; `Int`, `Bool`, and declared enum and struct types are accepted. Assign to it with `name = <same-type expression>;`. There is no `mut` and no shadowing. Names are block-scoped.
 - `let name = <compile-time text expression>;` and `const NAME = <compile-time text expression>;` bind compile-time text. The initializer starts with a string literal or a `json` object/array literal; further `+` operands may be compile-time text or compile-time integers. A text constant may be used as a complete text argument to `tellraw`, `actionbar`, or an `mc_*` wrapper, as the `predicate_matches` argument, or after a string or JSON literal in a text expression. Text bindings and text constants are compile-time values only: they cannot contain runtime values, cannot be stored as runtime strings, and cannot be reassigned.
 - `json { ... }` and `json [ ... ]` are explicit compile-time JSON literals. The body is strict JSON: object keys and strings are double-quoted, and comments and trailing commas are rejected. JSON escapes such as `\"`, `\\`, `\n`, and `\uXXXX` work inside the literal, and the original formatting is preserved.
 - Use the `json` prefix. A bare `{ ... }` or `[ ... ]` is an NBT literal, not JSON. JSON literals are compile-time text, not NBT values, and can be used in the text positions above, including text constants, text bindings, text concatenations, and the `predicate_matches` argument. JSON arrays are text data, not a language array type.
@@ -273,11 +274,50 @@ fn main() {
 - Enum values and `Bool` use the same runtime scoreboard slots as `Int`. Compile-time enum constants fold and keep their enum type, so `const BLUE = Color::Blue;` is an enum value while `const GREEN_NUMBER = Color::Green as Int;` is an `Int`.
 - To use an enum from another module, export the enum type name with `export name;`, then import the module with `use ns.file;` or qualify the type as `ns.file.Type`. A qualified enum variant is `ns.file.Enum::Variant`.
 
+### Structs
+
+Declare a struct at top level with named fields and their types. A trailing comma is allowed, and at least one field is required:
+
+```bsl
+namespace structs;
+
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+struct Segment {
+    start: Point,
+    end: Point,
+    aligned: Bool,
+}
+
+fn main() {
+    let a = Point { x: 1, y: 2 };
+    let b = Point { x: 3, y: 4 };
+    let segment = Segment { start: a, end: b, aligned: true };
+    let copy = segment;
+    copy.start.x = 10;
+    let joined = Point { x: segment.start.x, y: copy.start.y };
+    let same = joined == Point { x: 1, y: 4 };
+    let changed = segment != copy;
+    let total = joined.x + joined.y;
+}
+```
+
+- A struct value is created with `Name { field: value, ... }`. Every field must appear exactly once; missing, unknown, and duplicate fields are compile errors, and field value types must match the declared field types. Fields may be `Int`, `Bool`, a unit enum type, or another struct type.
+- Structs are nominal and non-recursive: direct or indirect recursive struct types are rejected because arrays are not available yet.
+- Field access uses dot paths such as `p.x` and `segment.start.x`. A path ending at a struct field is a struct value; a path ending at a scalar field is a scalar value usable where that scalar type is accepted.
+- `let q = p;` copies a struct value, and `q = p;` copies a struct value into an existing struct local; later field assignments to `q` do not change `p`. Assign fields with `p.x = value;`, nested fields with `pair.left.y = value;`, and a whole nested struct with `pair.left = point;`. Field assignments require the same field type.
+- Struct equality supports only `==` and `!=` between two values of the same struct type. Equality compares every scalar field, including nested struct fields; ordered comparisons (`<`, `<=`, `>`, `>=`), arithmetic, and mixing a struct with a scalar are compile errors.
+- Struct values are runtime values only. They cannot be used in `const` initializers, compile-time expressions, function parameters, or function return types, and there is no implicit conversion to or from `Int`.
+- Structs participate in the type namespace like enums: export a struct type with `export name;`, import it with `use ns.file;`, or qualify it as `ns.file.Point` in annotations and struct literals.
+
 ### Compile-time versus runtime
 
 The compiler needs to know the shape of the data pack before it emits commands. These positions are compile-time: `namespace` and `use` names, `const` initial values, enum discriminants, selector predicates, hook event names and filters, hook periods, stat thresholds, `wait` ticks, `mc_*` wrapper arguments, raw command interpolation, NBT literals and paths, `execute positioned` coordinates, and anchor spawn coordinates. Template arguments for compile-time parameters must also be compile-time values, and inside a template those compile-time parameters can be used in these positions.
 
-Runtime values come from `let` locals (including `Bool` and enum locals), runtime `Int` parameters (including template parameters declared `Int`), hook payloads, query expressions, and template calls returning `Int`. They can be used in expressions, conditions, message text, score writes, and command effect arguments where noted. A runtime value cannot be placed in a compile-time position. `bsc check` reports these mismatches.
+Runtime values come from `let` locals (including `Bool`, enum, and struct locals and struct fields), runtime `Int` parameters (including template parameters declared `Int`), hook payloads, query expressions, and template calls returning `Int`. They can be used in expressions, conditions, message text, score writes, and command effect arguments where noted. A runtime value cannot be placed in a compile-time position. `bsc check` reports these mismatches.
 
 ## Functions and control flow
 
@@ -709,6 +749,9 @@ To run the pack, load it into a world (or use `--level`), run `/reload`, and sta
 - Comparing an enum with an `Int`, or doing arithmetic on an enum, fails: compare two values of the same enum type, or cast the enum with `as Int` first.
 - `Color::Red` is only a value expression; it is not an unqualified `Red` name, and another module must export `Color` before you can use its type or variants. `as` cannot convert directly between two enum types; convert to `Int` first.
 - Duplicate enum variants or duplicate discriminants fail, and `Int as Enum` fails at compile time when the literal value is not a discriminant of that enum.
+- A struct literal must list every declared field exactly once with matching value types: missing fields, unknown fields, duplicate fields, and wrong field types fail. A duplicate struct or field name also fails.
+- Ordered comparisons, arithmetic, and mixed comparisons on structs fail: structs support only `==` and `!=` between two values of the same struct type.
+- Struct values are runtime only: `const P = Point { x: 1 };` fails, and struct types are not allowed as function parameters or return types. A struct that directly or indirectly contains itself is rejected because arrays are not available yet.
 - `let x = "text" + runtimeValue;` fails: compile-time text bindings cannot contain runtime values. Write the message expression directly in `tellraw` or `actionbar`.
 - `const x = "text" + runtimeValue;` fails the same way: text constants are compile-time only.
 - Using a text constant as an `Int`, selector, or NBT value fails; it is valid only in compile-time text positions.

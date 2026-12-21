@@ -5,8 +5,8 @@ use crate::ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,
     ConstExpr, ExecuteStmt, FnDecl, HookDecl, IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name,
     NbtExpr, ParamType, Path, PredicateExpr, ProcStmt, Program, RawBlock, RawBlockItem, RawCommand,
-    RawCommandPart, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, TextExpr, TypeRef,
-    ValueExpr, ValueType, WhileStmt,
+    RawCommandPart, ReturnStmt, SelectExpr, SelectorValue, StateDecl, Stmt, StructDecl,
+    StructFieldInit, TextExpr, TypeRef, ValueExpr, ValueType, WhileStmt,
 };
 use crate::commands;
 use crate::diagnostic::{Diagnostic, codes};
@@ -311,6 +311,35 @@ pub enum AnalyzedStmt {
         /// Source span.
         span: Span,
     },
+    /// Declare and initialize an aggregate runtime local.
+    LetValue {
+        /// Local slot index within the function.
+        slot: u32,
+        /// Runtime value.
+        value: AnalyzedValueExpr,
+        /// Source span.
+        span: Span,
+    },
+    /// Assign to a declared aggregate runtime local.
+    AssignValue {
+        /// Local slot index within the function.
+        slot: u32,
+        /// Runtime value.
+        value: AnalyzedValueExpr,
+        /// Source span.
+        span: Span,
+    },
+    /// Assign one field below a declared aggregate local.
+    SetField {
+        /// Local slot index within the function.
+        slot: u32,
+        /// Field path below the local.
+        fields: Vec<String>,
+        /// Runtime field value.
+        value: AnalyzedValueExpr,
+        /// Source span.
+        span: Span,
+    },
     /// A conditional branch executed inside the current function.
     If {
         /// Checked condition.
@@ -400,6 +429,9 @@ impl AnalyzedStmt {
             | Self::Call { span, .. }
             | Self::Let { span, .. }
             | Self::Assign { span, .. }
+            | Self::LetValue { span, .. }
+            | Self::AssignValue { span, .. }
+            | Self::SetField { span, .. }
             | Self::If { span, .. }
             | Self::While { span, .. }
             | Self::Return { span, .. }
@@ -422,6 +454,45 @@ pub enum AnalyzedTextPart {
         /// NBT path in the current execution entity.
         path: String,
     },
+}
+
+/// One checked runtime value.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AnalyzedValueExpr {
+    /// A scalar value.
+    Scalar(AnalyzedIntExpr),
+    /// An aggregate struct value.
+    Struct(AnalyzedStructExpr),
+}
+
+/// One checked aggregate struct value expression.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AnalyzedStructExpr {
+    /// An aggregate local slot.
+    Local(u32),
+    /// A field of another struct value.
+    Field {
+        /// Struct value whose field is selected.
+        base: Box<Self>,
+        /// Selected field name.
+        field: String,
+    },
+    /// A struct literal with fields in declaration order.
+    Construct {
+        /// Canonical struct type name.
+        ty: String,
+        /// Constructed fields in declaration order.
+        fields: Vec<AnalyzedStructField>,
+    },
+}
+
+/// One field initializer of a checked struct construction.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnalyzedStructField {
+    /// Field name.
+    pub name: String,
+    /// Field value.
+    pub value: AnalyzedValueExpr,
 }
 
 /// A checked conditional expression.
@@ -527,6 +598,24 @@ pub enum AnalyzedIntExpr {
         value: Box<Self>,
         /// Sorted valid discriminants of the target enum.
         discriminants: Vec<i32>,
+    },
+    /// Scalar field read from a struct value.
+    StructField {
+        /// Struct value containing the field.
+        base: Box<AnalyzedStructExpr>,
+        /// Scalar field name.
+        field: String,
+    },
+    /// Structural equality comparison of two struct values.
+    StructCompare {
+        /// Left struct value.
+        left: Box<AnalyzedStructExpr>,
+        /// Right struct value.
+        right: Box<AnalyzedStructExpr>,
+        /// Flattened scalar field paths in declaration order.
+        leaves: Vec<String>,
+        /// Whether the comparison tests inequality.
+        negated: bool,
     },
     /// Wrapping arithmetic or guarded floor division/remainder.
     Binary {
@@ -780,6 +869,7 @@ struct Analyzer {
     allow_builtin_std: bool,
     diagnostics: Vec<Diagnostic>,
     enums: BTreeMap<String, EnumInfo>,
+    structs: BTreeMap<String, StructInfo>,
     local_constants: BTreeMap<String, ScalarConstant>,
     local_texts: BTreeMap<String, String>,
     local_selectors: BTreeMap<String, String>,
@@ -826,42 +916,75 @@ struct Analyzer {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-enum ScalarType {
+enum CheckedType {
     Int,
     Bool,
     Enum(String),
+    Struct(String),
 }
 
-impl ScalarType {
+impl CheckedType {
     fn display(&self) -> String {
         match self {
             Self::Int => "Int".to_owned(),
             Self::Bool => "Bool".to_owned(),
-            Self::Enum(name) => name.rsplit('.').next().unwrap_or(name).to_owned(),
+            Self::Enum(name) | Self::Struct(name) => {
+                name.rsplit('.').next().unwrap_or(name).to_owned()
+            }
         }
     }
 
     const fn is_enum_like(&self) -> bool {
         matches!(self, Self::Bool | Self::Enum(_))
     }
+
+    const fn struct_name(&self) -> Option<&str> {
+        match self {
+            Self::Struct(name) => Some(name.as_str()),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 struct LocalVariable {
     slot: u32,
-    ty: ScalarType,
+    ty: CheckedType,
 }
 
 #[derive(Clone, Debug)]
 struct ScalarConstant {
     value: i32,
-    ty: ScalarType,
+    ty: CheckedType,
 }
 
 #[derive(Clone, Debug)]
 struct EnumInfo {
     variants: BTreeMap<String, i32>,
     discriminants: Vec<i32>,
+}
+
+#[derive(Clone, Debug)]
+struct StructInfo {
+    fields: Vec<StructFieldInfo>,
+}
+
+#[derive(Clone, Debug)]
+struct StructFieldInfo {
+    name: String,
+    ty: CheckedType,
+}
+
+enum StructAccess {
+    Scalar {
+        value: AnalyzedIntExpr,
+        ty: CheckedType,
+    },
+    Struct {
+        value: AnalyzedStructExpr,
+        ty: CheckedType,
+    },
+    Error,
 }
 
 #[derive(Clone, Debug)]
@@ -1084,6 +1207,11 @@ impl<'a> TemplateBodyScan<'a> {
                 self.scan_int_expr(right);
             }
             IntExpr::PredicateMatches { condition, .. } => self.scan_text_expr(condition),
+            IntExpr::StructLiteral { fields, .. } => {
+                for field in fields {
+                    self.scan_value_expr(&field.value);
+                }
+            }
             IntExpr::Literal { .. }
             | IntExpr::BoolLiteral { .. }
             | IntExpr::EnumVariant { .. }
@@ -1325,6 +1453,7 @@ impl Analyzer {
             allow_builtin_std: true,
             diagnostics: Vec::new(),
             enums: BTreeMap::new(),
+            structs: BTreeMap::new(),
             local_constants: BTreeMap::new(),
             local_texts: BTreeMap::new(),
             local_selectors: BTreeMap::new(),
@@ -1415,6 +1544,7 @@ impl Analyzer {
             .collect();
         self.register_top_constants(&program.constants, &declared);
         self.collect_enums(&program.enums);
+        self.collect_structs(&program.structs);
         self.resolve_top_constants();
         self.collect_templates(&program.functions, &declared);
         let mut functions = Vec::new();
@@ -1811,7 +1941,7 @@ impl Analyzer {
                 }
                 let value = if let Some(expression) = &variant.discriminant {
                     match self.evaluate_scalar_compile_time(expression) {
-                        Some((value, ScalarType::Int)) => value,
+                        Some((value, CheckedType::Int)) => value,
                         Some((_, other)) => {
                             self.error(
                                 codes::INVALID_ARGUMENT,
@@ -1852,6 +1982,140 @@ impl Analyzer {
                     discriminants,
                 },
             );
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn collect_structs(&mut self, declarations: &[StructDecl]) {
+        self.structs.clear();
+        let mut accepted = Vec::new();
+        for declaration in declarations {
+            let name = declaration.name.text.clone();
+            if matches!(name.as_str(), "Int" | "Bool" | "Void" | "Selector" | "Text") {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    declaration.name.span,
+                    format!("the built-in type `{name}` cannot be redeclared as a struct"),
+                );
+                continue;
+            }
+            if self.enums.contains_key(&name) || self.structs.contains_key(&name) {
+                self.error(
+                    codes::DUPLICATE_CONSTANT,
+                    "name",
+                    declaration.name.span,
+                    format!("duplicate type `{name}`"),
+                );
+                continue;
+            }
+            self.structs.insert(name, StructInfo { fields: Vec::new() });
+            accepted.push(declaration);
+        }
+        for declaration in accepted {
+            let name = declaration.name.text.clone();
+            if declaration.fields.is_empty() {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    declaration.name.span,
+                    format!("struct `{name}` must declare at least one field"),
+                );
+                continue;
+            }
+            let mut fields = Vec::new();
+            let mut field_names = BTreeSet::new();
+            for field in &declaration.fields {
+                let field_name = field.name.text.clone();
+                if !field_names.insert(field_name.clone()) {
+                    self.error(
+                        codes::DUPLICATE_VARIABLE,
+                        "name",
+                        field.name.span,
+                        format!("duplicate field `{field_name}` in struct `{name}`"),
+                    );
+                    continue;
+                }
+                let Some(ty) = self.resolve_field_type(&field.ty) else {
+                    continue;
+                };
+                fields.push(StructFieldInfo {
+                    name: field_name,
+                    ty,
+                });
+            }
+            self.structs.insert(name, StructInfo { fields });
+        }
+        let struct_names: Vec<String> = self.structs.keys().cloned().collect();
+        for name in struct_names {
+            let mut stack = vec![name.clone()];
+            if self.struct_contains_cycle(&name, &mut stack)
+                && let Some(declaration) = declarations
+                    .iter()
+                    .find(|declaration| declaration.name.text == name)
+            {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    declaration.name.span,
+                    format!(
+                        "recursive struct type `{name}` is not supported until arrays are available"
+                    ),
+                );
+            }
+        }
+    }
+
+    fn resolve_field_type(&mut self, ty: &TypeRef) -> Option<CheckedType> {
+        match ty {
+            TypeRef::Int => Some(CheckedType::Int),
+            TypeRef::Bool => Some(CheckedType::Bool),
+            TypeRef::Named(path) => self.resolve_type_path(path),
+        }
+    }
+
+    fn struct_contains_cycle(&self, name: &str, stack: &mut Vec<String>) -> bool {
+        let Some(info) = self.structs.get(name) else {
+            return false;
+        };
+        for field in &info.fields {
+            if let CheckedType::Struct(child) = &field.ty {
+                if stack.contains(child) {
+                    return true;
+                }
+                stack.push(child.clone());
+                let cyclic = self.struct_contains_cycle(child, stack);
+                stack.pop();
+                if cyclic {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn struct_leaves(&self, name: &str) -> Vec<String> {
+        let mut leaves = Vec::new();
+        self.collect_struct_leaves(name, "", &mut leaves);
+        leaves
+    }
+
+    fn collect_struct_leaves(&self, name: &str, prefix: &str, leaves: &mut Vec<String>) {
+        let Some(info) = self.structs.get(name) else {
+            return;
+        };
+        for field in &info.fields {
+            let path = if prefix.is_empty() {
+                field.name.clone()
+            } else {
+                format!("{prefix}.{}", field.name)
+            };
+            match &field.ty {
+                CheckedType::Struct(child) => {
+                    self.collect_struct_leaves(child, &path, leaves);
+                }
+                CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) => leaves.push(path),
+            }
         }
     }
 
@@ -1975,7 +2239,7 @@ impl Analyzer {
                 name.to_owned(),
                 LocalVariable {
                     slot,
-                    ty: ScalarType::Int,
+                    ty: CheckedType::Int,
                 },
             );
         }
@@ -2135,7 +2399,7 @@ impl Analyzer {
                     name.text.clone(),
                     LocalVariable {
                         slot,
-                        ty: ScalarType::Int,
+                        ty: CheckedType::Int,
                     },
                 );
                 self.next_local += 1;
@@ -2499,7 +2763,7 @@ impl Analyzer {
             name.to_owned(),
             LocalVariable {
                 slot,
-                ty: ScalarType::Int,
+                ty: CheckedType::Int,
             },
         );
         states.push(AnalyzedState {
@@ -3319,6 +3583,7 @@ impl Analyzer {
             IntExpr::Literal { .. }
             | IntExpr::BoolLiteral { .. }
             | IntExpr::EnumVariant { .. }
+            | IntExpr::StructLiteral { .. }
             | IntExpr::Call { .. }
             | IntExpr::EntityNbtInt { .. }
             | IntExpr::BlockNbtInt { .. }
@@ -3344,23 +3609,22 @@ impl Analyzer {
                 right,
                 span,
             } => {
-                let (left, right) = self.analyze_comparison_operands(left, right, *span)?;
-                if let (
-                    AnalyzedIntExpr::Literal(left_literal),
-                    AnalyzedIntExpr::Literal(right_literal),
-                ) = (&left, &right)
-                {
-                    return Some(AnalyzedCondition::Bool(compare_ints(
-                        *op,
-                        *left_literal,
-                        *right_literal,
-                    )));
+                let value = self.analyze_comparison_value(left, *op, right, *span)?;
+                match value {
+                    AnalyzedIntExpr::Literal(value) => Some(AnalyzedCondition::Bool(value != 0)),
+                    AnalyzedIntExpr::Compare { op, left, right } => {
+                        Some(AnalyzedCondition::Compare {
+                            op,
+                            left: *left,
+                            right: *right,
+                        })
+                    }
+                    other => Some(AnalyzedCondition::Compare {
+                        op: CompareOp::Eq,
+                        left: other,
+                        right: AnalyzedIntExpr::Literal(1),
+                    }),
                 }
-                Some(AnalyzedCondition::Compare {
-                    op: *op,
-                    left,
-                    right,
-                })
             }
             _ => {
                 let value = self.analyze_bool_value(condition)?;
@@ -3377,14 +3641,15 @@ impl Analyzer {
         }
     }
 
-    fn analyze_comparison_operands(
+    fn analyze_comparison_value(
         &mut self,
         left: &IntExpr,
+        op: CompareOp,
         right: &IntExpr,
         span: Span,
-    ) -> Option<(AnalyzedIntExpr, AnalyzedIntExpr)> {
-        let (left, left_type) = self.analyze_scalar_expr(left)?;
-        let (right, right_type) = self.analyze_scalar_expr(right)?;
+    ) -> Option<AnalyzedIntExpr> {
+        let (left_value, left_type) = self.analyze_value_int_expr(left)?;
+        let (right_value, right_type) = self.analyze_value_int_expr(right)?;
         if left_type != right_type {
             self.error(
                 codes::INVALID_ARGUMENT,
@@ -3398,7 +3663,55 @@ impl Analyzer {
             );
             return None;
         }
-        Some((left, right))
+        match (left_value, right_value) {
+            (AnalyzedValueExpr::Scalar(left), AnalyzedValueExpr::Scalar(right)) => {
+                if let (
+                    AnalyzedIntExpr::Literal(left_literal),
+                    AnalyzedIntExpr::Literal(right_literal),
+                ) = (&left, &right)
+                {
+                    return Some(AnalyzedIntExpr::Literal(i32::from(compare_ints(
+                        op,
+                        *left_literal,
+                        *right_literal,
+                    ))));
+                }
+                Some(AnalyzedIntExpr::Compare {
+                    op,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                })
+            }
+            (AnalyzedValueExpr::Struct(left), AnalyzedValueExpr::Struct(right)) => {
+                if !matches!(op, CompareOp::Eq | CompareOp::Ne) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        span,
+                        "struct values support only `==` and `!=` comparisons",
+                    );
+                    return None;
+                }
+                let leaves = left_type
+                    .struct_name()
+                    .map_or_else(Vec::new, |name| self.struct_leaves(name));
+                Some(AnalyzedIntExpr::StructCompare {
+                    left: Box::new(left),
+                    right: Box::new(right),
+                    leaves,
+                    negated: op == CompareOp::Ne,
+                })
+            }
+            _ => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    span,
+                    "comparison operands must have the same type",
+                );
+                None
+            }
+        }
     }
 
     fn analyze_bool_value(&mut self, condition: &Condition) -> Option<AnalyzedIntExpr> {
@@ -3406,7 +3719,7 @@ impl Analyzer {
             Condition::Bool { value, .. } => Some(AnalyzedIntExpr::Literal(i32::from(*value))),
             Condition::Value { expression, span } => {
                 let (value, ty) = self.analyze_scalar_expr(expression)?;
-                if ty != ScalarType::Bool {
+                if ty != CheckedType::Bool {
                     self.error(
                         codes::INVALID_ARGUMENT,
                         "type",
@@ -3425,25 +3738,7 @@ impl Analyzer {
                 op,
                 right,
                 span,
-            } => {
-                let (left, right) = self.analyze_comparison_operands(left, right, *span)?;
-                if let (
-                    AnalyzedIntExpr::Literal(left_literal),
-                    AnalyzedIntExpr::Literal(right_literal),
-                ) = (&left, &right)
-                {
-                    return Some(AnalyzedIntExpr::Literal(i32::from(compare_ints(
-                        *op,
-                        *left_literal,
-                        *right_literal,
-                    ))));
-                }
-                Some(AnalyzedIntExpr::Compare {
-                    op: *op,
-                    left: Box::new(left),
-                    right: Box::new(right),
-                })
-            }
+            } => self.analyze_comparison_value(left, *op, right, *span),
             Condition::Not { operand, span: _ } => {
                 let operand = self.analyze_bool_value(operand)?;
                 if let AnalyzedIntExpr::Literal(value) = operand {
@@ -3487,14 +3782,23 @@ impl Analyzer {
     fn analyze_scalar_expr(
         &mut self,
         expression: &IntExpr,
-    ) -> Option<(AnalyzedIntExpr, ScalarType)> {
+    ) -> Option<(AnalyzedIntExpr, CheckedType)> {
         match expression {
             IntExpr::Literal { value, .. } => {
-                Some((AnalyzedIntExpr::Literal(*value), ScalarType::Int))
+                Some((AnalyzedIntExpr::Literal(*value), CheckedType::Int))
+            }
+            IntExpr::StructLiteral { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    *span,
+                    "a struct value cannot be used as a scalar expression",
+                );
+                None
             }
             IntExpr::BoolLiteral { value, .. } => Some((
                 AnalyzedIntExpr::Literal(i32::from(*value)),
-                ScalarType::Bool,
+                CheckedType::Bool,
             )),
             IntExpr::EnumVariant {
                 path,
@@ -3505,31 +3809,63 @@ impl Analyzer {
                 .map(|(value, ty)| (AnalyzedIntExpr::Literal(value), ty)),
             IntExpr::Cast { value, ty, span } => self.analyze_cast(value, ty, *span),
             IntExpr::Constant(path) => {
+                if path.segments.len() >= 2 && self.path_starts_with_struct_local(path) {
+                    let access = self.resolve_struct_field_path(path)?;
+                    return match access {
+                        StructAccess::Scalar { value, ty } => Some((value, ty)),
+                        StructAccess::Struct { ty, .. } => {
+                            self.error(
+                                codes::INVALID_ARGUMENT,
+                                "type",
+                                path.span,
+                                format!(
+                                    "expected a scalar expression, found struct `{}`",
+                                    ty.display()
+                                ),
+                            );
+                            None
+                        }
+                        StructAccess::Error => None,
+                    };
+                }
                 if path.segments.len() == 1
-                    && let Some(local) = self.variables.get(&path.segments[0].text)
+                    && let Some(local) = self.variables.get(&path.segments[0].text).cloned()
                 {
-                    return Some((AnalyzedIntExpr::Local(local.slot), local.ty.clone()));
+                    if matches!(local.ty, CheckedType::Struct(_)) {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            path.span,
+                            format!(
+                                "variable `{}` has struct type `{}` and cannot be used as a scalar expression",
+                                path.segments[0].text,
+                                local.ty.display()
+                            ),
+                        );
+                        return None;
+                    }
+                    return Some((AnalyzedIntExpr::Local(local.slot), local.ty));
                 }
                 if path.segments.len() == 2
                     && path.segments[0].text == "player"
                     && path.segments[1].text == "health"
                     && (self.in_execute_block || self.hook_self_available)
                 {
-                    return Some((AnalyzedIntExpr::PlayerHealth, ScalarType::Int));
+                    return Some((AnalyzedIntExpr::PlayerHealth, CheckedType::Int));
                 }
                 if path.segments.len() == 2
                     && path.segments[0].text == "player"
                     && path.segments[1].text == "y"
                     && (self.in_execute_block || self.hook_self_available)
                 {
-                    return Some((AnalyzedIntExpr::PlayerY, ScalarType::Int));
+                    return Some((AnalyzedIntExpr::PlayerY, CheckedType::Int));
                 }
                 let (value, ty) = self.resolve_scalar_constant(path)?;
                 Some((AnalyzedIntExpr::Literal(value), ty))
             }
             IntExpr::Neg { operand, .. } => {
                 let (inner, ty) = self.analyze_scalar_expr(operand)?;
-                if ty != ScalarType::Int {
+                if ty != CheckedType::Int {
                     self.error(
                         codes::INVALID_ARGUMENT,
                         "type",
@@ -3545,7 +3881,7 @@ impl Analyzer {
                         }
                         other => AnalyzedIntExpr::Neg(Box::new(other)),
                     },
-                    ScalarType::Int,
+                    CheckedType::Int,
                 ))
             }
             IntExpr::Group { inner, .. } => self.analyze_scalar_expr(inner),
@@ -3556,7 +3892,7 @@ impl Analyzer {
                 span,
             } => {
                 let (left_value, left_ty) = self.analyze_scalar_expr(left)?;
-                if left_ty != ScalarType::Int {
+                if left_ty != CheckedType::Int {
                     self.error(
                         codes::INVALID_ARGUMENT,
                         "type",
@@ -3569,7 +3905,7 @@ impl Analyzer {
                     return None;
                 }
                 let (right_value, right_ty) = self.analyze_scalar_expr(right)?;
-                if right_ty != ScalarType::Int {
+                if right_ty != CheckedType::Int {
                     self.error(
                         codes::INVALID_ARGUMENT,
                         "type",
@@ -3588,7 +3924,7 @@ impl Analyzer {
                 {
                     return self
                         .apply_binary(*op, *left_literal, *right_literal, *span)
-                        .map(|value| (AnalyzedIntExpr::Literal(value), ScalarType::Int));
+                        .map(|value| (AnalyzedIntExpr::Literal(value), CheckedType::Int));
                 }
                 if matches!(op, IntOp::Div | IntOp::Rem)
                     && matches!(&right_value, AnalyzedIntExpr::Literal(0))
@@ -3607,7 +3943,7 @@ impl Analyzer {
                         left: Box::new(left_value),
                         right: Box::new(right_value),
                     },
-                    ScalarType::Int,
+                    CheckedType::Int,
                 ))
             }
             IntExpr::EntityNbtInt { path, span } => {
@@ -3622,7 +3958,7 @@ impl Analyzer {
                 }
                 Some((
                     AnalyzedIntExpr::EntityNbtInt { path: path.clone() },
-                    ScalarType::Int,
+                    CheckedType::Int,
                 ))
             }
             IntExpr::BlockNbtInt { path, span } => {
@@ -3637,7 +3973,7 @@ impl Analyzer {
                 }
                 Some((
                     AnalyzedIntExpr::BlockNbtInt { path: path.clone() },
-                    ScalarType::Int,
+                    CheckedType::Int,
                 ))
             }
             IntExpr::EntityScore { key, span } => {
@@ -3653,12 +3989,12 @@ impl Analyzer {
                 self.entity_score_keys.insert(key.clone());
                 Some((
                     AnalyzedIntExpr::EntityScore { key: key.clone() },
-                    ScalarType::Int,
+                    CheckedType::Int,
                 ))
             }
             IntExpr::EntityCount { selector, .. } => {
                 let selector = self.resolve_selector(selector)?;
-                Some((AnalyzedIntExpr::EntityCount { selector }, ScalarType::Int))
+                Some((AnalyzedIntExpr::EntityCount { selector }, CheckedType::Int))
             }
             IntExpr::BlockMatches { block, span } => {
                 if !is_valid_block_predicate(block, self.profile) {
@@ -3674,7 +4010,7 @@ impl Analyzer {
                     AnalyzedIntExpr::BlockMatches {
                         block: block.clone(),
                     },
-                    ScalarType::Int,
+                    CheckedType::Int,
                 ))
             }
             IntExpr::PositionInt { axis, span } => {
@@ -3694,7 +4030,7 @@ impl Analyzer {
                 };
                 Some((
                     AnalyzedIntExpr::PositionInt { axis: index },
-                    ScalarType::Int,
+                    CheckedType::Int,
                 ))
             }
             IntExpr::LocationScore { key, span } => {
@@ -3710,7 +4046,7 @@ impl Analyzer {
                 self.location_score_keys.insert(key.clone());
                 Some((
                     AnalyzedIntExpr::LocationScore { key: key.clone() },
-                    ScalarType::Int,
+                    CheckedType::Int,
                 ))
             }
             IntExpr::GlobalScore { key, span } => {
@@ -3726,19 +4062,25 @@ impl Analyzer {
                 self.global_score_keys.insert(key.clone());
                 Some((
                     AnalyzedIntExpr::GlobalScore { key: key.clone() },
-                    ScalarType::Int,
+                    CheckedType::Int,
                 ))
             }
             IntExpr::PredicateMatches { condition, span } => {
                 let condition = self.evaluate_text_expr(condition)?;
                 let index = self.register_predicate(condition, *span)?;
-                Some((AnalyzedIntExpr::PredicateMatches { index }, ScalarType::Int))
+                Some((
+                    AnalyzedIntExpr::PredicateMatches { index },
+                    CheckedType::Int,
+                ))
             }
             IntExpr::BlockNbtMatches { nbt, span } => {
                 let index = self.block_nbt_predicate(nbt, *span)?;
-                Some((AnalyzedIntExpr::PredicateMatches { index }, ScalarType::Int))
+                Some((
+                    AnalyzedIntExpr::PredicateMatches { index },
+                    CheckedType::Int,
+                ))
             }
-            IntExpr::GameTime { .. } => Some((AnalyzedIntExpr::GameTime, ScalarType::Int)),
+            IntExpr::GameTime { .. } => Some((AnalyzedIntExpr::GameTime, CheckedType::Int)),
             IntExpr::GameRule { rule, span } => {
                 if !is_valid_gamerule_name(rule) {
                     self.error(
@@ -3751,33 +4093,36 @@ impl Analyzer {
                 }
                 Some((
                     AnalyzedIntExpr::GameRule { rule: rule.clone() },
-                    ScalarType::Int,
+                    CheckedType::Int,
                 ))
             }
             IntExpr::Call { callee, args, span } => self
                 .analyze_int_call(callee, args, *span)
-                .map(|value| (value, ScalarType::Int)),
+                .map(|value| (value, CheckedType::Int)),
         }
     }
 
-    fn resolve_type_ref(&mut self, ty: &TypeRef) -> Option<ScalarType> {
+    fn resolve_type_ref(&mut self, ty: &TypeRef) -> Option<CheckedType> {
         match ty {
-            TypeRef::Int => Some(ScalarType::Int),
-            TypeRef::Bool => Some(ScalarType::Bool),
+            TypeRef::Int => Some(CheckedType::Int),
+            TypeRef::Bool => Some(CheckedType::Bool),
             TypeRef::Named(path) => self.resolve_type_path(path),
         }
     }
 
-    fn resolve_type_path(&mut self, path: &Path) -> Option<ScalarType> {
+    fn resolve_type_path(&mut self, path: &Path) -> Option<CheckedType> {
         if path.segments.len() == 1 {
             let name = path.segments[0].text.clone();
             match name.as_str() {
-                "Int" => return Some(ScalarType::Int),
-                "Bool" => return Some(ScalarType::Bool),
+                "Int" => return Some(CheckedType::Int),
+                "Bool" => return Some(CheckedType::Bool),
                 _ => {}
             }
             if self.enums.contains_key(&name) {
-                return Some(ScalarType::Enum(name));
+                return Some(CheckedType::Enum(name));
+            }
+            if self.structs.contains_key(&name) {
+                return Some(CheckedType::Struct(name));
             }
         }
         let display = path.joined();
@@ -3794,7 +4139,7 @@ impl Analyzer {
         &mut self,
         path: &Path,
         variant: &Name,
-    ) -> Option<(i32, ScalarType)> {
+    ) -> Option<(i32, CheckedType)> {
         if path.segments.len() == 1 && path.segments[0].text == "Bool" {
             let value = match variant.text.as_str() {
                 "False" => 0,
@@ -3809,7 +4154,7 @@ impl Analyzer {
                     return None;
                 }
             };
-            return Some((value, ScalarType::Bool));
+            return Some((value, CheckedType::Bool));
         }
         let name = path.joined();
         let Some(value) = self
@@ -3834,7 +4179,7 @@ impl Analyzer {
             }
             return None;
         };
-        Some((value, ScalarType::Enum(name)))
+        Some((value, CheckedType::Enum(name)))
     }
 
     fn analyze_cast(
@@ -3842,7 +4187,7 @@ impl Analyzer {
         value: &IntExpr,
         ty: &TypeRef,
         span: Span,
-    ) -> Option<(AnalyzedIntExpr, ScalarType)> {
+    ) -> Option<(AnalyzedIntExpr, CheckedType)> {
         let (inner, source) = self.analyze_scalar_expr(value)?;
         let target = self.resolve_type_ref(ty)?;
         self.convert_cast(inner, &source, &target, span)
@@ -3851,14 +4196,14 @@ impl Analyzer {
     fn convert_cast(
         &mut self,
         value: AnalyzedIntExpr,
-        source: &ScalarType,
-        target: &ScalarType,
+        source: &CheckedType,
+        target: &CheckedType,
         span: Span,
-    ) -> Option<(AnalyzedIntExpr, ScalarType)> {
-        if *target == ScalarType::Int && source.is_enum_like() {
-            return Some((value, ScalarType::Int));
+    ) -> Option<(AnalyzedIntExpr, CheckedType)> {
+        if *target == CheckedType::Int && source.is_enum_like() {
+            return Some((value, CheckedType::Int));
         }
-        if *source == ScalarType::Int && target.is_enum_like() {
+        if *source == CheckedType::Int && target.is_enum_like() {
             let Some(discriminants) = self.enum_discriminants(target) else {
                 self.error(
                     codes::UNKNOWN_NAME,
@@ -3902,15 +4247,15 @@ impl Analyzer {
         None
     }
 
-    fn enum_discriminants(&self, ty: &ScalarType) -> Option<Vec<i32>> {
+    fn enum_discriminants(&self, ty: &CheckedType) -> Option<Vec<i32>> {
         match ty {
-            ScalarType::Bool => Some(vec![0, 1]),
-            ScalarType::Enum(name) => self.enums.get(name).map(|info| info.discriminants.clone()),
-            ScalarType::Int => None,
+            CheckedType::Bool => Some(vec![0, 1]),
+            CheckedType::Enum(name) => self.enums.get(name).map(|info| info.discriminants.clone()),
+            CheckedType::Int | CheckedType::Struct(_) => None,
         }
     }
 
-    fn resolve_scalar_constant(&mut self, path: &Path) -> Option<(i32, ScalarType)> {
+    fn resolve_scalar_constant(&mut self, path: &Path) -> Option<(i32, CheckedType)> {
         if path.segments.len() == 1 {
             let name = path.segments[0].text.clone();
             if let Some(constant) = self.local_constants.get(&name) {
@@ -3961,7 +4306,7 @@ impl Analyzer {
             _ => None,
         };
         if let Some(value) = value {
-            return Some((value, ScalarType::Int));
+            return Some((value, CheckedType::Int));
         }
         let joined = path.joined();
         let diagnostic = Diagnostic::error(
@@ -3975,15 +4320,246 @@ impl Analyzer {
         None
     }
 
+    fn path_starts_with_struct_local(&self, path: &Path) -> bool {
+        path.segments.len() >= 2
+            && self
+                .variables
+                .get(&path.segments[0].text)
+                .is_some_and(|local| matches!(local.ty, CheckedType::Struct(_)))
+    }
+
+    fn resolve_struct_field_path(&mut self, path: &Path) -> Option<StructAccess> {
+        let first = path.segments.first()?;
+        let local = self.variables.get(&first.text).cloned()?;
+        let CheckedType::Struct(mut struct_name) = local.ty else {
+            return None;
+        };
+        let mut base = AnalyzedStructExpr::Local(local.slot);
+        let mut index = 1_usize;
+        while index < path.segments.len() {
+            let segment = &path.segments[index];
+            let Some(info) = self.structs.get(&struct_name).cloned() else {
+                self.error(
+                    codes::UNKNOWN_NAME,
+                    "type",
+                    segment.span,
+                    format!("unknown struct type `{struct_name}`"),
+                );
+                return Some(StructAccess::Error);
+            };
+            let Some(field) = info
+                .fields
+                .iter()
+                .find(|field| field.name == segment.text)
+                .cloned()
+            else {
+                self.error(
+                    codes::UNKNOWN_NAME,
+                    "name",
+                    segment.span,
+                    format!(
+                        "struct `{}` has no field `{}`",
+                        struct_name.rsplit('.').next().unwrap_or(&struct_name),
+                        segment.text
+                    ),
+                );
+                return Some(StructAccess::Error);
+            };
+            let is_last = index + 1 == path.segments.len();
+            if is_last {
+                if matches!(field.ty, CheckedType::Struct(_)) {
+                    return Some(StructAccess::Struct {
+                        value: AnalyzedStructExpr::Field {
+                            base: Box::new(base),
+                            field: field.name,
+                        },
+                        ty: field.ty,
+                    });
+                }
+                return Some(StructAccess::Scalar {
+                    value: AnalyzedIntExpr::StructField {
+                        base: Box::new(base),
+                        field: field.name,
+                    },
+                    ty: field.ty,
+                });
+            }
+            let CheckedType::Struct(child) = field.ty else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    segment.span,
+                    format!(
+                        "field `{}` has scalar type `{}` and cannot be indexed further",
+                        field.name,
+                        field.ty.display()
+                    ),
+                );
+                return Some(StructAccess::Error);
+            };
+            base = AnalyzedStructExpr::Field {
+                base: Box::new(base),
+                field: field.name,
+            };
+            struct_name = child;
+            index += 1;
+        }
+        Some(StructAccess::Error)
+    }
+
+    fn analyze_struct_literal(
+        &mut self,
+        expression: &IntExpr,
+    ) -> Option<(AnalyzedStructExpr, CheckedType)> {
+        let IntExpr::StructLiteral { path, fields, span } = expression else {
+            return None;
+        };
+        let resolved = self.resolve_type_path(path)?;
+        let CheckedType::Struct(struct_name) = resolved.clone() else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                path.span,
+                format!("`{}` is not a struct type", path.joined()),
+            );
+            return None;
+        };
+        let info = self.structs.get(&struct_name).cloned()?;
+        let mut inits: BTreeMap<String, &StructFieldInit> = BTreeMap::new();
+        let mut failed = false;
+        for init in fields {
+            if !info.fields.iter().any(|field| field.name == init.name.text) {
+                self.error(
+                    codes::UNKNOWN_NAME,
+                    "name",
+                    init.name.span,
+                    format!(
+                        "struct `{}` has no field `{}`",
+                        resolved.display(),
+                        init.name.text
+                    ),
+                );
+                failed = true;
+                continue;
+            }
+            if inits.contains_key(&init.name.text) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    init.name.span,
+                    format!("duplicate initializer for field `{}`", init.name.text),
+                );
+                failed = true;
+                continue;
+            }
+            inits.insert(init.name.text.clone(), init);
+        }
+        let mut analyzed_fields = Vec::new();
+        for field in &info.fields {
+            let Some(init) = inits.get(&field.name) else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    *span,
+                    format!(
+                        "struct literal for `{}` is missing field `{}`",
+                        resolved.display(),
+                        field.name
+                    ),
+                );
+                failed = true;
+                continue;
+            };
+            let Some((value, actual)) = self.analyze_value_expr(&init.value) else {
+                failed = true;
+                continue;
+            };
+            if actual != field.ty {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    init.value.span(),
+                    format!(
+                        "field `{}` of struct `{}` expects `{}`, found `{}`",
+                        field.name,
+                        resolved.display(),
+                        field.ty.display(),
+                        actual.display()
+                    ),
+                );
+                failed = true;
+                continue;
+            }
+            analyzed_fields.push(AnalyzedStructField {
+                name: field.name.clone(),
+                value,
+            });
+        }
+        if failed {
+            return None;
+        }
+        Some((
+            AnalyzedStructExpr::Construct {
+                ty: struct_name,
+                fields: analyzed_fields,
+            },
+            resolved,
+        ))
+    }
+
+    fn analyze_value_int_expr(
+        &mut self,
+        expression: &IntExpr,
+    ) -> Option<(AnalyzedValueExpr, CheckedType)> {
+        match expression {
+            IntExpr::Group { inner, .. } => self.analyze_value_int_expr(inner),
+            IntExpr::StructLiteral { .. } => {
+                let (value, ty) = self.analyze_struct_literal(expression)?;
+                Some((AnalyzedValueExpr::Struct(value), ty))
+            }
+            IntExpr::Constant(path) if path.segments.len() >= 2 => {
+                if let Some(access) = self.resolve_struct_field_path(path) {
+                    return match access {
+                        StructAccess::Scalar { value, ty } => {
+                            Some((AnalyzedValueExpr::Scalar(value), ty))
+                        }
+                        StructAccess::Struct { value, ty } => {
+                            Some((AnalyzedValueExpr::Struct(value), ty))
+                        }
+                        StructAccess::Error => None,
+                    };
+                }
+                let (value, ty) = self.analyze_scalar_expr(expression)?;
+                Some((AnalyzedValueExpr::Scalar(value), ty))
+            }
+            IntExpr::Constant(path) if path.segments.len() == 1 => {
+                if let Some(local) = self.variables.get(&path.segments[0].text).cloned()
+                    && matches!(local.ty, CheckedType::Struct(_))
+                {
+                    return Some((
+                        AnalyzedValueExpr::Struct(AnalyzedStructExpr::Local(local.slot)),
+                        local.ty,
+                    ));
+                }
+                let (value, ty) = self.analyze_scalar_expr(expression)?;
+                Some((AnalyzedValueExpr::Scalar(value), ty))
+            }
+            _ => {
+                let (value, ty) = self.analyze_scalar_expr(expression)?;
+                Some((AnalyzedValueExpr::Scalar(value), ty))
+            }
+        }
+    }
+
     fn analyze_value_expr(
         &mut self,
         expression: &ValueExpr,
-    ) -> Option<(AnalyzedIntExpr, ScalarType)> {
+    ) -> Option<(AnalyzedValueExpr, CheckedType)> {
         match expression {
-            ValueExpr::Int(expression) => self.analyze_scalar_expr(expression),
+            ValueExpr::Int(expression) => self.analyze_value_int_expr(expression),
             ValueExpr::Bool(condition) => self
                 .analyze_bool_value(condition)
-                .map(|value| (value, ScalarType::Bool)),
+                .map(|value| (AnalyzedValueExpr::Scalar(value), CheckedType::Bool)),
         }
     }
 
@@ -4066,10 +4642,17 @@ impl Analyzer {
         self.next_local += 1;
         self.variables
             .insert(name.to_owned(), LocalVariable { slot, ty: expected });
-        Some(AnalyzedStmt::Let {
-            slot,
-            value,
-            span: statement.span,
+        Some(match value {
+            AnalyzedValueExpr::Scalar(value) => AnalyzedStmt::Let {
+                slot,
+                value,
+                span: statement.span,
+            },
+            value @ AnalyzedValueExpr::Struct(_) => AnalyzedStmt::LetValue {
+                slot,
+                value,
+                span: statement.span,
+            },
         })
     }
 
@@ -4230,6 +4813,7 @@ impl Analyzer {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn check_assign(&mut self, statement: &AssignStmt) -> Option<AnalyzedStmt> {
         if self.local_texts.contains_key(&statement.name.text)
             || self.top_texts.contains_key(&statement.name.text)
@@ -4254,23 +4838,109 @@ impl Analyzer {
             );
             return None;
         };
+        let target_type = if statement.fields.is_empty() {
+            local.ty.clone()
+        } else {
+            let CheckedType::Struct(mut struct_name) = local.ty.clone() else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    statement.fields[0].span,
+                    format!(
+                        "cannot assign a field of `{}` because it has scalar type `{}`",
+                        statement.name.text,
+                        local.ty.display()
+                    ),
+                );
+                return None;
+            };
+            for (index, segment) in statement.fields.iter().enumerate() {
+                let Some(info) = self.structs.get(&struct_name).cloned() else {
+                    self.error(
+                        codes::UNKNOWN_NAME,
+                        "type",
+                        segment.span,
+                        format!("unknown struct type `{struct_name}`"),
+                    );
+                    return None;
+                };
+                let Some(field) = info
+                    .fields
+                    .iter()
+                    .find(|field| field.name == segment.text)
+                    .cloned()
+                else {
+                    self.error(
+                        codes::UNKNOWN_NAME,
+                        "name",
+                        segment.span,
+                        format!(
+                            "struct `{}` has no field `{}`",
+                            struct_name.rsplit('.').next().unwrap_or(&struct_name),
+                            segment.text
+                        ),
+                    );
+                    return None;
+                };
+                let is_last = index + 1 == statement.fields.len();
+                if is_last {
+                    break;
+                }
+                let CheckedType::Struct(child) = field.ty else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        segment.span,
+                        format!(
+                            "field `{}` has scalar type `{}` and cannot be indexed further",
+                            field.name,
+                            field.ty.display()
+                        ),
+                    );
+                    return None;
+                };
+                struct_name = child;
+            }
+            let info = self.structs.get(&struct_name).cloned()?;
+            let last = statement.fields.last()?;
+            let field = info.fields.iter().find(|field| field.name == last.text)?;
+            field.ty.clone()
+        };
         let (value, actual) = self.analyze_value_expr(&statement.value)?;
-        if local.ty != actual {
+        if target_type != actual {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
                 statement.span,
                 format!(
-                    "variable `{}` expects `{}`, found `{}`",
-                    statement.name.text,
-                    local.ty.display(),
+                    "assignment expects `{}`, found `{}`",
+                    target_type.display(),
                     actual.display()
                 ),
             );
             return None;
         }
-        Some(AnalyzedStmt::Assign {
+        if statement.fields.is_empty() {
+            return Some(match value {
+                AnalyzedValueExpr::Scalar(value) => AnalyzedStmt::Assign {
+                    slot: local.slot,
+                    value,
+                    span: statement.span,
+                },
+                value @ AnalyzedValueExpr::Struct(_) => AnalyzedStmt::AssignValue {
+                    slot: local.slot,
+                    value,
+                    span: statement.span,
+                },
+            });
+        }
+        Some(AnalyzedStmt::SetField {
             slot: local.slot,
+            fields: statement
+                .fields
+                .iter()
+                .map(|segment| segment.text.clone())
+                .collect(),
             value,
             span: statement.span,
         })
@@ -4278,7 +4948,7 @@ impl Analyzer {
 
     fn analyze_int_runtime_expr(&mut self, expression: &IntExpr) -> Option<AnalyzedIntExpr> {
         let (value, ty) = self.analyze_scalar_expr(expression)?;
-        if ty != ScalarType::Int {
+        if ty != CheckedType::Int {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
@@ -5036,7 +5706,7 @@ impl Analyzer {
                         parameter_name.to_owned(),
                         LocalVariable {
                             slot,
-                            ty: ScalarType::Int,
+                            ty: CheckedType::Int,
                         },
                     );
                     runtime_arguments.push(argument);
@@ -5046,7 +5716,7 @@ impl Analyzer {
                         parameter_name.to_owned(),
                         ScalarConstant {
                             value,
-                            ty: ScalarType::Int,
+                            ty: CheckedType::Int,
                         },
                     );
                 }
@@ -5937,6 +6607,7 @@ impl Analyzer {
                 self.int_expr_has_runtime_value(left) || self.int_expr_has_runtime_value(right)
             }
             IntExpr::Call { .. }
+            | IntExpr::StructLiteral { .. }
             | IntExpr::EntityNbtInt { .. }
             | IntExpr::BlockNbtInt { .. }
             | IntExpr::EntityScore { .. }
@@ -6398,7 +7069,7 @@ impl Analyzer {
 
     fn evaluate(&mut self, expression: &IntExpr) -> Option<i32> {
         let (value, ty) = self.evaluate_scalar_compile_time(expression)?;
-        if ty != ScalarType::Int {
+        if ty != CheckedType::Int {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "const",
@@ -6414,10 +7085,19 @@ impl Analyzer {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn evaluate_scalar_compile_time(&mut self, expression: &IntExpr) -> Option<(i32, ScalarType)> {
+    fn evaluate_scalar_compile_time(&mut self, expression: &IntExpr) -> Option<(i32, CheckedType)> {
         match expression {
-            IntExpr::Literal { value, .. } => Some((*value, ScalarType::Int)),
-            IntExpr::BoolLiteral { value, .. } => Some((i32::from(*value), ScalarType::Bool)),
+            IntExpr::Literal { value, .. } => Some((*value, CheckedType::Int)),
+            IntExpr::StructLiteral { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    "struct values are not available in compile-time expressions yet",
+                );
+                None
+            }
+            IntExpr::BoolLiteral { value, .. } => Some((i32::from(*value), CheckedType::Bool)),
             IntExpr::EnumVariant { path, variant, .. } => {
                 self.resolve_enum_variant_discriminant(path, variant)
             }
@@ -6435,7 +7115,7 @@ impl Analyzer {
             IntExpr::Constant(path) => self.resolve_scalar_constant(path),
             IntExpr::Neg { operand, .. } => {
                 let (value, ty) = self.evaluate_scalar_compile_time(operand)?;
-                if ty != ScalarType::Int {
+                if ty != CheckedType::Int {
                     self.error(
                         codes::INVALID_ARGUMENT,
                         "const",
@@ -6444,7 +7124,7 @@ impl Analyzer {
                     );
                     return None;
                 }
-                Some((value.wrapping_neg(), ScalarType::Int))
+                Some((value.wrapping_neg(), CheckedType::Int))
             }
             IntExpr::Group { inner, .. } => self.evaluate_scalar_compile_time(inner),
             IntExpr::EntityNbtInt { span, .. } => {
@@ -6571,7 +7251,7 @@ impl Analyzer {
                 span,
             } => {
                 let (left_value, left_type) = self.evaluate_scalar_compile_time(left)?;
-                if left_type != ScalarType::Int {
+                if left_type != CheckedType::Int {
                     self.error(
                         codes::INVALID_ARGUMENT,
                         "const",
@@ -6584,7 +7264,7 @@ impl Analyzer {
                     return None;
                 }
                 let (right_value, right_type) = self.evaluate_scalar_compile_time(right)?;
-                if right_type != ScalarType::Int {
+                if right_type != CheckedType::Int {
                     self.error(
                         codes::INVALID_ARGUMENT,
                         "const",
@@ -6597,7 +7277,7 @@ impl Analyzer {
                     return None;
                 }
                 self.apply_binary(*op, left_value, right_value, *span)
-                    .map(|value| (value, ScalarType::Int))
+                    .map(|value| (value, CheckedType::Int))
             }
         }
     }
@@ -6673,6 +7353,11 @@ fn collect_statement_calls(caller: &str, statements: &[AnalyzedStmt], calls: &mu
             | AnalyzedStmt::SetEntityScore { value, .. }
             | AnalyzedStmt::SetGlobalScore { value, .. } => {
                 collect_expression_call(caller, value, calls);
+            }
+            AnalyzedStmt::LetValue { value, .. }
+            | AnalyzedStmt::AssignValue { value, .. }
+            | AnalyzedStmt::SetField { value, .. } => {
+                collect_value_call(caller, value, calls);
             }
             AnalyzedStmt::If {
                 condition,
@@ -6765,6 +7450,13 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
             collect_expression_call(caller, left, calls);
             collect_expression_call(caller, right, calls);
         }
+        AnalyzedIntExpr::StructField { base, .. } => {
+            collect_struct_call(caller, base, calls);
+        }
+        AnalyzedIntExpr::StructCompare { left, right, .. } => {
+            collect_struct_call(caller, left, calls);
+            collect_struct_call(caller, right, calls);
+        }
         AnalyzedIntExpr::Call {
             function,
             arguments,
@@ -6777,6 +7469,25 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
                 span: *span,
             });
             collect_expression_calls(caller, arguments, calls);
+        }
+    }
+}
+
+fn collect_value_call(caller: &str, value: &AnalyzedValueExpr, calls: &mut Vec<CallEdge>) {
+    match value {
+        AnalyzedValueExpr::Scalar(expression) => collect_expression_call(caller, expression, calls),
+        AnalyzedValueExpr::Struct(expression) => collect_struct_call(caller, expression, calls),
+    }
+}
+
+fn collect_struct_call(caller: &str, expression: &AnalyzedStructExpr, calls: &mut Vec<CallEdge>) {
+    match expression {
+        AnalyzedStructExpr::Local(_) => {}
+        AnalyzedStructExpr::Field { base, .. } => collect_struct_call(caller, base, calls),
+        AnalyzedStructExpr::Construct { fields, .. } => {
+            for field in fields {
+                collect_value_call(caller, &field.value, calls);
+            }
         }
     }
 }

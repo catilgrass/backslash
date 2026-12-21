@@ -313,6 +313,9 @@ pub fn resolve_modules_with_std(
         for enumeration in &module.program.enums {
             type_names.insert(enumeration.name.text.clone());
         }
+        for structure in &module.program.structs {
+            type_names.insert(structure.name.text.clone());
+        }
         let namespace_span = module
             .program
             .namespace

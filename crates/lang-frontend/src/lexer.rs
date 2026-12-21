@@ -14,6 +14,8 @@ pub enum Keyword {
     Fn,
     /// `enum`
     Enum,
+    /// `struct`
+    Struct,
     /// `hook`
     Hook,
     /// `state`
@@ -65,6 +67,7 @@ impl Keyword {
             "use" => Self::Use,
             "fn" => Self::Fn,
             "enum" => Self::Enum,
+            "struct" => Self::Struct,
             "hook" => Self::Hook,
             "state" => Self::State,
             "before" => Self::Before,

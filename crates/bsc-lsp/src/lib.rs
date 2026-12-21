@@ -822,6 +822,8 @@ const fn symbol_kind_number(kind: DocumentSymbolKind) -> u32 {
         DocumentSymbolKind::Constant => 14,
         DocumentSymbolKind::Enum => 10,
         DocumentSymbolKind::EnumMember => 22,
+        DocumentSymbolKind::Struct => 23,
+        DocumentSymbolKind::Field => 8,
         DocumentSymbolKind::Function => 12,
         DocumentSymbolKind::Parameter
         | DocumentSymbolKind::State
@@ -980,6 +982,7 @@ const KEYWORD_COMPLETIONS: &[(&str, u32, &str)] = &[
     ("use", 14, "module import"),
     ("const", 14, "compile-time constant"),
     ("enum", 14, "unit enum declaration"),
+    ("struct", 14, "struct declaration"),
     ("fn", 14, "function declaration"),
     ("let", 14, "runtime local"),
     ("if", 14, "conditional branch"),
@@ -1029,6 +1032,8 @@ const fn completion_kind(kind: DocumentSymbolKind) -> u32 {
         DocumentSymbolKind::Constant => 21,
         DocumentSymbolKind::Enum => 13,
         DocumentSymbolKind::EnumMember => 20,
+        DocumentSymbolKind::Struct => 22,
+        DocumentSymbolKind::Field => 5,
         DocumentSymbolKind::Namespace | DocumentSymbolKind::Use => 9,
         DocumentSymbolKind::Hook => 23,
         DocumentSymbolKind::Parameter
@@ -1291,6 +1296,7 @@ fn valid_rename(name: &str) -> bool {
             | "use"
             | "const"
             | "enum"
+            | "struct"
             | "fn"
             | "pub"
             | "let"
@@ -2085,7 +2091,7 @@ fn main() { let broken = missing_name; }
     fn document_symbols_include_nested_declarations() {
         let mut server = Server::new();
         let uri = "file:///symbols.bsl";
-        let source = "namespace demo;\nuse std.exe;\nconst LIMIT = 2;\nfn helper(a: Int) -> Int { let b = a + LIMIT; return b; }\nfn main() {}\nhook tick { state count = 0; count = count + 1; }\n";
+        let source = "namespace demo;\nuse std.exe;\nconst LIMIT = 2;\nstruct Point { x: Int, y: Int }\nfn helper(a: Int) -> Int { let b = a + LIMIT; return b; }\nfn main() {}\nhook tick { state count = 0; count = count + 1; }\n";
         let _ = server.handle(&open(uri, source, 1));
         let out = server.handle(&json!({
             "jsonrpc": "2.0",
@@ -2095,7 +2101,16 @@ fn main() { let broken = missing_name; }
         }));
         assert_eq!(out[0]["id"], 7);
         let symbols = out[0]["result"].as_array().unwrap();
-        assert_eq!(symbols.len(), 6);
+        assert_eq!(symbols.len(), 7);
+        let point = symbols
+            .iter()
+            .find(|symbol| symbol["name"] == "Point")
+            .unwrap();
+        assert_eq!(point["kind"], 23);
+        let point_fields = point["children"].as_array().unwrap();
+        assert_eq!(point_fields.len(), 2);
+        assert_eq!(point_fields[0]["name"], "x");
+        assert_eq!(point_fields[0]["kind"], 8);
         let helper = symbols
             .iter()
             .find(|symbol| symbol["name"] == "helper")
@@ -2199,6 +2214,7 @@ fn main() { let broken = missing_name; }
         assert!(labels.contains(&"helper"));
         assert!(labels.contains(&"LIMIT"));
         assert!(labels.contains(&"let"));
+        assert!(labels.contains(&"struct"));
         assert!(!labels.contains(&"b"));
         assert!(!labels.contains(&"y"));
     }
@@ -2279,7 +2295,7 @@ fn main() { let broken = missing_name; }
         assert_eq!(binding_edits.len(), 2);
         assert!(binding_edits.iter().all(|edit| edit["newText"] == "actor"));
         assert_eq!(binding_edits[0]["range"]["start"]["line"], 7);
-        for new_name in ["let", "enum", "as"] {
+        for new_name in ["let", "enum", "as", "struct"] {
             let invalid = server.handle(&json!({
                 "jsonrpc": "2.0",
                 "id": 25,

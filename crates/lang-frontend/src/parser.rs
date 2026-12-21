@@ -6,8 +6,9 @@ use crate::ast::{
     HookBlockFilter, HookDecl, HookDimensionFilter, HookTextFilter, IfStmt, IntExpr, IntOp,
     LetStmt, LetTextStmt, Name, NbtEntry, NbtExpr, NearestBlockTarget, Param, ParamType, Path,
     PredicateExpr, ProcStmt, Program, RawBlock, RawBlockItem, RawCommand, RawCommandPart,
-    ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, TargetBlockTarget,
-    TextExpr, TypeRef, UseDecl, ValueExpr, ValueType, WhileStmt,
+    ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, StructDecl,
+    StructFieldDecl, StructFieldInit, TargetBlockTarget, TextExpr, TypeRef, UseDecl, ValueExpr,
+    ValueType, WhileStmt,
 };
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{
@@ -258,6 +259,10 @@ impl<'tokens> Parser<'tokens> {
                 if let Some(declaration) = self.parse_enum() {
                     program.enums.push(declaration);
                 }
+            } else if self.check_keyword(Keyword::Struct) {
+                if let Some(declaration) = self.parse_struct() {
+                    program.structs.push(declaration);
+                }
             } else {
                 break;
             }
@@ -265,9 +270,9 @@ impl<'tokens> Parser<'tokens> {
         if !self.at_eof() {
             let span = self.current().span;
             let expected = if self.module_items {
-                "`namespace`, `use`, `export`, `const`, `fn`, `pub fn`, `hook`, or `enum`"
+                "`namespace`, `use`, `export`, `const`, `fn`, `pub fn`, `hook`, `enum`, or `struct`"
             } else {
-                "`namespace`, `use`, `const`, `fn`, `pub fn`, `hook`, or `enum`"
+                "`namespace`, `use`, `const`, `fn`, `pub fn`, `hook`, `enum`, or `struct`"
             };
             self.error(
                 codes::SYNTAX,
@@ -889,6 +894,66 @@ impl<'tokens> Parser<'tokens> {
             }
             self.bump();
         }
+    }
+
+    fn parse_struct(&mut self) -> Option<StructDecl> {
+        let start = self.current().span;
+        self.bump();
+        let name = self.expect_name("a struct name after `struct`")?;
+        if !self.expect_kind(&TokenKind::LBrace, "`{` after the struct name") {
+            self.synchronize_to_block_or_item();
+            return None;
+        }
+        let mut fields = Vec::new();
+        loop {
+            if self.at_eof() {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "unclosed struct; expected `}`");
+                break;
+            }
+            if self.eat_kind(&TokenKind::RBrace) {
+                break;
+            }
+            let Some(field_name) = self.expect_name("a struct field name") else {
+                self.skip_to_enum_end();
+                break;
+            };
+            if !self.expect_kind(&TokenKind::Colon, "`:` after the struct field name") {
+                self.skip_to_enum_end();
+                break;
+            }
+            let Some(ty) = self.parse_type_ref("a struct field type after `:`") else {
+                self.skip_to_enum_end();
+                break;
+            };
+            let end = self.previous_span();
+            let field_span = field_name.span.join(end);
+            fields.push(StructFieldDecl {
+                name: field_name,
+                ty,
+                span: field_span,
+            });
+            if self.eat_kind(&TokenKind::Comma) {
+                continue;
+            }
+            if self.eat_kind(&TokenKind::RBrace) {
+                break;
+            }
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "expected `,` or `}` after the struct field",
+            );
+            self.skip_to_enum_end();
+            break;
+        }
+        let end = self.previous_span();
+        Some(StructDecl {
+            name,
+            fields,
+            span: start.join(end),
+        })
     }
 
     fn parse_hook(&mut self) -> Option<HookDecl> {
@@ -1523,14 +1588,32 @@ impl<'tokens> Parser<'tokens> {
     }
 
     fn is_assignment_start(&self) -> bool {
-        matches!(self.current().kind, TokenKind::Identifier(_))
-            && matches!(
-                self.tokens.get(self.position + 1),
-                Some(Token {
-                    kind: TokenKind::Equal,
-                    ..
-                })
-            )
+        if !matches!(self.current().kind, TokenKind::Identifier(_)) {
+            return false;
+        }
+        let mut index = self.position + 1;
+        while matches!(
+            self.tokens.get(index),
+            Some(Token {
+                kind: TokenKind::Dot,
+                ..
+            })
+        ) && matches!(
+            self.tokens.get(index + 1),
+            Some(Token {
+                kind: TokenKind::Identifier(_),
+                ..
+            })
+        ) {
+            index += 2;
+        }
+        matches!(
+            self.tokens.get(index),
+            Some(Token {
+                kind: TokenKind::Equal,
+                ..
+            })
+        )
     }
 
     fn parse_let(&mut self) -> Option<Stmt> {
@@ -1575,7 +1658,10 @@ impl<'tokens> Parser<'tokens> {
 
     fn parse_assignment(&mut self) -> Option<AssignStmt> {
         let start = self.current().span;
-        let name = self.expect_name("a variable name")?;
+        let target = self.parse_path("a variable name")?;
+        let mut segments = target.segments.into_iter();
+        let name = segments.next()?;
+        let fields: Vec<Name> = segments.collect();
         if !self.expect_kind(&TokenKind::Equal, "`=` after the variable name") {
             self.skip_to_statement_end();
             return None;
@@ -1588,6 +1674,7 @@ impl<'tokens> Parser<'tokens> {
         self.expect_semicolon("after the assignment");
         Some(AssignStmt {
             name,
+            fields,
             value,
             span: start.join(before_semicolon),
         })
@@ -2787,6 +2874,9 @@ impl<'tokens> Parser<'tokens> {
             }
             TokenKind::Identifier(_) => {
                 let callee = self.parse_path("a constant or function name")?;
+                if self.check_kind(&TokenKind::LBrace) && self.is_struct_literal_body() {
+                    return self.parse_struct_literal(callee);
+                }
                 if self.eat_kind(&TokenKind::DoubleColon) {
                     let variant = self.expect_name("an enum variant after `::`")?;
                     let span = callee.span.join(variant.span);
@@ -2912,6 +3002,68 @@ impl<'tokens> Parser<'tokens> {
                 None
             }
         }
+    }
+
+    fn is_struct_literal_body(&self) -> bool {
+        matches!(
+            self.tokens.get(self.position + 1),
+            Some(Token {
+                kind: TokenKind::Identifier(_),
+                ..
+            })
+        ) && matches!(
+            self.tokens.get(self.position + 2),
+            Some(Token {
+                kind: TokenKind::Colon,
+                ..
+            })
+        )
+    }
+
+    fn parse_struct_literal(&mut self, path: Path) -> Option<IntExpr> {
+        let start = path.span;
+        self.bump();
+        let mut fields = Vec::new();
+        loop {
+            if self.at_eof() {
+                let span = self.current().span;
+                self.error(codes::SYNTAX, span, "unclosed struct literal; expected `}`");
+                return None;
+            }
+            if self.eat_kind(&TokenKind::RBrace) {
+                break;
+            }
+            let field_name = self.expect_name("a struct field name")?;
+            if !self.expect_kind(&TokenKind::Colon, "`:` after the struct field name") {
+                return None;
+            }
+            let value = self.parse_value_expr()?;
+            let end = value.span();
+            fields.push(StructFieldInit {
+                name: field_name.clone(),
+                value,
+                span: field_name.span.join(end),
+            });
+            if self.eat_kind(&TokenKind::Comma) {
+                continue;
+            }
+            if self.eat_kind(&TokenKind::RBrace) {
+                break;
+            }
+            let span = self.current().span;
+            self.error(
+                codes::SYNTAX,
+                span,
+                "expected `,` or `}` after the struct field initializer",
+            );
+            return None;
+        }
+        let end = self.previous_span();
+        Some(IntExpr::StructLiteral {
+            path,
+            fields,
+            span: start.join(end),
+        })
     }
 
     fn parse_entity_nbt_int(&mut self, callee: &Path) -> Option<IntExpr> {

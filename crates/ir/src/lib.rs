@@ -12,7 +12,7 @@
 use lang_frontend::{
     AnalyzedCondition, AnalyzedDimensionFilter, AnalyzedFunction, AnalyzedHook,
     AnalyzedHookPayloadSlot, AnalyzedIntExpr, AnalyzedProgram, AnalyzedStatHook, AnalyzedStmt,
-    AnalyzedTextPart,
+    AnalyzedTextPart, AnalyzedValueExpr,
 };
 use std::collections::BTreeSet;
 
@@ -347,6 +347,9 @@ impl Program {
         }
         if let Operation::Let { slot, .. }
         | Operation::Assign { slot, .. }
+        | Operation::LetValue { slot, .. }
+        | Operation::AssignValue { slot, .. }
+        | Operation::SetField { slot, .. }
         | Operation::ResetLoopCounter { slot, .. }
         | Operation::DecrementLoopCounter { slot } = operation
             && *slot >= function.local_count
@@ -600,6 +603,29 @@ pub enum Operation {
         slot: u32,
         /// Runtime integer value.
         value: AnalyzedIntExpr,
+    },
+    /// Declare and initialize an aggregate runtime local.
+    LetValue {
+        /// Local slot index.
+        slot: u32,
+        /// Runtime aggregate value.
+        value: AnalyzedValueExpr,
+    },
+    /// Assign a runtime aggregate local.
+    AssignValue {
+        /// Local slot index.
+        slot: u32,
+        /// Runtime aggregate value.
+        value: AnalyzedValueExpr,
+    },
+    /// Write one field below a runtime aggregate local.
+    SetField {
+        /// Local slot index.
+        slot: u32,
+        /// Field path below the local.
+        fields: Vec<String>,
+        /// Runtime field value.
+        value: AnalyzedValueExpr,
     },
     /// Initialize one generated loop counter.
     ResetLoopCounter {
@@ -956,6 +982,32 @@ impl BlockBuilder {
                 AnalyzedStmt::Assign { slot, value, .. } => {
                     self.blocks[current].operations.push(Operation::Assign {
                         slot: *slot,
+                        value: value.clone(),
+                    });
+                }
+                AnalyzedStmt::LetValue { slot, value, .. } => {
+                    self.blocks[current].operations.push(Operation::LetValue {
+                        slot: *slot,
+                        value: value.clone(),
+                    });
+                }
+                AnalyzedStmt::AssignValue { slot, value, .. } => {
+                    self.blocks[current]
+                        .operations
+                        .push(Operation::AssignValue {
+                            slot: *slot,
+                            value: value.clone(),
+                        });
+                }
+                AnalyzedStmt::SetField {
+                    slot,
+                    fields,
+                    value,
+                    ..
+                } => {
+                    self.blocks[current].operations.push(Operation::SetField {
+                        slot: *slot,
+                        fields: fields.clone(),
                         value: value.clone(),
                     });
                 }

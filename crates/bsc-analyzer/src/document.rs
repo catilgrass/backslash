@@ -9,8 +9,8 @@ use lang_frontend::modules::{ModuleId, ResolvedModule};
 use lang_frontend::{
     Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, ConstExpr, Diagnostic, EnumDecl,
     ExecuteStmt, FnDecl, HookDecl, IntExpr, Name, NbtExpr, ParamType, Path, PredicateExpr, Program,
-    RawBlockItem, RawCommandPart, SelectExpr, SelectorValue, Span, StateDecl, Stmt, TextExpr,
-    TokenKind, TypeRef, ValueExpr, ValueType, WhileStmt, codes, lex, parse,
+    RawBlockItem, RawCommandPart, SelectExpr, SelectorValue, Span, StateDecl, Stmt, StructDecl,
+    TextExpr, TokenKind, TypeRef, ValueExpr, ValueType, WhileStmt, codes, lex, parse,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,6 +44,10 @@ pub enum DocumentSymbolKind {
     Enum,
     /// A unit enum variant.
     EnumMember,
+    /// A struct declaration.
+    Struct,
+    /// A struct field declaration.
+    Field,
     /// A function declaration.
     Function,
     /// A function parameter or hook binding.
@@ -553,6 +557,9 @@ fn collect_program(program: &Program) -> Vec<DocumentSymbol> {
     for declaration in &program.enums {
         symbols.push(enum_symbol(declaration));
     }
+    for declaration in &program.structs {
+        symbols.push(struct_symbol(declaration));
+    }
     for declaration in &program.functions {
         symbols.push(function_symbol(declaration));
     }
@@ -612,6 +619,29 @@ fn enum_symbol(declaration: &EnumDecl) -> DocumentSymbol {
         name: declaration.name.text.clone(),
         detail: Some("enum".to_owned()),
         kind: DocumentSymbolKind::Enum,
+        range: declaration.span,
+        selection_range: declaration.name.span,
+        children,
+    }
+}
+
+fn struct_symbol(declaration: &StructDecl) -> DocumentSymbol {
+    let children = declaration
+        .fields
+        .iter()
+        .map(|field| DocumentSymbol {
+            name: field.name.text.clone(),
+            detail: Some(type_ref_name(&field.ty)),
+            kind: DocumentSymbolKind::Field,
+            range: field.span,
+            selection_range: field.name.span,
+            children: Vec::new(),
+        })
+        .collect();
+    DocumentSymbol {
+        name: declaration.name.text.clone(),
+        detail: Some("struct".to_owned()),
+        kind: DocumentSymbolKind::Struct,
         range: declaration.span,
         selection_range: declaration.name.span,
         children,
@@ -749,11 +779,18 @@ fn collect_block(block: &Block, symbols: &mut Vec<DocumentSymbol>) {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum StructTypeRef {
+    Local(String),
+    External(ModuleId, String),
+}
+
 #[derive(Default)]
 struct Scope {
     values: BTreeMap<String, Span>,
     constants: BTreeMap<String, Span>,
     anchors: BTreeMap<String, Span>,
+    struct_types: BTreeMap<String, StructTypeRef>,
 }
 
 #[derive(Clone, Copy)]
@@ -788,6 +825,9 @@ struct Resolver<'a> {
     top_constants: BTreeMap<String, Span>,
     enums: BTreeMap<String, Span>,
     enum_variants: BTreeMap<(String, String), Span>,
+    structs: BTreeMap<String, Span>,
+    struct_fields: BTreeMap<(String, String), Span>,
+    struct_field_types: BTreeMap<(String, String), TypeRef>,
     scopes: Vec<Scope>,
     hook_bindings: BTreeMap<String, Span>,
     hook_primary: Option<Span>,
@@ -839,6 +879,9 @@ impl<'a> Resolver<'a> {
             top_constants: BTreeMap::new(),
             enums: BTreeMap::new(),
             enum_variants: BTreeMap::new(),
+            structs: BTreeMap::new(),
+            struct_fields: BTreeMap::new(),
+            struct_field_types: BTreeMap::new(),
             scopes: Vec::new(),
             hook_bindings: BTreeMap::new(),
             hook_primary: None,
@@ -870,6 +913,16 @@ impl<'a> Resolver<'a> {
                     scope,
                     visible_from: 0,
                     detail: format!("enum {name}"),
+                });
+            } else if let Some((module, structure)) = context.graph.exported_struct(target, name) {
+                self.imported_definitions.push(DocumentDefinition {
+                    name: name.clone(),
+                    kind: DocumentSymbolKind::Struct,
+                    range: structure.name.span,
+                    path: Some(module.path.clone()),
+                    scope,
+                    visible_from: 0,
+                    detail: format!("struct {name}"),
                 });
             }
         }
@@ -939,6 +992,43 @@ impl<'a> Resolver<'a> {
                 if let Some(discriminant) = &variant.discriminant {
                     self.walk_int_expr(discriminant);
                 }
+            }
+        }
+        for structure in &program.structs {
+            let range = structure.name.span;
+            self.definitions.push(DocumentDefinition {
+                name: structure.name.text.clone(),
+                kind: DocumentSymbolKind::Struct,
+                range,
+                path: None,
+                scope: file_scope,
+                visible_from: 0,
+                detail: format!("struct {}", structure.name.text),
+            });
+            self.structs.insert(structure.name.text.clone(), range);
+            for field in &structure.fields {
+                self.definitions.push(DocumentDefinition {
+                    name: field.name.text.clone(),
+                    kind: DocumentSymbolKind::Field,
+                    range: field.name.span,
+                    path: None,
+                    scope: structure.span,
+                    visible_from: structure.span.start,
+                    detail: format!("field {}: {}", field.name.text, type_ref_name(&field.ty)),
+                });
+                self.struct_fields.insert(
+                    (structure.name.text.clone(), field.name.text.clone()),
+                    field.name.span,
+                );
+                self.struct_field_types.insert(
+                    (structure.name.text.clone(), field.name.text.clone()),
+                    field.ty.clone(),
+                );
+            }
+        }
+        for structure in &program.structs {
+            for field in &structure.fields {
+                self.reference_type_ref(&field.ty);
             }
         }
         for function in &program.functions {
@@ -1056,10 +1146,13 @@ impl<'a> Resolver<'a> {
                             self.reference_type_ref(ty);
                         }
                         self.walk_value_expr(&declaration.value);
-                        let type_name = match (&declaration.ty, &declaration.value) {
-                            (Some(ty), _) => type_ref_name(ty),
-                            (None, ValueExpr::Bool(_)) => "Bool".to_owned(),
-                            (None, ValueExpr::Int(_)) => "Int".to_owned(),
+                        let struct_type =
+                            self.infer_struct_type(declaration.ty.as_ref(), &declaration.value);
+                        let type_name = match (&declaration.ty, &struct_type, &declaration.value) {
+                            (Some(ty), _, _) => type_ref_name(ty),
+                            (None, Some(struct_type), _) => Self::struct_type_name(struct_type),
+                            (None, None, ValueExpr::Bool(_)) => "Bool".to_owned(),
+                            (None, None, ValueExpr::Int(_)) => "Int".to_owned(),
                         };
                         self.define_value(
                             &declaration.name.text,
@@ -1069,6 +1162,13 @@ impl<'a> Resolver<'a> {
                             format!("let {}: {type_name}", declaration.name.text),
                             ValueBucket::Value,
                         );
+                        if let Some(struct_type) = struct_type
+                            && let Some(scope) = self.scopes.last_mut()
+                        {
+                            scope
+                                .struct_types
+                                .insert(declaration.name.text.clone(), struct_type);
+                        }
                     }
                 }
                 Stmt::LetText(declaration) => {
@@ -1084,6 +1184,13 @@ impl<'a> Resolver<'a> {
                 }
                 Stmt::Assign(statement) => {
                     self.reference_value(&statement.name.text, statement.name.span);
+                    if !statement.fields.is_empty() {
+                        let mut current =
+                            self.lookup_value_struct_type(&statement.name.text).cloned();
+                        for field in &statement.fields {
+                            current = self.reference_struct_field(current.as_ref(), field);
+                        }
+                    }
                     self.walk_value_expr(&statement.value);
                 }
                 Stmt::State(declaration) => {
@@ -1230,6 +1337,176 @@ impl<'a> Resolver<'a> {
             .find_map(|scope| scope.anchors.get(name).copied())
     }
 
+    fn lookup_value_struct_type(&self, name: &str) -> Option<&StructTypeRef> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.struct_types.get(name))
+    }
+
+    fn struct_type_name(ty: &StructTypeRef) -> String {
+        match ty {
+            StructTypeRef::Local(name) | StructTypeRef::External(_, name) => name.clone(),
+        }
+    }
+
+    fn infer_struct_type(&self, ty: Option<&TypeRef>, value: &ValueExpr) -> Option<StructTypeRef> {
+        if let Some(TypeRef::Named(path)) = ty {
+            return self.resolve_struct_type_path(path);
+        }
+        if ty.is_some() {
+            return None;
+        }
+        let ValueExpr::Int(expression) = value else {
+            return None;
+        };
+        self.infer_struct_int_type(expression)
+    }
+
+    fn infer_struct_int_type(&self, expression: &IntExpr) -> Option<StructTypeRef> {
+        match expression {
+            IntExpr::StructLiteral { path, .. } => self.resolve_struct_type_path(path),
+            IntExpr::Group { inner, .. } => self.infer_struct_int_type(inner),
+            IntExpr::Constant(path) if path.segments.len() == 1 => self
+                .lookup_value_struct_type(&path.segments[0].text)
+                .cloned(),
+            _ => None,
+        }
+    }
+
+    fn resolve_struct_type_path(&self, path: &Path) -> Option<StructTypeRef> {
+        if path.segments.len() == 1 {
+            let name = &path.segments[0].text;
+            if self.structs.contains_key(name) {
+                return Some(StructTypeRef::Local(name.clone()));
+            }
+            let context = self.module_context?;
+            let current = context.current?;
+            context.graph.imported_struct(current, name)?;
+            let target = current.imported_type_names.get(name)?.clone();
+            return Some(StructTypeRef::External(target, name.clone()));
+        }
+        if path.segments.len() == 3 {
+            let id = ModuleId {
+                namespace: path.segments[0].text.clone(),
+                stem: path.segments[1].text.clone(),
+            };
+            let name = &path.segments[2].text;
+            let context = self.module_context?;
+            context.graph.exported_struct(&id, name)?;
+            return Some(StructTypeRef::External(id, name.clone()));
+        }
+        None
+    }
+
+    fn resolve_relative_struct_type(
+        &self,
+        module: &ResolvedModule,
+        path: &Path,
+    ) -> Option<StructTypeRef> {
+        if path.segments.len() == 1 {
+            let name = &path.segments[0].text;
+            if module
+                .program
+                .structs
+                .iter()
+                .any(|structure| structure.name.text == *name)
+            {
+                return Some(StructTypeRef::External(module.id.clone(), name.clone()));
+            }
+            let context = self.module_context?;
+            let target = module.imported_type_names.get(name)?;
+            context.graph.exported_struct(target, name)?;
+            return Some(StructTypeRef::External(target.clone(), name.clone()));
+        }
+        if path.segments.len() == 3 {
+            let id = ModuleId {
+                namespace: path.segments[0].text.clone(),
+                stem: path.segments[1].text.clone(),
+            };
+            let name = &path.segments[2].text;
+            let context = self.module_context?;
+            context.graph.exported_struct(&id, name)?;
+            return Some(StructTypeRef::External(id, name.clone()));
+        }
+        None
+    }
+
+    fn reference_struct_field(
+        &mut self,
+        current: Option<&StructTypeRef>,
+        name: &Name,
+    ) -> Option<StructTypeRef> {
+        let Some(current) = current else {
+            self.add_occurrence(&name.text, name.span, None, None);
+            return None;
+        };
+        let mut next = None;
+        let mut found = false;
+        match current {
+            StructTypeRef::Local(struct_name) => {
+                let key = (struct_name.clone(), name.text.clone());
+                if let Some(target) = self.struct_fields.get(&key).copied() {
+                    found = true;
+                    self.add_occurrence(&name.text, name.span, Some(target), None);
+                    next = self.struct_field_types.get(&key).and_then(|ty| match ty {
+                        TypeRef::Named(path) => self.resolve_struct_type_path(path),
+                        _ => None,
+                    });
+                }
+            }
+            StructTypeRef::External(module_id, struct_name) => {
+                if let Some(context) = self.module_context
+                    && let Some(module) = context.graph.module_by_id(module_id)
+                    && let Some(structure) = module
+                        .program
+                        .structs
+                        .iter()
+                        .find(|structure| structure.name.text == *struct_name)
+                    && let Some(field) = structure
+                        .fields
+                        .iter()
+                        .find(|field| field.name.text == name.text)
+                {
+                    found = true;
+                    next = match &field.ty {
+                        TypeRef::Named(path) => self.resolve_relative_struct_type(module, path),
+                        _ => None,
+                    };
+                    let target = ExternalTarget {
+                        path: module.path.clone(),
+                        range: field.name.span,
+                        kind: DocumentSymbolKind::Field,
+                        detail: format!("field {}: {}", field.name.text, type_ref_name(&field.ty)),
+                    };
+                    self.add_external_occurrence(&name.text, name.span, target);
+                }
+            }
+        }
+        if !found {
+            self.add_occurrence(&name.text, name.span, None, None);
+        }
+        next
+    }
+
+    fn struct_local_path(&self, path: &Path) -> bool {
+        path.segments.len() >= 2
+            && self
+                .lookup_value_struct_type(&path.segments[0].text)
+                .is_some()
+    }
+
+    fn reference_struct_path(&mut self, path: &Path) {
+        let Some(first) = path.segments.first() else {
+            return;
+        };
+        self.reference_value(&first.text, first.span);
+        let mut current = self.lookup_value_struct_type(&first.text).cloned();
+        for segment in &path.segments[1..] {
+            current = self.reference_struct_field(current.as_ref(), segment);
+        }
+    }
+
     fn reference_value(&mut self, name: &str, span: Span) {
         self.add_occurrence(name, span, self.lookup_value(name), None);
     }
@@ -1279,6 +1556,10 @@ impl<'a> Resolver<'a> {
                 self.add_occurrence(&segment.text, path.span, Some(target), None);
                 return;
             }
+            if let Some(target) = self.structs.get(&segment.text).copied() {
+                self.add_occurrence(&segment.text, path.span, Some(target), None);
+                return;
+            }
         }
         if let Some((module, enumeration, name, span)) = self.external_enum_target(path) {
             let target = ExternalTarget {
@@ -1286,6 +1567,16 @@ impl<'a> Resolver<'a> {
                 range: enumeration.name.span,
                 kind: DocumentSymbolKind::Enum,
                 detail: format!("enum {name}"),
+            };
+            self.add_external_occurrence(&name, span, target);
+            return;
+        }
+        if let Some((module, structure, name, span)) = self.external_struct_target(path) {
+            let target = ExternalTarget {
+                path: module.path.clone(),
+                range: structure.name.span,
+                kind: DocumentSymbolKind::Struct,
+                detail: format!("struct {name}"),
             };
             self.add_external_occurrence(&name, span, target);
             return;
@@ -1328,6 +1619,29 @@ impl<'a> Resolver<'a> {
         self.add_occurrence(&variant.text, variant.span, None, detail);
     }
 
+    fn external_struct_target(
+        &self,
+        path: &Path,
+    ) -> Option<(&ResolvedModule, &StructDecl, String, Span)> {
+        let context = self.module_context?;
+        if path.segments.len() == 1 {
+            let name = &path.segments[0];
+            let current = context.current?;
+            let (module, structure) = context.graph.imported_struct(current, &name.text)?;
+            return Some((module, structure, name.text.clone(), name.span));
+        }
+        if path.segments.len() == 3 {
+            let id = ModuleId {
+                namespace: path.segments[0].text.clone(),
+                stem: path.segments[1].text.clone(),
+            };
+            let name = &path.segments[2];
+            let (module, structure) = context.graph.exported_struct(&id, &name.text)?;
+            return Some((module, structure, name.text.clone(), name.span));
+        }
+        None
+    }
+
     fn external_enum_target(
         &self,
         path: &Path,
@@ -1352,6 +1666,10 @@ impl<'a> Resolver<'a> {
     }
 
     fn reference_constant(&mut self, path: &Path) {
+        if self.struct_local_path(path) {
+            self.reference_struct_path(path);
+            return;
+        }
         if path.segments.len() == 1 {
             let segment = &path.segments[0];
             if let Some(target) = self.lookup_value(&segment.text) {
@@ -1403,6 +1721,14 @@ impl<'a> Resolver<'a> {
             IntExpr::EntityCount { selector, .. } => self.walk_selector(selector),
             IntExpr::PredicateMatches { condition, .. } => self.walk_text_expr(condition),
             IntExpr::Constant(path) => self.reference_constant(path),
+            IntExpr::StructLiteral { path, fields, .. } => {
+                self.reference_type_path(path);
+                let struct_type = self.resolve_struct_type_path(path);
+                for field in fields {
+                    let _ = self.reference_struct_field(struct_type.as_ref(), &field.name);
+                    self.walk_value_expr(&field.value);
+                }
+            }
             IntExpr::EnumVariant { path, variant, .. } => {
                 self.reference_enum_variant(path, variant);
             }

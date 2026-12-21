@@ -27,8 +27,9 @@ pub use ast::{
     ConstExpr, EnumDecl, EnumVariantDecl, ExecuteStmt, ExportDecl, FnDecl, HookBinding, HookDecl,
     IfStmt, IntExpr, IntOp, LetStmt, LetTextStmt, Name, NbtEntry, NbtExpr, Param, ParamType, Path,
     PredicateExpr, ProcStmt, Program, RawBlock, RawBlockItem, RawCommand, RawCommandPart,
-    ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, TargetBlockTarget,
-    TextExpr, TypeRef, UseDecl, ValueExpr, ValueType, WhileStmt,
+    ReturnStmt, SelectExpr, SelectorValue, StatHookSpec, StateDecl, Stmt, StructDecl,
+    StructFieldDecl, StructFieldInit, TargetBlockTarget, TextExpr, TypeRef, UseDecl, ValueExpr,
+    ValueType, WhileStmt,
 };
 pub use diagnostic::{Diagnostic, Severity, codes};
 pub use lexer::{Keyword, LexOutput, Token, TokenKind, lex};
@@ -37,10 +38,10 @@ pub use parser::{ParseOutput, parse, parse_module};
 pub use semantic::{
     AnalyzeOutput, AnalyzedCondition, AnalyzedDimensionFilter, AnalyzedFunction, AnalyzedHook,
     AnalyzedHookPayloadSlot, AnalyzedIntExpr, AnalyzedProgram, AnalyzedStatHook, AnalyzedState,
-    AnalyzedStmt, AnalyzedTextPart, DeclarationImports, HookCapabilities, analyze, analyze_linked,
-    analyze_linked_with_profile, analyze_linked_with_std, analyze_with_hook_capabilities,
-    analyze_with_import_plan, analyze_with_profile, analyze_with_profile_and_import_plan,
-    hook_capabilities_for_profile,
+    AnalyzedStmt, AnalyzedStructExpr, AnalyzedStructField, AnalyzedTextPart, AnalyzedValueExpr,
+    DeclarationImports, HookCapabilities, analyze, analyze_linked, analyze_linked_with_profile,
+    analyze_linked_with_std, analyze_with_hook_capabilities, analyze_with_import_plan,
+    analyze_with_profile, analyze_with_profile_and_import_plan, hook_capabilities_for_profile,
 };
 pub use span::Span;
 

@@ -306,12 +306,14 @@ pub fn link_modules_with_std(
         functions: Vec::new(),
         hooks: Vec::new(),
         enums: Vec::new(),
+        structs: Vec::new(),
     };
     for module in modules {
         program.constants.extend(module.program.constants);
         program.functions.extend(module.program.functions);
         program.hooks.extend(module.program.hooks);
         program.enums.extend(module.program.enums);
+        program.structs.extend(module.program.structs);
     }
 
     ModuleLink {
@@ -436,6 +438,7 @@ fn canonical_constant_name(
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn collect_module_symbols(
     module: &mut ModuleData,
     display_names: &mut BTreeMap<String, String>,
@@ -523,6 +526,26 @@ fn collect_module_symbols(
             module
                 .local_type_symbols
                 .insert(enumeration.name.text.clone(), canonical);
+        }
+    }
+    for structure in &module.program.structs {
+        let canonical =
+            canonical_constant_name(&module.id, &structure.name.text, module.preserve_names);
+        display_names
+            .entry(canonical.clone())
+            .or_insert_with(|| structure.name.text.clone());
+        if module.local_type_symbols.contains_key(&structure.name.text) {
+            let diagnostic = Diagnostic::error(
+                codes::DUPLICATE_CONSTANT,
+                "name",
+                structure.name.span,
+                format!("duplicate type `{}`", structure.name.text),
+            );
+            diagnostics.push(module_diagnostic(&module.path, module.base, diagnostic));
+        } else {
+            module
+                .local_type_symbols
+                .insert(structure.name.text.clone(), canonical);
         }
     }
 
@@ -687,6 +710,14 @@ impl RewriteContext<'_> {
                 }
             }
         }
+        for structure in &mut program.structs {
+            let canonical =
+                canonical_constant_name(self.module_id, &structure.name.text, self.preserve_names);
+            structure.name.text = canonical;
+            for field in &mut structure.fields {
+                self.rewrite_type_ref(&mut field.ty);
+            }
+        }
         for function in &mut program.functions {
             self.rewrite_function(function);
         }
@@ -846,6 +877,12 @@ impl RewriteContext<'_> {
     #[allow(clippy::too_many_lines)]
     fn rewrite_int_expr(&mut self, expression: &mut IntExpr, allow_std_constants: bool) {
         match expression {
+            IntExpr::StructLiteral { path, fields, .. } => {
+                self.rewrite_type_path(path);
+                for field in fields {
+                    self.rewrite_value_expr(&mut field.value, false);
+                }
+            }
             IntExpr::Literal { .. }
             | IntExpr::BoolLiteral { .. }
             | IntExpr::EntityNbtInt { .. }

@@ -49,6 +49,8 @@ pub struct Program {
     pub hooks: Vec<HookDecl>,
     /// Unit enum declarations in source order.
     pub enums: Vec<EnumDecl>,
+    /// Struct declarations in source order.
+    pub structs: Vec<StructDecl>,
 }
 
 /// One `use` declaration.
@@ -398,6 +400,28 @@ pub struct EnumVariantDecl {
     /// Optional explicit compile-time integer discriminant.
     pub discriminant: Option<IntExpr>,
     /// Span of the whole variant declaration.
+    pub span: Span,
+}
+
+/// A struct declaration with named fields.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StructDecl {
+    /// Struct type name.
+    pub name: Name,
+    /// Fields in declaration order.
+    pub fields: Vec<StructFieldDecl>,
+    /// Span of the whole declaration.
+    pub span: Span,
+}
+
+/// One named struct field declaration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StructFieldDecl {
+    /// Field name.
+    pub name: Name,
+    /// Field type.
+    pub ty: TypeRef,
+    /// Span of the whole field declaration.
     pub span: Span,
 }
 
@@ -932,11 +956,13 @@ pub struct LetTextStmt {
     pub span: Span,
 }
 
-/// An `name = expression;` assignment.
+/// An `name = expression;` or `name.field = expression;` assignment.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AssignStmt {
     /// Assigned variable name.
     pub name: Name,
+    /// Field path below the variable, empty for a whole-local assignment.
+    pub fields: Vec<Name>,
     /// Runtime value.
     pub value: ValueExpr,
     /// Span of the whole statement.
@@ -1059,10 +1085,19 @@ pub enum IntOp {
 /// A compile-time or runtime scalar expression.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IntExpr {
-    /// A non-negative integer literal.
+    /// An integer literal.
     Literal {
         /// Literal value.
         value: i32,
+        /// Source span.
+        span: Span,
+    },
+    /// A struct literal such as `Point { x: 1, y: 2 }`.
+    StructLiteral {
+        /// Struct type path.
+        path: Path,
+        /// Field initializers in source order.
+        fields: Vec<StructFieldInit>,
         /// Source span.
         span: Span,
     },
@@ -1211,12 +1246,24 @@ pub enum IntExpr {
     },
 }
 
+/// One field initializer inside a struct literal.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StructFieldInit {
+    /// Field name.
+    pub name: Name,
+    /// Field value expression.
+    pub value: ValueExpr,
+    /// Span of the initializer.
+    pub span: Span,
+}
+
 impl IntExpr {
     /// Returns the source span of the expression.
     #[must_use]
     pub const fn span(&self) -> Span {
         match self {
             Self::Literal { span, .. }
+            | Self::StructLiteral { span, .. }
             | Self::BoolLiteral { span, .. }
             | Self::EnumVariant { span, .. }
             | Self::Cast { span, .. }

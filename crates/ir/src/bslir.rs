@@ -16,7 +16,8 @@
 use crate::{Block, Function, Hook, HookState, Limits, Operation, Program, Terminator};
 use lang_frontend::{
     AnalyzedCondition, AnalyzedDimensionFilter, AnalyzedHookPayloadSlot, AnalyzedIntExpr,
-    AnalyzedStatHook, AnalyzedTextPart, CompareOp, IntOp, Span,
+    AnalyzedStatHook, AnalyzedStructExpr, AnalyzedStructField, AnalyzedTextPart, AnalyzedValueExpr,
+    CompareOp, IntOp, Span,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -490,6 +491,27 @@ fn format_operation(operation: &Operation) -> String {
         Operation::Assign { slot, value } => {
             format!("assign slot={slot} value={}", format_expr(value))
         }
+        Operation::LetValue { slot, value } => {
+            format!("let_value slot={slot} value={}", format_value(value))
+        }
+        Operation::AssignValue { slot, value } => {
+            format!("assign_value slot={slot} value={}", format_value(value))
+        }
+        Operation::SetField {
+            slot,
+            fields,
+            value,
+        } => {
+            let paths = fields
+                .iter()
+                .map(|field| quote(field))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "set_field slot={slot} fields=[{paths}] value={}",
+                format_value(value)
+            )
+        }
         Operation::ResetLoopCounter { slot, limit } => {
             format!("reset_loop_counter slot={slot} limit={limit}")
         }
@@ -530,6 +552,7 @@ fn format_terminator(terminator: &Terminator) -> String {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn format_expr(expression: &AnalyzedIntExpr) -> String {
     match expression {
         AnalyzedIntExpr::Literal(value) => value.to_string(),
@@ -585,6 +608,30 @@ fn format_expr(expression: &AnalyzedIntExpr) -> String {
                 .join(", ");
             format!("enum_cast({}, [{items}])", format_expr(value))
         }
+        AnalyzedIntExpr::StructField { base, field } => {
+            format!(
+                "struct_field({}, {})",
+                format_struct_expr(base),
+                quote(field)
+            )
+        }
+        AnalyzedIntExpr::StructCompare {
+            left,
+            right,
+            leaves,
+            negated,
+        } => {
+            let paths = leaves
+                .iter()
+                .map(|leaf| quote(leaf))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "struct_compare({}, {}, [{paths}], {negated})",
+                format_struct_expr(left),
+                format_struct_expr(right)
+            )
+        }
         AnalyzedIntExpr::Binary { op, left, right } => {
             let name = match op {
                 IntOp::Add => "add",
@@ -630,6 +677,40 @@ fn format_expr_list(expressions: &[AnalyzedIntExpr]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!("[{items}]")
+}
+
+fn format_value(value: &AnalyzedValueExpr) -> String {
+    match value {
+        AnalyzedValueExpr::Scalar(expression) => format!("scalar({})", format_expr(expression)),
+        AnalyzedValueExpr::Struct(expression) => {
+            format!("struct({})", format_struct_expr(expression))
+        }
+    }
+}
+
+fn format_struct_expr(expression: &AnalyzedStructExpr) -> String {
+    match expression {
+        AnalyzedStructExpr::Local(slot) => format!("struct_local({slot})"),
+        AnalyzedStructExpr::Field { base, field } => format!(
+            "struct_access({}, {})",
+            format_struct_expr(base),
+            quote(field)
+        ),
+        AnalyzedStructExpr::Construct { ty, fields } => {
+            let items = fields
+                .iter()
+                .map(|field| {
+                    format!(
+                        "field({}, {})",
+                        quote(&field.name),
+                        format_value(&field.value)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("struct_construct({}, [{items}])", quote(ty))
+        }
+    }
 }
 
 fn format_condition(condition: &AnalyzedCondition) -> String {
@@ -1706,6 +1787,126 @@ fn string_value(value: Value, context: &str) -> Result<String, String> {
     }
 }
 
+fn string_list_value(value: Value, context: &str) -> Result<Vec<String>, String> {
+    list_value(value, context)?
+        .into_iter()
+        .map(|item| string_value(item, context))
+        .collect()
+}
+
+fn value_value(value: Value, context: &str) -> Result<AnalyzedValueExpr, String> {
+    let Value::Call { name, arguments } = value else {
+        return Err(format!("expected a runtime value for {context}"));
+    };
+    if arguments.len() != 1 {
+        return Err(format!(
+            "value `{name}` expects one argument in {context}, found {}",
+            arguments.len()
+        ));
+    }
+    let argument = arguments.into_iter().next().unwrap_or(Value::None);
+    match name.as_str() {
+        "scalar" => Ok(AnalyzedValueExpr::Scalar(expression_value(
+            argument, context,
+        )?)),
+        "struct" => Ok(AnalyzedValueExpr::Struct(struct_value(argument, context)?)),
+        _ => Err(format!("unknown value wrapper `{name}` in {context}")),
+    }
+}
+
+fn struct_value(value: Value, context: &str) -> Result<AnalyzedStructExpr, String> {
+    let Value::Call { name, arguments } = value else {
+        return Err(format!("expected a struct value for {context}"));
+    };
+    match name.as_str() {
+        "struct_local" => {
+            if arguments.len() != 1 {
+                return Err(format!(
+                    "`struct_local` expects one slot in {context}, found {}",
+                    arguments.len()
+                ));
+            }
+            let slot = u32_value(arguments.into_iter().next().unwrap_or(Value::None), context)?;
+            Ok(AnalyzedStructExpr::Local(slot))
+        }
+        "struct_access" => {
+            if arguments.len() != 2 {
+                return Err(format!(
+                    "`struct_access` expects a base and field in {context}, found {}",
+                    arguments.len()
+                ));
+            }
+            let mut arguments = arguments.into_iter();
+            let base = struct_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing struct base".to_owned())?,
+                context,
+            )?;
+            let field = string_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing struct field".to_owned())?,
+                context,
+            )?;
+            Ok(AnalyzedStructExpr::Field {
+                base: Box::new(base),
+                field,
+            })
+        }
+        "struct_construct" => {
+            if arguments.len() != 2 {
+                return Err(format!(
+                    "`struct_construct` expects a type name and fields in {context}, found {}",
+                    arguments.len()
+                ));
+            }
+            let mut arguments = arguments.into_iter();
+            let ty = string_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing struct type".to_owned())?,
+                context,
+            )?;
+            let field_values = list_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing struct fields".to_owned())?,
+                context,
+            )?;
+            let mut fields = Vec::with_capacity(field_values.len());
+            for field_value in field_values {
+                let Value::Call {
+                    name: field_name,
+                    arguments: field_arguments,
+                } = field_value
+                else {
+                    return Err(format!("expected a struct field in {context}"));
+                };
+                if field_name != "field" || field_arguments.len() != 2 {
+                    return Err(format!("expected `field(name, value)` in {context}"));
+                }
+                let mut field_arguments = field_arguments.into_iter();
+                let name = string_value(
+                    field_arguments
+                        .next()
+                        .ok_or_else(|| "missing field name".to_owned())?,
+                    context,
+                )?;
+                let value = value_value(
+                    field_arguments
+                        .next()
+                        .ok_or_else(|| "missing field value".to_owned())?,
+                    context,
+                )?;
+                fields.push(AnalyzedStructField { name, value });
+            }
+            Ok(AnalyzedStructExpr::Construct { ty, fields })
+        }
+        _ => Err(format!("unknown struct value `{name}` in {context}")),
+    }
+}
+
 #[allow(clippy::needless_pass_by_value)]
 fn bool_value(value: Value, context: &str) -> Result<bool, String> {
     match value {
@@ -1931,6 +2132,19 @@ fn operation_from(name: &str, mut fields: Fields) -> Result<Operation, String> {
             slot: u32_value(fields.take("slot")?, "field `slot`")?,
             value: expression_value(fields.take("value")?, "field `value`")?,
         },
+        "let_value" => Operation::LetValue {
+            slot: u32_value(fields.take("slot")?, "field `slot`")?,
+            value: value_value(fields.take("value")?, "field `value`")?,
+        },
+        "assign_value" => Operation::AssignValue {
+            slot: u32_value(fields.take("slot")?, "field `slot`")?,
+            value: value_value(fields.take("value")?, "field `value`")?,
+        },
+        "set_field" => Operation::SetField {
+            slot: u32_value(fields.take("slot")?, "field `slot`")?,
+            fields: string_list_value(fields.take("fields")?, "field `fields`")?,
+            value: value_value(fields.take("value")?, "field `value`")?,
+        },
         "reset_loop_counter" => Operation::ResetLoopCounter {
             slot: u32_value(fields.take("slot")?, "field `slot`")?,
             limit: u32_value(fields.take("limit")?, "field `limit`")?,
@@ -2150,6 +2364,66 @@ fn expression_call(
             one_argument()?,
             context,
         )?))),
+        "struct_field" => {
+            if argument_count != 2 {
+                return Err(format!(
+                    "`struct_field` expects a struct base and field name in {context}, found {argument_count} arguments"
+                ));
+            }
+            let base = struct_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing struct base".to_owned())?,
+                context,
+            )?;
+            let field = string_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing struct field".to_owned())?,
+                context,
+            )?;
+            Ok(AnalyzedIntExpr::StructField {
+                base: Box::new(base),
+                field,
+            })
+        }
+        "struct_compare" => {
+            if argument_count != 4 {
+                return Err(format!(
+                    "`struct_compare` expects two struct values, leaf paths, and a negation flag in {context}, found {argument_count} arguments"
+                ));
+            }
+            let left = struct_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing left struct value".to_owned())?,
+                context,
+            )?;
+            let right = struct_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing right struct value".to_owned())?,
+                context,
+            )?;
+            let leaves = string_list_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing struct leaf paths".to_owned())?,
+                context,
+            )?;
+            let negated = bool_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| "missing struct compare negation flag".to_owned())?,
+                context,
+            )?;
+            Ok(AnalyzedIntExpr::StructCompare {
+                left: Box::new(left),
+                right: Box::new(right),
+                leaves,
+                negated,
+            })
+        }
         "enum_cast" => {
             if argument_count != 2 {
                 return Err(format!(
