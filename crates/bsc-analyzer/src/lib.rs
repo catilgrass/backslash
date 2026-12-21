@@ -19,21 +19,27 @@ pub use mc_profile::{BackendProfile, ProfileId, ProfileStatus, TargetError};
 
 mod document;
 mod formatting;
+mod graph;
 mod selection;
 mod semantic_tokens;
 mod signature;
 
 pub use document::{
-    CompletionContext, DocumentAnalysis, DocumentDefinition, DocumentOccurrence, DocumentSymbol,
-    DocumentSymbolKind, analyze_document, analyze_document_with_target, comment_folding_spans,
-    completion_context, completion_context_with_target, folding_spans, folding_spans_with_target,
+    CompletionContext, DocumentAnalysis, DocumentDefinition, DocumentGraph, DocumentGraphAnalysis,
+    DocumentOccurrence, DocumentSymbol, DocumentSymbolKind, analyze_document,
+    analyze_document_graph, analyze_document_in_graph, analyze_document_with_target,
+    comment_folding_spans, completion_context, completion_context_with_target, document_symbols,
+    document_symbols_with_target, folding_spans, folding_spans_with_target,
 };
 pub use formatting::format_indentation;
 pub use selection::{selection_spans, selection_spans_with_target};
 pub use semantic_tokens::{
-    SemanticToken, SemanticTokenKind, semantic_tokens, semantic_tokens_with_target,
+    SemanticToken, SemanticTokenKind, semantic_tokens, semantic_tokens_in_graph,
+    semantic_tokens_with_target,
 };
-pub use signature::{DocumentSignatureHelp, signature_help, signature_help_with_target};
+pub use signature::{
+    DocumentSignatureHelp, signature_help, signature_help_in_graph, signature_help_with_target,
+};
 
 /// Backend profile and exact version used by read-only document queries.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

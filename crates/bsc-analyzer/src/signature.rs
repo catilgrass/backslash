@@ -1,10 +1,12 @@
 //! Call-site signature help over a recovered syntax tree.
 
-use crate::{DocumentTarget, document_source_for};
+use crate::graph::{GraphModules, parse_module_source};
+use crate::{DocumentGraph, DocumentTarget, document_source_for};
+use lang_frontend::modules::{ModuleId, ResolvedModule};
 use lang_frontend::{
     Block, CallArgValue, CallStmt, Condition, ConstExpr, FnDecl, HookDecl, IntExpr, ParamType,
     Path, PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr, SelectorValue, Span,
-    Stmt, TextExpr, ValueType, lex, parse,
+    Stmt, TextExpr, ValueType, lex, parse_module,
 };
 
 /// One active call signature with parameter labels and the active parameter.
@@ -25,6 +27,12 @@ struct Candidate {
     label: String,
     parameters: Vec<String>,
     argument_spans: Vec<Span>,
+}
+
+struct SignatureContext<'a> {
+    program: &'a Program,
+    module_graph: Option<&'a GraphModules>,
+    current_module: Option<&'a ResolvedModule>,
 }
 
 const fn type_name(ty: ValueType) -> &'static str {
@@ -59,9 +67,44 @@ pub fn signature_help_with_target(
     let source = document_source_for(source, target);
     let source = source.as_str();
     let lexed = lex(source);
-    let parsed = parse(&lexed.tokens);
+    let parsed = parse_module(&lexed.tokens);
+    let context = SignatureContext {
+        program: &parsed.program,
+        module_graph: None,
+        current_module: None,
+    };
+    signature_help_for_program(&context, offset)
+}
+
+/// Finds the innermost callable signature containing `offset` for one graph document.
+#[must_use]
+pub fn signature_help_in_graph(
+    graph: &DocumentGraph,
+    document_path: &str,
+    offset: usize,
+    target: DocumentTarget,
+) -> Option<DocumentSignatureHelp> {
+    let file = graph.file(document_path)?;
+    let modules = GraphModules::resolve(graph, target);
+    let current = modules.module_by_path(document_path);
+    let program = current.map_or_else(
+        || parse_module_source(&file.source, target),
+        |module| module.program.clone(),
+    );
+    let context = SignatureContext {
+        program: &program,
+        module_graph: Some(&modules),
+        current_module: current,
+    };
+    signature_help_for_program(&context, offset)
+}
+
+fn signature_help_for_program(
+    context: &SignatureContext<'_>,
+    offset: usize,
+) -> Option<DocumentSignatureHelp> {
     let mut candidates = Vec::new();
-    collect_program(&parsed.program, &mut candidates);
+    collect_program(context, &mut candidates);
     let mut best: Option<&Candidate> = None;
     for candidate in candidates.iter().filter(|candidate| {
         candidate.span.start <= offset
@@ -93,43 +136,46 @@ pub fn signature_help_with_target(
     })
 }
 
-fn collect_program(program: &Program, candidates: &mut Vec<Candidate>) {
-    for declaration in &program.constants {
-        collect_const_expr(&declaration.value, program, candidates);
+fn collect_program(context: &SignatureContext<'_>, candidates: &mut Vec<Candidate>) {
+    for declaration in &context.program.constants {
+        collect_const_expr(&declaration.value, context, candidates);
     }
-    for function in &program.functions {
-        collect_block(&function.body, program, candidates);
+    for function in &context.program.functions {
+        collect_block(&function.body, context, candidates);
     }
-    for hook in &program.hooks {
+    for hook in &context.program.hooks {
         if let Some(period) = &hook.period {
-            collect_expression(period, program, candidates);
+            collect_expression(period, context, candidates);
         }
-        collect_hook(hook, program, candidates);
+        collect_hook(hook, context, candidates);
     }
 }
 
-fn collect_hook(hook: &HookDecl, program: &Program, candidates: &mut Vec<Candidate>) {
-    collect_block(&hook.body, program, candidates);
+fn collect_hook(hook: &HookDecl, context: &SignatureContext<'_>, candidates: &mut Vec<Candidate>) {
+    collect_block(&hook.body, context, candidates);
 }
 
-fn collect_block(block: &Block, program: &Program, candidates: &mut Vec<Candidate>) {
+fn collect_block(block: &Block, context: &SignatureContext<'_>, candidates: &mut Vec<Candidate>) {
     for statement in &block.statements {
-        collect_statement(statement, program, candidates);
+        collect_statement(statement, context, candidates);
     }
 }
 
-fn collect_statement(statement: &Stmt, program: &Program, candidates: &mut Vec<Candidate>) {
+fn collect_statement(
+    statement: &Stmt,
+    context: &SignatureContext<'_>,
+    candidates: &mut Vec<Candidate>,
+) {
     match statement {
-        Stmt::Const(declaration) => collect_const_expr(&declaration.value, program, candidates),
-        Stmt::Let(declaration) => collect_expression(&declaration.value, program, candidates),
+        Stmt::Const(declaration) => collect_const_expr(&declaration.value, context, candidates),
+        Stmt::Let(declaration) => collect_expression(&declaration.value, context, candidates),
         Stmt::LetText(declaration) => {
-            collect_text_expression(&declaration.value, program, candidates);
+            collect_text_expression(&declaration.value, context, candidates);
         }
-        Stmt::Assign(declaration) => collect_expression(&declaration.value, program, candidates),
-        Stmt::State(declaration) => collect_expression(&declaration.value, program, candidates),
+        Stmt::Assign(declaration) => collect_expression(&declaration.value, context, candidates),
+        Stmt::State(declaration) => collect_expression(&declaration.value, context, candidates),
         Stmt::Await(await_statement) => {
-            if let Some((label, parameters)) = signature_for_path(&await_statement.callee, program)
-            {
+            if let Some((label, parameters)) = context.signature_for_path(&await_statement.callee) {
                 candidates.push(Candidate {
                     span: await_statement.span,
                     callee_end: await_statement.callee.span.end,
@@ -138,38 +184,38 @@ fn collect_statement(statement: &Stmt, program: &Program, candidates: &mut Vec<C
                     argument_spans: vec![await_statement.ticks.span()],
                 });
             }
-            collect_expression(&await_statement.ticks, program, candidates);
+            collect_expression(&await_statement.ticks, context, candidates);
         }
-        Stmt::Call(call) => collect_call(call, program, candidates),
+        Stmt::Call(call) => collect_call(call, context, candidates),
         Stmt::If(statement) => {
-            collect_condition(&statement.condition, program, candidates);
-            collect_block(&statement.then_branch, program, candidates);
+            collect_condition(&statement.condition, context, candidates);
+            collect_block(&statement.then_branch, context, candidates);
             if let Some(branch) = &statement.else_branch {
-                collect_block(branch, program, candidates);
+                collect_block(branch, context, candidates);
             }
         }
         Stmt::While(statement) => {
-            collect_condition(&statement.condition, program, candidates);
-            collect_block(&statement.body, program, candidates);
+            collect_condition(&statement.condition, context, candidates);
+            collect_block(&statement.body, context, candidates);
         }
         Stmt::Return(statement) => {
             if let Some(value) = &statement.value {
-                collect_expression(value, program, candidates);
+                collect_expression(value, context, candidates);
             }
         }
         Stmt::Execute(statement) => {
             if let Some(selector) = &statement.selector {
-                collect_selector(selector, program, candidates);
+                collect_selector(selector, context, candidates);
             }
             if let Some(position) = &statement.position {
                 for coordinate in position {
-                    collect_expression(coordinate, program, candidates);
+                    collect_expression(coordinate, context, candidates);
                 }
             }
             if let Some(target) = &statement.at_nearest {
-                collect_expression(&target.radius, program, candidates);
+                collect_expression(&target.radius, context, candidates);
             }
-            collect_block(&statement.body, program, candidates);
+            collect_block(&statement.body, context, candidates);
         }
         Stmt::Raw(block) => {
             for item in &block.items {
@@ -178,13 +224,13 @@ fn collect_statement(statement: &Stmt, program: &Program, candidates: &mut Vec<C
                         if let RawCommandPart::Interpolation { argument, .. } = part {
                             match &argument.value {
                                 CallArgValue::Int(expression) => {
-                                    collect_expression(expression, program, candidates);
+                                    collect_expression(expression, context, candidates);
                                 }
                                 CallArgValue::Select(select) => {
-                                    collect_select(select, program, candidates);
+                                    collect_select(select, context, candidates);
                                 }
                                 CallArgValue::TextExpr(expression) => {
-                                    collect_text_expression(expression, program, candidates);
+                                    collect_text_expression(expression, context, candidates);
                                 }
                                 CallArgValue::Selector(_)
                                 | CallArgValue::Text(_)
@@ -200,8 +246,8 @@ fn collect_statement(statement: &Stmt, program: &Program, candidates: &mut Vec<C
     }
 }
 
-fn collect_call(call: &CallStmt, program: &Program, candidates: &mut Vec<Candidate>) {
-    if let Some((label, parameters)) = signature_for_path(&call.callee, program) {
+fn collect_call(call: &CallStmt, context: &SignatureContext<'_>, candidates: &mut Vec<Candidate>) {
+    if let Some((label, parameters)) = context.signature_for_path(&call.callee) {
         candidates.push(Candidate {
             span: call.span,
             callee_end: call.callee.span.end,
@@ -212,10 +258,10 @@ fn collect_call(call: &CallStmt, program: &Program, candidates: &mut Vec<Candida
     }
     for argument in &call.args {
         match &argument.value {
-            CallArgValue::Int(expression) => collect_expression(expression, program, candidates),
-            CallArgValue::Select(select) => collect_select(select, program, candidates),
+            CallArgValue::Int(expression) => collect_expression(expression, context, candidates),
+            CallArgValue::Select(select) => collect_select(select, context, candidates),
             CallArgValue::TextExpr(expression) => {
-                collect_text_expression(expression, program, candidates);
+                collect_text_expression(expression, context, candidates);
             }
             CallArgValue::Selector(_)
             | CallArgValue::Text(_)
@@ -227,20 +273,24 @@ fn collect_call(call: &CallStmt, program: &Program, candidates: &mut Vec<Candida
 
 fn collect_text_expression(
     expression: &TextExpr,
-    program: &Program,
+    context: &SignatureContext<'_>,
     candidates: &mut Vec<Candidate>,
 ) {
     match expression {
         TextExpr::Literal { .. } | TextExpr::EntityNbtText { .. } => {}
-        TextExpr::Interpolate { value, .. } => collect_expression(value, program, candidates),
+        TextExpr::Interpolate { value, .. } => collect_expression(value, context, candidates),
         TextExpr::Concat { left, right, .. } => {
-            collect_text_expression(left, program, candidates);
-            collect_text_expression(right, program, candidates);
+            collect_text_expression(left, context, candidates);
+            collect_text_expression(right, context, candidates);
         }
     }
 }
 
-fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut Vec<Candidate>) {
+fn collect_expression(
+    expression: &IntExpr,
+    context: &SignatureContext<'_>,
+    candidates: &mut Vec<Candidate>,
+) {
     match expression {
         IntExpr::Literal { .. }
         | IntExpr::Constant(_)
@@ -256,17 +306,17 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
         | IntExpr::GameTime { .. }
         | IntExpr::GameRule { .. } => {}
         IntExpr::PredicateMatches { condition, .. } => {
-            collect_text_expression(condition, program, candidates);
+            collect_text_expression(condition, context, candidates);
         }
         IntExpr::Neg { operand, .. } | IntExpr::Group { inner: operand, .. } => {
-            collect_expression(operand, program, candidates);
+            collect_expression(operand, context, candidates);
         }
         IntExpr::Binary { left, right, .. } => {
-            collect_expression(left, program, candidates);
-            collect_expression(right, program, candidates);
+            collect_expression(left, context, candidates);
+            collect_expression(right, context, candidates);
         }
         IntExpr::Call { callee, args, span } => {
-            if let Some((label, parameters)) = signature_for_path(callee, program) {
+            if let Some((label, parameters)) = context.signature_for_path(callee) {
                 candidates.push(Candidate {
                     span: *span,
                     callee_end: callee.span.end,
@@ -278,11 +328,11 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
             for argument in args {
                 match &argument.value {
                     CallArgValue::Int(expression) => {
-                        collect_expression(expression, program, candidates);
+                        collect_expression(expression, context, candidates);
                     }
-                    CallArgValue::Select(select) => collect_select(select, program, candidates),
+                    CallArgValue::Select(select) => collect_select(select, context, candidates),
                     CallArgValue::TextExpr(expression) => {
-                        collect_text_expression(expression, program, candidates);
+                        collect_text_expression(expression, context, candidates);
                     }
                     CallArgValue::Selector(_)
                     | CallArgValue::Text(_)
@@ -294,35 +344,51 @@ fn collect_expression(expression: &IntExpr, program: &Program, candidates: &mut 
     }
 }
 
-fn collect_condition(condition: &Condition, program: &Program, candidates: &mut Vec<Candidate>) {
+fn collect_condition(
+    condition: &Condition,
+    context: &SignatureContext<'_>,
+    candidates: &mut Vec<Candidate>,
+) {
     if let Condition::Compare { left, right, .. } = condition {
-        collect_expression(left, program, candidates);
-        collect_expression(right, program, candidates);
+        collect_expression(left, context, candidates);
+        collect_expression(right, context, candidates);
     }
 }
 
-fn collect_selector(value: &SelectorValue, program: &Program, candidates: &mut Vec<Candidate>) {
+fn collect_selector(
+    value: &SelectorValue,
+    context: &SignatureContext<'_>,
+    candidates: &mut Vec<Candidate>,
+) {
     if let SelectorValue::Select(select) = value {
-        collect_select(select, program, candidates);
+        collect_select(select, context, candidates);
     }
 }
 
-fn collect_const_expr(value: &ConstExpr, program: &Program, candidates: &mut Vec<Candidate>) {
+fn collect_const_expr(
+    value: &ConstExpr,
+    context: &SignatureContext<'_>,
+    candidates: &mut Vec<Candidate>,
+) {
     match value {
-        ConstExpr::Int(expression) => collect_expression(expression, program, candidates),
-        ConstExpr::Text(expression) => collect_text_expression(expression, program, candidates),
-        ConstExpr::Selector(selector) => collect_selector(selector, program, candidates),
+        ConstExpr::Int(expression) => collect_expression(expression, context, candidates),
+        ConstExpr::Text(expression) => collect_text_expression(expression, context, candidates),
+        ConstExpr::Selector(selector) => collect_selector(selector, context, candidates),
         ConstExpr::Nbt(_) => {}
     }
 }
 
-fn collect_select(select: &SelectExpr, program: &Program, candidates: &mut Vec<Candidate>) {
-    collect_predicate(&select.predicate, program, candidates);
+fn collect_select(
+    select: &SelectExpr,
+    context: &SignatureContext<'_>,
+    candidates: &mut Vec<Candidate>,
+) {
+    collect_predicate(&select.predicate, context, candidates);
 }
 
 fn collect_predicate(
     predicate: &PredicateExpr,
-    program: &Program,
+    context: &SignatureContext<'_>,
     candidates: &mut Vec<Candidate>,
 ) {
     match predicate {
@@ -336,65 +402,99 @@ fn collect_predicate(
         PredicateExpr::Score { value, .. }
         | PredicateExpr::EntityScore { value, .. }
         | PredicateExpr::Distance { value, .. } => {
-            collect_expression(value, program, candidates);
+            collect_expression(value, context, candidates);
         }
         PredicateExpr::And { left, right, .. } => {
-            collect_predicate(left, program, candidates);
-            collect_predicate(right, program, candidates);
+            collect_predicate(left, context, candidates);
+            collect_predicate(right, context, candidates);
         }
     }
 }
 
-// WORKAROUND: Standard-library signatures are hardcoded because document
-// queries use the legacy single-source analysis and do not load the module
-// graph. Derive signatures and parameters from source declarations once
-// document queries gain target-aware module loading.
-fn signature_for_path(path: &Path, program: &Program) -> Option<(String, Vec<String>)> {
+impl SignatureContext<'_> {
+    fn signature_for_path(&self, path: &Path) -> Option<(String, Vec<String>)> {
+        if self.module_graph.is_some() {
+            if let Some(signature) = self.module_signature(path) {
+                return Some(signature);
+            }
+            if let Some(signature) = self.local_signature(path) {
+                return Some(signature);
+            }
+            return builtin_signature(path);
+        }
+        if let Some(signature) = builtin_signature(path) {
+            return Some(signature);
+        }
+        self.local_signature(path)
+    }
+
+    fn local_signature(&self, path: &Path) -> Option<(String, Vec<String>)> {
+        if path.segments.len() != 1 {
+            return None;
+        }
+        self.program
+            .functions
+            .iter()
+            .find(|function| function.name.text == path.segments[0].text)
+            .map(function_signature)
+    }
+
+    fn module_signature(&self, path: &Path) -> Option<(String, Vec<String>)> {
+        let graph = self.module_graph?;
+        if path.segments.len() == 1 {
+            let current = self.current_module?;
+            let (_, function) = graph.imported_function(current, &path.segments[0].text)?;
+            return Some(function_signature(function));
+        }
+        if path.segments.len() == 3 {
+            let id = ModuleId {
+                namespace: path.segments[0].text.clone(),
+                stem: path.segments[1].text.clone(),
+            };
+            let (_, function) = graph.exported_function(&id, &path.segments[2].text)?;
+            return Some(function_signature(function));
+        }
+        None
+    }
+}
+
+// WORKAROUND: Compiler-owned standard APIs have no source declarations and keep
+// their documented signatures here. Module-graph queries resolve source-backed
+// standard-library signatures before consulting this fallback.
+fn builtin_signature(path: &Path) -> Option<(String, Vec<String>)> {
     let name = path.joined();
     let builtin = match name.as_str() {
-        "tellraw" | "std.exe.tellraw" => {
-            Some(("tellraw(selector, text)", vec!["selector", "text"]))
-        }
-        "fill_relative" | "std.exe.fill_relative" => Some((
+        "tellraw" | "std.exe.tellraw" => ("tellraw(selector, text)", vec!["selector", "text"]),
+        "fill_relative" | "std.exe.fill_relative" => (
             "fill_relative(x1, y1, z1, x2, y2, z2, block)",
             vec!["x1", "y1", "z1", "x2", "y2", "z2", "block"],
-        )),
-        "translate" | "std.exe.translate" => Some(("translate(x, y, z)", vec!["x", "y", "z"])),
+        ),
+        "translate" | "std.exe.translate" => ("translate(x, y, z)", vec!["x", "y", "z"]),
         "actionbar" | "std.exe.actionbar" => {
-            Some(("actionbar(selector, text)", vec!["selector", "text"]))
+            ("actionbar(selector, text)", vec!["selector", "text"])
         }
-        "play_sound" | "std.exe.play_sound" => Some((
+        "play_sound" | "std.exe.play_sound" => (
             "play_sound(selector, sound, source, volume, pitch)",
             vec!["selector", "sound", "source", "volume", "pitch"],
-        )),
+        ),
         "set_location_score" | "std.exe.set_location_score" => {
-            Some(("set_location_score(key, value)", vec!["key", "value"]))
+            ("set_location_score(key, value)", vec!["key", "value"])
         }
         "set_entity_score" | "std.exe.set_entity_score" => {
-            Some(("set_entity_score(key, value)", vec!["key", "value"]))
+            ("set_entity_score(key, value)", vec!["key", "value"])
         }
         "set_global_score" | "std.exe.set_global_score" => {
-            Some(("set_global_score(key, value)", vec!["key", "value"]))
+            ("set_global_score(key, value)", vec!["key", "value"])
         }
-        "wait" | "std.time.wait" => Some(("wait(ticks)", vec!["ticks"])),
-        "anchor.spawn" | "std.anchor.spawn" => Some(("anchor.spawn(x, y, z)", vec!["x", "y", "z"])),
-        "anchor.destroy" | "std.anchor.destroy" => Some(("anchor.destroy(anchor)", vec!["anchor"])),
-        _ => None,
+        "wait" | "std.time.wait" => ("wait(ticks)", vec!["ticks"]),
+        "anchor.spawn" | "std.anchor.spawn" => ("anchor.spawn(x, y, z)", vec!["x", "y", "z"]),
+        "anchor.destroy" | "std.anchor.destroy" => ("anchor.destroy(anchor)", vec!["anchor"]),
+        _ => return None,
     };
-    if let Some((label, parameters)) = builtin {
-        return Some((
-            label.to_owned(),
-            parameters.into_iter().map(str::to_owned).collect(),
-        ));
-    }
-    if path.segments.len() != 1 {
-        return None;
-    }
-    program
-        .functions
-        .iter()
-        .find(|function| function.name.text == path.segments[0].text)
-        .map(function_signature)
+    Some((
+        builtin.0.to_owned(),
+        builtin.1.into_iter().map(str::to_owned).collect(),
+    ))
 }
 
 fn function_signature(function: &FnDecl) -> (String, Vec<String>) {

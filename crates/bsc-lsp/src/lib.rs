@@ -8,22 +8,96 @@
 //! Protocol adapter and in-memory document store over the compiler driver.
 
 use bsc_analyzer::{
-    CompletionContext, Diagnostic, DocumentDefinition, DocumentSymbol, DocumentSymbolKind,
-    DocumentTarget, Severity, Span, analyze_document_with_target, command_wrapper_names_for,
-    comment_folding_spans, completion_context_with_target, folding_spans_with_target,
-    format_indentation, selection_spans_with_target, semantic_tokens_with_target,
-    signature_help_with_target, supported_hook_events_for,
+    CompletionContext, Diagnostic, DocumentAnalysis, DocumentGraph, DocumentSymbol,
+    DocumentSymbolKind, DocumentTarget, Severity, SourceFile, Span, analyze_document_graph,
+    analyze_document_in_graph, command_wrapper_names_for, comment_folding_spans,
+    completion_context_with_target, document_symbols_with_target, folding_spans_with_target,
+    format_indentation, selection_spans_with_target, semantic_tokens_in_graph,
+    signature_help_in_graph, supported_hook_events_for,
 };
+use bsc_config::BackslashConfig;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Debug)]
 struct OpenDocument {
     text: String,
     version: Option<i64>,
+}
+
+#[derive(Debug)]
+struct DocumentContext {
+    target: DocumentTarget,
+    graph: DocumentGraph,
+    document_path: String,
+    uri: String,
+}
+
+impl DocumentContext {
+    fn source(&self) -> &str {
+        self.graph
+            .file(&self.document_path)
+            .map_or("", |file| file.source.as_str())
+    }
+
+    fn analysis(&self) -> DocumentAnalysis {
+        analyze_document_in_graph(&self.graph, &self.document_path, self.target).unwrap_or_default()
+    }
+
+    fn graph_analysis(&self) -> bsc_analyzer::DocumentGraphAnalysis {
+        analyze_document_graph(&self.graph, self.target)
+    }
+
+    fn uri_for_path(&self, path: &str) -> String {
+        if path == self.document_path {
+            self.uri.clone()
+        } else {
+            path_to_file_uri(Path::new(path))
+        }
+    }
+}
+
+#[derive(Debug)]
+struct WorkspaceConfig {
+    config: BackslashConfig,
+    target: DocumentTarget,
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+fn absolute_path(base: &Path, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        normalize_path(path)
+    } else {
+        normalize_path(&base.join(path))
+    }
+}
+
+fn read_source_file(
+    path: &Path,
+    open_sources: &BTreeMap<PathBuf, String>,
+) -> Result<String, io::Error> {
+    if let Some(source) = open_sources.get(path) {
+        return Ok(source.clone());
+    }
+    fs::read_to_string(path)
 }
 
 /// One LSP server state with an optional workspace root for symbol indexing.
@@ -32,7 +106,7 @@ pub struct Server {
     documents: BTreeMap<String, OpenDocument>,
     root: Option<PathBuf>,
     workspace_folders: Vec<PathBuf>,
-    reported_target_errors: BTreeSet<String>,
+    reported_errors: BTreeSet<String>,
     pending_notifications: Vec<Value>,
     shutdown_requested: bool,
     exit_code: Option<i32>,
@@ -67,7 +141,7 @@ impl Server {
             "initialize" => {
                 self.root = workspace_root(&params);
                 self.workspace_folders = workspace_folders(&params);
-                self.reported_target_errors.clear();
+                self.reported_errors.clear();
                 self.pending_notifications.clear();
                 request_result(request_id, &initialize_result())
                     .into_iter()
@@ -91,7 +165,7 @@ impl Server {
                 if let Some((uri, text, version)) = open_params(&params) {
                     self.documents
                         .insert(uri.clone(), OpenDocument { text, version });
-                    vec![self.publish_diagnostics(&uri)]
+                    self.publish_open_diagnostics(Some(&uri))
                 } else {
                     Vec::new()
                 }
@@ -102,23 +176,21 @@ impl Server {
                     return Vec::new();
                 };
                 self.documents.remove(uri);
-                vec![publish_empty(uri)]
+                let mut output = vec![publish_empty(uri)];
+                output.extend(self.publish_open_diagnostics(None));
+                output
             }
             "textDocument/documentSymbol" => {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
-                let target = self.request_target(&params);
-                let result = params
-                    .pointer("/textDocument/uri")
-                    .and_then(Value::as_str)
-                    .and_then(|uri| self.documents.get(uri))
-                    .map_or_else(Vec::new, |document| {
-                        let analysis = analyze_document_with_target(&document.text, target);
-                        analysis
-                            .symbols
+                let result = self
+                    .request_context(&params)
+                    .map_or_else(Vec::new, |context| {
+                        let source = context.source();
+                        document_symbols_with_target(source, context.target)
                             .iter()
-                            .map(|symbol| symbol_to_lsp(&document.text, symbol))
+                            .map(|symbol| symbol_to_lsp(source, symbol))
                             .collect()
                     });
                 vec![response(id, &Value::Array(result))]
@@ -127,40 +199,36 @@ impl Server {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
-                let target = self.request_target(&params);
-                let result = self.document_at(&params).map_or(Value::Null, |document| {
-                    hover_result(&document.text, &params, target)
-                });
+                let result = self
+                    .request_context(&params)
+                    .map_or(Value::Null, |context| hover_result(&context, &params));
                 vec![response(id, &result)]
             }
             "textDocument/definition" => {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
-                let target = self.request_target(&params);
-                let result = self.document_at(&params).map_or_else(Vec::new, |document| {
-                    definition_result(&document.text, &params, target)
-                });
+                let result = self
+                    .request_context(&params)
+                    .map_or_else(Vec::new, |context| definition_result(&context, &params));
                 vec![response(id, &Value::Array(result))]
             }
             "textDocument/references" => {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
-                let target = self.request_target(&params);
-                let result = self.document_at(&params).map_or_else(Vec::new, |document| {
-                    references_result(&document.text, &params, target)
-                });
+                let result = self
+                    .request_context(&params)
+                    .map_or_else(Vec::new, |context| references_result(&context, &params));
                 vec![response(id, &Value::Array(result))]
             }
             "textDocument/completion" => {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
-                let target = self.request_target(&params);
-                let result = self.document_at(&params).map_or_else(Vec::new, |document| {
-                    completion_result(&document.text, &params, target)
-                });
+                let result = self
+                    .request_context(&params)
+                    .map_or_else(Vec::new, |context| completion_result(&context, &params));
                 vec![response(
                     id,
                     &json!({"isIncomplete": true, "items": result}),
@@ -170,70 +238,71 @@ impl Server {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
-                let target = self.request_target(&params);
-                let result = self.document_at(&params).map_or(Value::Null, |document| {
-                    prepare_rename_result(&document.text, &params, target)
-                });
+                let result = self
+                    .request_context(&params)
+                    .map_or(Value::Null, |context| {
+                        prepare_rename_result(&context, &params)
+                    });
                 vec![response(id, &result)]
             }
             "textDocument/rename" => {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
-                let target = self.request_target(&params);
-                let result = self.document_at(&params).map_or(Value::Null, |document| {
-                    rename_result(&document.text, &params, target)
-                });
+                let result = self
+                    .request_context(&params)
+                    .map_or(Value::Null, |context| rename_result(&context, &params));
                 vec![response(id, &result)]
             }
             "textDocument/documentHighlight" => {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
-                let target = self.request_target(&params);
-                let result = self.document_at(&params).map_or_else(Vec::new, |document| {
-                    document_highlight_result(&document.text, &params, target)
-                });
+                let result = self
+                    .request_context(&params)
+                    .map_or_else(Vec::new, |context| {
+                        document_highlight_result(&context, &params)
+                    });
                 vec![response(id, &Value::Array(result))]
             }
             "textDocument/signatureHelp" => {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
-                let target = self.request_target(&params);
-                let result = self.document_at(&params).map_or(Value::Null, |document| {
-                    signature_help_result(&document.text, &params, target)
-                });
+                let result = self
+                    .request_context(&params)
+                    .map_or(Value::Null, |context| {
+                        signature_help_result(&context, &params)
+                    });
                 vec![response(id, &result)]
             }
             "textDocument/foldingRange" => {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
-                let target = self.request_target(&params);
-                let result = self.document_at(&params).map_or_else(Vec::new, |document| {
-                    folding_range_result(&document.text, target)
-                });
+                let result = self
+                    .request_context(&params)
+                    .map_or_else(Vec::new, |context| {
+                        folding_range_result(context.source(), context.target)
+                    });
                 vec![response(id, &Value::Array(result))]
             }
             "textDocument/codeAction" => {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
-                let target = self.request_target(&params);
-                let result = self.document_at(&params).map_or_else(Vec::new, |document| {
-                    code_action_result(&document.text, &params, target)
-                });
+                let result = self
+                    .request_context(&params)
+                    .map_or_else(Vec::new, |context| code_action_result(&context, &params));
                 vec![response(id, &Value::Array(result))]
             }
             "textDocument/semanticTokens/full" => {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
-                let target = self.request_target(&params);
-                let result = self.document_at(&params).map_or_else(
+                let result = self.request_context(&params).map_or_else(
                     || json!({"data": []}),
-                    |document| semantic_tokens_result(&document.text, target),
+                    |context| semantic_tokens_result(&context),
                 );
                 vec![response(id, &result)]
             }
@@ -258,15 +327,8 @@ impl Server {
                 let mut results = Vec::new();
                 let open_uris = self.documents.keys().cloned().collect::<Vec<_>>();
                 for uri in open_uris {
-                    let target = self.target_for_uri(&uri);
-                    if let Some(document) = self.documents.get(&uri) {
-                        collect_workspace_symbols(
-                            &document.text,
-                            &uri,
-                            &query,
-                            target,
-                            &mut results,
-                        );
+                    if let Some(context) = self.document_context(&uri) {
+                        collect_workspace_symbols(&context, &query, &mut results);
                     }
                 }
                 let open_paths = self
@@ -290,10 +352,11 @@ impl Server {
                 let Some(id) = request_id else {
                     return Vec::new();
                 };
-                let target = self.request_target(&params);
-                let result = self.document_at(&params).map_or_else(Vec::new, |document| {
-                    selection_range_result(&document.text, &params, target)
-                });
+                let result = self
+                    .request_context(&params)
+                    .map_or_else(Vec::new, |context| {
+                        selection_range_result(context.source(), &params, context.target)
+                    });
                 vec![response(id, &Value::Array(result))]
             }
             _ => request_id.map_or_else(Vec::new, |id| {
@@ -341,7 +404,7 @@ impl Server {
             });
         text.clone_into(&mut document.text);
         document.version = version;
-        vec![self.publish_diagnostics(uri)]
+        self.publish_open_diagnostics(Some(uri))
     }
 
     fn document_at(&self, params: &Value) -> Option<&OpenDocument> {
@@ -351,11 +414,177 @@ impl Server {
             .and_then(|uri| self.documents.get(uri))
     }
 
-    fn request_target(&mut self, params: &Value) -> DocumentTarget {
-        params
-            .pointer("/textDocument/uri")
-            .and_then(Value::as_str)
-            .map_or_else(DocumentTarget::default, |uri| self.target_for_uri(uri))
+    fn request_context(&mut self, params: &Value) -> Option<DocumentContext> {
+        let uri = params.pointer("/textDocument/uri")?.as_str()?;
+        self.document_context(uri)
+    }
+
+    fn load_workspace_config(&mut self, directory: &Path) -> WorkspaceConfig {
+        match bsc_config::load(directory) {
+            Ok(config) => {
+                let target = config.backend.as_deref().map_or_else(
+                    DocumentTarget::default,
+                    |version| match DocumentTarget::resolve(version) {
+                        Ok(target) => target,
+                        Err(error) => {
+                            self.report_error(&format!(
+                                "cannot select backend from `{}`: {error}; using the default 1.20.1 target",
+                                directory.join("backslash.json").display()
+                            ));
+                            DocumentTarget::default()
+                        }
+                    },
+                );
+                WorkspaceConfig { config, target }
+            }
+            Err(message) => {
+                self.report_error(&format!("{message}; using the default 1.20.1 target"));
+                WorkspaceConfig {
+                    config: BackslashConfig::default(),
+                    target: DocumentTarget::default(),
+                }
+            }
+        }
+    }
+
+    fn open_sources(&self, base: &Path) -> BTreeMap<PathBuf, String> {
+        let mut sources = BTreeMap::new();
+        for (uri, document) in &self.documents {
+            let Some(path) = file_uri_to_path(uri) else {
+                continue;
+            };
+            sources.insert(absolute_path(base, &path), document.text.clone());
+        }
+        sources
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn document_context(&mut self, uri: &str) -> Option<DocumentContext> {
+        let current_text = self.documents.get(uri)?.text.clone();
+        let uri_path = file_uri_to_path(uri);
+        let config_directory = uri_path
+            .as_deref()
+            .and_then(|path| self.workspace_directory_for(path))
+            .or_else(|| match std::env::current_dir() {
+                Ok(directory) => Some(directory),
+                Err(error) => {
+                    self.report_error(&format!(
+                        "cannot determine the current directory for backslash.json: {error}; using the default 1.20.1 target"
+                    ));
+                    None
+                }
+            });
+        let Some(directory) = config_directory else {
+            let path = normalize_path(&uri_path.unwrap_or_else(|| PathBuf::from("untitled.bsl")));
+            let path = path.to_string_lossy().into_owned();
+            return Some(DocumentContext {
+                target: DocumentTarget::default(),
+                graph: DocumentGraph::new(
+                    SourceFile {
+                        path: path.clone(),
+                        source: current_text,
+                    },
+                    Vec::new(),
+                ),
+                document_path: path,
+                uri: uri.to_owned(),
+            });
+        };
+        let workspace = self.load_workspace_config(&directory);
+        let target = workspace.target;
+        let config = workspace.config;
+        let open_sources = self.open_sources(&directory);
+        let current_path = uri_path.as_ref().map_or_else(
+            || absolute_path(&directory, Path::new("untitled.bsl")),
+            |path| absolute_path(&directory, path),
+        );
+        let configured_root = config
+            .source
+            .as_deref()
+            .filter(|source| !source.is_empty())
+            .map(|source| absolute_path(&directory, Path::new(source)));
+        let discovered_root = if configured_root.is_none() && uri_path.is_some() {
+            ["src/main.bsl", "src/lib.bsl"]
+                .iter()
+                .map(|relative| absolute_path(&directory, Path::new(relative)))
+                .find(|path| open_sources.contains_key(path) || path.is_file())
+        } else {
+            None
+        };
+        let root_candidate = configured_root.or(discovered_root);
+        let include_paths: Vec<PathBuf> = config
+            .includes
+            .iter()
+            .map(|include| absolute_path(&directory, Path::new(include)))
+            .collect();
+        let has_uri_path = uri_path.is_some();
+        let current_in_project = has_uri_path
+            && (root_candidate
+                .as_ref()
+                .is_some_and(|root| root == &current_path)
+                || include_paths.iter().any(|include| include == &current_path));
+        let project_mode = has_uri_path && (root_candidate.is_none() || current_in_project);
+        let (root_path, root_source, includes) = if project_mode {
+            let mut root_path = current_path.clone();
+            let mut root_source = current_text;
+            let mut root_fallback = root_candidate.is_none();
+            if let Some(candidate) = &root_candidate {
+                if candidate == &current_path {
+                    root_fallback = false;
+                } else {
+                    match read_source_file(candidate, &open_sources) {
+                        Ok(source) => {
+                            root_path.clone_from(candidate);
+                            root_source = source;
+                            root_fallback = false;
+                        }
+                        Err(error) => {
+                            self.report_error(&format!(
+                                "cannot read project source `{}`: {error}; analyzing `{}` as the root",
+                                candidate.display(),
+                                current_path.display()
+                            ));
+                            root_fallback = true;
+                        }
+                    }
+                }
+            }
+            let mut includes = Vec::new();
+            for include_path in &include_paths {
+                if root_fallback && include_path == &current_path {
+                    continue;
+                }
+                match read_source_file(include_path, &open_sources) {
+                    Ok(source) => includes.push(SourceFile {
+                        path: include_path.to_string_lossy().into_owned(),
+                        source,
+                    }),
+                    Err(error) => {
+                        self.report_error(&format!(
+                            "cannot read included module `{}`: {error}",
+                            include_path.display()
+                        ));
+                    }
+                }
+            }
+            (root_path, root_source, includes)
+        } else {
+            (current_path.clone(), current_text, Vec::new())
+        };
+        let document_path = current_path.to_string_lossy().into_owned();
+        let graph = DocumentGraph::new(
+            SourceFile {
+                path: root_path.to_string_lossy().into_owned(),
+                source: root_source,
+            },
+            includes,
+        );
+        Some(DocumentContext {
+            target,
+            graph,
+            document_path,
+            uri: uri.to_owned(),
+        })
     }
 
     fn target_for_uri(&mut self, uri: &str) -> DocumentTarget {
@@ -367,7 +596,7 @@ impl Server {
         match std::env::current_dir() {
             Ok(directory) => self.target_for_directory(&directory),
             Err(error) => {
-                self.report_target_error(&format!(
+                self.report_error(&format!(
                     "cannot determine the current directory for backslash.json: {error}; using the default 1.20.1 target"
                 ));
                 DocumentTarget::default()
@@ -376,25 +605,22 @@ impl Server {
     }
 
     fn workspace_directory_for(&self, path: &Path) -> Option<PathBuf> {
+        let path = normalize_path(path);
         self.workspace_folders
             .iter()
-            .filter(|root| path.starts_with(root))
+            .filter_map(|root| {
+                let root = normalize_path(root);
+                path.starts_with(&root).then_some(root)
+            })
             .max_by_key(|root| root.as_os_str().len())
-            .cloned()
     }
 
     fn target_for_directory(&mut self, directory: &Path) -> DocumentTarget {
-        match load_document_target(directory) {
-            Ok(target) => target,
-            Err(message) => {
-                self.report_target_error(&format!("{message}; using the default 1.20.1 target"));
-                DocumentTarget::default()
-            }
-        }
+        self.load_workspace_config(directory).target
     }
 
-    fn report_target_error(&mut self, message: &str) {
-        if self.reported_target_errors.insert(message.to_owned()) {
+    fn report_error(&mut self, message: &str) {
+        if self.reported_errors.insert(message.to_owned()) {
             let text = format!("bsc-lsp: {message}");
             eprintln!("{text}");
             self.pending_notifications.push(json!({
@@ -405,33 +631,46 @@ impl Server {
         }
     }
 
-    // The key list must be owned before publishing mutably republishes each
-    // document and can update the target-error cache.
-    #[allow(clippy::needless_collect)]
     fn publish_all_diagnostics(&mut self) -> Vec<Value> {
-        let uris = self.documents.keys().cloned().collect::<Vec<_>>();
+        self.publish_open_diagnostics(None)
+    }
+
+    fn publish_open_diagnostics(&mut self, first: Option<&str>) -> Vec<Value> {
+        let mut uris = Vec::with_capacity(self.documents.len());
+        if let Some(first) = first
+            && self.documents.contains_key(first)
+        {
+            uris.push(first.to_owned());
+        }
+        for uri in self.documents.keys() {
+            if Some(uri.as_str()) != first {
+                uris.push(uri.clone());
+            }
+        }
         uris.into_iter()
             .map(|uri| self.publish_diagnostics(&uri))
             .collect()
     }
 
     fn publish_diagnostics(&mut self, uri: &str) -> Value {
-        let target = self.target_for_uri(uri);
-        let Some(document) = self.documents.get(uri) else {
+        let Some(version) = self.documents.get(uri).map(|document| document.version) else {
             return publish_empty(uri);
         };
-        let analysis = analyze_document_with_target(&document.text, target);
+        let Some(context) = self.document_context(uri) else {
+            return publish_empty(uri);
+        };
+        let analysis = context.analysis();
         let diagnostics = analysis
             .diagnostics
             .iter()
-            .map(|diagnostic| diagnostic_to_lsp(&document.text, diagnostic))
+            .map(|diagnostic| diagnostic_to_lsp(context.source(), diagnostic))
             .collect::<Vec<_>>();
         json!({
             "jsonrpc": "2.0",
             "method": "textDocument/publishDiagnostics",
             "params": {
                 "uri": uri,
-                "version": document.version,
+                "version": version,
                 "diagnostics": diagnostics,
             }
         })
@@ -621,11 +860,12 @@ fn offset_from_lsp(source: &str, line: u32, character: u32) -> Option<usize> {
     (units == character).then_some(line_end)
 }
 
-fn hover_result(source: &str, params: &Value, target: DocumentTarget) -> Value {
+fn hover_result(context: &DocumentContext, params: &Value) -> Value {
+    let source = context.source();
     let Some(offset) = cursor_offset(source, params) else {
         return Value::Null;
     };
-    let analysis = analyze_document_with_target(source, target);
+    let analysis = context.analysis();
     if let Some(target) = analysis.target_at(offset) {
         return json!({
             "contents": {
@@ -653,48 +893,83 @@ fn location(uri: &str, source: &str, span: Span) -> Value {
     json!({"uri": uri, "range": range_to_lsp(source, span)})
 }
 
-fn definition_result(source: &str, params: &Value, target: DocumentTarget) -> Vec<Value> {
+fn definition_result(context: &DocumentContext, params: &Value) -> Vec<Value> {
+    let source = context.source();
     let Some(offset) = cursor_offset(source, params) else {
         return Vec::new();
     };
-    let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
+    let analysis = context.analysis();
+    if let Some(definition) = analysis.definition_at(offset) {
+        return vec![location(&context.uri, source, definition.range)];
+    }
+    let Some(occurrence) = analysis.occurrence_at(offset) else {
         return Vec::new();
     };
-    let analysis = analyze_document_with_target(source, target);
-    analysis
-        .target_at(offset)
-        .map_or_else(Vec::new, |target| vec![location(uri, source, target.range)])
+    let Some(target_span) = occurrence.target else {
+        return Vec::new();
+    };
+    let target_path = occurrence
+        .target_path
+        .as_deref()
+        .unwrap_or(&context.document_path);
+    if target_path.starts_with("<std>/") {
+        return Vec::new();
+    }
+    let Some(target_file) = context.graph.file(target_path) else {
+        return Vec::new();
+    };
+    vec![location(
+        &context.uri_for_path(target_path),
+        &target_file.source,
+        target_span,
+    )]
 }
 
-fn references_result(source: &str, params: &Value, target: DocumentTarget) -> Vec<Value> {
+fn references_result(context: &DocumentContext, params: &Value) -> Vec<Value> {
+    let source = context.source();
     let Some(offset) = cursor_offset(source, params) else {
-        return Vec::new();
-    };
-    let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
         return Vec::new();
     };
     let include_declaration = params
         .pointer("/context/includeDeclaration")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let analysis = analyze_document_with_target(source, target);
-    let Some(target) = analysis.target_at(offset) else {
+    let graph_analysis = context.graph_analysis();
+    let Some(current) = graph_analysis.document(&context.document_path) else {
         return Vec::new();
     };
-    let mut spans = analysis
-        .occurrences
-        .iter()
-        .filter(|occurrence| occurrence.target == Some(target.range))
-        .map(|occurrence| occurrence.span)
-        .collect::<Vec<_>>();
-    if include_declaration {
-        spans.push(target.range);
+    let Some(target) = reference_target(context, current, offset) else {
+        return Vec::new();
+    };
+    let mut locations = Vec::new();
+    for (path, analysis) in graph_analysis.documents() {
+        for occurrence in &analysis.occurrences {
+            let Some(target_span) = occurrence.target else {
+                continue;
+            };
+            let occurrence_path = occurrence.target_path.as_deref().unwrap_or(path);
+            if occurrence_path == target.path && target_span == target.span {
+                locations.push((path.to_owned(), occurrence.span));
+            }
+        }
     }
-    spans.sort_by_key(|span| (span.start, span.end));
-    spans.dedup();
-    spans
+    if include_declaration && context.graph.file(&target.path).is_some() {
+        locations.push((target.path.clone(), target.span));
+    }
+    locations.sort_by(|left, right| {
+        (left.0.as_str(), left.1.start, left.1.end).cmp(&(
+            right.0.as_str(),
+            right.1.start,
+            right.1.end,
+        ))
+    });
+    locations.dedup();
+    locations
         .into_iter()
-        .map(|span| location(uri, source, span))
+        .filter_map(|(path, span)| {
+            let source = context.graph.file(&path)?;
+            Some(location(&context.uri_for_path(&path), &source.source, span))
+        })
         .collect()
 }
 
@@ -793,14 +1068,16 @@ fn completion_item(
     })
 }
 
-fn completion_result(source: &str, params: &Value, target: DocumentTarget) -> Vec<Value> {
+fn completion_result(context: &DocumentContext, params: &Value) -> Vec<Value> {
+    let source = context.source();
+    let target = context.target;
     let Some(offset) = cursor_offset(source, params) else {
         return Vec::new();
     };
     if completion_context_with_target(source, offset, target) != CompletionContext::Code {
         return Vec::new();
     }
-    let analysis = analyze_document_with_target(source, target);
+    let analysis = context.analysis();
     let word_start = completion_word_start(source, offset);
     let edit_range = range_to_lsp(source, Span::new(word_start, offset));
     let before_word = source[..word_start].trim_end();
@@ -920,32 +1197,75 @@ fn hook_event_completion(
     Some(items)
 }
 
-fn renameable_target(
-    analysis: &bsc_analyzer::DocumentAnalysis,
-    offset: usize,
-) -> Option<&DocumentDefinition> {
-    let target = analysis.target_at(offset)?;
-    if target.detail.starts_with("selector binder ") {
-        return None;
-    }
-    if let Some(occurrence) = analysis.occurrence_at(offset)
-        && occurrence.name != target.name
-    {
-        return None;
-    }
-    Some(target)
+struct ReferenceTarget {
+    path: String,
+    span: Span,
+    name: String,
+    cursor_span: Span,
+    renameable: bool,
 }
 
-fn prepare_rename_result(source: &str, params: &Value, target: DocumentTarget) -> Value {
+fn reference_target(
+    context: &DocumentContext,
+    analysis: &DocumentAnalysis,
+    offset: usize,
+) -> Option<ReferenceTarget> {
+    if let Some(definition) = analysis.definition_at(offset) {
+        return Some(ReferenceTarget {
+            path: context.document_path.clone(),
+            span: definition.range,
+            name: definition.name.clone(),
+            cursor_span: definition.range,
+            renameable: !definition.detail.starts_with("selector binder "),
+        });
+    }
+    let occurrence = analysis.occurrence_at(offset)?;
+    let span = occurrence.target?;
+    let path = occurrence
+        .target_path
+        .clone()
+        .unwrap_or_else(|| context.document_path.clone());
+    let declaration = if path == context.document_path {
+        analysis
+            .definitions
+            .iter()
+            .find(|definition| definition.range == span)
+    } else {
+        analysis.imported_definitions.iter().find(|definition| {
+            definition.path.as_deref() == Some(path.as_str()) && definition.range == span
+        })
+    };
+    let name = declaration.map_or_else(
+        || occurrence.name.clone(),
+        |definition| definition.name.clone(),
+    );
+    let alias = occurrence.name != name;
+    let selector_binder =
+        declaration.is_some_and(|definition| definition.detail.starts_with("selector binder "));
+    let standard_library = path.starts_with("<std>/");
+    Some(ReferenceTarget {
+        path,
+        span,
+        name,
+        cursor_span: occurrence.span,
+        renameable: !alias && !selector_binder && !standard_library,
+    })
+}
+
+fn prepare_rename_result(context: &DocumentContext, params: &Value) -> Value {
+    let source = context.source();
     let Some(offset) = cursor_offset(source, params) else {
         return Value::Null;
     };
-    let analysis = analyze_document_with_target(source, target);
-    let Some(target) = renameable_target(&analysis, offset) else {
+    let analysis = context.analysis();
+    let Some(target) = reference_target(context, &analysis, offset) else {
         return Value::Null;
     };
+    if !target.renameable {
+        return Value::Null;
+    }
     json!({
-        "range": range_to_lsp(source, target.range),
+        "range": range_to_lsp(source, target.cursor_span),
         "placeholder": target.name,
     })
 }
@@ -993,7 +1313,8 @@ fn valid_rename(name: &str) -> bool {
     )
 }
 
-fn rename_result(source: &str, params: &Value, target: DocumentTarget) -> Value {
+fn rename_result(context: &DocumentContext, params: &Value) -> Value {
+    let source = context.source();
     let Some(offset) = cursor_offset(source, params) else {
         return Value::Null;
     };
@@ -1003,55 +1324,88 @@ fn rename_result(source: &str, params: &Value, target: DocumentTarget) -> Value 
     if !valid_rename(new_name) {
         return Value::Null;
     }
-    let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
+    let graph_analysis = context.graph_analysis();
+    let Some(current) = graph_analysis.document(&context.document_path) else {
         return Value::Null;
     };
-    let analysis = analyze_document_with_target(source, target);
-    let Some(target) = renameable_target(&analysis, offset) else {
+    let Some(target) = reference_target(context, current, offset) else {
         return Value::Null;
     };
-    let mut spans = analysis
-        .occurrences
-        .iter()
-        .filter(|occurrence| {
-            occurrence.target == Some(target.range) && occurrence.name == target.name
-        })
-        .map(|occurrence| occurrence.span)
-        .collect::<Vec<_>>();
-    spans.push(target.range);
-    spans.sort_by_key(|span| (span.start, span.end));
-    spans.dedup();
-    let edits = spans
-        .into_iter()
-        .map(|span| {
-            json!({
-                "range": range_to_lsp(source, span),
-                "newText": new_name,
-            })
-        })
-        .collect::<Vec<_>>();
+    if !target.renameable || context.graph.file(&target.path).is_none() {
+        return Value::Null;
+    }
+    let mut spans_by_path: BTreeMap<String, Vec<Span>> = BTreeMap::new();
+    for (path, analysis) in graph_analysis.documents() {
+        for occurrence in &analysis.occurrences {
+            if occurrence.name != target.name {
+                continue;
+            }
+            let Some(target_span) = occurrence.target else {
+                continue;
+            };
+            if target_span != target.span {
+                continue;
+            }
+            let occurrence_path = occurrence.target_path.as_deref().unwrap_or(path);
+            if occurrence_path == target.path {
+                spans_by_path
+                    .entry(path.to_owned())
+                    .or_default()
+                    .push(occurrence.span);
+            }
+        }
+    }
+    spans_by_path
+        .entry(target.path.clone())
+        .or_default()
+        .push(target.span);
     let mut changes = serde_json::Map::new();
-    changes.insert(uri.to_owned(), Value::Array(edits));
+    for (path, mut spans) in spans_by_path {
+        let Some(file) = context.graph.file(&path) else {
+            continue;
+        };
+        spans.sort_by_key(|span| (span.start, span.end));
+        spans.dedup();
+        let edits = spans
+            .into_iter()
+            .map(|span| {
+                json!({
+                    "range": range_to_lsp(&file.source, span),
+                    "newText": new_name,
+                })
+            })
+            .collect::<Vec<_>>();
+        changes.insert(context.uri_for_path(&path), Value::Array(edits));
+    }
     json!({"changes": Value::Object(changes)})
 }
 
-fn document_highlight_result(source: &str, params: &Value, target: DocumentTarget) -> Vec<Value> {
+fn document_highlight_result(context: &DocumentContext, params: &Value) -> Vec<Value> {
+    let source = context.source();
     let Some(offset) = cursor_offset(source, params) else {
         return Vec::new();
     };
-    let analysis = analyze_document_with_target(source, target);
-    let Some(target) = analysis.target_at(offset) else {
+    let analysis = context.analysis();
+    let Some(target) = reference_target(context, &analysis, offset) else {
         return Vec::new();
     };
     let mut spans = analysis
         .occurrences
         .iter()
         .filter(|occurrence| {
-            occurrence.target == Some(target.range) && occurrence.name == target.name
+            let occurrence_path = occurrence
+                .target_path
+                .as_deref()
+                .unwrap_or(&context.document_path);
+            occurrence.target == Some(target.span)
+                && occurrence_path == target.path
+                && occurrence.name == target.name
         })
         .map(|occurrence| occurrence.span)
         .collect::<Vec<_>>();
-    spans.push(target.range);
+    if target.path == context.document_path {
+        spans.push(target.span);
+    }
     spans.sort_by_key(|span| (span.start, span.end));
     spans.dedup();
     spans
@@ -1060,11 +1414,17 @@ fn document_highlight_result(source: &str, params: &Value, target: DocumentTarge
         .collect()
 }
 
-fn signature_help_result(source: &str, params: &Value, target: DocumentTarget) -> Value {
+fn signature_help_result(context: &DocumentContext, params: &Value) -> Value {
+    let source = context.source();
     let Some(offset) = cursor_offset(source, params) else {
         return Value::Null;
     };
-    let Some(help) = signature_help_with_target(source, offset, target) else {
+    let Some(help) = signature_help_in_graph(
+        &context.graph,
+        &context.document_path,
+        offset,
+        context.target,
+    ) else {
         return Value::Null;
     };
     let parameters = help
@@ -1117,30 +1477,37 @@ fn folding_range_result(source: &str, target: DocumentTarget) -> Vec<Value> {
         .collect()
 }
 
-fn collect_workspace_symbols(
+fn collect_workspace_symbols(context: &DocumentContext, query: &str, results: &mut Vec<Value>) {
+    collect_source_workspace_symbols(
+        context.source(),
+        &context.uri,
+        query,
+        context.target,
+        results,
+    );
+}
+
+fn collect_source_workspace_symbols(
     source: &str,
     uri: &str,
     query: &str,
     target: DocumentTarget,
     results: &mut Vec<Value>,
 ) {
-    let analysis = analyze_document_with_target(source, target);
-    for definition in &analysis.definitions {
-        if definition.scope.start != 0
-            || !matches!(
-                definition.kind,
-                DocumentSymbolKind::Function | DocumentSymbolKind::Constant
-            )
-            || !definition.name.to_lowercase().contains(query)
+    for symbol in document_symbols_with_target(source, target) {
+        if !matches!(
+            symbol.kind,
+            DocumentSymbolKind::Function | DocumentSymbolKind::Constant
+        ) || !symbol.name.to_lowercase().contains(query)
         {
             continue;
         }
         results.push(json!({
-            "name": definition.name,
-            "kind": symbol_kind_number(definition.kind),
+            "name": symbol.name,
+            "kind": symbol_kind_number(symbol.kind),
             "location": {
                 "uri": uri,
-                "range": range_to_lsp(source, definition.range),
+                "range": range_to_lsp(source, symbol.selection_range),
             },
         }));
     }
@@ -1181,21 +1548,6 @@ fn workspace_folders(params: &Value) -> Vec<PathBuf> {
     } else {
         folders
     }
-}
-
-fn load_document_target(directory: &Path) -> Result<DocumentTarget, String> {
-    let config = bsc_config::load(directory)?;
-    config.backend.as_deref().map_or_else(
-        || Ok(DocumentTarget::default()),
-        |version| {
-            DocumentTarget::resolve(version).map_err(|error| {
-                format!(
-                    "cannot select backend from `{}`: {error}",
-                    directory.join("backslash.json").display()
-                )
-            })
-        },
-    )
 }
 
 const fn hex_value(byte: u8) -> Option<u8> {
@@ -1309,7 +1661,7 @@ fn collect_disk_workspace_symbols(
         let Ok(source) = fs::read_to_string(&path) else {
             continue;
         };
-        collect_workspace_symbols(&source, &path_to_file_uri(&path), query, target, results);
+        collect_source_workspace_symbols(&source, &path_to_file_uri(&path), query, target, results);
     }
 }
 
@@ -1357,11 +1709,12 @@ const SEMANTIC_TOKEN_TYPES: [&str; 8] = [
     "number",
 ];
 
-fn semantic_tokens_result(source: &str, target: DocumentTarget) -> Value {
+fn semantic_tokens_result(context: &DocumentContext) -> Value {
+    let source = context.source();
     let mut data = Vec::<u64>::new();
     let mut previous_line = 0_u64;
     let mut previous_character = 0_u64;
-    for token in semantic_tokens_with_target(source, target) {
+    for token in semantic_tokens_in_graph(&context.graph, &context.document_path, context.target) {
         let start = position_to_lsp(source, token.span.start);
         let end = position_to_lsp(source, token.span.end);
         let Some(line) = start.get("line").and_then(Value::as_u64) else {
@@ -1449,17 +1802,15 @@ fn requested_range_offsets(source: &str, range: &Value) -> Option<(usize, usize)
     ))
 }
 
-fn code_action_result(source: &str, params: &Value, target: DocumentTarget) -> Vec<Value> {
-    let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
-        return Vec::new();
-    };
+fn code_action_result(context: &DocumentContext, params: &Value) -> Vec<Value> {
+    let source = context.source();
     let requested = params
         .get("range")
         .and_then(|range| requested_range_offsets(source, range));
     let Some(insertion) = namespace_end_offset(source) else {
         return Vec::new();
     };
-    let analysis = analyze_document_with_target(source, target);
+    let analysis = context.analysis();
     let mut actions = Vec::new();
     let mut seen = BTreeSet::new();
     for diagnostic in &analysis.diagnostics {
@@ -1488,7 +1839,7 @@ fn code_action_result(source: &str, params: &Value, target: DocumentTarget) -> V
             };
             let mut changes = serde_json::Map::new();
             changes.insert(
-                uri.to_owned(),
+                context.uri.clone(),
                 json!([{
                     "range": range_to_lsp(source, Span::point(insertion)),
                     "newText": format!("{newline}use {module};\n"),
@@ -1629,6 +1980,14 @@ mod tests {
             )
             .unwrap();
         }
+
+        fn write(&self, relative: &str, text: &str) {
+            let path = self.root.join(relative);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(path, text).unwrap();
+        }
     }
 
     impl Drop for TempWorkspace {
@@ -1648,6 +2007,17 @@ mod tests {
                 "text": text,
             }},
         })
+    }
+
+    fn position(source: &str, offset: usize) -> Value {
+        let before = &source[..offset];
+        let line = before.matches('\n').count();
+        let line_start = before.rfind('\n').map_or(0, |index| index + 1);
+        let character = before[line_start..]
+            .chars()
+            .map(char::len_utf16)
+            .sum::<usize>();
+        json!({"line": line, "character": character})
     }
 
     const TARGET_SOURCE: &str = "\
@@ -2398,6 +2768,361 @@ fn main() { let broken = missing_name; }
         }));
         let opened = server.handle(&open(&uri, DEFAULT_SOURCE, 1));
         assert_eq!(opened[0]["params"]["diagnostics"], json!([]));
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn module_graph_serves_cross_file_navigation_and_rename() {
+        let workspace = TempWorkspace::new("module-graph");
+        workspace.write(
+            "backslash.json",
+            r#"{"source": "src/main.bsl", "includes": ["src/util.bsl"]}"#,
+        );
+        let root = "\
+namespace app;
+use app.util;
+fn main() {
+    let total = helper(1);
+}
+";
+        let util = "\
+namespace app;
+export helper;
+fn helper(value: Int) -> Int {
+    return value + 1;
+}
+";
+        workspace.write("src/main.bsl", root);
+        workspace.write("src/util.bsl", util);
+        let root_uri = workspace.document_uri("src/main.bsl");
+        let util_uri = workspace.document_uri("src/util.bsl");
+        let mut server = Server::new();
+        let _ = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"rootUri": workspace.root_uri()},
+        }));
+        let opened = server.handle(&open(&root_uri, root, 1));
+        assert_eq!(opened[0]["params"]["diagnostics"], json!([]));
+        let call_offset = root.find("helper(1)").unwrap();
+        let hover = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": root_uri},
+                "position": position(root, call_offset),
+            },
+        }));
+        assert!(
+            hover[0]["result"]["contents"]["value"]
+                .as_str()
+                .is_some_and(|value| value.contains("fn helper(value: Int) -> Int")),
+            "{hover:?}"
+        );
+        let definition = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/definition",
+            "params": {
+                "textDocument": {"uri": root_uri},
+                "position": position(root, call_offset),
+            },
+        }));
+        let locations = definition[0]["result"].as_array().unwrap();
+        assert_eq!(locations.len(), 1);
+        assert_eq!(locations[0]["uri"], util_uri);
+        assert_eq!(locations[0]["range"]["start"]["line"], 2);
+        let help_offset = call_offset + "helper(".len();
+        let signature = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "textDocument/signatureHelp",
+            "params": {
+                "textDocument": {"uri": root_uri},
+                "position": position(root, help_offset),
+            },
+        }));
+        assert_eq!(
+            signature[0]["result"]["signatures"][0]["label"],
+            "fn helper(value: Int) -> Int"
+        );
+        let completion_offset = root.find("let total").unwrap();
+        let completion = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "textDocument/completion",
+            "params": {
+                "textDocument": {"uri": root_uri},
+                "position": position(root, completion_offset),
+            },
+        }));
+        let labels = completion[0]["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["label"].as_str())
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"helper"), "{labels:?}");
+        let references = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "textDocument/references",
+            "params": {
+                "textDocument": {"uri": root_uri},
+                "position": position(root, call_offset),
+                "context": {"includeDeclaration": true},
+            },
+        }));
+        let locations = references[0]["result"].as_array().unwrap();
+        assert_eq!(locations.len(), 2, "{locations:?}");
+        assert!(locations.iter().any(|location| location["uri"] == util_uri));
+        assert!(locations.iter().any(|location| location["uri"] == root_uri));
+        let rename = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "textDocument/rename",
+            "params": {
+                "textDocument": {"uri": root_uri},
+                "position": position(root, call_offset),
+                "newName": "sum",
+            },
+        }));
+        let changes = rename[0]["result"]["changes"].as_object().unwrap();
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert_eq!(changes[util_uri.as_str()].as_array().unwrap().len(), 1);
+        assert_eq!(changes[root_uri.as_str()].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn module_graph_analyzes_an_open_included_module() {
+        let workspace = TempWorkspace::new("module-included");
+        workspace.write(
+            "backslash.json",
+            r#"{"source": "src/main.bsl", "includes": ["src/util.bsl"]}"#,
+        );
+        let root = "\
+namespace app;
+use app.util;
+fn main() {
+    helper();
+}
+";
+        let util = "\
+namespace app;
+export helper;
+fn helper() {
+    let broken = missing_name;
+}
+";
+        workspace.write("src/main.bsl", root);
+        let util_uri = workspace.document_uri("src/util.bsl");
+        let mut server = Server::new();
+        let _ = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"rootUri": workspace.root_uri()},
+        }));
+        let opened = server.handle(&open(&util_uri, util, 1));
+        let diagnostics = opened[0]["params"]["diagnostics"].as_array().unwrap();
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic["code"] == "BSL3005"),
+            "{diagnostics:?}"
+        );
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic["code"] == "BSL3004"),
+            "included modules must not be diagnosed as roots: {diagnostics:?}"
+        );
+        let symbols = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/documentSymbol",
+            "params": {"textDocument": {"uri": util_uri}},
+        }));
+        assert!(
+            symbols[0]["result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|symbol| symbol["name"] == "helper"),
+            "{symbols:?}"
+        );
+    }
+
+    #[test]
+    fn module_graph_derives_source_backed_standard_library_docs() {
+        let workspace = TempWorkspace::new("module-stdlib");
+        let source = "\
+namespace app;
+use std.exe;
+fn main() {
+    translate(1, 2, 3);
+}
+";
+        let uri = workspace.document_uri("src/main.bsl");
+        let mut server = Server::new();
+        let _ = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"rootUri": workspace.root_uri()},
+        }));
+        let _ = server.handle(&open(&uri, source, 1));
+        let offset = source.find("translate(1").unwrap();
+        let hover = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position(source, offset),
+            },
+        }));
+        assert!(
+            hover[0]["result"]["contents"]["value"]
+                .as_str()
+                .is_some_and(|value| value.contains("standard-library fn translate")),
+            "{hover:?}"
+        );
+        let call_offset = offset + "translate(".len();
+        let signature = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/signatureHelp",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position(source, call_offset),
+            },
+        }));
+        assert_eq!(
+            signature[0]["result"]["signatures"][0]["label"],
+            "fn translate(x: const Int, y: const Int, z: const Int) -> Void"
+        );
+        let completion = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "textDocument/completion",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position(source, offset),
+            },
+        }));
+        assert!(
+            completion[0]["result"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| {
+                    item["label"] == "translate"
+                        && item["detail"].as_str().is_some_and(|detail| {
+                            detail.starts_with("standard-library fn translate")
+                        })
+                }),
+            "{completion:?}"
+        );
+    }
+
+    #[test]
+    fn module_changes_republish_dependent_open_documents() {
+        let workspace = TempWorkspace::new("module-refresh");
+        workspace.write(
+            "backslash.json",
+            r#"{"source": "src/main.bsl", "includes": ["src/util.bsl"]}"#,
+        );
+        let root = "\
+namespace app;
+use app.util;
+fn main() {
+    helper();
+}
+";
+        let util = "\
+namespace app;
+export helper;
+fn helper() {}
+";
+        workspace.write("src/main.bsl", root);
+        workspace.write("src/util.bsl", util);
+        let root_uri = workspace.document_uri("src/main.bsl");
+        let util_uri = workspace.document_uri("src/util.bsl");
+        let mut server = Server::new();
+        let _ = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"rootUri": workspace.root_uri()},
+        }));
+        let _ = server.handle(&open(&root_uri, root, 1));
+        let _ = server.handle(&open(&util_uri, util, 1));
+        let changed = "\
+namespace app;
+fn helper() {}
+";
+        let refreshed = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": {"uri": util_uri, "version": 2},
+                "contentChanges": [{"text": changed}],
+            },
+        }));
+        let published = refreshed.iter().find(|message| {
+            message["method"] == "textDocument/publishDiagnostics"
+                && message["params"]["uri"] == root_uri
+        });
+        let published = published.unwrap_or_else(|| unreachable!("missing root refresh"));
+        assert_ne!(published["params"]["diagnostics"], json!([]));
+    }
+
+    #[test]
+    fn module_configuration_changes_reload_includes() {
+        let workspace = TempWorkspace::new("module-config");
+        workspace.write("backslash.json", r#"{"source": "src/main.bsl"}"#);
+        let root = "\
+namespace app;
+use app.util;
+fn main() {
+    helper();
+}
+";
+        workspace.write("src/main.bsl", root);
+        workspace.write(
+            "src/util.bsl",
+            "namespace app;\nexport helper;\nfn helper() {}\n",
+        );
+        let root_uri = workspace.document_uri("src/main.bsl");
+        let mut server = Server::new();
+        let _ = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"rootUri": workspace.root_uri()},
+        }));
+        let opened = server.handle(&open(&root_uri, root, 1));
+        assert_ne!(opened[0]["params"]["diagnostics"], json!([]));
+        workspace.write(
+            "backslash.json",
+            r#"{"source": "src/main.bsl", "includes": ["src/util.bsl"]}"#,
+        );
+        let refreshed = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "method": "workspace/didChangeWatchedFiles",
+            "params": {"changes": []},
+        }));
+        let published = refreshed
+            .iter()
+            .find(|message| {
+                message["method"] == "textDocument/publishDiagnostics"
+                    && message["params"]["uri"] == root_uri
+            })
+            .unwrap_or_else(|| unreachable!("missing refreshed diagnostics"));
+        assert_eq!(published["params"]["diagnostics"], json!([]));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::ast::Program;
 use crate::conditional;
 use crate::diagnostic::{Diagnostic, codes};
 use crate::lexer::{TokenKind, lex};
-use crate::parser::parse_with_module_items;
+use crate::parser::parse_module;
 use crate::span::Span;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -502,7 +502,7 @@ fn parse_sources(
             continue;
         }
         let lexed = lex(&preprocessed.source);
-        let mut parsed = parse_with_module_items(&lexed.tokens);
+        let mut parsed = parse_module(&lexed.tokens);
         let mut file_diagnostics = lexed.diagnostics;
         file_diagnostics.append(&mut parsed.diagnostics);
         if !file_diagnostics.is_empty() {

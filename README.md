@@ -34,7 +34,7 @@
 - **Declarative hooks.** Declare tick, statistic, and gameplay event hooks with optional state and primary entity bindings. The compiler generates the tag, scoreboard, predicate, and advancement wiring those hooks need.
 - **Deterministic per-target output.** Builds emit ordinary data-pack functions, predicates, tags, and commands for the selected backend profile. The 1.20.1 profile keeps deterministic, golden-checked output and server-probe coverage; the 1.20.2 through 1.21.1 previews emit their own pack formats and layouts from the same supported source surface. Additional version profiles are registered but are not selectable until implemented and verified. Source can select lines for the exact selected version with target-conditional `#if BACKEND_<version>` compilation before lowering.
 - **Optimize or inspect.** An opt-in optimizer simplifies control flow and target-level code. The version 2 textual `.bslir` form of the lowered program records the exact backend target that resolved its conditionals and is rejected under a different target; legacy targetless version 1 files remain readable.
-- **From terminal to editor.** The CLI checks, builds, emits IR, and installs packs into saves. `bsc-lsp` surfaces diagnostics and language features to the VS Code and Zed extensions, following the workspace `backslash.json` backend for target-sensitive editor queries.
+- **From terminal to editor.** The CLI checks, builds, emits IR, and installs packs into saves. `bsc-lsp` surfaces diagnostics and language features to the VS Code and Zed extensions, following the workspace `backslash.json` backend and module graph for target- and module-aware editor queries.
 
 ## Boundaries
 

@@ -484,7 +484,7 @@ function stopAllLsp(reason: string): void {
   }
 }
 
-function notifyWorkspaceConfigChange(uri: vscode.Uri, kind: WorkspaceFileChangeKind): void {
+function notifyWorkspaceFileChange(uri: vscode.Uri, kind: WorkspaceFileChangeKind): void {
   const type = workspaceFileChangeType(kind);
   for (const handle of lspHandles.values()) {
     handle.session.notify("workspace/didChangeWatchedFiles", {
@@ -1399,9 +1399,16 @@ export function activate(context: vscode.ExtensionContext): void {
   const workspaceConfigWatcher = vscode.workspace.createFileSystemWatcher("**/backslash.json");
   context.subscriptions.push(
     workspaceConfigWatcher,
-    workspaceConfigWatcher.onDidCreate((uri) => notifyWorkspaceConfigChange(uri, "created")),
-    workspaceConfigWatcher.onDidChange((uri) => notifyWorkspaceConfigChange(uri, "changed")),
-    workspaceConfigWatcher.onDidDelete((uri) => notifyWorkspaceConfigChange(uri, "deleted")),
+    workspaceConfigWatcher.onDidCreate((uri) => notifyWorkspaceFileChange(uri, "created")),
+    workspaceConfigWatcher.onDidChange((uri) => notifyWorkspaceFileChange(uri, "changed")),
+    workspaceConfigWatcher.onDidDelete((uri) => notifyWorkspaceFileChange(uri, "deleted")),
+  );
+  const workspaceSourceWatcher = vscode.workspace.createFileSystemWatcher("**/*.bsl");
+  context.subscriptions.push(
+    workspaceSourceWatcher,
+    workspaceSourceWatcher.onDidCreate((uri) => notifyWorkspaceFileChange(uri, "created")),
+    workspaceSourceWatcher.onDidChange((uri) => notifyWorkspaceFileChange(uri, "changed")),
+    workspaceSourceWatcher.onDidDelete((uri) => notifyWorkspaceFileChange(uri, "deleted")),
   );
   refreshStatus();
   for (const document of vscode.workspace.textDocuments) {

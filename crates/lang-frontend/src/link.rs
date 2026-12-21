@@ -15,7 +15,7 @@ use crate::conditional;
 use crate::diagnostic::{Diagnostic, Severity, codes};
 use crate::lexer::lex;
 use crate::modules::{ModuleDiagnostic, ModuleId, ModuleSource, resolve_modules_with_std};
-use crate::parser::parse_with_module_items;
+use crate::parser::parse_module;
 use crate::semantic::{DeclarationImports, constant_name_diagnostic, function_name_diagnostic};
 use crate::span::Span;
 use std::collections::{BTreeMap, BTreeSet};
@@ -324,7 +324,7 @@ fn parse_shifted_module(
     for token in &mut tokens {
         token.span = shift_span(token.span, base);
     }
-    let parsed = parse_with_module_items(&tokens);
+    let parsed = parse_module(&tokens);
     if !parsed.diagnostics.is_empty() {
         return Err(parsed.diagnostics);
     }

@@ -1,8 +1,11 @@
 //! Read-only document queries for editor clients.
 
+use crate::graph::{GraphModules, parse_module_source};
 use crate::{
-    CompileOptions, CompileOutput, DocumentTarget, compile_with_options, document_source_for,
+    CompileFilesOutput, CompileOptions, CompileOutput, DocumentTarget, SourceFile,
+    compile_source_modules_with_options, compile_with_options, document_source_for,
 };
+use lang_frontend::modules::{ModuleId, ResolvedModule};
 use lang_frontend::{
     Block, CallArg, CallArgValue, CallStmt, Condition, ConstDecl, ConstExpr, Diagnostic,
     ExecuteStmt, FnDecl, HookDecl, IntExpr, NbtExpr, ParamType, Path, PredicateExpr, Program,
@@ -58,6 +61,10 @@ pub struct DocumentDefinition {
     pub kind: DocumentSymbolKind,
     /// Byte span of the defining identifier.
     pub range: Span,
+    /// Owning source path when the declaration is imported from another module.
+    ///
+    /// `None` means the declaration belongs to the queried document.
+    pub path: Option<String>,
     /// Byte range in which references can resolve to this declaration.
     pub scope: Span,
     /// First byte from which a reference can see this declaration.
@@ -75,7 +82,11 @@ pub struct DocumentOccurrence {
     pub span: Span,
     /// Definition range (`DocumentDefinition::range`) when resolved.
     pub target: Option<Span>,
-    /// Known builtin or pseudo-binding description when there is no local target.
+    /// Owning source path when `target` is in another module.
+    pub target_path: Option<String>,
+    /// Declaration category of a resolved target when known.
+    pub target_kind: Option<DocumentSymbolKind>,
+    /// Known builtin, imported-target, or pseudo-binding description.
     pub detail: Option<String>,
 }
 
@@ -88,10 +99,76 @@ pub struct DocumentAnalysis {
     pub symbols: Vec<DocumentSymbol>,
     /// Named declarations used for hover, definition, and completion.
     pub definitions: Vec<DocumentDefinition>,
+    /// Imported declarations visible in this document.
+    pub imported_definitions: Vec<DocumentDefinition>,
     /// Resolved identifier occurrences in the source.
     pub occurrences: Vec<DocumentOccurrence>,
-    /// Complete compile output when the snapshot is valid.
+    /// Compiler result for this document.
+    ///
+    /// Single-source queries populate `pack` when compilation succeeds;
+    /// module-graph queries populate per-document diagnostics and leave it unset.
     pub compile: CompileOutput,
+}
+
+/// A root source and its included module sources for editor queries.
+#[derive(Clone, Debug)]
+pub struct DocumentGraph {
+    root: SourceFile,
+    includes: Vec<SourceFile>,
+}
+
+impl DocumentGraph {
+    /// Creates a document graph from a root and its included module sources.
+    #[must_use]
+    pub const fn new(root: SourceFile, includes: Vec<SourceFile>) -> Self {
+        Self { root, includes }
+    }
+
+    /// Returns the compilation root.
+    #[must_use]
+    pub const fn root(&self) -> &SourceFile {
+        &self.root
+    }
+
+    /// Returns the included module sources.
+    #[must_use]
+    pub fn includes(&self) -> &[SourceFile] {
+        &self.includes
+    }
+
+    /// Returns the source with the given display path.
+    #[must_use]
+    pub fn file(&self, path: &str) -> Option<&SourceFile> {
+        std::iter::once(&self.root)
+            .chain(self.includes.iter())
+            .find(|file| file.path == path)
+    }
+
+    /// Iterates the root followed by the included module sources.
+    pub fn files(&self) -> impl Iterator<Item = &SourceFile> {
+        std::iter::once(&self.root).chain(self.includes.iter())
+    }
+}
+
+/// Per-document query data for one module graph.
+#[derive(Clone, Debug, Default)]
+pub struct DocumentGraphAnalysis {
+    documents: BTreeMap<String, DocumentAnalysis>,
+}
+
+impl DocumentGraphAnalysis {
+    /// Returns the analysis for one source path.
+    #[must_use]
+    pub fn document(&self, path: &str) -> Option<&DocumentAnalysis> {
+        self.documents.get(path)
+    }
+
+    /// Iterates analyses in source path order.
+    pub fn documents(&self) -> impl Iterator<Item = (&str, &DocumentAnalysis)> {
+        self.documents
+            .iter()
+            .map(|(path, analysis)| (path.as_str(), analysis))
+    }
 }
 
 /// Lexical context at a byte offset, used to keep completion out of inert text.
@@ -169,20 +246,17 @@ pub fn folding_spans(source: &str) -> Vec<Span> {
 /// Returns multiline declaration and control-block spans for one backend target.
 #[must_use]
 pub fn folding_spans_with_target(source: &str, target: DocumentTarget) -> Vec<Span> {
-    let source = document_source_for(source, target);
-    let source = source.as_str();
-    let lexed = lex(source);
-    let parsed = parse(&lexed.tokens);
+    let program = parse_module_source(source, target);
     let mut spans = Vec::new();
-    for function in &parsed.program.functions {
+    for function in &program.functions {
         spans.push(function.span);
         collect_block_folding(&function.body, &mut spans);
     }
-    for hook in &parsed.program.hooks {
+    for hook in &program.hooks {
         spans.push(hook.span);
         collect_block_folding(&hook.body, &mut spans);
     }
-    for declaration in &parsed.program.constants {
+    for declaration in &program.constants {
         spans.push(declaration.span);
     }
     spans.sort_by_key(|span| (span.start, span.end));
@@ -278,14 +352,110 @@ pub fn analyze_document_with_target(source: &str, target: DocumentTarget) -> Doc
     let parsed = parse(&lexed.tokens);
     let mut symbols = collect_program(&parsed.program);
     symbols.sort_by_key(|symbol| (symbol.range.start, symbol.range.end));
-    let (definitions, occurrences) =
-        resolve_document(&parsed.program, active_source.as_str(), target);
+    let resolution = resolve_document(&parsed.program, active_source.as_str(), target, None);
     DocumentAnalysis {
         diagnostics: compile.diagnostics.clone(),
         symbols,
-        definitions,
-        occurrences,
+        definitions: resolution.definitions,
+        imported_definitions: resolution.imported_definitions,
+        occurrences: resolution.occurrences,
         compile,
+    }
+}
+
+/// Analyzes one document in a source module graph for editor queries.
+///
+/// Returns `None` when `document_path` is not present in the graph. Diagnostics
+/// are filtered to that source, and external declarations are resolved through
+/// the graph's imports. The complete project pack is not populated in the
+/// returned [`DocumentAnalysis::compile`].
+#[must_use]
+pub fn analyze_document_in_graph(
+    graph: &DocumentGraph,
+    document_path: &str,
+    target: DocumentTarget,
+) -> Option<DocumentAnalysis> {
+    let file = graph.file(document_path)?;
+    let modules = GraphModules::resolve(graph, target);
+    let compile = compile_source_graph(graph, target);
+    Some(analyze_graph_document(
+        &modules,
+        target,
+        file,
+        &compile.diagnostics,
+    ))
+}
+
+/// Analyzes every root and included source in a module graph.
+///
+/// Each returned analysis has diagnostics and resolved targets for its own
+/// source. Standard-library sources are resolved on demand but are not included
+/// in the returned document map. Complete project packs are not populated in
+/// the per-document [`DocumentAnalysis::compile`] values.
+#[must_use]
+pub fn analyze_document_graph(
+    graph: &DocumentGraph,
+    target: DocumentTarget,
+) -> DocumentGraphAnalysis {
+    let modules = GraphModules::resolve(graph, target);
+    let compile = compile_source_graph(graph, target);
+    let mut documents = BTreeMap::new();
+    for file in graph.files() {
+        let analysis = analyze_graph_document(&modules, target, file, &compile.diagnostics);
+        documents.insert(file.path.clone(), analysis);
+    }
+    DocumentGraphAnalysis { documents }
+}
+
+fn compile_source_graph(graph: &DocumentGraph, target: DocumentTarget) -> CompileFilesOutput {
+    compile_source_modules_with_options(
+        graph.root(),
+        graph.includes(),
+        CompileOptions {
+            profile: target.profile(),
+            target_version: Some(target.version()),
+            ..CompileOptions::default()
+        },
+    )
+}
+
+fn analyze_graph_document(
+    modules: &GraphModules,
+    target: DocumentTarget,
+    file: &SourceFile,
+    diagnostics: &[crate::SourceDiagnostic],
+) -> DocumentAnalysis {
+    let current = modules.module_by_path(&file.path);
+    let program = current.map_or_else(
+        || parse_module_source(&file.source, target),
+        |module| module.program.clone(),
+    );
+    let mut symbols = collect_program(&program);
+    symbols.sort_by_key(|symbol| (symbol.range.start, symbol.range.end));
+    let resolution = resolve_document(
+        &program,
+        &file.source,
+        target,
+        Some(ModuleDocumentContext {
+            graph: modules,
+            current,
+        }),
+    );
+    let document_diagnostics: Vec<Diagnostic> = diagnostics
+        .iter()
+        .filter(|item| item.path == file.path)
+        .map(|item| item.diagnostic.clone())
+        .collect();
+    DocumentAnalysis {
+        diagnostics: document_diagnostics.clone(),
+        symbols,
+        definitions: resolution.definitions,
+        imported_definitions: resolution.imported_definitions,
+        occurrences: resolution.occurrences,
+        compile: CompileOutput {
+            diagnostics: document_diagnostics,
+            pack: None,
+        },
     }
 }
 
@@ -312,7 +482,11 @@ impl DocumentAnalysis {
         if let Some(definition) = self.definition_at(offset) {
             return Some(definition);
         }
-        let target = self.occurrence_at(offset)?.target?;
+        let occurrence = self.occurrence_at(offset)?;
+        if occurrence.target_path.is_some() {
+            return None;
+        }
+        let target = occurrence.target?;
         self.definitions
             .iter()
             .find(|definition| definition.range == target)
@@ -322,7 +496,11 @@ impl DocumentAnalysis {
     #[must_use]
     pub fn visible_definitions(&self, offset: usize) -> Vec<&DocumentDefinition> {
         let mut visible: BTreeMap<&str, &DocumentDefinition> = BTreeMap::new();
-        for definition in &self.definitions {
+        for definition in self
+            .imported_definitions
+            .iter()
+            .chain(self.definitions.iter())
+        {
             if definition.scope.start <= offset
                 && offset <= definition.scope.end
                 && definition.visible_from <= offset
@@ -374,6 +552,21 @@ fn collect_program(program: &Program) -> Vec<DocumentSymbol> {
     for declaration in &program.hooks {
         symbols.push(hook_symbol(declaration));
     }
+    symbols
+}
+
+/// Returns recovered declarations for the default target, including module items.
+#[must_use]
+pub fn document_symbols(source: &str) -> Vec<DocumentSymbol> {
+    document_symbols_with_target(source, DocumentTarget::default())
+}
+
+/// Returns recovered declarations for one backend target, including module items.
+#[must_use]
+pub fn document_symbols_with_target(source: &str, target: DocumentTarget) -> Vec<DocumentSymbol> {
+    let program = parse_module_source(source, target);
+    let mut symbols = collect_program(&program);
+    symbols.sort_by_key(|symbol| (symbol.range.start, symbol.range.end));
     symbols
 }
 
@@ -533,11 +726,25 @@ enum ValueBucket {
     Anchor,
 }
 
+#[derive(Clone, Copy)]
+struct ModuleDocumentContext<'a> {
+    graph: &'a GraphModules,
+    current: Option<&'a ResolvedModule>,
+}
+
+struct DocumentResolution {
+    definitions: Vec<DocumentDefinition>,
+    imported_definitions: Vec<DocumentDefinition>,
+    occurrences: Vec<DocumentOccurrence>,
+}
+
 struct Resolver<'a> {
     source: &'a str,
     target: DocumentTarget,
+    module_context: Option<ModuleDocumentContext<'a>>,
     imports: BTreeSet<String>,
     definitions: Vec<DocumentDefinition>,
+    imported_definitions: Vec<DocumentDefinition>,
     occurrences: Vec<DocumentOccurrence>,
     functions: BTreeMap<String, Span>,
     top_constants: BTreeMap<String, Span>,
@@ -551,8 +758,9 @@ fn resolve_document(
     program: &Program,
     source: &str,
     target: DocumentTarget,
-) -> (Vec<DocumentDefinition>, Vec<DocumentOccurrence>) {
-    let mut resolver = Resolver::new(program, source, target);
+    module_context: Option<ModuleDocumentContext<'_>>,
+) -> DocumentResolution {
+    let mut resolver = Resolver::new(program, source, target, module_context);
     resolver.collect_top_level(program);
     for function in &program.functions {
         resolver.walk_function(function);
@@ -560,21 +768,32 @@ fn resolve_document(
     for hook in &program.hooks {
         resolver.walk_hook(hook);
     }
-    (resolver.definitions, resolver.occurrences)
+    DocumentResolution {
+        definitions: resolver.definitions,
+        imported_definitions: resolver.imported_definitions,
+        occurrences: resolver.occurrences,
+    }
 }
 
 impl<'a> Resolver<'a> {
-    fn new(program: &Program, source: &'a str, target: DocumentTarget) -> Self {
+    fn new(
+        program: &Program,
+        source: &'a str,
+        target: DocumentTarget,
+        module_context: Option<ModuleDocumentContext<'a>>,
+    ) -> Self {
         let imports = program
             .uses
             .iter()
             .map(|usage| usage.path.joined())
             .collect();
-        Self {
+        let mut resolver = Self {
             source,
             target,
+            module_context,
             imports,
             definitions: Vec::new(),
+            imported_definitions: Vec::new(),
             occurrences: Vec::new(),
             functions: BTreeMap::new(),
             top_constants: BTreeMap::new(),
@@ -582,16 +801,46 @@ impl<'a> Resolver<'a> {
             hook_bindings: BTreeMap::new(),
             hook_primary: None,
             execute_depth: 0,
-        }
+        };
+        resolver.collect_imported_definitions();
+        resolver
     }
 
     fn snippet(&self, span: Span) -> String {
-        self.source
-            .get(span.start..span.end)
-            .unwrap_or("")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
+        source_snippet(self.source, span)
+    }
+
+    fn collect_imported_definitions(&mut self) {
+        let Some(context) = self.module_context else {
+            return;
+        };
+        let Some(current) = context.current else {
+            return;
+        };
+        let scope = Span::new(0, self.source.len());
+        for (name, target) in &current.imported_names {
+            if let Some((module, function)) = context.graph.exported_function(target, name) {
+                self.imported_definitions.push(DocumentDefinition {
+                    name: name.clone(),
+                    kind: DocumentSymbolKind::Function,
+                    range: function.name.span,
+                    path: Some(module.path.clone()),
+                    scope,
+                    visible_from: 0,
+                    detail: external_function_detail(module, function),
+                });
+            } else if let Some((module, constant)) = context.graph.exported_constant(target, name) {
+                self.imported_definitions.push(DocumentDefinition {
+                    name: name.clone(),
+                    kind: DocumentSymbolKind::Constant,
+                    range: constant.name.span,
+                    path: Some(module.path.clone()),
+                    scope,
+                    visible_from: 0,
+                    detail: external_constant_detail(module, constant),
+                });
+            }
+        }
     }
 
     fn collect_top_level(&mut self, program: &Program) {
@@ -607,6 +856,7 @@ impl<'a> Resolver<'a> {
                 name: declaration.name.text.clone(),
                 kind: DocumentSymbolKind::Constant,
                 range,
+                path: None,
                 scope: file_scope,
                 visible_from: 0,
                 detail,
@@ -615,12 +865,13 @@ impl<'a> Resolver<'a> {
                 .insert(declaration.name.text.clone(), range);
         }
         for function in &program.functions {
-            let detail = Self::function_detail(function);
+            let detail = function_detail(function);
             let range = function.name.span;
             self.definitions.push(DocumentDefinition {
                 name: function.name.text.clone(),
                 kind: DocumentSymbolKind::Function,
                 range,
+                path: None,
                 scope: file_scope,
                 visible_from: 0,
                 detail,
@@ -630,20 +881,6 @@ impl<'a> Resolver<'a> {
         for declaration in &program.constants {
             self.walk_const_expr(&declaration.value);
         }
-    }
-
-    fn function_detail(function: &FnDecl) -> String {
-        let parameters = function
-            .params
-            .iter()
-            .map(|parameter| format!("{}: {}", parameter.name.text, param_type_name(parameter.ty)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!(
-            "fn {}({parameters}) -> {}",
-            function.name.text,
-            type_name(function.return_type)
-        )
     }
 
     fn walk_function(&mut self, function: &FnDecl) {
@@ -658,6 +895,7 @@ impl<'a> Resolver<'a> {
                 name: parameter.name.text.clone(),
                 kind: DocumentSymbolKind::Parameter,
                 range,
+                path: None,
                 scope: function.body.span,
                 visible_from: function.body.span.start,
                 detail: format!(
@@ -688,6 +926,7 @@ impl<'a> Resolver<'a> {
                 name: name.text.clone(),
                 kind: DocumentSymbolKind::Parameter,
                 range,
+                path: None,
                 scope: hook.body.span,
                 visible_from: hook.body.span.start,
                 detail: format!("hook binding {}: Entity", name.text),
@@ -864,6 +1103,7 @@ impl<'a> Resolver<'a> {
             name: name.to_owned(),
             kind,
             range,
+            path: None,
             scope,
             visible_from,
             detail,
@@ -924,7 +1164,20 @@ impl<'a> Resolver<'a> {
             name: name.to_owned(),
             span,
             target,
+            target_path: None,
+            target_kind: None,
             detail,
+        });
+    }
+
+    fn add_external_occurrence(&mut self, name: &str, span: Span, target: ExternalTarget) {
+        self.occurrences.push(DocumentOccurrence {
+            name: name.to_owned(),
+            span,
+            target: Some(target.range),
+            target_path: Some(target.path),
+            target_kind: Some(target.kind),
+            detail: Some(target.detail),
         });
     }
 
@@ -939,6 +1192,10 @@ impl<'a> Resolver<'a> {
                 self.add_occurrence(&segment.text, path.span, Some(target), None);
                 return;
             }
+        }
+        if let Some((name, span, target)) = self.resolve_external_constant(path) {
+            self.add_external_occurrence(&name, span, target);
+            return;
         }
         let detail = match path.joined().as_str() {
             "std.time.TICK" | "TICK" => {
@@ -991,16 +1248,93 @@ impl<'a> Resolver<'a> {
             self.add_occurrence(&callee.segments[0].text, callee.span, Some(target), None);
             return;
         }
+        if let Some((name, span, target)) = self.resolve_external_function(callee) {
+            self.add_external_occurrence(&name, span, target);
+            return;
+        }
         if let Some(detail) = self.builtin_detail(callee) {
             self.add_occurrence(&callee.joined(), callee.span, None, Some(detail.to_owned()));
         }
     }
 
-    // WORKAROUND: Document queries use the legacy single-source analysis and
-    // do not load the module graph. Standard-library names and hover text are
-    // therefore hardcoded even when the source compiler uses embedded std
-    // modules. Derive this documentation from source declarations once document
-    // queries gain target-aware module loading.
+    fn resolve_external_function(&self, path: &Path) -> Option<(String, Span, ExternalTarget)> {
+        let (module, function, name, span) = self.external_function_target(path)?;
+        Some((
+            name,
+            span,
+            ExternalTarget {
+                path: module.path.clone(),
+                range: function.name.span,
+                kind: DocumentSymbolKind::Function,
+                detail: external_function_detail(module, function),
+            },
+        ))
+    }
+
+    fn resolve_external_constant(&self, path: &Path) -> Option<(String, Span, ExternalTarget)> {
+        let (module, constant, name, span) = self.external_constant_target(path)?;
+        Some((
+            name,
+            span,
+            ExternalTarget {
+                path: module.path.clone(),
+                range: constant.name.span,
+                kind: DocumentSymbolKind::Constant,
+                detail: external_constant_detail(module, constant),
+            },
+        ))
+    }
+
+    fn external_function_target(
+        &self,
+        path: &Path,
+    ) -> Option<(&ResolvedModule, &FnDecl, String, Span)> {
+        let context = self.module_context?;
+        if path.segments.len() == 1 {
+            let name = &path.segments[0];
+            let current = context.current?;
+            let (module, function) = context.graph.imported_function(current, &name.text)?;
+            return Some((module, function, name.text.clone(), name.span));
+        }
+        if path.segments.len() == 3 {
+            let id = ModuleId {
+                namespace: path.segments[0].text.clone(),
+                stem: path.segments[1].text.clone(),
+            };
+            let name = &path.segments[2];
+            let (module, function) = context.graph.exported_function(&id, &name.text)?;
+            return Some((module, function, name.text.clone(), name.span));
+        }
+        None
+    }
+
+    fn external_constant_target(
+        &self,
+        path: &Path,
+    ) -> Option<(&ResolvedModule, &ConstDecl, String, Span)> {
+        let context = self.module_context?;
+        if path.segments.len() == 1 {
+            let name = &path.segments[0];
+            let current = context.current?;
+            let (module, constant) = context.graph.imported_constant(current, &name.text)?;
+            return Some((module, constant, name.text.clone(), name.span));
+        }
+        if path.segments.len() == 3 {
+            let id = ModuleId {
+                namespace: path.segments[0].text.clone(),
+                stem: path.segments[1].text.clone(),
+            };
+            let name = &path.segments[2];
+            let (module, constant) = context.graph.exported_constant(&id, &name.text)?;
+            return Some((module, constant, name.text.clone(), name.span));
+        }
+        None
+    }
+
+    // WORKAROUND: The single-source document API does not load the module graph,
+    // so its compiler-owned and source-backed standard-library details remain
+    // hardcoded. Module-graph queries resolve source-backed declarations through
+    // the graph before reaching this fallback.
     fn builtin_detail(&self, path: &Path) -> Option<&'static str> {
         if path.segments.len() == 1
             && let Some(root) = lang_frontend::commands::wrapper_root(&path.segments[0].text)
@@ -1207,6 +1541,7 @@ impl<'a> Resolver<'a> {
             name: select.binder.text.clone(),
             kind: DocumentSymbolKind::Parameter,
             range,
+            path: None,
             scope: select.span,
             visible_from: select.binder.span.end,
             detail: format!("selector binder {}", select.binder.text),
@@ -1240,5 +1575,57 @@ impl<'a> Resolver<'a> {
             self.walk_int_expr(left);
             self.walk_int_expr(right);
         }
+    }
+}
+
+struct ExternalTarget {
+    path: String,
+    range: Span,
+    kind: DocumentSymbolKind,
+    detail: String,
+}
+
+fn source_snippet(source: &str, span: Span) -> String {
+    source
+        .get(span.start..span.end)
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn function_detail(function: &FnDecl) -> String {
+    let parameters = function
+        .params
+        .iter()
+        .map(|parameter| format!("{}: {}", parameter.name.text, param_type_name(parameter.ty)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "fn {}({parameters}) -> {}",
+        function.name.text,
+        type_name(function.return_type)
+    )
+}
+
+fn external_function_detail(module: &ResolvedModule, function: &FnDecl) -> String {
+    let detail = function_detail(function);
+    if module.id.namespace == "std" {
+        format!("standard-library {detail}")
+    } else {
+        detail
+    }
+}
+
+fn external_constant_detail(module: &ResolvedModule, constant: &ConstDecl) -> String {
+    let detail = format!(
+        "const {} = {}",
+        constant.name.text,
+        source_snippet(&module.source, constant.value.span())
+    );
+    if module.id.namespace == "std" {
+        format!("standard-library {detail}")
+    } else {
+        detail
     }
 }

@@ -33,7 +33,7 @@ pub use ast::{
 pub use diagnostic::{Diagnostic, Severity, codes};
 pub use lexer::{Keyword, LexOutput, Token, TokenKind, lex};
 pub use mc_profile::{BackendProfile, DEFAULT_PROFILE, ProfileId, ProfileStatus};
-pub use parser::{ParseOutput, parse};
+pub use parser::{ParseOutput, parse, parse_module};
 pub use semantic::{
     AnalyzeOutput, AnalyzedCondition, AnalyzedDimensionFilter, AnalyzedFunction, AnalyzedHook,
     AnalyzedHookPayloadSlot, AnalyzedIntExpr, AnalyzedProgram, AnalyzedStatHook, AnalyzedState,

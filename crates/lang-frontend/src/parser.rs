@@ -37,7 +37,7 @@ pub fn parse(tokens: &[Token]) -> ParseOutput {
 
 /// Parses a complete token stream with top-level module items enabled.
 #[must_use]
-pub(crate) fn parse_with_module_items(tokens: &[Token]) -> ParseOutput {
+pub fn parse_module(tokens: &[Token]) -> ParseOutput {
     let mut parser = Parser::new(tokens, true);
     let program = parser.parse_program();
     ParseOutput {

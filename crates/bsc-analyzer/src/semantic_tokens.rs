@@ -1,7 +1,8 @@
 //! Semantic token classification for editor highlighting.
 
 use crate::{
-    DocumentSymbolKind, DocumentTarget, analyze_document_with_target, document_source_for,
+    DocumentAnalysis, DocumentGraph, DocumentSymbolKind, DocumentTarget, analyze_document_in_graph,
+    analyze_document_with_target, document_source_for,
 };
 use lang_frontend::{Span, TokenKind, lex};
 use std::collections::BTreeMap;
@@ -82,6 +83,32 @@ pub fn semantic_tokens(source: &str) -> Vec<SemanticToken> {
 #[must_use]
 pub fn semantic_tokens_with_target(source: &str, target: DocumentTarget) -> Vec<SemanticToken> {
     let analysis = analyze_document_with_target(source, target);
+    classify_tokens(source, target, &analysis)
+}
+
+/// Classifies lexer tokens for one graph document.
+///
+/// Returns no tokens when `document_path` is not present in the graph.
+#[must_use]
+pub fn semantic_tokens_in_graph(
+    graph: &DocumentGraph,
+    document_path: &str,
+    target: DocumentTarget,
+) -> Vec<SemanticToken> {
+    let Some(file) = graph.file(document_path) else {
+        return Vec::new();
+    };
+    let Some(analysis) = analyze_document_in_graph(graph, document_path, target) else {
+        return Vec::new();
+    };
+    classify_tokens(&file.source, target, &analysis)
+}
+
+fn classify_tokens(
+    source: &str,
+    target: DocumentTarget,
+    analysis: &DocumentAnalysis,
+) -> Vec<SemanticToken> {
     let mut kinds: BTreeMap<(usize, usize), SemanticTokenKind> = BTreeMap::new();
     for definition in &analysis.definitions {
         kinds.insert(
@@ -90,28 +117,34 @@ pub fn semantic_tokens_with_target(source: &str, target: DocumentTarget) -> Vec<
         );
     }
     for occurrence in &analysis.occurrences {
-        let kind = occurrence.target.map_or_else(
-            || {
-                occurrence.detail.as_deref().and_then(|detail| {
-                    if detail.starts_with("builtin constant") {
-                        Some(SemanticTokenKind::Variable)
-                    } else if detail.starts_with("builtin ") {
-                        Some(SemanticTokenKind::Function)
-                    } else {
-                        None
-                    }
-                })
-            },
-            |target| {
-                kinds.get(&(target.start, target.end)).copied().or_else(|| {
-                    analysis
-                        .definitions
-                        .iter()
-                        .find(|definition| definition.range == target)
-                        .map(|definition| kind_from_symbol(definition.kind))
-                })
-            },
-        );
+        let kind = occurrence.target_kind.map(kind_from_symbol).or_else(|| {
+            occurrence.target.map_or_else(
+                || {
+                    occurrence.detail.as_deref().and_then(|detail| {
+                        if detail.starts_with("builtin constant")
+                            || detail.starts_with("standard-library const ")
+                        {
+                            Some(SemanticTokenKind::Variable)
+                        } else if detail.starts_with("builtin ")
+                            || detail.starts_with("standard-library fn ")
+                        {
+                            Some(SemanticTokenKind::Function)
+                        } else {
+                            None
+                        }
+                    })
+                },
+                |target| {
+                    kinds.get(&(target.start, target.end)).copied().or_else(|| {
+                        analysis
+                            .definitions
+                            .iter()
+                            .find(|definition| definition.range == target)
+                            .map(|definition| kind_from_symbol(definition.kind))
+                    })
+                },
+            )
+        });
         if let Some(kind) = kind {
             kinds.insert((occurrence.span.start, occurrence.span.end), kind);
         }
