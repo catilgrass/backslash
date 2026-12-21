@@ -255,7 +255,7 @@ pub struct NbtProfile {
 /// How block names and states are validated at compile time.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BlockVocabulary {
-    /// Validate against the built-in Java Edition 1.20.1 block-state table.
+    /// Validate against the generated Java Edition 1.20.1 block registry names.
     Builtin1201,
     /// Validate block syntax without an existence or state table.
     Permissive,

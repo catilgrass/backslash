@@ -13,6 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 const EULA_FILE_NAME: &str = "eula.txt";
+const BLOCK_VOCABULARY_VERSION: &str = "1.20.1";
 const EULA_TEMPLATE: &str = "\
 # By changing the setting below to TRUE you are indicating your agreement to the Minecraft EULA (https://aka.ms/MinecraftEULA).
 # Set `eula=true` to sign. The vanilla constant task stops until this file is signed.
@@ -164,6 +165,12 @@ pub fn vanilla_consts_task(session: &mut Session, args: &[String]) -> i32 {
         .join("crates")
         .join("lang-frontend")
         .join("stdlib");
+    let block_vocabulary = session
+        .root
+        .join("crates")
+        .join("lang-frontend")
+        .join("src")
+        .join("vanilla_blocks.rs");
     let cache = session
         .root
         .join(".cache")
@@ -176,6 +183,10 @@ pub fn vanilla_consts_task(session: &mut Session, args: &[String]) -> i32 {
         session.root.to_string_lossy().into_owned(),
         "--output".to_owned(),
         output.to_string_lossy().into_owned(),
+        "--block-vocabulary-output".to_owned(),
+        block_vocabulary.to_string_lossy().into_owned(),
+        "--block-vocabulary-version".to_owned(),
+        BLOCK_VOCABULARY_VERSION.to_owned(),
         "--cache".to_owned(),
         cache.to_string_lossy().into_owned(),
         "--config".to_owned(),
@@ -194,6 +205,9 @@ pub fn vanilla_consts_task(session: &mut Session, args: &[String]) -> i32 {
     let code = session.run("vanilla constants", &python, &script_args);
     if code == 0 {
         session.writes.push(output.display().to_string());
+        session
+            .writes
+            .push(block_vocabulary.display().to_string());
     }
     code
 }

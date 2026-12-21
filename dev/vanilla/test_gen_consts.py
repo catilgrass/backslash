@@ -111,6 +111,42 @@ class RenderTests(unittest.TestCase):
         )
         self.assertIn("state ids 1..132", text)
 
+    def test_block_vocabulary_renders_sorted_version_tables(self) -> None:
+        versions = ["1.20.1", "1.21"]
+        registries = {
+            "1.20.1": {
+                "minecraft:block": {
+                    "minecraft:stone": 1,
+                    "minecraft:oak_log": 10,
+                }
+            },
+            "1.21": {
+                "minecraft:block": {
+                    "minecraft:stone": 1,
+                    "minecraft:heavy_core": 99,
+                }
+            },
+        }
+        text = gen_consts.render_block_vocabulary(versions, registries)
+        self.assertTrue(text.startswith(gen_consts.MARKER))
+        self.assertIn('"1.20.1" => Some(BLOCKS_1_20_1),', text)
+        self.assertIn('"1.21" => Some(BLOCKS_1_21),', text)
+        self.assertIn(
+            "const BLOCKS_1_20_1: &[&str] = &[\n"
+            '    "oak_log",\n'
+            '    "stone",\n'
+            "];\n",
+            text,
+        )
+        self.assertIn(
+            "const BLOCKS_1_21: &[&str] = &[\n"
+            '    "heavy_core",\n'
+            '    "stone",\n'
+            "];\n",
+            text,
+        )
+        self.assertNotIn("minecraft:stone", text.split("];", 1)[0])
+
     def test_identifiers_avoid_collisions_and_reserved_names(self) -> None:
         self.assertEqual(gen_consts.constant_prefix("minecraft_items"), "ITEMS_")
         self.assertEqual(gen_consts.constant_prefix("other_blocks"), "OTHER_BLOCKS_")
@@ -237,6 +273,8 @@ class FileTests(unittest.TestCase):
             args = SimpleNamespace(
                 root=str(root),
                 output=str(output),
+                block_vocabulary_output=str(work / "vanilla_blocks.rs"),
+                block_vocabulary_version="1.20.1",
                 cache=str(cache),
                 config=str(config),
                 java=None,
@@ -257,6 +295,12 @@ class FileTests(unittest.TestCase):
             )
             blocks = (output / "minecraft_blocks.bsl").read_text(encoding="utf-8")
             self.assertIn("block states 1..1", blocks)
+            vocabulary = (work / "vanilla_blocks.rs").read_text(encoding="utf-8")
+            self.assertIn('"1.20.1" => Some(BLOCKS_1_20_1),', vocabulary)
+            self.assertIn(
+                'const BLOCKS_1_20_1: &[&str] = &[\n    "stone",\n];\n',
+                vocabulary,
+            )
             self.assertEqual(
                 (version_dir / "eula.txt").read_text(encoding="utf-8"),
                 "eula=true\n",

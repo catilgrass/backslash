@@ -2061,9 +2061,7 @@ impl Analyzer {
             );
             return Err(());
         }
-        let Some(block) =
-            canonical_hook_block_filter(&filter.block, self.profile.vocabulary.blocks)
-        else {
+        let Some(block) = canonical_hook_block_filter(&filter.block, self.profile) else {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "type",
@@ -2488,7 +2486,7 @@ impl Analyzer {
                 );
                 return None;
             }
-            if !is_valid_block_search_target(&target.block, self.profile.vocabulary.blocks) {
+            if !is_valid_block_search_target(&target.block, self.profile) {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
@@ -2530,7 +2528,7 @@ impl Analyzer {
                 );
                 return None;
             }
-            if !is_valid_block_search_target(&target.block, self.profile.vocabulary.blocks) {
+            if !is_valid_block_search_target(&target.block, self.profile) {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
@@ -2572,7 +2570,7 @@ impl Analyzer {
                 );
                 return None;
             }
-            if !is_valid_block_search_target(&target.block, self.profile.vocabulary.blocks) {
+            if !is_valid_block_search_target(&target.block, self.profile) {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
@@ -3506,7 +3504,7 @@ impl Analyzer {
                 Some(AnalyzedIntExpr::EntityCount { selector })
             }
             IntExpr::BlockMatches { block, span } => {
-                if !is_valid_block_predicate(block, self.profile.vocabulary.blocks) {
+                if !is_valid_block_predicate(block, self.profile) {
                     self.error(
                         codes::INVALID_ARGUMENT,
                         "type",
@@ -5350,7 +5348,9 @@ impl Analyzer {
             return None;
         };
         let valid_block = match self.profile.vocabulary.blocks {
-            BlockVocabulary::Builtin1201 => crate::piston::is_pushable(&block).is_some(),
+            BlockVocabulary::Builtin1201 => {
+                crate::block_vocabulary::is_known_block_state(self.profile.id.canonical(), &block)
+            }
             BlockVocabulary::Permissive => is_valid_block_state_syntax(&block),
         };
         if !valid_block {
@@ -6184,24 +6184,28 @@ fn is_valid_resource_location(value: &str) -> bool {
         })
 }
 
-fn is_valid_block_search_target(value: &str, vocabulary: BlockVocabulary) -> bool {
+fn is_valid_block_search_target(value: &str, profile: &BackendProfile) -> bool {
     let trimmed = value.trim();
     if let Some(tag) = trimmed.strip_prefix('#') {
         return is_valid_resource_location(tag);
     }
-    match vocabulary {
-        BlockVocabulary::Builtin1201 => crate::piston::is_pushable(trimmed).is_some(),
+    match profile.vocabulary.blocks {
+        BlockVocabulary::Builtin1201 => {
+            crate::block_vocabulary::is_known_block_state(profile.id.canonical(), trimmed)
+        }
         BlockVocabulary::Permissive => is_valid_block_state_syntax(trimmed),
     }
 }
 
-fn canonical_hook_block_filter(value: &str, vocabulary: BlockVocabulary) -> Option<String> {
+fn canonical_hook_block_filter(value: &str, profile: &BackendProfile) -> Option<String> {
     let trimmed = value.trim();
     if trimmed.is_empty() || trimmed.contains('[') || trimmed.contains(']') {
         return None;
     }
-    let valid = match vocabulary {
-        BlockVocabulary::Builtin1201 => crate::piston::is_pushable(trimmed).is_some(),
+    let valid = match profile.vocabulary.blocks {
+        BlockVocabulary::Builtin1201 => {
+            crate::block_vocabulary::is_known_block_state(profile.id.canonical(), trimmed)
+        }
         BlockVocabulary::Permissive => is_valid_block_name(trimmed),
     };
     if !valid {
@@ -6214,7 +6218,7 @@ fn canonical_hook_block_filter(value: &str, vocabulary: BlockVocabulary) -> Opti
     }
 }
 
-fn is_valid_block_predicate(value: &str, vocabulary: BlockVocabulary) -> bool {
+fn is_valid_block_predicate(value: &str, profile: &BackendProfile) -> bool {
     let trimmed = value.trim();
     if let Some(tag) = trimmed.strip_prefix('#') {
         return is_valid_resource_location(tag);
@@ -6222,8 +6226,10 @@ fn is_valid_block_predicate(value: &str, vocabulary: BlockVocabulary) -> bool {
     let Some((block, properties)) = split_block_state(trimmed) else {
         return false;
     };
-    let valid_block = match vocabulary {
-        BlockVocabulary::Builtin1201 => crate::piston::is_pushable(block).is_some(),
+    let valid_block = match profile.vocabulary.blocks {
+        BlockVocabulary::Builtin1201 => {
+            crate::block_vocabulary::is_known_block_state(profile.id.canonical(), block)
+        }
         BlockVocabulary::Permissive => is_valid_block_name(block),
     };
     if !valid_block {

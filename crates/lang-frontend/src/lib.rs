@@ -9,6 +9,7 @@
 //! [`analyze_source`] call for the compiler driver.
 
 pub mod ast;
+mod block_vocabulary;
 pub mod commands;
 pub mod conditional;
 pub mod diagnostic;
@@ -17,9 +18,9 @@ pub mod link;
 pub mod modules;
 mod nbt;
 pub mod parser;
-mod piston;
 pub mod semantic;
 pub mod span;
+mod vanilla_blocks;
 
 pub use ast::{
     AssignStmt, AwaitStmt, Block, CallArg, CallArgValue, CallStmt, CompareOp, Condition, ConstDecl,

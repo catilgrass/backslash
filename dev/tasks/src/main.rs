@@ -1017,7 +1017,7 @@ fn print_task_help(task: &str) {
             println!("Usage: cargo dev changelog <arguments>\nRuns the changelog editor.");
         }
         "vanilla-consts" => println!(
-            "Usage: cargo dev vanilla-consts [--java <path>] [--offline] [--force]\nDeploys the root eula.txt with eula=false when missing and stops until it is signed with eula=true. Then extracts vanilla registry protocol IDs for all selectable backend versions through the Minecraft data generator and writes crates/lang-frontend/stdlib/minecraft_*.bsl."
+            "Usage: cargo dev vanilla-consts [--java <path>] [--offline] [--force]\nDeploys the root eula.txt with eula=false when missing and stops until it is signed with eula=true. Then extracts vanilla registry protocol IDs for all selectable backend versions through the Minecraft data generator, writes crates/lang-frontend/stdlib/minecraft_*.bsl, and refreshes the generated 1.20.1 block-validation table in crates/lang-frontend/src/vanilla_blocks.rs."
         ),
         _ => println!("Usage: cargo dev {task}\nThis task takes no arguments."),
     }
