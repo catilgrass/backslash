@@ -40,30 +40,44 @@ class RenderTests(unittest.TestCase):
         self.assertTrue(text.startswith(gen_consts.MARKER))
         self.assertIn("// Module: std.minecraft_items", text)
         self.assertIn("//   1.20.1: 3 entries, protocol ids 1..7", text)
-        self.assertIn("export COMMON;\nconst COMMON = 5;\n", text)
+        self.assertIn(
+            "export ITEMS_COMMON;\n"
+            'const ITEMS_COMMON = "minecraft:common";\n'
+            "export ITEMS_COMMON_ID;\n"
+            "const ITEMS_COMMON_ID = 5;\n",
+            text,
+        )
         self.assertIn(
             "#if BACKEND_1_20_1 || BACKEND_1_20_2\n"
-            "export SPEED;\n"
-            "const SPEED = 1;\n"
+            "export ITEMS_SPEED;\n"
+            'const ITEMS_SPEED = "minecraft:speed";\n'
+            "export ITEMS_SPEED_ID;\n"
+            "const ITEMS_SPEED_ID = 1;\n"
             "#elif BACKEND_1_21 || BACKEND_1_21_1\n"
-            "export SPEED;\n"
-            "const SPEED = 0;\n"
+            "export ITEMS_SPEED;\n"
+            'const ITEMS_SPEED = "minecraft:speed";\n'
+            "export ITEMS_SPEED_ID;\n"
+            "const ITEMS_SPEED_ID = 0;\n"
             "#endif\n",
             text,
         )
         self.assertIn(
             "// minecraft:legacy_only; versions 1.20.1\n"
             "#if BACKEND_1_20_1\n"
-            "export LEGACY_ONLY;\n"
-            "const LEGACY_ONLY = 7;\n"
+            "export ITEMS_LEGACY_ONLY;\n"
+            'const ITEMS_LEGACY_ONLY = "minecraft:legacy_only";\n'
+            "export ITEMS_LEGACY_ONLY_ID;\n"
+            "const ITEMS_LEGACY_ONLY_ID = 7;\n"
             "#endif\n",
             text,
         )
         self.assertIn(
             "// minecraft:new_item; versions 1.21-1.21.1\n"
             "#if BACKEND_1_21 || BACKEND_1_21_1\n"
-            "export NEW_ITEM;\n"
-            "const NEW_ITEM = 99;\n"
+            "export ITEMS_NEW_ITEM;\n"
+            'const ITEMS_NEW_ITEM = "minecraft:new_item";\n'
+            "export ITEMS_NEW_ITEM_ID;\n"
+            "const ITEMS_NEW_ITEM_ID = 99;\n"
             "#endif\n",
             text,
         )
@@ -98,21 +112,31 @@ class RenderTests(unittest.TestCase):
         self.assertIn("state ids 1..132", text)
 
     def test_identifiers_avoid_collisions_and_reserved_names(self) -> None:
+        self.assertEqual(gen_consts.constant_prefix("minecraft_items"), "ITEMS_")
+        self.assertEqual(gen_consts.constant_prefix("other_blocks"), "OTHER_BLOCKS_")
         identifiers = gen_consts.assign_identifiers(
             [
                 "minecraft:a.b",
                 "minecraft:a_b",
                 "minecraft:1up",
                 "minecraft:std",
+                "minecraft:foo",
+                "minecraft:foo_id",
                 "other:thing",
             ]
         )
-        self.assertEqual(len(set(identifiers.values())), 5)
+        all_names = set(identifiers.values()) | {
+            f"{name}_ID" for name in identifiers.values()
+        }
+        self.assertEqual(len(all_names), 14)
         self.assertTrue(identifiers["minecraft:a_b"].startswith("A_B"))
         self.assertTrue(identifiers["minecraft:a.b"].startswith("A_B"))
         self.assertNotEqual(identifiers["minecraft:a.b"], identifiers["minecraft:a_b"])
         self.assertEqual(identifiers["minecraft:1up"], "N_1UP")
         self.assertEqual(identifiers["minecraft:std"], "N_STD")
+        self.assertEqual(identifiers["minecraft:foo"], "FOO")
+        self.assertNotEqual(identifiers["minecraft:foo_id"], "FOO_ID")
+        self.assertTrue(identifiers["minecraft:foo_id"].startswith("FOO_ID_"))
         self.assertEqual(identifiers["other:thing"], "OTHER_THING")
 
 
@@ -224,7 +248,13 @@ class FileTests(unittest.TestCase):
             ):
                 self.assertEqual(gen_consts.run(args), 0)
             items = (output / "minecraft_items.bsl").read_text(encoding="utf-8")
-            self.assertIn("export STONE;\nconst STONE = 1;", items)
+            self.assertIn(
+                "export ITEMS_STONE;\n"
+                'const ITEMS_STONE = "minecraft:stone";\n'
+                "export ITEMS_STONE_ID;\n"
+                "const ITEMS_STONE_ID = 1;",
+                items,
+            )
             blocks = (output / "minecraft_blocks.bsl").read_text(encoding="utf-8")
             self.assertIn("block states 1..1", blocks)
             self.assertEqual(

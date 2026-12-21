@@ -58,7 +58,7 @@ Module runtime functions are now pruned at link time. A module function is emitt
 
 ### 7. [`crates`] [`lang-frontend`] Add generated vanilla registry constant modules to the standard library
 
-The standard library now provides generated `std.minecraft_items`, `std.minecraft_blocks`, `std.minecraft_entities`, `std.minecraft_sounds`, `std.minecraft_particles`, `std.minecraft_effects`, and other `std.minecraft_*` modules. Each module exports uppercase constants holding the selected backend version's numeric vanilla registry protocol ID for a resource location, such as `std.minecraft_items.DIAMOND_SWORD`; names that do not exist in the selected backend are omitted through target conditionals and fail with BSL3005 when referenced. The modules embed automatically when present under `crates/lang-frontend/stdlib/` and are disabled with `--no-std`.
+The standard library now provides generated `std.minecraft_items`, `std.minecraft_blocks`, `std.minecraft_entities`, `std.minecraft_sounds`, `std.minecraft_particles`, `std.minecraft_effects`, and other `std.minecraft_*` modules. Each module exports both a text constant holding the resource location and a `<PREFIX><NAME>_ID` integer constant holding the selected backend version's numeric vanilla registry protocol ID, such as `std.minecraft_items.ITEMS_DIAMOND_SWORD` (`"minecraft:diamond_sword"`) and `std.minecraft_items.ITEMS_DIAMOND_SWORD_ID`; names that do not exist in the selected backend are omitted through target conditionals and fail with BSL3005 when referenced. The modules embed automatically when present under `crates/lang-frontend/stdlib/` and are disabled with `--no-std`.
 
 ### 8. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
 
