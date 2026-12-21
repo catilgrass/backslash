@@ -32,6 +32,7 @@ User-visible changes to the bsc compiler and its editor clients.
 18. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Support recursive structs through array fields. [See details](dev/changelog/details.md#18-crates-lang-frontend-ir-lang-backend-bsc-analyzer-support-recursive-structs-through-array-fields)
 19. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting. [See details](dev/changelog/details.md#19-vscode-zed-distinguish-json-and-nbt-keys-from-values-in-editor-highlighting)
 20. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed. [See details](dev/changelog/details.md#20-vscode-zed-highlight-target-conditional-directives-in-vs-code-and-zed)
+21. [`crates`] [`lang-frontend`] [`bsc-analyzer`] Evaluate struct and array constants at compile time. [See details](dev/changelog/details.md#21-crates-lang-frontend-bsc-analyzer-evaluate-struct-and-array-constants-at-compile-time)
 
 # 0.1.0 (2026-12-20)
 

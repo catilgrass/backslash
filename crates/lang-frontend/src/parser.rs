@@ -325,11 +325,26 @@ impl<'tokens> Parser<'tokens> {
         let start = self.current().span;
         self.bump();
         let name = self.expect_name("a constant name after `const`")?;
+        let ty = if self.eat_kind(&TokenKind::Colon) {
+            let Some(ty) = self.parse_type_ref("a type after `:`") else {
+                self.skip_to_statement_end();
+                return None;
+            };
+            Some(ty)
+        } else {
+            None
+        };
         if !self.expect_kind(&TokenKind::Equal, "`=` after the constant name") {
             self.skip_to_statement_end();
             return None;
         }
-        let value = if self.is_text_literal_start() {
+        let value = if ty.is_some() {
+            let Some(value) = self.parse_value_expr() else {
+                self.skip_to_statement_end();
+                return None;
+            };
+            Self::const_expr_from_value(value)
+        } else if self.is_text_literal_start() {
             let Some(value) = self.parse_text_expr() else {
                 self.skip_to_statement_end();
                 return None;
@@ -350,19 +365,27 @@ impl<'tokens> Parser<'tokens> {
             };
             ConstExpr::Selector(selector)
         } else {
-            let Some(value) = self.parse_int_expr() else {
+            let Some(value) = self.parse_value_expr() else {
                 self.skip_to_statement_end();
                 return None;
             };
-            ConstExpr::Int(value)
+            Self::const_expr_from_value(value)
         };
         let before_semicolon = self.previous_span();
         self.expect_semicolon("after the constant declaration");
         Some(ConstDecl {
             name,
+            ty,
             value,
             span: start.join(before_semicolon),
         })
+    }
+
+    fn const_expr_from_value(value: ValueExpr) -> ConstExpr {
+        match value {
+            ValueExpr::Int(expression) => ConstExpr::Int(expression),
+            ValueExpr::Bool(condition) => ConstExpr::Bool(condition),
+        }
     }
 
     fn parse_const_selector(&mut self) -> Option<SelectorValue> {

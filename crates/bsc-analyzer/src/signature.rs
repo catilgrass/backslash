@@ -421,6 +421,7 @@ fn collect_const_expr(
 ) {
     match value {
         ConstExpr::Int(expression) => collect_expression(expression, context, candidates),
+        ConstExpr::Bool(condition) => collect_condition(condition, context, candidates),
         ConstExpr::Text(expression) => collect_text_expression(expression, context, candidates),
         ConstExpr::Selector(selector) => collect_selector(selector, context, candidates),
         ConstExpr::Nbt(_) => {}

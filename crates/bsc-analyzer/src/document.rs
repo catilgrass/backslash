@@ -830,6 +830,8 @@ struct Resolver<'a> {
     structs: BTreeMap<String, Span>,
     struct_fields: BTreeMap<(String, String), Span>,
     struct_field_types: BTreeMap<(String, String), TypeRef>,
+    top_constant_struct_types: BTreeMap<String, StructTypeRef>,
+    top_constant_array_element_struct_types: BTreeMap<String, StructTypeRef>,
     scopes: Vec<Scope>,
     hook_bindings: BTreeMap<String, Span>,
     hook_primary: Option<Span>,
@@ -884,6 +886,8 @@ impl<'a> Resolver<'a> {
             structs: BTreeMap::new(),
             struct_fields: BTreeMap::new(),
             struct_field_types: BTreeMap::new(),
+            top_constant_struct_types: BTreeMap::new(),
+            top_constant_array_element_struct_types: BTreeMap::new(),
             scopes: Vec::new(),
             hook_bindings: BTreeMap::new(),
             hook_primary: None,
@@ -953,14 +957,11 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn collect_top_level(&mut self, program: &Program) {
         let file_scope = Span::new(0, self.source.len());
         for declaration in &program.constants {
-            let detail = format!(
-                "const {} = {}",
-                declaration.name.text,
-                self.snippet(declaration.value.span())
-            );
+            let detail = self.const_detail(declaration);
             let range = declaration.name.span;
             self.definitions.push(DocumentDefinition {
                 name: declaration.name.text.clone(),
@@ -1048,6 +1049,17 @@ impl<'a> Resolver<'a> {
             self.functions.insert(function.name.text.clone(), range);
         }
         for declaration in &program.constants {
+            if let Some(ty) = &declaration.ty {
+                self.reference_type_ref(ty);
+            }
+            if let Some(struct_type) = self.infer_const_struct_type(declaration) {
+                self.top_constant_struct_types
+                    .insert(declaration.name.text.clone(), struct_type);
+            }
+            if let Some(element_type) = self.infer_const_array_element_struct_type(declaration) {
+                self.top_constant_array_element_struct_types
+                    .insert(declaration.name.text.clone(), element_type);
+            }
             self.walk_const_expr(&declaration.value);
         }
     }
@@ -1115,12 +1127,11 @@ impl<'a> Resolver<'a> {
         for statement in statements {
             match statement {
                 Stmt::Const(declaration) => {
+                    if let Some(ty) = &declaration.ty {
+                        self.reference_type_ref(ty);
+                    }
                     self.walk_const_expr(&declaration.value);
-                    let detail = format!(
-                        "const {} = {}",
-                        declaration.name.text,
-                        self.snippet(declaration.value.span())
-                    );
+                    let detail = self.const_detail(declaration);
                     self.define_value(
                         &declaration.name.text,
                         declaration.name.span,
@@ -1129,6 +1140,21 @@ impl<'a> Resolver<'a> {
                         detail,
                         ValueBucket::Constant,
                     );
+                    if let Some(struct_type) = self.infer_const_struct_type(declaration)
+                        && let Some(scope) = self.scopes.last_mut()
+                    {
+                        scope
+                            .struct_types
+                            .insert(declaration.name.text.clone(), struct_type);
+                    }
+                    if let Some(element_type) =
+                        self.infer_const_array_element_struct_type(declaration)
+                        && let Some(scope) = self.scopes.last_mut()
+                    {
+                        scope
+                            .array_element_struct_types
+                            .insert(declaration.name.text.clone(), element_type);
+                    }
                 }
                 Stmt::Let(declaration) => {
                     if let Some(arguments) = Self::anchor_spawn_args(&declaration.value) {
@@ -1358,6 +1384,7 @@ impl<'a> Resolver<'a> {
             .iter()
             .rev()
             .find_map(|scope| scope.struct_types.get(name))
+            .or_else(|| self.top_constant_struct_types.get(name))
     }
 
     fn lookup_array_element_struct_type(&self, name: &str) -> Option<&StructTypeRef> {
@@ -1365,6 +1392,36 @@ impl<'a> Resolver<'a> {
             .iter()
             .rev()
             .find_map(|scope| scope.array_element_struct_types.get(name))
+            .or_else(|| self.top_constant_array_element_struct_types.get(name))
+    }
+
+    fn infer_const_struct_type(&self, declaration: &ConstDecl) -> Option<StructTypeRef> {
+        match &declaration.ty {
+            Some(TypeRef::Named(path)) => self.resolve_struct_type_path(path),
+            Some(_) => None,
+            None => match &declaration.value {
+                ConstExpr::Int(IntExpr::StructLiteral { path, .. }) => {
+                    self.resolve_struct_type_path(path)
+                }
+                _ => None,
+            },
+        }
+    }
+
+    fn infer_const_array_element_struct_type(
+        &self,
+        declaration: &ConstDecl,
+    ) -> Option<StructTypeRef> {
+        match &declaration.ty {
+            Some(TypeRef::Array(inner)) => self.struct_type_from_type_ref(None, inner),
+            Some(_) => None,
+            None => match &declaration.value {
+                ConstExpr::Int(IntExpr::ArrayLiteral { elements, .. }) => elements
+                    .first()
+                    .and_then(|element| self.value_expr_struct_type(element)),
+                _ => None,
+            },
+        }
     }
 
     fn struct_type_name(ty: &StructTypeRef) -> String {
@@ -2211,10 +2268,23 @@ impl<'a> Resolver<'a> {
     fn walk_const_expr(&mut self, value: &ConstExpr) {
         match value {
             ConstExpr::Int(expression) => self.walk_int_expr(expression),
+            ConstExpr::Bool(condition) => self.walk_condition(condition),
             ConstExpr::Text(expression) => self.walk_text_expr(expression),
             ConstExpr::Selector(selector) => self.walk_selector(selector),
             ConstExpr::Nbt(expression) => self.walk_nbt_expr(expression),
         }
+    }
+
+    fn const_detail(&self, declaration: &ConstDecl) -> String {
+        let annotation = declaration
+            .ty
+            .as_ref()
+            .map_or_default(|ty| format!(": {}", type_ref_name(ty)));
+        format!(
+            "const {}{annotation} = {}",
+            declaration.name.text,
+            self.snippet(declaration.value.span())
+        )
     }
 
     fn walk_nbt_expr(&mut self, expression: &NbtExpr) {
@@ -2335,8 +2405,12 @@ fn external_function_detail(module: &ResolvedModule, function: &FnDecl) -> Strin
 }
 
 fn external_constant_detail(module: &ResolvedModule, constant: &ConstDecl) -> String {
+    let annotation = constant
+        .ty
+        .as_ref()
+        .map_or_default(|ty| format!(": {}", type_ref_name(ty)));
     let detail = format!(
-        "const {} = {}",
+        "const {}{annotation} = {}",
         constant.name.text,
         source_snippet(&module.source, constant.value.span())
     );

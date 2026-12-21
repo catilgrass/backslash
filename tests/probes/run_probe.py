@@ -48,6 +48,7 @@ EXPECTED_SCORES = {
     "struct_result": 70,
     "array_result": 804,
     "tree_result": 104,
+    "compile_result": 13,
 }
 ERROR_MARKERS = (
     "Failed to load",

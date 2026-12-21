@@ -980,13 +980,13 @@ struct Analyzer {
     diagnostics: Vec<Diagnostic>,
     enums: BTreeMap<String, EnumInfo>,
     structs: BTreeMap<String, StructInfo>,
-    local_constants: BTreeMap<String, ScalarConstant>,
+    local_constants: BTreeMap<String, ConstValue>,
     local_texts: BTreeMap<String, String>,
     local_selectors: BTreeMap<String, String>,
     local_nbt: BTreeMap<String, NbtValue>,
     template_bindings: BTreeMap<String, TemplateBinding>,
-    top_constants: BTreeMap<String, IntExpr>,
-    top_constant_values: BTreeMap<String, ScalarConstant>,
+    top_constants: BTreeMap<String, ConstDecl>,
+    top_constant_values: BTreeMap<String, ConstValue>,
     top_constant_state: BTreeMap<String, u8>,
     top_texts: BTreeMap<String, TextExpr>,
     top_text_values: BTreeMap<String, String>,
@@ -1068,6 +1068,33 @@ struct LocalVariable {
 struct ScalarConstant {
     value: i32,
     ty: CheckedType,
+}
+
+#[derive(Clone, Debug)]
+enum ConstValue {
+    Scalar(ScalarConstant),
+    Struct {
+        name: String,
+        fields: Vec<(String, Self)>,
+    },
+    Array {
+        element: CheckedType,
+        elements: Vec<Self>,
+    },
+}
+
+impl ConstValue {
+    const fn scalar(value: i32, ty: CheckedType) -> Self {
+        Self::Scalar(ScalarConstant { value, ty })
+    }
+
+    fn ty(&self) -> CheckedType {
+        match self {
+            Self::Scalar(scalar) => scalar.ty.clone(),
+            Self::Struct { name, .. } => CheckedType::Struct(name.clone()),
+            Self::Array { element, .. } => CheckedType::Array(Box::new(element.clone())),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1250,6 +1277,7 @@ impl<'a> TemplateBodyScan<'a> {
     fn scan_const_expr(&mut self, expression: &ConstExpr) {
         match expression {
             ConstExpr::Int(expression) => self.scan_int_expr(expression),
+            ConstExpr::Bool(condition) => self.scan_condition(condition),
             ConstExpr::Text(expression) => self.scan_text_expr(expression),
             ConstExpr::Selector(_) | ConstExpr::Nbt(_) => {}
         }
@@ -1992,8 +2020,8 @@ impl Analyzer {
                 continue;
             }
             match &declaration.value {
-                ConstExpr::Int(expression) => {
-                    self.top_constants.insert(name, expression.clone());
+                ConstExpr::Int(_) | ConstExpr::Bool(_) => {
+                    self.top_constants.insert(name, declaration.clone());
                 }
                 ConstExpr::Text(expression) => {
                     self.top_texts.insert(name, expression.clone());
@@ -2075,16 +2103,19 @@ impl Analyzer {
                     continue;
                 }
                 let value = if let Some(expression) = &variant.discriminant {
-                    match self.evaluate_scalar_compile_time(expression) {
-                        Some((value, CheckedType::Int)) => value,
-                        Some((_, other)) => {
+                    match self.evaluate_int_compile_time(expression, None) {
+                        Some(ConstValue::Scalar(ScalarConstant {
+                            value,
+                            ty: CheckedType::Int,
+                        })) => value,
+                        Some(other) => {
                             self.error(
                                 codes::INVALID_ARGUMENT,
                                 "type",
                                 expression.span(),
                                 format!(
                                     "enum discriminants must be `Int`, found `{}`",
-                                    other.display()
+                                    other.ty().display()
                                 ),
                             );
                             continue;
@@ -2375,10 +2406,9 @@ impl Analyzer {
             return;
         }
         match &declaration.value {
-            ConstExpr::Int(expression) => {
-                if let Some((value, ty)) = self.evaluate_scalar_compile_time(expression) {
-                    self.local_constants
-                        .insert(name, ScalarConstant { value, ty });
+            ConstExpr::Int(_) | ConstExpr::Bool(_) => {
+                if let Some(value) = self.evaluate_value_const_declaration(declaration) {
+                    self.local_constants.insert(name, value);
                 }
             }
             ConstExpr::Text(expression) => {
@@ -4556,14 +4586,18 @@ impl Analyzer {
     }
 
     fn resolve_scalar_constant(&mut self, path: &Path) -> Option<(i32, CheckedType)> {
+        let value = self.resolve_constant_value(path)?;
+        self.const_scalar_result(&path.joined(), value, path.span)
+    }
+
+    fn resolve_constant_value(&mut self, path: &Path) -> Option<ConstValue> {
         if path.segments.len() == 1 {
             let name = path.segments[0].text.clone();
             if let Some(constant) = self.local_constants.get(&name) {
-                return Some((constant.value, constant.ty.clone()));
+                return Some(constant.clone());
             }
             if self.top_constants.contains_key(&name) {
-                let constant = self.resolve_top_constant(&name, path.span)?;
-                return Some((constant.value, constant.ty));
+                return self.resolve_top_constant(&name, path.span);
             }
             if self.local_texts.contains_key(&name) || self.top_texts.contains_key(&name) {
                 self.error(
@@ -4593,6 +4627,22 @@ impl Analyzer {
                 return None;
             }
         }
+        if path.segments.len() >= 2 {
+            let first = path.segments[0].clone();
+            if self.local_constants.contains_key(&first.text)
+                || self.top_constants.contains_key(&first.text)
+            {
+                let single = Path {
+                    segments: vec![first.clone()],
+                    span: first.span,
+                };
+                let mut value = self.resolve_constant_value(&single)?;
+                for segment in &path.segments[1..] {
+                    value = self.const_field_access(&value, segment)?;
+                }
+                return Some(value);
+            }
+        }
         let segments: Vec<&str> = path
             .segments
             .iter()
@@ -4606,7 +4656,7 @@ impl Analyzer {
             _ => None,
         };
         if let Some(value) = value {
-            return Some((value, CheckedType::Int));
+            return Some(ConstValue::scalar(value, CheckedType::Int));
         }
         let joined = path.joined();
         let diagnostic = Diagnostic::error(
@@ -4617,6 +4667,91 @@ impl Analyzer {
         )
         .with_note("declare a `const` name or use `std.time.TICK` and `std.time.SECOND`");
         self.diagnostics.push(diagnostic);
+        None
+    }
+
+    fn const_scalar_result(
+        &mut self,
+        name: &str,
+        value: ConstValue,
+        span: Span,
+    ) -> Option<(i32, CheckedType)> {
+        match value {
+            ConstValue::Scalar(scalar) => Some((scalar.value, scalar.ty)),
+            other => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    span,
+                    format!(
+                        "constant `{name}` has type `{}` and cannot be used as a scalar value",
+                        other.ty().display()
+                    ),
+                );
+                None
+            }
+        }
+    }
+
+    fn const_raw_interpolation(
+        &mut self,
+        name: &str,
+        value: ConstValue,
+        span: Span,
+    ) -> Option<String> {
+        match value {
+            ConstValue::Scalar(scalar) => Some(scalar.value.to_string()),
+            other => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    span,
+                    format!(
+                        "constant `{name}` has type `{}` and cannot be interpolated into raw commands",
+                        other.ty().display()
+                    ),
+                );
+                None
+            }
+        }
+    }
+
+    fn const_field_access(&mut self, value: &ConstValue, field: &Name) -> Option<ConstValue> {
+        match value {
+            ConstValue::Struct { name, fields } => {
+                if let Some((_, value)) = fields
+                    .iter()
+                    .find(|(field_name, _)| *field_name == field.text)
+                {
+                    return Some(value.clone());
+                }
+                self.error(
+                    codes::UNKNOWN_NAME,
+                    "name",
+                    field.span,
+                    format!(
+                        "struct `{}` has no field `{}`",
+                        name.rsplit('.').next().unwrap_or(name),
+                        field.text
+                    ),
+                );
+            }
+            other => {
+                let ty = other.ty();
+                let message = if matches!(ty, CheckedType::Array(_)) {
+                    format!(
+                        "field access requires a struct value, found `{}`; index the array with `[...]` first",
+                        ty.display()
+                    )
+                } else {
+                    format!(
+                        "field access requires a struct value, found `{}`",
+                        ty.display()
+                    )
+                };
+                self.error(codes::INVALID_ARGUMENT, "const", field.span, message);
+            }
+        }
         None
     }
 
@@ -5858,7 +5993,7 @@ impl Analyzer {
         }
     }
 
-    fn resolve_top_constant(&mut self, name: &str, span: Span) -> Option<ScalarConstant> {
+    fn resolve_top_constant(&mut self, name: &str, span: Span) -> Option<ConstValue> {
         if let Some(value) = self.top_constant_values.get(name) {
             return Some(value.clone());
         }
@@ -5875,15 +6010,14 @@ impl Analyzer {
             2 => return None,
             _ => {}
         }
-        let expression = self.top_constants.get(name).cloned()?;
+        let declaration = self.top_constants.get(name).cloned()?;
         self.top_constant_state.insert(name.to_owned(), 1);
-        let value = self.evaluate_scalar_compile_time(&expression);
+        let value = self.evaluate_value_const_declaration(&declaration);
         self.top_constant_state.insert(name.to_owned(), 2);
-        if let Some((value, ty)) = value {
-            let constant = ScalarConstant { value, ty };
+        if let Some(value) = value {
             self.top_constant_values
-                .insert(name.to_owned(), constant.clone());
-            return Some(constant);
+                .insert(name.to_owned(), value.clone());
+            return Some(value);
         }
         None
     }
@@ -6498,10 +6632,7 @@ impl Analyzer {
                 TemplateArgument::ConstInt(value) => {
                     self.local_constants.insert(
                         parameter_name.to_owned(),
-                        ScalarConstant {
-                            value,
-                            ty: CheckedType::Int,
-                        },
+                        ConstValue::scalar(value, CheckedType::Int),
                     );
                 }
                 TemplateArgument::Selector(value) => {
@@ -7635,13 +7766,12 @@ impl Analyzer {
                 if self.top_selectors.contains_key(name) {
                     return None;
                 }
-                if let Some(value) = self.local_constants.get(name) {
-                    return Some(value.value.to_string());
+                if let Some(value) = self.local_constants.get(name).cloned() {
+                    return self.const_raw_interpolation(name, value, span);
                 }
                 if self.top_constants.contains_key(name) {
-                    return self
-                        .resolve_top_constant(name, span)
-                        .map(|value| value.value.to_string());
+                    let value = self.resolve_top_constant(name, span)?;
+                    return self.const_raw_interpolation(name, value, span);
                 }
                 if self.local_nbt.contains_key(name) || self.top_nbt.contains_key(name) {
                     self.error(
@@ -7856,8 +7986,15 @@ impl Analyzer {
     }
 
     fn evaluate(&mut self, expression: &IntExpr) -> Option<i32> {
-        let (value, ty) = self.evaluate_scalar_compile_time(expression)?;
-        if ty != CheckedType::Int {
+        let value = self.evaluate_int_compile_time(expression, None)?;
+        let ty = value.ty();
+        if let ConstValue::Scalar(ScalarConstant {
+            value,
+            ty: CheckedType::Int,
+        }) = value
+        {
+            Some(value)
+        } else {
             self.error(
                 codes::INVALID_ARGUMENT,
                 "const",
@@ -7867,78 +8004,263 @@ impl Analyzer {
                     ty.display()
                 ),
             );
-            return None;
+            None
+        }
+    }
+
+    fn evaluate_value_const_declaration(&mut self, declaration: &ConstDecl) -> Option<ConstValue> {
+        let expected = match &declaration.ty {
+            Some(ty) => Some(self.resolve_type_ref(ty)?),
+            None => None,
+        };
+        let value = match &declaration.value {
+            ConstExpr::Int(expression) => {
+                self.evaluate_int_compile_time(expression, expected.as_ref())?
+            }
+            ConstExpr::Bool(condition) => {
+                let flag = self.evaluate_condition_compile_time(condition)?;
+                ConstValue::scalar(i32::from(flag), CheckedType::Bool)
+            }
+            ConstExpr::Text(_) | ConstExpr::Selector(_) | ConstExpr::Nbt(_) => return None,
+        };
+        if let Some(expected) = expected {
+            let actual = value.ty();
+            if actual != expected {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    declaration.value.span(),
+                    format!(
+                        "constant `{}` expects `{}`, found `{}`",
+                        declaration.name.text,
+                        expected.display(),
+                        actual.display()
+                    ),
+                );
+                return None;
+            }
         }
         Some(value)
     }
 
-    #[allow(clippy::too_many_lines)]
-    fn evaluate_scalar_compile_time(&mut self, expression: &IntExpr) -> Option<(i32, CheckedType)> {
+    fn evaluate_value_compile_time(
+        &mut self,
+        expression: &ValueExpr,
+        expected: Option<&CheckedType>,
+    ) -> Option<ConstValue> {
         match expression {
-            IntExpr::Literal { value, .. } => Some((*value, CheckedType::Int)),
-            IntExpr::StructLiteral { span, .. } => {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "const",
-                    *span,
-                    "struct values are not available in compile-time expressions yet",
-                );
-                None
+            ValueExpr::Int(expression) => self.evaluate_int_compile_time(expression, expected),
+            ValueExpr::Bool(condition) => {
+                let flag = self.evaluate_condition_compile_time(condition)?;
+                Some(ConstValue::scalar(i32::from(flag), CheckedType::Bool))
             }
-            IntExpr::ArrayLiteral { span, .. } => {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "const",
-                    *span,
-                    "array values are not available in compile-time expressions yet",
-                );
-                None
-            }
-            IntExpr::Index { span, .. } => {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "const",
-                    *span,
-                    "array indexing is only available in runtime expressions",
-                );
-                None
-            }
-            IntExpr::Field { span, .. } => {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "const",
-                    *span,
-                    "field access on runtime array elements is not available in compile-time expressions",
-                );
-                None
-            }
-            IntExpr::MethodCall { span, .. } => {
-                self.error(
-                    codes::INVALID_ARGUMENT,
-                    "const",
-                    *span,
-                    "array methods are only available in runtime expressions",
-                );
-                None
-            }
-            IntExpr::BoolLiteral { value, .. } => Some((i32::from(*value), CheckedType::Bool)),
-            IntExpr::EnumVariant { path, variant, .. } => {
-                self.resolve_enum_variant_discriminant(path, variant)
-            }
-            IntExpr::Cast { value, ty, span } => {
-                let (inner, source) = self.evaluate_scalar_compile_time(value)?;
-                let target = self.resolve_type_ref(ty)?;
-                let (converted, converted_ty) =
-                    self.convert_cast(AnalyzedIntExpr::Literal(inner), &source, &target, *span)?;
-                if let AnalyzedIntExpr::Literal(value) = converted {
-                    Some((value, converted_ty))
-                } else {
-                    None
+        }
+    }
+
+    fn evaluate_condition_compile_time(&mut self, condition: &Condition) -> Option<bool> {
+        match condition {
+            Condition::Bool { value, .. } => Some(*value),
+            Condition::Compare {
+                left,
+                op,
+                right,
+                span,
+            } => self.evaluate_comparison_compile_time(left, *op, right, *span),
+            Condition::Value { expression, span } => {
+                let value = self.evaluate_int_compile_time(expression, None)?;
+                let ty = value.ty();
+                if ty != CheckedType::Bool {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        format!(
+                            "condition must be a `Bool` expression, found `{}`",
+                            ty.display()
+                        ),
+                    );
+                    return None;
                 }
+                let ConstValue::Scalar(scalar) = value else {
+                    return None;
+                };
+                Some(scalar.value != 0)
             }
-            IntExpr::Constant(path) => self.resolve_scalar_constant(path),
+            Condition::Not { operand, .. } => Some(!self.evaluate_condition_compile_time(operand)?),
+            Condition::And { left, right, .. } => {
+                let left = self.evaluate_condition_compile_time(left)?;
+                let right = self.evaluate_condition_compile_time(right)?;
+                Some(left && right)
+            }
+            Condition::Or { left, right, .. } => {
+                let left = self.evaluate_condition_compile_time(left)?;
+                let right = self.evaluate_condition_compile_time(right)?;
+                Some(left || right)
+            }
+        }
+    }
+
+    fn evaluate_comparison_compile_time(
+        &mut self,
+        left: &IntExpr,
+        op: CompareOp,
+        right: &IntExpr,
+        span: Span,
+    ) -> Option<bool> {
+        let left_is_empty_array =
+            matches!(left, IntExpr::ArrayLiteral { elements, .. } if elements.is_empty());
+        let (left_value, right_value) = if left_is_empty_array {
+            let right_value = self.evaluate_int_compile_time(right, None)?;
+            let right_type = right_value.ty();
+            let left_value = self.evaluate_int_compile_time(left, Some(&right_type))?;
+            (left_value, right_value)
+        } else {
+            let left_value = self.evaluate_int_compile_time(left, None)?;
+            let left_type = left_value.ty();
+            let right_value = self.evaluate_int_compile_time(right, Some(&left_type))?;
+            (left_value, right_value)
+        };
+        let left_type = left_value.ty();
+        let right_type = right_value.ty();
+        if left_type != right_type {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "const",
+                span,
+                format!(
+                    "comparison operands must have the same type, found `{}` and `{}`",
+                    left_type.display(),
+                    right_type.display()
+                ),
+            );
+            return None;
+        }
+        match left_type {
+            CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) => {
+                let ConstValue::Scalar(left_scalar) = left_value else {
+                    return None;
+                };
+                let ConstValue::Scalar(right_scalar) = right_value else {
+                    return None;
+                };
+                Some(compare_ints(op, left_scalar.value, right_scalar.value))
+            }
+            CheckedType::Struct(_) => {
+                if !matches!(op, CompareOp::Eq | CompareOp::Ne) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        span,
+                        "struct values support only `==` and `!=` comparisons",
+                    );
+                    return None;
+                }
+                let equal = const_values_equal(&left_value, &right_value);
+                Some(if op == CompareOp::Eq { equal } else { !equal })
+            }
+            CheckedType::Array(_) => {
+                if !matches!(op, CompareOp::Eq | CompareOp::Ne) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        span,
+                        "array values support only `==` and `!=` comparisons",
+                    );
+                    return None;
+                }
+                let equal = const_values_equal(&left_value, &right_value);
+                Some(if op == CompareOp::Eq { equal } else { !equal })
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn evaluate_int_compile_time(
+        &mut self,
+        expression: &IntExpr,
+        expected: Option<&CheckedType>,
+    ) -> Option<ConstValue> {
+        match expression {
+            IntExpr::Literal { value, .. } => Some(ConstValue::scalar(*value, CheckedType::Int)),
+            IntExpr::StructLiteral { .. } => self.evaluate_struct_literal_compile_time(expression),
+            IntExpr::ArrayLiteral { elements, span } => {
+                self.evaluate_array_literal_compile_time(elements, *span, expected)
+            }
+            IntExpr::Index { base, index, span } => {
+                let base_value = self.evaluate_int_compile_time(base, None)?;
+                let base_type = base_value.ty();
+                if !matches!(&base_type, CheckedType::Array(_)) {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        format!(
+                            "cannot index a value of type `{}`; only `Array<T>` values support indexing",
+                            base_type.display()
+                        ),
+                    );
+                    return None;
+                }
+                let index_value = self.evaluate_int_compile_time(index, None)?;
+                let index_type = index_value.ty();
+                if index_type != CheckedType::Int {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        index.span(),
+                        format!(
+                            "array index must be an `Int` expression, found `{}`",
+                            index_type.display()
+                        ),
+                    );
+                    return None;
+                }
+                let ConstValue::Scalar(index_scalar) = index_value else {
+                    return None;
+                };
+                let ConstValue::Array { elements, .. } = base_value else {
+                    return None;
+                };
+                let Some(position) = usize::try_from(index_scalar.value)
+                    .ok()
+                    .filter(|position| *position < elements.len())
+                else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        *span,
+                        format!(
+                            "array index {} is out of bounds for an array of length {}",
+                            index_scalar.value,
+                            elements.len()
+                        ),
+                    );
+                    return None;
+                };
+                Some(elements[position].clone())
+            }
+            IntExpr::Field { base, field, .. } => {
+                let base_value = self.evaluate_int_compile_time(base, None)?;
+                self.const_field_access(&base_value, field)
+            }
+            IntExpr::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } => self.evaluate_array_method_compile_time(receiver, method, args),
+            IntExpr::BoolLiteral { value, .. } => {
+                Some(ConstValue::scalar(i32::from(*value), CheckedType::Bool))
+            }
+            IntExpr::EnumVariant { path, variant, .. } => {
+                let (value, ty) = self.resolve_enum_variant_discriminant(path, variant)?;
+                Some(ConstValue::scalar(value, ty))
+            }
+            IntExpr::Cast { value, ty, span } => self.evaluate_cast_compile_time(value, ty, *span),
+            IntExpr::Constant(path) => self.resolve_constant_value(path),
             IntExpr::Neg { operand, .. } => {
-                let (value, ty) = self.evaluate_scalar_compile_time(operand)?;
+                let operand_value = self.evaluate_int_compile_time(operand, None)?;
+                let ty = operand_value.ty();
                 if ty != CheckedType::Int {
                     self.error(
                         codes::INVALID_ARGUMENT,
@@ -7948,9 +8270,15 @@ impl Analyzer {
                     );
                     return None;
                 }
-                Some((value.wrapping_neg(), CheckedType::Int))
+                let ConstValue::Scalar(scalar) = operand_value else {
+                    return None;
+                };
+                Some(ConstValue::scalar(
+                    scalar.value.wrapping_neg(),
+                    CheckedType::Int,
+                ))
             }
-            IntExpr::Group { inner, .. } => self.evaluate_scalar_compile_time(inner),
+            IntExpr::Group { inner, .. } => self.evaluate_int_compile_time(inner, expected),
             IntExpr::EntityNbtInt { span, .. } => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -8074,7 +8402,8 @@ impl Analyzer {
                 right,
                 span,
             } => {
-                let (left_value, left_type) = self.evaluate_scalar_compile_time(left)?;
+                let left_value = self.evaluate_int_compile_time(left, None)?;
+                let left_type = left_value.ty();
                 if left_type != CheckedType::Int {
                     self.error(
                         codes::INVALID_ARGUMENT,
@@ -8087,7 +8416,8 @@ impl Analyzer {
                     );
                     return None;
                 }
-                let (right_value, right_type) = self.evaluate_scalar_compile_time(right)?;
+                let right_value = self.evaluate_int_compile_time(right, None)?;
+                let right_type = right_value.ty();
                 if right_type != CheckedType::Int {
                     self.error(
                         codes::INVALID_ARGUMENT,
@@ -8100,10 +8430,353 @@ impl Analyzer {
                     );
                     return None;
                 }
-                self.apply_binary(*op, left_value, right_value, *span)
-                    .map(|value| (value, CheckedType::Int))
+                let ConstValue::Scalar(left_scalar) = left_value else {
+                    return None;
+                };
+                let ConstValue::Scalar(right_scalar) = right_value else {
+                    return None;
+                };
+                self.apply_binary(*op, left_scalar.value, right_scalar.value, *span)
+                    .map(|value| ConstValue::scalar(value, CheckedType::Int))
             }
         }
+    }
+
+    fn evaluate_struct_literal_compile_time(&mut self, expression: &IntExpr) -> Option<ConstValue> {
+        let IntExpr::StructLiteral { path, fields, span } = expression else {
+            return None;
+        };
+        let resolved = self.resolve_type_path(path)?;
+        let CheckedType::Struct(struct_name) = resolved.clone() else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "const",
+                path.span,
+                format!("`{}` is not a struct type", path.joined()),
+            );
+            return None;
+        };
+        let info = self.structs.get(&struct_name).cloned()?;
+        let mut inits: BTreeMap<String, &StructFieldInit> = BTreeMap::new();
+        for init in fields {
+            if !info.fields.iter().any(|field| field.name == init.name.text) {
+                self.error(
+                    codes::UNKNOWN_NAME,
+                    "const",
+                    init.name.span,
+                    format!(
+                        "struct `{}` has no field `{}`",
+                        resolved.display(),
+                        init.name.text
+                    ),
+                );
+                return None;
+            }
+            if inits.contains_key(&init.name.text) {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    init.name.span,
+                    format!("duplicate initializer for field `{}`", init.name.text),
+                );
+                return None;
+            }
+            inits.insert(init.name.text.clone(), init);
+        }
+        let mut values = Vec::with_capacity(info.fields.len());
+        for field in &info.fields {
+            let Some(init) = inits.get(&field.name) else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    format!(
+                        "struct literal for `{}` is missing field `{}`",
+                        resolved.display(),
+                        field.name
+                    ),
+                );
+                return None;
+            };
+            let value = self.evaluate_value_compile_time(&init.value, Some(&field.ty))?;
+            let actual = value.ty();
+            if actual != field.ty {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    init.value.span(),
+                    format!(
+                        "field `{}` of struct `{}` expects `{}`, found `{}`",
+                        field.name,
+                        resolved.display(),
+                        field.ty.display(),
+                        actual.display()
+                    ),
+                );
+                return None;
+            }
+            values.push((field.name.clone(), value));
+        }
+        Some(ConstValue::Struct {
+            name: struct_name,
+            fields: values,
+        })
+    }
+
+    fn evaluate_array_literal_compile_time(
+        &mut self,
+        elements: &[ValueExpr],
+        span: Span,
+        expected: Option<&CheckedType>,
+    ) -> Option<ConstValue> {
+        let expected_element = match expected {
+            Some(CheckedType::Array(inner)) => Some(inner.as_ref()),
+            _ => None,
+        };
+        if elements.is_empty() {
+            let Some(element) = expected_element else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    span,
+                    "cannot infer the element type of an empty array literal; add an `Array<T>` type annotation",
+                );
+                return None;
+            };
+            return Some(ConstValue::Array {
+                element: element.clone(),
+                elements: Vec::new(),
+            });
+        }
+        let mut element_type = expected_element.cloned();
+        let mut values = Vec::with_capacity(elements.len());
+        for element in elements {
+            let value = match &element_type {
+                Some(expected) => self.evaluate_value_compile_time(element, Some(expected))?,
+                None => self.evaluate_value_compile_time(element, None)?,
+            };
+            let actual = value.ty();
+            if let Some(expected) = &element_type {
+                if actual != *expected {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        element.span(),
+                        format!(
+                            "array literal expects `{}` elements, found `{}`",
+                            expected.display(),
+                            actual.display()
+                        ),
+                    );
+                    return None;
+                }
+            } else {
+                element_type = Some(actual);
+            }
+            values.push(value);
+        }
+        let element = element_type?;
+        Some(ConstValue::Array {
+            element,
+            elements: values,
+        })
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn evaluate_array_method_compile_time(
+        &mut self,
+        receiver: &IntExpr,
+        method: &Name,
+        args: &[ValueExpr],
+    ) -> Option<ConstValue> {
+        let name = method.text.as_str();
+        if !matches!(name, "len" | "push" | "concat" | "remove") {
+            self.error(
+                codes::UNKNOWN_CALL,
+                "const",
+                method.span,
+                format!(
+                    "unknown method `{name}`; array methods are `len()`, `push(value)`, `concat(other)`, and `remove(index)`"
+                ),
+            );
+            return None;
+        }
+        let receiver_value = self.evaluate_int_compile_time(receiver, None)?;
+        let receiver_type = receiver_value.ty();
+        let ConstValue::Array {
+            element,
+            mut elements,
+        } = receiver_value
+        else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "const",
+                method.span,
+                format!(
+                    "method `{name}` is only available on `Array<T>` values, found `{}`",
+                    receiver_type.display()
+                ),
+            );
+            return None;
+        };
+        match name {
+            "len" => {
+                if !args.is_empty() {
+                    self.error(
+                        codes::INVALID_CALL,
+                        "const",
+                        method.span,
+                        format!("`len()` expects no arguments, found {}", args.len()),
+                    );
+                    return None;
+                }
+                let length = i32::try_from(elements.len()).ok()?;
+                Some(ConstValue::scalar(length, CheckedType::Int))
+            }
+            "push" => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::INVALID_CALL,
+                        "const",
+                        method.span,
+                        format!("`push` expects one value argument, found {}", args.len()),
+                    );
+                    return None;
+                }
+                let value = self.evaluate_value_compile_time(&args[0], Some(&element))?;
+                let actual = value.ty();
+                if actual != element {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        args[0].span(),
+                        format!(
+                            "`push` expects a value of type `{}`, found `{}`",
+                            element.display(),
+                            actual.display()
+                        ),
+                    );
+                    return None;
+                }
+                elements.push(value);
+                Some(ConstValue::Array { element, elements })
+            }
+            "concat" => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::INVALID_CALL,
+                        "const",
+                        method.span,
+                        format!("`concat` expects one array argument, found {}", args.len()),
+                    );
+                    return None;
+                }
+                let expected = CheckedType::Array(Box::new(element.clone()));
+                let other = self.evaluate_value_compile_time(&args[0], Some(&expected))?;
+                let actual = other.ty();
+                if actual != expected {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        args[0].span(),
+                        format!(
+                            "`concat` expects a value of type `{}`, found `{}`",
+                            expected.display(),
+                            actual.display()
+                        ),
+                    );
+                    return None;
+                }
+                let ConstValue::Array {
+                    elements: mut other_elements,
+                    ..
+                } = other
+                else {
+                    return None;
+                };
+                elements.append(&mut other_elements);
+                Some(ConstValue::Array { element, elements })
+            }
+            "remove" => {
+                if args.len() != 1 {
+                    self.error(
+                        codes::INVALID_CALL,
+                        "const",
+                        method.span,
+                        format!(
+                            "`remove` expects one integer index argument, found {}",
+                            args.len()
+                        ),
+                    );
+                    return None;
+                }
+                let index_value = self.evaluate_value_compile_time(&args[0], None)?;
+                let index_type = index_value.ty();
+                if index_type != CheckedType::Int {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        args[0].span(),
+                        format!(
+                            "`remove` expects an `Int` index, found `{}`",
+                            index_type.display()
+                        ),
+                    );
+                    return None;
+                }
+                let ConstValue::Scalar(index_scalar) = index_value else {
+                    return None;
+                };
+                let Some(position) = usize::try_from(index_scalar.value)
+                    .ok()
+                    .filter(|position| *position < elements.len())
+                else {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "const",
+                        args[0].span(),
+                        format!(
+                            "array index {} is out of bounds for an array of length {}",
+                            index_scalar.value,
+                            elements.len()
+                        ),
+                    );
+                    return None;
+                };
+                elements.remove(position);
+                Some(ConstValue::Array { element, elements })
+            }
+            _ => None,
+        }
+    }
+
+    fn evaluate_cast_compile_time(
+        &mut self,
+        expression: &IntExpr,
+        ty: &TypeRef,
+        span: Span,
+    ) -> Option<ConstValue> {
+        let value = self.evaluate_int_compile_time(expression, None)?;
+        let ConstValue::Scalar(scalar) = value else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "const",
+                span,
+                "`as` converts only between `Int` and a unit enum",
+            );
+            return None;
+        };
+        let target = self.resolve_type_ref(ty)?;
+        let (converted, converted_ty) = self.convert_cast(
+            AnalyzedIntExpr::Literal(scalar.value),
+            &scalar.ty,
+            &target,
+            span,
+        )?;
+        let AnalyzedIntExpr::Literal(value) = converted else {
+            return None;
+        };
+        Some(ConstValue::scalar(value, converted_ty))
     }
 }
 
@@ -8140,6 +8813,50 @@ const fn compare_ints(op: CompareOp, left: i32, right: i32) -> bool {
         CompareOp::Ge => left >= right,
         CompareOp::Eq => left == right,
         CompareOp::Ne => left != right,
+    }
+}
+
+fn const_values_equal(left: &ConstValue, right: &ConstValue) -> bool {
+    match (left, right) {
+        (ConstValue::Scalar(left), ConstValue::Scalar(right)) => {
+            left.ty == right.ty && left.value == right.value
+        }
+        (
+            ConstValue::Struct {
+                name: left_name,
+                fields: left_fields,
+            },
+            ConstValue::Struct {
+                name: right_name,
+                fields: right_fields,
+            },
+        ) => {
+            left_name == right_name
+                && left_fields.len() == right_fields.len()
+                && left_fields.iter().zip(right_fields).all(
+                    |((left_name, left_value), (right_name, right_value))| {
+                        left_name == right_name && const_values_equal(left_value, right_value)
+                    },
+                )
+        }
+        (
+            ConstValue::Array {
+                element: left_element,
+                elements: left_elements,
+            },
+            ConstValue::Array {
+                element: right_element,
+                elements: right_elements,
+            },
+        ) => {
+            left_element == right_element
+                && left_elements.len() == right_elements.len()
+                && left_elements
+                    .iter()
+                    .zip(right_elements)
+                    .all(|(left, right)| const_values_equal(left, right))
+        }
+        _ => false,
     }
 }
 

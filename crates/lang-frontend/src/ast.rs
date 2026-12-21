@@ -76,6 +76,8 @@ pub struct ExportDecl {
 pub struct ConstDecl {
     /// Constant name.
     pub name: Name,
+    /// Optional explicit type annotation.
+    pub ty: Option<TypeRef>,
     /// Compile-time initializer.
     pub value: ConstExpr,
     /// Span of the whole declaration.
@@ -85,8 +87,10 @@ pub struct ConstDecl {
 /// A compile-time constant initializer.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConstExpr {
-    /// An integer expression.
+    /// An integer or aggregate value expression.
     Int(IntExpr),
+    /// A boolean condition expression.
+    Bool(Condition),
     /// A compile-time text expression.
     Text(TextExpr),
     /// A selector literal or restricted `select` refinement.
@@ -101,6 +105,7 @@ impl ConstExpr {
     pub const fn span(&self) -> Span {
         match self {
             Self::Int(expression) => expression.span(),
+            Self::Bool(condition) => condition.span(),
             Self::Text(expression) => expression.span(),
             Self::Selector(selector) => selector.span(),
             Self::Nbt(value) => value.span(),

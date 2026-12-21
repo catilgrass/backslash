@@ -24,6 +24,14 @@ struct ProbeTree {
     value: Int,
 }
 
+const COMPILE_POINT = ProbePoint { x: 3, y: 4 };
+const COMPILE_POINTS: Array<ProbePoint> = [ProbePoint { x: 1, y: 2 }, COMPILE_POINT];
+const COMPILE_VALUES: Array<Int> = [1, 2, 3];
+const COMPILE_JOINED: Array<Int> = COMPILE_VALUES.push(4).remove(1).concat([5]);
+const COMPILE_TREE: ProbeTree = ProbeTree { children: [ProbeTree { children: [], value: 2 }], value: 9 };
+const COMPILE_SAME: Bool = COMPILE_TREE == ProbeTree { children: [ProbeTree { children: [], value: 2 }], value: 9 };
+const COMPILE_TOTAL: Int = COMPILE_POINT.x + COMPILE_POINTS[1].y + COMPILE_JOINED.len() + COMPILE_TREE.children[0].value;
+
 fn identity_value(n: Int) -> Int {
     return n;
 }
@@ -192,5 +200,12 @@ fn main() {
     set_global_score("tree_probe_result", tree_computed);
     raw {
         execute store result score #tree_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.tree_probe_result;
+    };
+    let compile_computed = COMPILE_TOTAL;
+    if COMPILE_SAME {
+        set_global_score("compile_probe_result", compile_computed);
+    };
+    raw {
+        execute store result score #compile_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.compile_probe_result;
     };
 }

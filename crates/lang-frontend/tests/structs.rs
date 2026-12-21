@@ -238,16 +238,12 @@ fn invalid_struct_literals_and_field_access_are_rejected() {
 }
 
 #[test]
-fn struct_values_are_not_compile_time_constants() {
+fn struct_values_are_compile_time_constants() {
     let result = analyze_source(
-        "namespace s; struct Point { x: Int } const ORIGIN = Point { x: 0 }; fn main() {}\n",
+        "namespace s; struct Point { x: Int } const ORIGIN = Point { x: 0 }; const X = ORIGIN.x; fn main() { let x = X; }\n",
     );
-    assert!(
-        result
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == codes::INVALID_ARGUMENT)
-    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    assert!(result.analyzed.is_some());
 }
 
 #[test]

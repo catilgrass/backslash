@@ -695,6 +695,9 @@ impl RewriteContext<'_> {
             let canonical =
                 canonical_constant_name(self.module_id, &constant.name.text, self.preserve_names);
             constant.name.text = canonical;
+            if let Some(ty) = &mut constant.ty {
+                self.rewrite_type_ref(ty);
+            }
             self.rewrite_const_expr(&mut constant.value, true);
         }
         for enumeration in &mut program.enums {
@@ -773,6 +776,9 @@ impl RewriteContext<'_> {
             Stmt::Call(call) => self.rewrite_call(call),
             Stmt::Const(constant) => {
                 self.check_local_conflict(&constant.name, LocalKind::Constant);
+                if let Some(ty) = &mut constant.ty {
+                    self.rewrite_type_ref(ty);
+                }
                 self.rewrite_const_expr(&mut constant.value, false);
             }
             Stmt::Let(variable) => {
@@ -793,14 +799,14 @@ impl RewriteContext<'_> {
                 self.rewrite_value_expr(&mut assignment.value, false);
             }
             Stmt::If(branch) => {
-                self.rewrite_condition(&mut branch.condition);
+                self.rewrite_condition(&mut branch.condition, false);
                 self.rewrite_block(&mut branch.then_branch);
                 if let Some(else_branch) = &mut branch.else_branch {
                     self.rewrite_block(else_branch);
                 }
             }
             Stmt::While(loop_stmt) => {
-                self.rewrite_condition(&mut loop_stmt.condition);
+                self.rewrite_condition(&mut loop_stmt.condition, false);
                 self.rewrite_block(&mut loop_stmt.body);
             }
             Stmt::Return(return_stmt) => {
@@ -859,22 +865,26 @@ impl RewriteContext<'_> {
     fn rewrite_value_expr(&mut self, expression: &mut ValueExpr, allow_std_constants: bool) {
         match expression {
             ValueExpr::Int(expression) => self.rewrite_int_expr(expression, allow_std_constants),
-            ValueExpr::Bool(condition) => self.rewrite_condition(condition),
+            ValueExpr::Bool(condition) => self.rewrite_condition(condition, allow_std_constants),
         }
     }
 
-    fn rewrite_condition(&mut self, condition: &mut Condition) {
+    fn rewrite_condition(&mut self, condition: &mut Condition, allow_std_constants: bool) {
         match condition {
             Condition::Bool { .. } => {}
             Condition::Compare { left, right, .. } => {
-                self.rewrite_int_expr(left, false);
-                self.rewrite_int_expr(right, false);
+                self.rewrite_int_expr(left, allow_std_constants);
+                self.rewrite_int_expr(right, allow_std_constants);
             }
-            Condition::Value { expression, .. } => self.rewrite_int_expr(expression, false),
-            Condition::Not { operand, .. } => self.rewrite_condition(operand),
+            Condition::Value { expression, .. } => {
+                self.rewrite_int_expr(expression, allow_std_constants);
+            }
+            Condition::Not { operand, .. } => {
+                self.rewrite_condition(operand, allow_std_constants);
+            }
             Condition::And { left, right, .. } | Condition::Or { left, right, .. } => {
-                self.rewrite_condition(left);
-                self.rewrite_condition(right);
+                self.rewrite_condition(left, allow_std_constants);
+                self.rewrite_condition(right, allow_std_constants);
             }
         }
     }
@@ -941,12 +951,12 @@ impl RewriteContext<'_> {
             IntExpr::StructLiteral { path, fields, .. } => {
                 self.rewrite_type_path(path);
                 for field in fields {
-                    self.rewrite_value_expr(&mut field.value, false);
+                    self.rewrite_value_expr(&mut field.value, allow_std_constants);
                 }
             }
             IntExpr::ArrayLiteral { elements, .. } => {
                 for element in elements {
-                    self.rewrite_value_expr(element, false);
+                    self.rewrite_value_expr(element, allow_std_constants);
                 }
             }
             IntExpr::Index { base, index, .. } => {
@@ -964,7 +974,7 @@ impl RewriteContext<'_> {
             } => {
                 self.rewrite_int_expr(receiver, allow_std_constants);
                 for argument in args {
-                    self.rewrite_value_expr(argument, false);
+                    self.rewrite_value_expr(argument, allow_std_constants);
                 }
             }
             IntExpr::Literal { .. }
@@ -1122,6 +1132,9 @@ impl RewriteContext<'_> {
         match expression {
             ConstExpr::Int(expression) => {
                 self.rewrite_int_expr(expression, allow_std_constants);
+            }
+            ConstExpr::Bool(condition) => {
+                self.rewrite_condition(condition, allow_std_constants);
             }
             ConstExpr::Text(expression) => {
                 self.rewrite_text_expr(expression, allow_std_constants);
