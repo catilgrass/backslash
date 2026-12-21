@@ -14,7 +14,7 @@ use lang_frontend::{
     AnalyzedHook, AnalyzedHookPayloadSlot, AnalyzedIntExpr, AnalyzedProgram, AnalyzedStatHook,
     AnalyzedStmt, AnalyzedTextPart, AnalyzedValueExpr, CheckedType,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub mod bslir;
 mod link;
@@ -140,6 +140,10 @@ pub struct Program {
     pub global_score_keys: BTreeSet<String>,
     /// Inline vanilla predicate JSON definitions in first-use order.
     pub predicate_conditions: Vec<String>,
+    /// Concrete struct declarations by canonical type name, with fields in
+    /// declaration order. Used by the backend to retain and release task
+    /// handles stored inside aggregate values.
+    pub structs: BTreeMap<String, Vec<(String, CheckedType)>>,
 }
 
 /// One lowered hook declaration.
@@ -270,7 +274,7 @@ impl Program {
             });
         }
         for (block_index, block) in function.blocks.iter().enumerate() {
-            Self::validate_terminator(function, block_index, &block.terminator)?;
+            self.validate_terminator(function, block_index, &block.terminator)?;
             for operation in &block.operations {
                 self.validate_operation(function, block_index, operation)?;
             }
@@ -278,13 +282,18 @@ impl Program {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)]
     fn validate_terminator(
+        &self,
         function: &Function,
         block_index: usize,
         terminator: &Terminator,
     ) -> Result<(), ValidationError> {
         let targets: Vec<usize> = match terminator {
-            Terminator::Suspend { next, .. } => vec![*next],
+            Terminator::Suspend { next, .. }
+            | Terminator::WaitUntil { next, .. }
+            | Terminator::AwaitCall { next, .. }
+            | Terminator::AwaitTask { next, .. } => vec![*next],
             Terminator::Jump { target } => vec![*target],
             Terminator::Branch {
                 then_block,
@@ -314,6 +323,42 @@ impl Program {
                     ),
                 });
             }
+        }
+        if let Terminator::AwaitCall {
+            namespace,
+            function: callee,
+            ..
+        } = terminator
+            && namespace.is_empty()
+            && !self
+                .functions
+                .iter()
+                .any(|candidate| &candidate.name == callee)
+        {
+            return Err(ValidationError {
+                block: block_index,
+                message: format!(
+                    "function `{}` awaits unknown function `{callee}`",
+                    function.name
+                ),
+            });
+        }
+        let result_slot = match terminator {
+            Terminator::AwaitCall { result, .. } | Terminator::AwaitTask { result, .. } => {
+                result.as_ref().map(|result| result.slot)
+            }
+            _ => None,
+        };
+        if let Some(slot) = result_slot
+            && slot >= function.local_count
+        {
+            return Err(ValidationError {
+                block: block_index,
+                message: format!(
+                    "await result slot {slot} in `{}` is outside its {} slots",
+                    function.name, function.local_count
+                ),
+            });
         }
         for target in targets {
             if target >= function.blocks.len() {
@@ -369,6 +414,25 @@ impl Program {
                 block: block_index,
                 message: format!(
                     "function `{}` calls unknown function `{callee}`",
+                    function.name
+                ),
+            });
+        }
+        if let Operation::Spawn {
+            function: callee,
+            namespace,
+            ..
+        } = operation
+            && namespace.is_empty()
+            && !self
+                .functions
+                .iter()
+                .any(|candidate| &candidate.name == callee)
+        {
+            return Err(ValidationError {
+                block: block_index,
+                message: format!(
+                    "function `{}` spawns unknown function `{callee}`",
                     function.name
                 ),
             });
@@ -453,7 +517,8 @@ impl Program {
         | Operation::SetField { slot, .. }
         | Operation::SetIndex { slot, .. }
         | Operation::ResetLoopCounter { slot, .. }
-        | Operation::DecrementLoopCounter { slot } = operation
+        | Operation::DecrementLoopCounter { slot }
+        | Operation::Spawn { slot, .. } = operation
             && *slot >= function.local_count
         {
             return Err(ValidationError {
@@ -513,6 +578,10 @@ pub struct Function {
     pub anchor_count: u32,
     /// Declared runtime return type, or `None` for a `Void` function.
     pub return_type: Option<CheckedType>,
+    /// Runtime types of local slots in slot order, including loop slots.
+    pub local_types: Vec<CheckedType>,
+    /// Whether this is an explicit `async fn`.
+    pub is_async: bool,
     /// Basic blocks in allocation order. Block zero is the entry block.
     pub blocks: Vec<Block>,
 }
@@ -539,12 +608,10 @@ impl Function {
             || self.parameter_types.iter().any(|ty| !ty.is_scalar())
     }
 
-    /// Returns whether any block suspends at an `await`.
+    /// Returns whether this function is explicitly declared `async`.
     #[must_use]
-    pub fn is_coroutine(&self) -> bool {
-        self.blocks
-            .iter()
-            .any(|block| matches!(&block.terminator, Terminator::Suspend { .. }))
+    pub const fn is_coroutine(&self) -> bool {
+        self.is_async
     }
 
     /// Returns the entry block.
@@ -714,6 +781,26 @@ pub enum Operation {
         /// Generated block function name.
         function: String,
     },
+    /// Spawn an async function as a new task and store its handle in a local slot.
+    Spawn {
+        /// Local slot receiving the `Task<T>` handle.
+        slot: u32,
+        /// Callee canonical name.
+        function: String,
+        /// Target namespace; empty means the owning program's namespace.
+        namespace: String,
+        /// Public output name of the callee when the callee is public.
+        public_name: Option<String>,
+        /// Checked arguments in source order.
+        arguments: Vec<AnalyzedValueExpr>,
+        /// Declared return type of the spawned async function.
+        return_type: Option<CheckedType>,
+    },
+    /// Request cooperative cancellation of a task handle.
+    TaskCancel {
+        /// Task handle expression.
+        task: AnalyzedIntExpr,
+    },
     /// Spawn a runtime position anchor at compile-time coordinates.
     AnchorSpawn {
         /// Anchor slot.
@@ -788,6 +875,15 @@ pub enum Operation {
     },
 }
 
+/// Destination slot receiving an awaited result.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AwaitResult {
+    /// Local slot receiving the result.
+    pub slot: u32,
+    /// Declared result type.
+    pub ty: CheckedType,
+}
+
 /// How a basic block ends.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum Terminator {
@@ -796,6 +892,39 @@ pub enum Terminator {
         /// Tick count in `1..=1_000_000`.
         ticks: u32,
         /// Resume block index.
+        next: usize,
+    },
+    /// Suspend until a runtime condition first becomes true in a scheduler round.
+    WaitUntil {
+        /// Condition re-evaluated each tick by the scheduler.
+        condition: AnalyzedCondition,
+        /// Resume block index.
+        next: usize,
+        /// Unique wait-site identifier within the function.
+        site: u32,
+    },
+    /// Directly await an async function call in the current task chain.
+    AwaitCall {
+        /// Callee canonical name.
+        function: String,
+        /// Target namespace; empty means the owning program's namespace.
+        namespace: String,
+        /// Public output name of the callee when the callee is public.
+        public_name: Option<String>,
+        /// Checked arguments in source order.
+        arguments: Vec<AnalyzedValueExpr>,
+        /// Optional destination slot for the awaited result.
+        result: Option<AwaitResult>,
+        /// Continuation block after the awaited call completes.
+        next: usize,
+    },
+    /// Suspend until a `Task<T>` handle completes.
+    AwaitTask {
+        /// Task handle expression.
+        task: AnalyzedIntExpr,
+        /// Optional destination slot for the task result.
+        result: Option<AwaitResult>,
+        /// Continuation block after the task completes.
         next: usize,
     },
     /// Continue at another block in the same function.
@@ -867,6 +996,7 @@ pub fn lower(analyzed: &AnalyzedProgram) -> Program {
         location_score_keys: analyzed.location_score_keys.clone(),
         global_score_keys: analyzed.global_score_keys.clone(),
         predicate_conditions: analyzed.predicate_conditions.clone(),
+        structs: analyzed.structs.clone(),
     }
 }
 
@@ -877,6 +1007,8 @@ fn lower_hook(analyzed: &AnalyzedHook, namespace: &str) -> Hook {
         builder.blocks[current].terminator = Terminator::Return;
     }
     let local_count = builder.next_slot;
+    let mut local_types = analyzed.local_types.clone();
+    local_types.resize(usize::try_from(local_count).unwrap_or(0), CheckedType::Int);
     Hook {
         event: analyzed.event.clone(),
         period: analyzed.period,
@@ -902,6 +1034,8 @@ fn lower_hook(analyzed: &AnalyzedHook, namespace: &str) -> Hook {
             parameter_types: Vec::new(),
             anchor_count: analyzed.anchor_count,
             return_type: None,
+            local_types,
+            is_async: false,
             blocks: builder.blocks,
         },
     }
@@ -914,6 +1048,8 @@ fn lower_function(analyzed: &AnalyzedFunction) -> Function {
         builder.blocks[current].terminator = Terminator::Return;
     }
     let local_count = builder.next_slot;
+    let mut local_types = analyzed.local_types.clone();
+    local_types.resize(usize::try_from(local_count).unwrap_or(0), CheckedType::Int);
     let overload_group = analyzed
         .name
         .split_once(".__bs_ov_")
@@ -928,6 +1064,8 @@ fn lower_function(analyzed: &AnalyzedFunction) -> Function {
         parameter_types: analyzed.parameter_types.clone(),
         anchor_count: analyzed.anchor_count,
         return_type: analyzed.return_type.clone(),
+        local_types,
+        is_async: analyzed.is_async,
         blocks: builder.blocks,
     }
 }
@@ -935,6 +1073,7 @@ fn lower_function(analyzed: &AnalyzedFunction) -> Function {
 struct BlockBuilder {
     blocks: Vec<Block>,
     next_slot: u32,
+    next_wait_site: u32,
     namespace: String,
 }
 
@@ -943,6 +1082,7 @@ impl BlockBuilder {
         Self {
             blocks: vec![Block::default()],
             next_slot,
+            next_wait_site: 0,
             namespace,
         }
     }
@@ -1069,6 +1209,33 @@ impl BlockBuilder {
                         public_name: public_name.clone(),
                         arguments: arguments.clone(),
                     });
+                }
+                AnalyzedStmt::Spawn {
+                    slot,
+                    function,
+                    namespace,
+                    public_name,
+                    arguments,
+                    return_type,
+                    ..
+                } => {
+                    self.blocks[current].operations.push(Operation::Spawn {
+                        slot: *slot,
+                        function: function.clone(),
+                        namespace: if *namespace == self.namespace {
+                            String::new()
+                        } else {
+                            namespace.clone()
+                        },
+                        public_name: public_name.clone(),
+                        arguments: arguments.clone(),
+                        return_type: return_type.clone(),
+                    });
+                }
+                AnalyzedStmt::TaskCancel { task, .. } => {
+                    self.blocks[current]
+                        .operations
+                        .push(Operation::TaskCancel { task: task.clone() });
                 }
                 AnalyzedStmt::Execute {
                     selector,
@@ -1197,6 +1364,55 @@ impl BlockBuilder {
                     let next = self.new_block();
                     self.blocks[current].terminator = Terminator::Suspend {
                         ticks: *ticks,
+                        next,
+                    };
+                    current = next;
+                }
+                AnalyzedStmt::WaitUntil { condition, .. } => {
+                    let next = self.new_block();
+                    let site = self.next_wait_site;
+                    self.next_wait_site += 1;
+                    self.blocks[current].terminator = Terminator::WaitUntil {
+                        condition: condition.clone(),
+                        next,
+                        site,
+                    };
+                    current = next;
+                }
+                AnalyzedStmt::AwaitCall {
+                    function,
+                    namespace,
+                    public_name,
+                    arguments,
+                    result,
+                    ..
+                } => {
+                    let next = self.new_block();
+                    self.blocks[current].terminator = Terminator::AwaitCall {
+                        function: function.clone(),
+                        namespace: if *namespace == self.namespace {
+                            String::new()
+                        } else {
+                            namespace.clone()
+                        },
+                        public_name: public_name.clone(),
+                        arguments: arguments.clone(),
+                        result: result.as_ref().map(|result| AwaitResult {
+                            slot: result.slot,
+                            ty: result.ty.clone(),
+                        }),
+                        next,
+                    };
+                    current = next;
+                }
+                AnalyzedStmt::AwaitTask { task, result, .. } => {
+                    let next = self.new_block();
+                    self.blocks[current].terminator = Terminator::AwaitTask {
+                        task: task.clone(),
+                        result: result.as_ref().map(|result| AwaitResult {
+                            slot: result.slot,
+                            ty: result.ty.clone(),
+                        }),
                         next,
                     };
                     current = next;

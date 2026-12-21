@@ -50,8 +50,7 @@ fn main() {
     program.with_setup(HelpFlagSetup::default());
     program.with_setup(VersionSetup::new(&VERSION_FLAG_ARG));
     program.with_setup(setups::BackendChooseSetup);
-    program.with_setup(setups::MaxRecursionDepthSetup);
-    program.with_setup(setups::MaxMatrixExpansionSetup);
+    program.with_setup(setups::CompileLimitsSetup);
     program.with_setup(setups::NoStdSetup);
     program.with_setup(setups::OptimizeSetup);
     program.with_setup(setups::EmitIrSetup);

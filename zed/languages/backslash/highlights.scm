@@ -13,7 +13,9 @@
 (conditional_keyword) @keyword.control
 (control_keyword) @keyword.control
 (return_keyword) @keyword.return
+(async_keyword) @keyword.coroutine
 (await_keyword) @keyword.coroutine
+(spawn_keyword) @keyword.coroutine
 (effect_keyword) @keyword
 (operator) @operator
 (colon) @operator

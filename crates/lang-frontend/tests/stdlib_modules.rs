@@ -344,7 +344,7 @@ fn unqualified_standard_names_do_not_trigger_auto_loading() {
 fn fully_qualified_wait_auto_links_time_module() {
     let root = source(
         "main.bsl",
-        "namespace app;\nfn main() { await std.time.wait(1); }\n",
+        "namespace app;\nasync fn main() { await std.time.wait(1); }\n",
     );
     let resolution = resolve_modules("1.20.1", &root, &[]);
     assert!(

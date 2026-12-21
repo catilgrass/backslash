@@ -68,7 +68,7 @@
             "patterns": [
                 {
                     "name": "support.type.builtin.backslash",
-                    "match": "\\b(?:Int|Bool|Void|Array|Selector|Text|NbtPath|Position|Self)\\b"
+                    "match": "\\b(?:Int|Bool|Void|Array|Selector|Text|NbtPath|Position|Self|Task)\\b"
                 }
             ]
         },
@@ -92,7 +92,7 @@
             "patterns": [
                 {
                     "name": "keyword.control.backslash",
-                    "match": "\\b(namespace|use|fn|enum|struct|trait|for|impl|hook|state|before|pub|await|const|let|if|else|while|return|execute|raw|proc|as|at|in|positioned|self|true|false)\\b"
+                    "match": "\\b(namespace|use|fn|enum|struct|trait|for|impl|hook|state|before|pub|async|spawn|await|const|let|if|else|while|return|execute|raw|proc|as|at|in|positioned|self|true|false)\\b"
                 }
             ]
         },

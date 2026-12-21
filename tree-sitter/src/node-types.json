@@ -8,6 +8,10 @@
       "required": false,
       "types": [
         {
+          "type": "async_keyword",
+          "named": true
+        },
+        {
           "type": "await_keyword",
           "named": true
         },
@@ -84,6 +88,10 @@
           "named": true
         },
         {
+          "type": "spawn_keyword",
+          "named": true
+        },
+        {
           "type": "string",
           "named": true
         }
@@ -98,6 +106,10 @@
       "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "async_keyword",
+          "named": true
+        },
         {
           "type": "await_keyword",
           "named": true
@@ -172,6 +184,10 @@
         },
         {
           "type": "self",
+          "named": true
+        },
+        {
+          "type": "spawn_keyword",
           "named": true
         },
         {
@@ -302,6 +318,10 @@
       "required": false,
       "types": [
         {
+          "type": "async_keyword",
+          "named": true
+        },
+        {
           "type": "await_keyword",
           "named": true
         },
@@ -375,6 +395,10 @@
         },
         {
           "type": "self",
+          "named": true
+        },
+        {
+          "type": "spawn_keyword",
           "named": true
         },
         {
@@ -399,6 +423,10 @@
       "required": false,
       "types": [
         {
+          "type": "async_keyword",
+          "named": true
+        },
+        {
           "type": "await_keyword",
           "named": true
         },
@@ -472,6 +500,10 @@
         },
         {
           "type": "self",
+          "named": true
+        },
+        {
+          "type": "spawn_keyword",
           "named": true
         },
         {
@@ -605,6 +637,10 @@
     "named": false
   },
   {
+    "type": "async_keyword",
+    "named": true
+  },
+  {
     "type": "await_keyword",
     "named": true
   },
@@ -667,6 +703,10 @@
   },
   {
     "type": "self",
+    "named": true
+  },
+  {
+    "type": "spawn_keyword",
     "named": true
   },
   {

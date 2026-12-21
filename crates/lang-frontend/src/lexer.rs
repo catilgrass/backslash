@@ -30,8 +30,12 @@ pub enum Keyword {
     Before,
     /// `pub`
     Pub,
+    /// `async`
+    Async,
     /// `await`
     Await,
+    /// `spawn`
+    Spawn,
     /// `const`
     Const,
     /// `let`
@@ -81,7 +85,9 @@ impl Keyword {
             "state" => Self::State,
             "before" => Self::Before,
             "pub" => Self::Pub,
+            "async" => Self::Async,
             "await" => Self::Await,
+            "spawn" => Self::Spawn,
             "const" => Self::Const,
             "let" => Self::Let,
             "if" => Self::If,

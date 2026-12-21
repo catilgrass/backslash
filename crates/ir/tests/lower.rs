@@ -45,6 +45,90 @@ fn lowers_a_wait_into_two_basic_blocks() {
 }
 
 #[test]
+fn lowers_async_calls_spawns_tasks_and_wait_until() {
+    let analyzed = analyze(
+        "\
+namespace asyncir;
+use std.time;
+struct Pair { x: Int }
+async fn produce(n: Int) -> Pair {
+    let ready = n > 0;
+    await wait_until(ready);
+    await wait(2);
+    return Pair { x: n };
+}
+async fn child(n: Int) -> Int {
+    return n + 1;
+}
+async fn main() {
+    let p = await produce(1);
+    let t = spawn child(p.x);
+    t.cancel();
+    let v = await t;
+    let direct = await child(v);
+}",
+    );
+    let program = lower(&analyzed);
+    assert!(program.validate().is_ok(), "{:?}", program.validate().err());
+    let produce = program
+        .functions
+        .iter()
+        .find(|function| function.name == "produce")
+        .unwrap_or_else(|| unreachable!("missing produce"));
+    assert!(produce.is_async);
+    assert!(
+        produce
+            .blocks
+            .iter()
+            .any(|block| matches!(&block.terminator, Terminator::WaitUntil { site: 0, .. }))
+    );
+    assert!(
+        produce
+            .blocks
+            .iter()
+            .any(|block| matches!(&block.terminator, Terminator::Suspend { ticks: 2, .. }))
+    );
+    assert!(
+        produce
+            .return_type
+            .as_ref()
+            .is_some_and(|ty| matches!(ty, CheckedType::Struct(_)))
+    );
+
+    let main = program.main_function();
+    assert!(main.is_async);
+    assert!(
+        main.local_types
+            .iter()
+            .any(|ty| matches!(ty, CheckedType::Task(Some(inner)) if **inner == CheckedType::Int)),
+        "{:?}",
+        main.local_types
+    );
+    assert!(main.blocks.iter().any(|block| {
+        block
+            .operations
+            .iter()
+            .any(|operation| matches!(operation, Operation::Spawn { .. }))
+    }));
+    assert!(main.blocks.iter().any(|block| {
+        block
+            .operations
+            .iter()
+            .any(|operation| matches!(operation, Operation::TaskCancel { .. }))
+    }));
+    assert!(
+        main.blocks
+            .iter()
+            .any(|block| matches!(&block.terminator, Terminator::AwaitCall { .. }))
+    );
+    assert!(
+        main.blocks
+            .iter()
+            .any(|block| matches!(&block.terminator, Terminator::AwaitTask { .. }))
+    );
+}
+
+#[test]
 fn lowers_a_plain_program_to_one_return_block() {
     let analyzed = analyze(
         "\
@@ -78,6 +162,7 @@ fn validation_rejects_a_missing_entry_block() {
         location_score_keys: std::collections::BTreeSet::new(),
         global_score_keys: std::collections::BTreeSet::new(),
         predicate_conditions: Vec::new(),
+        structs: std::collections::BTreeMap::new(),
     };
     assert!(program.validate().is_err());
 }
@@ -351,7 +436,7 @@ fn lowers_coroutine_branches_and_loops_with_suspends() {
         "\
 namespace coro;
 use std.time;
-fn main() {
+async fn main() {
     let i = 0;
     if i < 1 {
         await wait(1);

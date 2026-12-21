@@ -989,12 +989,15 @@ const KEYWORD_COMPLETIONS: &[(&str, u32, &str)] = &[
     ("for", 14, "trait implementation target"),
     ("impl", 14, "implementation block"),
     ("fn", 14, "function declaration"),
+    ("async", 14, "async function declaration"),
+    ("spawn", 14, "start an async task"),
+    ("Task", 14, "task handle type"),
     ("let", 14, "runtime local"),
     ("if", 14, "conditional branch"),
     ("else", 14, "conditional branch"),
     ("while", 14, "bounded loop"),
     ("return", 14, "return an Int value"),
-    ("await", 14, "suspend the main coroutine"),
+    ("await", 14, "await an async call or task"),
     ("hook", 14, "hook declaration"),
     ("tick", 14, "tick hook"),
     ("before", 14, "interception hook syntax"),
@@ -1027,6 +1030,7 @@ const STDLIB_COMPLETIONS: &[(&str, u32, &str)] = &[
     ("set_entity_score", 3, "set_entity_score(key, value)"),
     ("set_global_score", 3, "set_global_score(key, value)"),
     ("wait", 3, "wait(ticks)"),
+    ("wait_until", 3, "wait_until(condition)"),
     ("anchor.spawn", 3, "anchor.spawn(x, y, z)"),
     ("anchor.destroy", 3, "anchor.destroy(anchor)"),
 ];
@@ -1317,6 +1321,9 @@ fn valid_rename(name: &str) -> bool {
             | "while"
             | "return"
             | "await"
+            | "async"
+            | "spawn"
+            | "Task"
             | "execute"
             | "as"
             | "at"
@@ -1340,6 +1347,7 @@ fn valid_rename(name: &str) -> bool {
             | "set_entity_score"
             | "set_global_score"
             | "wait"
+            | "wait_until"
     )
 }
 
@@ -2422,7 +2430,16 @@ fn main() { let broken = missing_name; }
         assert_eq!(binding_edits.len(), 2);
         assert!(binding_edits.iter().all(|edit| edit["newText"] == "actor"));
         assert_eq!(binding_edits[0]["range"]["start"]["line"], 7);
-        for new_name in ["let", "enum", "as", "struct"] {
+        for new_name in [
+            "let",
+            "enum",
+            "as",
+            "struct",
+            "async",
+            "spawn",
+            "Task",
+            "wait_until",
+        ] {
             let invalid = server.handle(&json!({
                 "jsonrpc": "2.0",
                 "id": 25,
@@ -3499,6 +3516,134 @@ fn main() {
         assert_ne!(opened[0]["params"]["diagnostics"], json!([]));
         let opened = server.handle(&open(&second_uri, TARGET_SOURCE, 1));
         assert_eq!(opened[0]["params"]["diagnostics"], json!([]));
+    }
+
+    #[test]
+    #[allow(clippy::assert_is_empty, clippy::too_many_lines)]
+    fn async_task_and_wait_until_surface_in_hover_completion_signature_and_rename() {
+        let mut server = Server::new();
+        let uri = "file:///async.bsl";
+        let source = "namespace live;\nuse std.time;\nstruct Boxed { value: Int }\nimpl Boxed {\n    async fn read(self) -> Int { return self.value; }\n    async fn make(value: Int) -> Boxed { return Boxed { value: value }; }\n}\nasync fn work(x: Int) -> Int {\n    return x;\n}\nasync fn main() {\n    let t: Task<Int> = spawn work(1);\n    let v = await t;\n    await wait_until(v > 0);\n    let b = await Boxed::make(v);\n    let r = await b.read();\n    t.cancel();\n}\n";
+        let opened = server.handle(&open(uri, source, 1));
+        assert_eq!(opened[0]["params"]["diagnostics"], json!([]));
+        let position_at = |offset: usize| {
+            let before = &source[..offset];
+            json!({
+                "line": before.matches('\n').count(),
+                "character": before.rsplit('\n').next().unwrap().len(),
+            })
+        };
+        let mut hover_at = |id: u32, offset: usize| {
+            let out = server.handle(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "textDocument/hover",
+                "params": {
+                    "textDocument": {"uri": uri},
+                    "position": position_at(offset),
+                },
+            }));
+            out[0]["result"]["contents"]["value"]
+                .as_str()
+                .unwrap_or_else(|| panic!("missing hover: {out:?}"))
+                .to_owned()
+        };
+        let work_hover = hover_at(60, source.find("work(1)").unwrap());
+        assert!(
+            work_hover.contains("async fn work(x: Int) -> Int"),
+            "{work_hover}"
+        );
+        let task_hover = hover_at(61, source.find("Task<Int>").unwrap());
+        assert!(task_hover.contains("builtin type Task"), "{task_hover}");
+        let wait_hover = hover_at(62, source.find("wait_until(v").unwrap());
+        assert!(
+            wait_hover.contains("builtin wait_until(condition)"),
+            "{wait_hover}"
+        );
+        let read_hover = hover_at(63, source.find("b.read()").unwrap() + 2);
+        assert!(
+            read_hover.contains("async fn Boxed::read(self) -> Int"),
+            "{read_hover}"
+        );
+
+        let completion = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 64,
+            "method": "textDocument/completion",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_at(source.find("let v").unwrap()),
+            },
+        }));
+        let labels = completion[0]["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["label"].as_str())
+            .collect::<Vec<_>>();
+        for expected in ["async", "spawn", "Task", "wait_until"] {
+            assert!(labels.contains(&expected), "missing {expected}: {labels:?}");
+        }
+
+        let mut signature_at = |id: u32, offset: usize| {
+            let out = server.handle(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "textDocument/signatureHelp",
+                "params": {
+                    "textDocument": {"uri": uri},
+                    "position": position_at(offset),
+                },
+            }));
+            out[0]["result"]["signatures"][0]["label"]
+                .as_str()
+                .unwrap_or_else(|| panic!("missing signature help: {out:?}"))
+                .to_owned()
+        };
+        assert_eq!(
+            signature_at(
+                65,
+                source.find("wait_until(v").unwrap() + "wait_until(".len()
+            ),
+            "wait_until(condition)"
+        );
+        assert_eq!(
+            signature_at(
+                66,
+                source.find("spawn work(").unwrap() + "spawn work(".len()
+            ),
+            "async fn work(x: Int) -> Int"
+        );
+        assert_eq!(
+            signature_at(67, source.find("b.read(").unwrap() + "b.read(".len()),
+            "async fn Boxed::read(self) -> Int"
+        );
+
+        let tokens = server.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 68,
+            "method": "textDocument/semanticTokens/full",
+            "params": {"textDocument": {"uri": uri}},
+        }));
+        let data = tokens[0]["result"]["data"]
+            .as_array()
+            .unwrap_or_else(|| panic!("missing semantic tokens: {:?}", tokens[0]));
+        assert!(!data.is_empty());
+
+        let work_offset = source.find("work(1)").unwrap();
+        for new_name in ["async", "spawn", "Task", "wait_until"] {
+            let invalid = server.handle(&json!({
+                "jsonrpc": "2.0",
+                "id": 69,
+                "method": "textDocument/rename",
+                "params": {
+                    "textDocument": {"uri": uri},
+                    "position": position_at(work_offset),
+                    "newName": new_name,
+                },
+            }));
+            assert_eq!(invalid[0]["result"], Value::Null, "{new_name}");
+        }
     }
 
     #[test]

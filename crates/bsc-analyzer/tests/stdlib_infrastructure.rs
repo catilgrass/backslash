@@ -368,7 +368,7 @@ fn no_std_disables_builtins_and_accepts_source_replacements() {
 
     for text in [
         "namespace app;\nfn main() { let place = std.anchor.spawn(1, 64, 0); }\n",
-        "namespace app;\nfn main() { await std.time.wait(10); }\n",
+        "namespace app;\nasync fn main() { await std.time.wait(10); }\n",
     ] {
         let special = source("main.bsl", text);
         let output = compile_source_modules_with_options(
@@ -435,7 +435,7 @@ fn shift(x: const Int, y: const Int, z: const Int) {
 fn fully_qualified_wait_compiles_with_standard_time_constants() {
     let root = source(
         "main.bsl",
-        "namespace app;\nfn main() { await std.time.wait(2 * std.time.TICK + std.time.SECOND); }\n",
+        "namespace app;\nasync fn main() { await std.time.wait(2 * std.time.TICK + std.time.SECOND); }\n",
     );
     let output = compile_source_modules(&root, &[]);
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
@@ -459,11 +459,11 @@ fn no_std_wait_diagnostic_names_the_disabled_special_form() {
     );
     let unqualified = source(
         "main.bsl",
-        "namespace app;\nuse std.time;\nfn main() { await wait(TICK); }\n",
+        "namespace app;\nuse std.time;\nasync fn main() { await wait(TICK); }\n",
     );
     let qualified = source(
         "main.bsl",
-        "namespace app;\nfn main() { await std.time.wait(1); }\n",
+        "namespace app;\nasync fn main() { await std.time.wait(1); }\n",
     );
     let outputs = [
         compile_source_modules_with_options(

@@ -55,7 +55,15 @@
         },
         {
           "type": "SYMBOL",
+          "name": "async_keyword"
+        },
+        {
+          "type": "SYMBOL",
           "name": "await_keyword"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "spawn_keyword"
         },
         {
           "type": "SYMBOL",
@@ -389,11 +397,25 @@
         "value": "return"
       }
     },
+    "async_keyword": {
+      "type": "TOKEN",
+      "content": {
+        "type": "STRING",
+        "value": "async"
+      }
+    },
     "await_keyword": {
       "type": "TOKEN",
       "content": {
         "type": "STRING",
         "value": "await"
+      }
+    },
+    "spawn_keyword": {
+      "type": "TOKEN",
+      "content": {
+        "type": "STRING",
+        "value": "spawn"
       }
     },
     "effect_keyword": {
@@ -464,6 +486,10 @@
           {
             "type": "STRING",
             "value": "Self"
+          },
+          {
+            "type": "STRING",
+            "value": "Task"
           }
         ]
       }

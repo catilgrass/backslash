@@ -458,6 +458,7 @@ Commands:
 Options:
   --backend <VERSION>         Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview), 1.21/1.21.1 (preview)
   --max-recursion-depth <N>   Maximum active call-frame depth per call chain (default: 64)
+  --max-concurrent-tasks <N>  Maximum concurrent active spawned tasks (default: 64)
   --max-matrix-expansion <N>  Maximum results produced by one execute matrix (default: 4096)
   --no-std                    Disable embedded and built-in standard-library APIs; supply std replacements with --include
   -O, --optimize              Enable the aggressive optimizer
@@ -483,6 +484,7 @@ Flags:
   -i, --include <FILE>        Add a BSL module file to the check
   --no-std                    Disable embedded and built-in standard-library APIs; supply std replacements with --include
   --max-recursion-depth <N>   Maximum active call-frame depth per call chain (default: 64)
+  --max-concurrent-tasks <N>  Maximum concurrent active spawned tasks (default: 64)
   --max-matrix-expansion <N>  Maximum results produced by one execute matrix (default: 4096)
   --backend <VERSION>         Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview), 1.21/1.21.1 (preview)
   -O, --optimize              Enable the aggressive optimizer

@@ -15,6 +15,9 @@ const ARG_BACKEND: PickerArg<'static, String> = PickerArg::new(&["backend"], Non
 /// Global option selecting the maximum runtime call-frame depth.
 const ARG_MAX_RECURSION_DEPTH: PickerArg<'static, String> =
     PickerArg::new(&["max-recursion-depth"], None, false);
+/// Global option selecting the maximum concurrent active spawned tasks.
+const ARG_MAX_CONCURRENT_TASKS: PickerArg<'static, String> =
+    PickerArg::new(&["max-concurrent-tasks"], None, false);
 /// Global option selecting the maximum compile-time execute-matrix expansion.
 const ARG_MAX_MATRIX_EXPANSION: PickerArg<'static, String> =
     PickerArg::new(&["max-matrix-expansion"], None, false);
@@ -50,29 +53,20 @@ impl ResSelectedBackend {
     }
 }
 
-/// Explicit maximum runtime recursion depth captured from the command line.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Grouped, Wrap)]
-pub struct ResMaxRecursionDepth(Option<String>);
-
-impl ResMaxRecursionDepth {
-    /// Returns the raw depth value explicitly selected on the command line.
-    #[must_use]
-    pub fn explicit(&self) -> Option<&str> {
-        self.0.as_deref()
-    }
+/// Compile-limit options captured from the command line.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CompileLimits {
+    /// Explicit maximum runtime recursion depth.
+    pub recursion_depth: Option<String>,
+    /// Explicit maximum concurrent active spawned tasks.
+    pub concurrent_tasks: Option<String>,
+    /// Explicit maximum execute-matrix expansion.
+    pub matrix_expansion: Option<String>,
 }
 
-/// Explicit maximum execute-matrix expansion captured from the command line.
+/// Explicit compile limits captured from the command line.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Grouped, Wrap)]
-pub struct ResMaxMatrixExpansion(Option<String>);
-
-impl ResMaxMatrixExpansion {
-    /// Returns the raw expansion value explicitly selected on the command line.
-    #[must_use]
-    pub fn explicit(&self) -> Option<&str> {
-        self.0.as_deref()
-    }
-}
+pub struct ResCompileLimits(CompileLimits);
 
 /// Whether standard-library sources and built-ins were disabled.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Grouped, Wrap)]
@@ -126,16 +120,22 @@ where
     }
 }
 
-/// Selects `--max-recursion-depth` before command dispatch.
-pub struct MaxRecursionDepthSetup;
+/// Selects compile-limit options before command dispatch.
+pub struct CompileLimitsSetup;
 
-impl<ThisProgram> ProgramSetup<ThisProgram> for MaxRecursionDepthSetup
+impl<ThisProgram> ProgramSetup<ThisProgram> for CompileLimitsSetup
 where
     ThisProgram: ProgramCollect<Enum = ThisProgram>,
 {
     fn setup(self, program: &mut mingling::Program<ThisProgram>) {
-        let depth = program.pick_argument(&ARG_MAX_RECURSION_DEPTH);
-        program.with_resource(ResMaxRecursionDepth(depth));
+        let max_recursion_depth = program.pick_argument(&ARG_MAX_RECURSION_DEPTH);
+        let max_concurrent_tasks = program.pick_argument(&ARG_MAX_CONCURRENT_TASKS);
+        let max_matrix_expansion = program.pick_argument(&ARG_MAX_MATRIX_EXPANSION);
+        program.with_resource(ResCompileLimits(CompileLimits {
+            recursion_depth: max_recursion_depth,
+            concurrent_tasks: max_concurrent_tasks,
+            matrix_expansion: max_matrix_expansion,
+        }));
     }
 }
 
@@ -149,19 +149,6 @@ pub fn validate_backend_value(selected: &str) -> Result<BackendSelection, String
     let version = mc_profile::matched_version(selected)
         .ok_or_else(|| format!("backend `{selected}` is not a registered version"))?;
     Ok(BackendSelection { profile, version })
-}
-
-/// Selects `--max-matrix-expansion` before command dispatch.
-pub struct MaxMatrixExpansionSetup;
-
-impl<ThisProgram> ProgramSetup<ThisProgram> for MaxMatrixExpansionSetup
-where
-    ThisProgram: ProgramCollect<Enum = ThisProgram>,
-{
-    fn setup(self, program: &mut mingling::Program<ThisProgram>) {
-        let expansion = program.pick_argument(&ARG_MAX_MATRIX_EXPANSION);
-        program.with_resource(ResMaxMatrixExpansion(expansion));
-    }
 }
 
 /// Selects `--no-std` before command dispatch.

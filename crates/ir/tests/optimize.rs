@@ -100,9 +100,13 @@ fn operation_expression_call_exists(operation: &Operation, target: &str) -> bool
 
 fn terminator_expression_call_exists(terminator: &Terminator, target: &str) -> bool {
     match terminator {
-        Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
-            condition_call(condition, target)
-        }
+        Terminator::Branch { condition, .. }
+        | Terminator::LoopBranch { condition, .. }
+        | Terminator::WaitUntil { condition, .. } => condition_call(condition, target),
+        Terminator::AwaitCall { arguments, .. } => arguments
+            .iter()
+            .any(|argument| value_call(argument, target)),
+        Terminator::AwaitTask { task, .. } => expression_call(task, target),
         Terminator::ReturnValue { value } => value_call(value, target),
         Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => false,
     }
@@ -286,7 +290,7 @@ namespace coro;
 use std.exe;
 use std.time;
 fn after() { tellraw(@a, \"after\"); }
-fn main() {
+async fn main() {
     let value = 1;
     await wait(2);
     after();
@@ -297,6 +301,43 @@ fn main() {
     assert_eq!(statement_call_count(&program, "after"), 0);
     assert!(has_tellraw(&program, "after"));
     assert!(program.functions[0].is_coroutine());
+}
+
+#[test]
+fn async_and_task_functions_are_not_inlined() {
+    let source = "\
+namespace barrier;
+use std.time;
+async fn hold() -> Int {
+    await wait(1);
+    return 1;
+}
+async fn start() -> Int {
+    let t = spawn hold();
+    return 2;
+}
+fn accept(t: Task<Int>) -> Int {
+    return 3;
+}
+async fn main() {
+    let a = await start();
+    let t = spawn hold();
+    accept(t);
+    let c = await hold();
+}";
+    let program = optimized(source);
+    let names = function_names(&program);
+    assert!(names.contains(&"hold"), "{names:?}");
+    assert!(names.contains(&"start"), "{names:?}");
+    assert!(names.contains(&"accept"), "{names:?}");
+    let main = program.main_function();
+    assert!(main.is_async);
+    assert!(
+        program
+            .functions
+            .iter()
+            .any(|function| function.name == "hold" && function.is_async)
+    );
 }
 
 #[test]

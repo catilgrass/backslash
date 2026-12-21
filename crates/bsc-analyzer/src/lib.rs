@@ -131,6 +131,9 @@ pub struct CompileOptions {
     /// Explicit positive maximum active call-frame depth, or `None` to use
     /// the recorded `.bslir` limit or the default of 64.
     pub max_recursion_depth: Option<u32>,
+    /// Explicit positive maximum concurrent active spawned tasks, or `None` to
+    /// use the recorded `.bslir` limit or the default of 64.
+    pub max_concurrent_tasks: Option<u32>,
     /// Explicit positive maximum number of results produced by one `execute`
     /// matrix, or `None` to use the recorded `.bslir` limit or the default of
     /// 4096.
@@ -141,6 +144,9 @@ fn effective_source_limits(options: CompileOptions) -> ir::Limits {
     let mut limits = ir::Limits::default();
     if let Some(depth) = options.max_recursion_depth.filter(|depth| *depth > 0) {
         limits.max_recursion_depth = depth;
+    }
+    if let Some(tasks) = options.max_concurrent_tasks.filter(|tasks| *tasks > 0) {
+        limits.max_concurrent_tasks = tasks;
     }
     if let Some(expansion) = options
         .max_matrix_expansion
@@ -155,6 +161,9 @@ fn effective_recorded_limits(recorded: Option<ir::Limits>, options: CompileOptio
     let mut limits = recorded.unwrap_or_default();
     if let Some(depth) = options.max_recursion_depth.filter(|depth| *depth > 0) {
         limits.max_recursion_depth = depth;
+    }
+    if let Some(tasks) = options.max_concurrent_tasks.filter(|tasks| *tasks > 0) {
+        limits.max_concurrent_tasks = tasks;
     }
     if let Some(expansion) = options
         .max_matrix_expansion

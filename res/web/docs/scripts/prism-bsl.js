@@ -13,8 +13,8 @@
       greedy: true,
     },
     keyword:
-      /\b(?:namespace|use|hook|fn|let|if|else|while|await|return|execute|as|at|in|state|const|pub|self|true|false)\b/,
-    type: /\b(?:Int|Void|Bool|String|Long|Float)\b/,
+      /\b(?:namespace|use|hook|fn|let|if|else|while|async|spawn|await|return|execute|as|at|in|state|const|pub|self|true|false)\b/,
+    type: /\b(?:Int|Void|Bool|Array|Task|Selector|Text|NbtPath|Position|Self)\b/,
     number: /\b\d+(?:\.\d+)?\b/,
     function: /\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\()/,
     property: {

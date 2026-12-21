@@ -49,6 +49,7 @@ pub fn protect_stdin_marker(arguments: &mut [String]) {
                 | "--level"
                 | "--backend"
                 | "--max-recursion-depth"
+                | "--max-concurrent-tasks"
                 | "--max-matrix-expansion"
                 | "-o"
                 | "-i"

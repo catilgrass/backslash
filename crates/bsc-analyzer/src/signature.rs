@@ -298,16 +298,10 @@ fn collect_statement(
         }
         Stmt::State(declaration) => collect_expression(&declaration.value, context, candidates),
         Stmt::Await(await_statement) => {
-            let signatures = context.signature_for_path(&await_statement.callee);
-            if !signatures.is_empty() {
-                candidates.push(Candidate {
-                    span: await_statement.span,
-                    callee_end: await_statement.callee.span.end,
-                    signatures,
-                    argument_spans: vec![await_statement.ticks.span()],
-                });
-            }
-            collect_expression(&await_statement.ticks, context, candidates);
+            collect_value_expression(&await_statement.value, context, candidates);
+        }
+        Stmt::Spawn(spawn_statement) => {
+            collect_expression(&spawn_statement.value, context, candidates);
         }
         Stmt::Call(call) => collect_call(call, context, candidates),
         Stmt::If(statement) => {
@@ -582,6 +576,56 @@ fn collect_expression(
                     signatures,
                     argument_spans: args.iter().map(|argument| argument.span).collect(),
                 });
+            }
+            for argument in args {
+                collect_call_argument(argument, context, candidates);
+            }
+        }
+        IntExpr::Await { value, .. } => collect_expression(value, context, candidates),
+        IntExpr::Spawn {
+            callee,
+            args,
+            associated,
+            span,
+            ..
+        } => {
+            let argument_spans: Vec<Span> = args.iter().map(|argument| argument.span).collect();
+            if *associated {
+                if let Some((name, type_segments)) = callee.segments.split_last() {
+                    let type_path = Path {
+                        segments: type_segments.to_vec(),
+                        span: *span,
+                    };
+                    let signatures = context.associated_signature(&type_path, &name.text);
+                    if !signatures.is_empty() {
+                        candidates.push(Candidate {
+                            span: *span,
+                            callee_end: callee.span.end,
+                            signatures,
+                            argument_spans,
+                        });
+                    }
+                }
+            } else if callee.segments.len() == 1 {
+                let signatures = context.signature_for_path(callee);
+                if !signatures.is_empty() {
+                    candidates.push(Candidate {
+                        span: *span,
+                        callee_end: callee.span.end,
+                        signatures,
+                        argument_spans,
+                    });
+                }
+            } else if let Some(name) = callee.segments.last() {
+                let signatures = context.method_signature_by_name(&name.text);
+                if !signatures.is_empty() {
+                    candidates.push(Candidate {
+                        span: *span,
+                        callee_end: name.span.end,
+                        signatures,
+                        argument_spans,
+                    });
+                }
             }
             for argument in args {
                 collect_call_argument(argument, context, candidates);
@@ -968,6 +1012,7 @@ fn builtin_signature(path: &Path) -> Option<(String, Vec<String>)> {
             ("set_global_score(key, value)", vec!["key", "value"])
         }
         "wait" | "std.time.wait" => ("wait(ticks)", vec!["ticks"]),
+        "wait_until" | "std.time.wait_until" => ("wait_until(condition)", vec!["condition"]),
         "anchor.spawn" | "std.anchor.spawn" => ("anchor.spawn(x, y, z)", vec!["x", "y", "z"]),
         "anchor.destroy" | "std.anchor.destroy" => ("anchor.destroy(anchor)", vec!["anchor"]),
         _ => return None,
@@ -990,8 +1035,9 @@ fn function_signature(function: &FnDecl) -> (String, Vec<String>) {
             )
         })
         .collect::<Vec<_>>();
+    let async_prefix = if function.is_async { "async " } else { "" };
     let label = format!(
-        "fn {}{}({}) -> {}",
+        "{async_prefix}fn {}{}({}) -> {}",
         function.name.text,
         type_params_suffix(function),
         parameters.join(", "),
@@ -1015,8 +1061,9 @@ fn method_signature(type_label: &str, method: &FnDecl) -> (String, Vec<String>, 
             param_type_name(&parameter.ty)
         )
     }));
+    let async_prefix = if method.is_async { "async " } else { "" };
     let label = format!(
-        "fn {}::{}{}({}) -> {}",
+        "{async_prefix}fn {}::{}{}({}) -> {}",
         type_label,
         method.name.text,
         type_params_suffix(method),

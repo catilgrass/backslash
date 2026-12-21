@@ -40,7 +40,7 @@ tellraw @a {"text":"backslash"}
 | Control flow | `if ... { ... }` |
 
 > [!Important]
-> Only `main` may contain `await`. Hooks and helper functions cannot suspend.
+> `async fn` declares suspendable functions. Hooks and templates cannot be `async`; call an async function with `await` or start it with `spawn`.
 
 > [!Warning]
 > This page is a placeholder; details will follow the shipped language behavior.

@@ -1052,7 +1052,10 @@ impl RewriteContext<'_> {
     #[allow(clippy::too_many_lines)]
     fn rewrite_stmt(&mut self, statement: &mut Stmt) {
         match statement {
-            Stmt::Await(await_stmt) => self.rewrite_int_expr(&mut await_stmt.ticks, false),
+            Stmt::Await(await_stmt) => {
+                self.rewrite_value_expr(&mut await_stmt.value, false);
+            }
+            Stmt::Spawn(spawn_stmt) => self.rewrite_int_expr(&mut spawn_stmt.value, false),
             Stmt::Call(call) => self.rewrite_call(call),
             Stmt::Const(constant) => {
                 self.check_local_conflict(&constant.name, LocalKind::Constant);
@@ -1347,6 +1350,43 @@ impl RewriteContext<'_> {
             }
             IntExpr::Constant(path) => {
                 self.rewrite_value_path(path, allow_std_constants);
+            }
+            IntExpr::Await { value, .. } => {
+                self.rewrite_int_expr(value, allow_std_constants);
+            }
+            IntExpr::Spawn {
+                callee,
+                type_args,
+                method_type_args,
+                args,
+                associated,
+                ..
+            } => {
+                if *associated && callee.segments.len() >= 2 {
+                    let span = callee.span;
+                    let len = callee.segments.len();
+                    let name = callee.segments[len - 1].clone();
+                    let type_span = callee.segments[0].span.join(callee.segments[len - 2].span);
+                    let mut type_path = Path {
+                        segments: callee.segments[..len - 1].to_vec(),
+                        span: type_span,
+                    };
+                    self.rewrite_type_path(&mut type_path);
+                    type_path.segments.push(name);
+                    type_path.span = span;
+                    *callee = type_path;
+                } else {
+                    self.rewrite_statement_callee(callee);
+                }
+                for ty in type_args {
+                    self.rewrite_type_ref(ty);
+                }
+                for ty in method_type_args {
+                    self.rewrite_type_ref(ty);
+                }
+                for argument in args {
+                    self.rewrite_call_arg(&mut argument.value);
+                }
             }
             IntExpr::Call {
                 callee,

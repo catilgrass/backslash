@@ -105,6 +105,12 @@ fn validate_bundle_calls(programs: &[Program]) -> Result<(), ValidationError> {
                         namespace,
                         arguments,
                         ..
+                    }
+                    | Operation::Spawn {
+                        function: callee,
+                        namespace,
+                        arguments,
+                        ..
                     } = operation
                     {
                         validate_call_target(
@@ -140,6 +146,20 @@ fn validate_bundle_calls(programs: &[Program]) -> Result<(), ValidationError> {
                         )?;
                     }
                 }
+                if let Terminator::AwaitCall {
+                    function: callee,
+                    namespace,
+                    ..
+                } = &block.terminator
+                {
+                    validate_call_target(
+                        namespace,
+                        callee,
+                        program.namespace.as_str(),
+                        &targets,
+                        &function.name,
+                    )?;
+                }
                 for expression in block_scalar_expressions(&block.terminator) {
                     validate_expression_call_targets(
                         expression,
@@ -148,7 +168,7 @@ fn validate_bundle_calls(programs: &[Program]) -> Result<(), ValidationError> {
                         &function.name,
                     )?;
                 }
-                if let Terminator::ReturnValue { value } = &block.terminator {
+                for value in block_value_expressions(&block.terminator) {
                     validate_value_call_targets(
                         value,
                         program.namespace.as_str(),
@@ -378,6 +398,7 @@ pub fn split_namespaces(
             location_score_keys: BTreeSet::new(),
             global_score_keys: BTreeSet::new(),
             predicate_conditions: Vec::new(),
+            structs: program.structs.clone(),
         };
         compact_resources(
             &mut module,
@@ -497,6 +518,13 @@ fn rewrite_calls(function: &mut Function, names: &BTreeMap<String, String>) {
                     namespace,
                     public_name,
                     arguments,
+                }
+                | Operation::Spawn {
+                    function: callee,
+                    namespace,
+                    public_name,
+                    arguments,
+                    ..
                 } => {
                     if let Some(replacement) = names.get(callee) {
                         *callee = replacement.clone();
@@ -507,6 +535,7 @@ fn rewrite_calls(function: &mut Function, names: &BTreeMap<String, String>) {
                         rewrite_value_calls(argument, names);
                     }
                 }
+                Operation::TaskCancel { task } => rewrite_expression_calls(task, names),
                 Operation::ExecuteBlock { function, .. }
                 | Operation::ExecuteMatrix { function, .. }
                 | Operation::ExecuteAtNearestBlock { function, .. }
@@ -675,6 +704,24 @@ fn rewrite_terminator_calls(terminator: &mut Terminator, names: &BTreeMap<String
         Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
             rewrite_condition_calls(condition, names);
         }
+        Terminator::WaitUntil { condition, .. } => rewrite_condition_calls(condition, names),
+        Terminator::AwaitCall {
+            function,
+            namespace,
+            public_name,
+            arguments,
+            ..
+        } => {
+            if let Some(replacement) = names.get(function) {
+                *function = replacement.clone();
+                namespace.clear();
+                *public_name = None;
+            }
+            for argument in arguments {
+                rewrite_value_calls(argument, names);
+            }
+        }
+        Terminator::AwaitTask { task, .. } => rewrite_expression_calls(task, names),
         Terminator::ReturnValue { value } => rewrite_value_calls(value, names),
         Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => {}
     }
@@ -786,12 +833,18 @@ fn collect_calls(function: &Function) -> BTreeSet<String> {
                     function,
                     arguments,
                     ..
+                }
+                | Operation::Spawn {
+                    function,
+                    arguments,
+                    ..
                 } => {
                     calls.insert(function.clone());
                     for argument in arguments {
                         collect_value_calls(argument, &mut calls);
                     }
                 }
+                Operation::TaskCancel { task } => collect_expression_calls(task, &mut calls),
                 Operation::ExecuteBlock { function, .. }
                 | Operation::ExecuteMatrix { function, .. }
                 | Operation::ExecuteAtNearestBlock { function, .. }
@@ -826,12 +879,25 @@ fn collect_calls(function: &Function) -> BTreeSet<String> {
             }
         }
         match &block.terminator {
-            Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
+            Terminator::Branch { condition, .. }
+            | Terminator::LoopBranch { condition, .. }
+            | Terminator::WaitUntil { condition, .. } => {
                 if let AnalyzedCondition::Compare { left, right, .. } = condition {
                     collect_expression_calls(left, &mut calls);
                     collect_expression_calls(right, &mut calls);
                 }
             }
+            Terminator::AwaitCall {
+                function,
+                arguments,
+                ..
+            } => {
+                calls.insert(function.clone());
+                for argument in arguments {
+                    collect_value_calls(argument, &mut calls);
+                }
+            }
+            Terminator::AwaitTask { task, .. } => collect_expression_calls(task, &mut calls),
             Terminator::ReturnValue { value } => collect_value_calls(value, &mut calls),
             Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => {}
         }
@@ -1031,13 +1097,16 @@ fn operation_scalar_expressions(operation: &Operation) -> Vec<&AnalyzedIntExpr> 
         | Operation::Let { value, .. }
         | Operation::Assign { value, .. } => vec![value],
         Operation::SetIndex { index, .. } => vec![index],
+        Operation::TaskCancel { task } => vec![task],
         _ => Vec::new(),
     }
 }
 
 fn operation_value_expressions(operation: &Operation) -> Vec<&AnalyzedValueExpr> {
     match operation {
-        Operation::Call { arguments, .. } => arguments.iter().collect(),
+        Operation::Call { arguments, .. } | Operation::Spawn { arguments, .. } => {
+            arguments.iter().collect()
+        }
         Operation::LetValue { value, .. }
         | Operation::AssignValue { value, .. }
         | Operation::SetField { value, .. }
@@ -1063,14 +1132,27 @@ fn block_scalar_expressions(terminator: &Terminator) -> Vec<&AnalyzedIntExpr> {
         | Terminator::LoopBranch {
             condition: AnalyzedCondition::Compare { left, right, .. },
             ..
+        }
+        | Terminator::WaitUntil {
+            condition: AnalyzedCondition::Compare { left, right, .. },
+            ..
         } => vec![left, right],
+        Terminator::AwaitTask { task, .. } => vec![task],
+        _ => Vec::new(),
+    }
+}
+
+fn block_value_expressions(terminator: &Terminator) -> Vec<&AnalyzedValueExpr> {
+    match terminator {
+        Terminator::ReturnValue { value } => vec![value],
+        Terminator::AwaitCall { arguments, .. } => arguments.iter().collect(),
         _ => Vec::new(),
     }
 }
 
 fn block_expressions(terminator: &Terminator) -> Vec<&AnalyzedIntExpr> {
     let mut expressions = block_scalar_expressions(terminator);
-    if let Terminator::ReturnValue { value } = terminator {
+    for value in block_value_expressions(terminator) {
         value_expression_refs(value, &mut expressions);
     }
     expressions
@@ -1309,11 +1391,12 @@ fn remap_operation_predicates(operation: &mut Operation, remap: &BTreeMap<usize,
             remap_expression(index, remap);
             remap_value(value, remap);
         }
-        Operation::Call { arguments, .. } => {
+        Operation::Call { arguments, .. } | Operation::Spawn { arguments, .. } => {
             for argument in arguments {
                 remap_value(argument, remap);
             }
         }
+        Operation::TaskCancel { task } => remap_expression(task, remap),
         _ => {}
     }
 }
@@ -1418,12 +1501,20 @@ fn remap_array(expression: &mut AnalyzedArrayExpr, remap: &BTreeMap<usize, usize
 
 fn remap_terminator_predicates(terminator: &mut Terminator, remap: &BTreeMap<usize, usize>) {
     match terminator {
-        Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
+        Terminator::Branch { condition, .. }
+        | Terminator::LoopBranch { condition, .. }
+        | Terminator::WaitUntil { condition, .. } => {
             if let AnalyzedCondition::Compare { left, right, .. } = condition {
                 remap_expression(left, remap);
                 remap_expression(right, remap);
             }
         }
+        Terminator::AwaitCall { arguments, .. } => {
+            for argument in arguments {
+                remap_value(argument, remap);
+            }
+        }
+        Terminator::AwaitTask { task, .. } => remap_expression(task, remap),
         Terminator::ReturnValue { value } => remap_value(value, remap),
         Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => {}
     }

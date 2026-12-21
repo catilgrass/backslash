@@ -363,7 +363,7 @@ fn evaluates_precedence_unary_minus_and_floor_operations() {
 namespace ns;
 use std.time;
 use std.exe;
-fn main() {
+async fn main() {
     await wait(1 + 2 * 3);
     await wait((1 + 2) * 3);
     await wait(-7 % 3 + 2);
@@ -395,10 +395,11 @@ fn missing_imports_are_name_errors() {
         vec![codes::UNKNOWN_CALL]
     );
     assert_eq!(
-        diagnostic_codes("namespace ns; fn main() { await wait(20); }"),
+        diagnostic_codes("namespace ns; async fn main() { await wait(20); }"),
         vec![codes::UNKNOWN_CALL]
     );
-    let fully_qualified = analyze_source("namespace ns; fn main() { await std.time.wait(20); }");
+    let fully_qualified =
+        analyze_source("namespace ns; async fn main() { await std.time.wait(20); }");
     assert!(fully_qualified.diagnostics.is_empty());
 }
 
@@ -408,7 +409,7 @@ fn wait_range_and_zero_division_are_compile_errors() {
         "\
 namespace ns;
 use std.time;
-fn main() {
+async fn main() {
     await wait(0);
     await wait(1000001);
     await wait(1 / 0);
@@ -787,7 +788,7 @@ use std.time;
 const TWO = 2;
 const ROOT = LATE + TWO;
 const LATE = SECOND;
-fn main() {
+async fn main() {
     const LOCAL = 5;
     await wait(ROOT + LOCAL);
 }";
@@ -812,12 +813,12 @@ fn compile_time_constant_errors_are_reported() {
     );
     assert!(
         diagnostic_codes(
-            "namespace ns; const A = B; const B = A; fn main() { await std.time.wait(A); }"
+            "namespace ns; const A = B; const B = A; async fn main() { await std.time.wait(A); }"
         )
         .contains(&codes::CONSTANT_CYCLE)
     );
     assert_eq!(
-        diagnostic_codes("namespace ns; fn main() { await std.time.wait(NOPE); }"),
+        diagnostic_codes("namespace ns; async fn main() { await std.time.wait(NOPE); }"),
         vec![codes::UNKNOWN_NAME]
     );
 }
@@ -1337,7 +1338,7 @@ fn coroutine_control_flow_accepts_await_in_branches_and_loops() {
     let source = "\
 namespace ns;
 use std.time;
-fn main() {
+async fn main() {
     let i = 0;
     if i < 1 {
         await wait(1);
@@ -1437,7 +1438,9 @@ fn execute_block_errors_are_reported() {
         .is_empty()
     );
     assert_eq!(
-        diagnostic_codes("namespace ns; use std.time; fn main() { execute { await wait(1); }; }"),
+        diagnostic_codes(
+            "namespace ns; use std.time; async fn main() { execute { await wait(1); }; }"
+        ),
         vec![codes::INVALID_AWAIT]
     );
 }

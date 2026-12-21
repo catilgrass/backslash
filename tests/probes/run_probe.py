@@ -80,6 +80,22 @@ MATRIX_EXPECTED_SCORES = {
     "matrix_each_seq": 6,
     "matrix_near_seq": 22,
 }
+ASYNC_EXPECTED_SCORES = {
+    "immediate_ok": 1,
+    "repeat_await_ok": 1,
+    "main_wait_ok": 1,
+    "scheduler_before_hook_ok": 1,
+    "order_main_order": 1,
+    "order_a_order": 2,
+    "order_b_order": 3,
+    "task_results_ok": 1,
+    "wait_until_ok": 1,
+    "nested_async_result_ok": 1,
+    "task_holder_ok": 1,
+    "task_array_ok": 1,
+    "members_ok": 1,
+    "delayed_child_next_tick": 1,
+}
 FAILURE_LIMIT = 8
 RUNTIME_FAILURE_PREFIX = "[bsc] runtime failure: "
 FRAMES_EMPTY_TEXT = "Storage bs:__frames has the following contents: {}"
@@ -305,6 +321,95 @@ SUITES: dict[str, dict[str, object]] = {
             }
         ],
     },
+    "async": {
+        "source": "probe_async.bsl",
+        "build_args": ["--max-concurrent-tasks", "2"],
+        "objective": "bsc.probe",
+        "steps": [
+            {
+                "name": "setup",
+                "commands": ["function probe:setup"],
+                "settle": 0.4,
+                "expected_scores": {},
+                "expected_failures": [],
+            },
+            {
+                "name": "hook-spawn",
+                "commands": ["function probe:publish"],
+                "settle": 0.4,
+                "expected_scores": {"hook_spawn_ok": 1},
+                "expected_failures": [],
+            },
+            {
+                "name": "main-scheduler",
+                "commands": ["function probe:main"],
+                "settle": 3.0,
+                "expected_scores": ASYNC_EXPECTED_SCORES,
+                "expected_failures": [],
+            },
+            {
+                "name": "main-cleanup",
+                "commands": [],
+                "expected_scores": {},
+                "expected_runtime_scores": {"#__bs_active": 0},
+                "expect_tasks_storage_clean": True,
+                "expected_failures": [],
+            },
+            {
+                "name": "context-capture",
+                "commands": [
+                    "execute positioned 12 34 56 run function probe:ctx_entry"
+                ],
+                "settle": 1.0,
+                "expected_scores": {
+                    "context_x": 12,
+                    "context_y": 34,
+                    "context_z": 56,
+                    "context_ok": 1,
+                },
+                "expected_runtime_scores": {"#__bs_active": 0},
+                "expect_tasks_storage_clean": True,
+                "expected_failures": [],
+            },
+            {
+                "name": "cancel-propagate",
+                "commands": ["function probe:cancel_propagate"],
+                "settle": 1.0,
+                "expected_scores": {"waiter_ran": 0},
+                "expected_failures": ["task-cancelled"],
+            },
+            {
+                "name": "cancel-propagate-cleanup",
+                "commands": [],
+                "expected_scores": {},
+                "expected_runtime_scores": {"#__bs_active": 0},
+                "expect_tasks_storage_clean": True,
+                "expected_failures": [],
+            },
+            {
+                "name": "cancel-repeated",
+                "commands": ["function probe:cancel_repeated"],
+                "settle": 1.0,
+                "expected_scores": {"cancel_repeated_done": 1},
+                "expected_failures": ["task-cancelled"],
+            },
+            {
+                "name": "cancel-repeated-cleanup",
+                "commands": [],
+                "expected_scores": {},
+                "expected_runtime_scores": {"#__bs_active": 0},
+                "expect_tasks_storage_clean": True,
+                "expected_failures": [],
+            },
+            {
+                "name": "task-limit",
+                "commands": ["function probe:task_limit_hit"],
+                "settle": 0.8,
+                "expected_scores": {"limit_before": 1, "limit_after": 0},
+                "expected_failures": ["task-limit"],
+            },
+        ],
+    },
     "failure": {
         "source": "probe_runtime_failure.bsl",
         "build_args": ["--max-recursion-depth", str(FAILURE_LIMIT)],
@@ -388,6 +493,30 @@ def validate_segment(
             failures.append(
                 f"#__bs_failed: expected {step['expected_failed']}, got {actual_failed!r}"
             )
+    expected_runtime_scores = step.get("expected_runtime_scores", {})
+    assert isinstance(expected_runtime_scores, dict)
+    if expected_runtime_scores:
+        task_scores = read_scores(lines, "bs.__tasks")
+        for name, expected in expected_runtime_scores.items():
+            actual = task_scores.get(name.lstrip("#"))
+            if actual != expected:
+                failures.append(
+                    f"{name} [bs.__tasks]: expected {expected}, got {actual!r}"
+                )
+    if step.get("expect_tasks_storage_clean"):
+        storage_lines = [
+            line
+            for line in lines
+            if "Storage bs:__tasks has the following contents:" in line
+        ]
+        if not storage_lines:
+            failures.append("task storage contents were not reported")
+        else:
+            contents = storage_lines[-1].split(
+                "has the following contents:", 1
+            )[1]
+            if re.search(r"(?:^|[,{\s])t\d+:", contents):
+                failures.append(f"task storage still holds task slots: {contents.strip()}")
     payloads = runtime_failure_payloads(lines)
     expected_failures = step.get("expected_failures", [])
     if payloads != expected_failures:
@@ -506,6 +635,12 @@ def run_one(args: argparse.Namespace, version: str, suite_name: str) -> dict[str
                 server.command(
                     "scoreboard players get #__bs_failed bs.__runtime", 0.2
                 )
+            expected_runtime_scores = step.get("expected_runtime_scores", {})
+            assert isinstance(expected_runtime_scores, dict)
+            for name in expected_runtime_scores:
+                server.command(f"scoreboard players get {name} bs.__tasks", 0.2)
+            if step.get("expect_tasks_storage_clean"):
+                server.command("data get storage bs:__tasks", 0.2)
             if step.get("expect_frames_empty"):
                 server.command("data get storage bs:__frames frames", 0.2)
             time.sleep(0.3)

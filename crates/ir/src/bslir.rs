@@ -247,6 +247,18 @@ fn write_program(output: &mut String, program: &Program) {
         "predicate_conditions",
         program.predicate_conditions.iter().map(String::as_str),
     );
+    for (name, fields) in &program.structs {
+        let _ = writeln!(output, "  struct {} {{", quote(name));
+        for (field, ty) in fields {
+            let _ = writeln!(
+                output,
+                "    field {} = {}",
+                quote(field),
+                format_checked_type(ty)
+            );
+        }
+        let _ = writeln!(output, "  }}");
+    }
     for function in &program.functions {
         let _ = writeln!(output);
         write_function(output, 1, function);
@@ -294,6 +306,7 @@ fn write_function(output: &mut String, indent: usize, function: &Function) {
         );
     }
     write_line(output, indent + 1, &format!("public={}", function.public));
+    write_line(output, indent + 1, &format!("async={}", function.is_async));
     write_line(
         output,
         indent + 1,
@@ -315,6 +328,13 @@ fn write_function(output: &mut String, indent: usize, function: &Function) {
         indent + 1,
         &format!("param_types=[{parameter_types}]"),
     );
+    let local_types = function
+        .local_types
+        .iter()
+        .map(format_checked_type)
+        .collect::<Vec<_>>()
+        .join(", ");
+    write_line(output, indent + 1, &format!("local_types=[{local_types}]"));
     write_line(
         output,
         indent + 1,
@@ -483,6 +503,31 @@ fn format_operation(operation: &Operation) -> String {
             let _ = write!(fields, " arguments={}", format_value_list(arguments));
             fields
         }
+        Operation::Spawn {
+            slot,
+            function,
+            namespace,
+            public_name,
+            arguments,
+            return_type,
+        } => {
+            let mut fields = format!("spawn slot={slot} function={}", quote(function));
+            if !namespace.is_empty() {
+                let _ = write!(fields, " namespace={}", quote(namespace));
+            }
+            if let Some(public_name) = public_name {
+                let _ = write!(fields, " public_name={}", quote(public_name));
+            }
+            let _ = write!(fields, " arguments={}", format_value_list(arguments));
+            let return_type = return_type
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), format_checked_type);
+            let _ = write!(fields, " return_type={return_type}");
+            fields
+        }
+        Operation::TaskCancel { task } => {
+            format!("task_cancel task={}", format_expr(task))
+        }
         Operation::ExecuteBlock {
             selector,
             position,
@@ -573,6 +618,39 @@ fn format_terminator(terminator: &Terminator) -> String {
         Terminator::Suspend { ticks, next } => {
             format!("suspend ticks={ticks} next={next}")
         }
+        Terminator::WaitUntil {
+            condition,
+            next,
+            site,
+        } => format!(
+            "wait_until condition={} next={next} site={site}",
+            format_condition(condition)
+        ),
+        Terminator::AwaitCall {
+            function,
+            namespace,
+            public_name,
+            arguments,
+            result,
+            next,
+        } => {
+            let mut fields = format!("await_call function={}", quote(function));
+            if !namespace.is_empty() {
+                let _ = write!(fields, " namespace={}", quote(namespace));
+            }
+            if let Some(public_name) = public_name {
+                let _ = write!(fields, " public_name={}", quote(public_name));
+            }
+            let _ = write!(fields, " arguments={}", format_value_list(arguments));
+            let _ = write!(fields, " result={}", format_await_result(result.as_ref()));
+            let _ = write!(fields, " next={next}");
+            fields
+        }
+        Terminator::AwaitTask { task, result, next } => format!(
+            "await_task task={} result={} next={next}",
+            format_expr(task),
+            format_await_result(result.as_ref())
+        ),
         Terminator::Jump { target } => format!("jump target={target}"),
         Terminator::Branch {
             condition,
@@ -795,7 +873,22 @@ fn format_checked_type(ty: &CheckedType) -> String {
         CheckedType::Enum(name) => format!("type_enum({})", quote(name)),
         CheckedType::Struct(name) => format!("type_struct({})", quote(name)),
         CheckedType::Array(inner) => format!("type_array({})", format_checked_type(inner)),
+        CheckedType::Task(Some(inner)) => format!("type_task({})", format_checked_type(inner)),
+        CheckedType::Task(None) => "type_task_void()".to_owned(),
     }
+}
+
+fn format_await_result(result: Option<&crate::AwaitResult>) -> String {
+    result.map_or_else(
+        || "none".to_owned(),
+        |result| {
+            format!(
+                "await_result({}, {})",
+                result.slot,
+                format_checked_type(&result.ty)
+            )
+        },
+    )
 }
 
 fn format_value(value: &AnalyzedValueExpr) -> String {
@@ -1282,6 +1375,7 @@ impl<'a> Parser<'a> {
         let mut fields = BTreeMap::new();
         let mut functions = Vec::new();
         let mut hooks = Vec::new();
+        let mut structs = BTreeMap::new();
         loop {
             let Some(line) = self.next() else {
                 return Err(Self::error(
@@ -1308,6 +1402,18 @@ impl<'a> Parser<'a> {
                     let event = parse_name_and_brace(&mut cursor)
                         .map_err(|message| Self::error(line.offset, message))?;
                     hooks.push(self.parse_hook_body(event, header_offset)?);
+                }
+                "struct" => {
+                    let header_offset = line.offset;
+                    let name = parse_name_and_brace(&mut cursor)
+                        .map_err(|message| Self::error(line.offset, message))?;
+                    let struct_fields = self.parse_struct_body(&name, header_offset)?;
+                    if structs.insert(name.clone(), struct_fields).is_some() {
+                        return Err(Self::error(
+                            header_offset,
+                            format!("duplicate struct declaration `{name}`"),
+                        ));
+                    }
                 }
                 _ => {
                     let value = parse_field_value(&mut cursor)
@@ -1337,6 +1443,7 @@ impl<'a> Parser<'a> {
             predicate_conditions: fields
                 .take_string_list("predicate_conditions")
                 .map_err(|message| Self::error(program_offset, message))?,
+            structs,
         };
         fields
             .finish()
@@ -1347,6 +1454,54 @@ impl<'a> Parser<'a> {
         Ok(program)
     }
 
+    fn parse_struct_body(
+        &mut self,
+        name: &str,
+        header_offset: usize,
+    ) -> Result<Vec<(String, CheckedType)>, Error> {
+        let mut fields = Vec::new();
+        loop {
+            let Some(line) = self.next() else {
+                return Err(Self::error(
+                    self.source_len,
+                    format!("struct `{name}` is missing its closing `}}`"),
+                ));
+            };
+            if line.text == "}" {
+                break;
+            }
+            let mut cursor = LineCursor::new(line.text);
+            let keyword = cursor
+                .parse_identifier()
+                .map_err(|message| Self::error(line.offset, message))?;
+            if keyword != "field" {
+                return Err(Self::error(
+                    line.offset,
+                    format!("expected `field` in struct `{name}`, found `{keyword}`"),
+                ));
+            }
+            let field = cursor
+                .parse_string()
+                .map_err(|message| Self::error(line.offset, message))?;
+            let value = parse_field_value(&mut cursor)
+                .map_err(|message| Self::error(line.offset, message))?;
+            cursor
+                .finish()
+                .map_err(|message| Self::error(line.offset, message))?;
+            let ty = checked_type_value(value, "field `field`")
+                .map_err(|message| Self::error(line.offset, message))?;
+            fields.push((field, ty));
+        }
+        if fields.is_empty() {
+            return Err(Self::error(
+                header_offset,
+                format!("struct `{name}` must declare at least one field"),
+            ));
+        }
+        Ok(fields)
+    }
+
+    #[allow(clippy::too_many_lines)]
     fn parse_function_body(
         &mut self,
         name: String,
@@ -1423,6 +1578,33 @@ impl<'a> Parser<'a> {
                 .map_err(|message| Self::error(header_offset, message))?,
             None => returns_int.unwrap_or(false).then_some(CheckedType::Int),
         };
+        let local_count = fields
+            .take_u32("locals")
+            .map_err(|message| Self::error(header_offset, message))?;
+        let mut local_types = match fields.take_optional("local_types") {
+            Some(value) => checked_type_list_value(value, "field `local_types`")
+                .map_err(|message| Self::error(header_offset, message))?,
+            None => vec![CheckedType::Int; usize::try_from(local_count).unwrap_or(usize::MAX)],
+        };
+        let expected_locals = usize::try_from(local_count).unwrap_or(usize::MAX);
+        if local_types.len() < expected_locals {
+            local_types.resize(expected_locals, CheckedType::Int);
+        } else if local_types.len() > expected_locals {
+            return Err(Self::error(
+                header_offset,
+                format!(
+                    "function `{name}` declares {} local type(s) for {local_count} local slot(s)",
+                    local_types.len()
+                ),
+            ));
+        }
+        let legacy_async = blocks
+            .iter()
+            .any(|block| matches!(block.terminator, Terminator::Suspend { .. }));
+        let is_async = fields
+            .take_optional_bool("async")
+            .map_err(|message| Self::error(header_offset, message))?
+            .unwrap_or(legacy_async);
         let function = Function {
             name,
             public_name: fields
@@ -1434,15 +1616,15 @@ impl<'a> Parser<'a> {
             public: fields
                 .take_bool("public")
                 .map_err(|message| Self::error(header_offset, message))?,
-            local_count: fields
-                .take_u32("locals")
-                .map_err(|message| Self::error(header_offset, message))?,
+            is_async,
+            local_count,
             parameter_count,
             parameter_types,
             anchor_count: fields
                 .take_u32("anchors")
                 .map_err(|message| Self::error(header_offset, message))?,
             return_type,
+            local_types,
             blocks,
         };
         fields
@@ -2753,6 +2935,22 @@ fn operation_from(name: &str, mut fields: Fields) -> Result<Operation, String> {
             public_name: fields.take_optional_string_default("public_name")?,
             arguments: call_arguments_value(fields.take("arguments")?, "field `arguments`")?,
         },
+        "spawn" => Operation::Spawn {
+            slot: u32_value(fields.take("slot")?, "field `slot`")?,
+            function: fields.take_string("function")?,
+            namespace: fields
+                .take_optional_string_default("namespace")?
+                .unwrap_or_default(),
+            public_name: fields.take_optional_string_default("public_name")?,
+            arguments: call_arguments_value(fields.take("arguments")?, "field `arguments`")?,
+            return_type: optional_checked_type_value(
+                fields.take("return_type")?,
+                "field `return_type`",
+            )?,
+        },
+        "task_cancel" => Operation::TaskCancel {
+            task: expression_value(fields.take("task")?, "field `task`")?,
+        },
         "execute_block" => Operation::ExecuteBlock {
             selector: optional_string_value(fields.take("selector")?, "field `selector`")?,
             position: optional_position_value(fields.take("position")?, "field `position`")?,
@@ -2815,7 +3013,15 @@ fn operation_from(name: &str, mut fields: Fields) -> Result<Operation, String> {
 fn is_terminator(name: &str) -> bool {
     matches!(
         name,
-        "suspend" | "jump" | "branch" | "loop_branch" | "return_value" | "return"
+        "suspend"
+            | "wait_until"
+            | "await_call"
+            | "await_task"
+            | "jump"
+            | "branch"
+            | "loop_branch"
+            | "return_value"
+            | "return"
     )
 }
 
@@ -2823,6 +3029,26 @@ fn terminator_from(name: &str, mut fields: Fields) -> Result<Terminator, String>
     let terminator = match name {
         "suspend" => Terminator::Suspend {
             ticks: u32_value(fields.take("ticks")?, "field `ticks`")?,
+            next: usize_value(fields.take("next")?, "field `next`")?,
+        },
+        "wait_until" => Terminator::WaitUntil {
+            condition: condition_value(fields.take("condition")?, "field `condition`")?,
+            next: usize_value(fields.take("next")?, "field `next`")?,
+            site: u32_value(fields.take("site")?, "field `site`")?,
+        },
+        "await_call" => Terminator::AwaitCall {
+            function: fields.take_string("function")?,
+            namespace: fields
+                .take_optional_string_default("namespace")?
+                .unwrap_or_default(),
+            public_name: fields.take_optional_string_default("public_name")?,
+            arguments: call_arguments_value(fields.take("arguments")?, "field `arguments`")?,
+            result: await_result_value(fields.take("result")?, "field `result`")?,
+            next: usize_value(fields.take("next")?, "field `next`")?,
+        },
+        "await_task" => Terminator::AwaitTask {
+            task: expression_value(fields.take("task")?, "field `task`")?,
+            result: await_result_value(fields.take("result")?, "field `result`")?,
             next: usize_value(fields.take("next")?, "field `next`")?,
         },
         "jump" => Terminator::Jump {
@@ -2892,6 +3118,15 @@ fn checked_type_value(value: Value, context: &str) -> Result<CheckedType, String
     match name.as_str() {
         "type_int" if argument_count == 0 => Ok(CheckedType::Int),
         "type_bool" if argument_count == 0 => Ok(CheckedType::Bool),
+        "type_task" if argument_count == 1 => {
+            Ok(CheckedType::Task(Some(Box::new(checked_type_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| format!("missing task result type in {context}"))?,
+                context,
+            )?))))
+        }
+        "type_task_void" if argument_count == 0 => Ok(CheckedType::Task(None)),
         "type_enum" if argument_count == 1 => Ok(CheckedType::Enum(string_value(
             arguments.next().unwrap_or(Value::None),
             context,
@@ -2916,6 +3151,21 @@ fn optional_checked_type_value(value: Value, context: &str) -> Result<Option<Che
     match value {
         Value::None => Ok(None),
         other => checked_type_value(other, context).map(Some),
+    }
+}
+
+fn await_result_value(value: Value, context: &str) -> Result<Option<crate::AwaitResult>, String> {
+    match value {
+        Value::None => Ok(None),
+        Value::Call { name, arguments } if name == "await_result" && arguments.len() == 2 => {
+            let mut arguments = arguments.into_iter();
+            let slot = u32_value(arguments.next().unwrap_or(Value::None), context)?;
+            let ty = checked_type_value(arguments.next().unwrap_or(Value::None), context)?;
+            Ok(Some(crate::AwaitResult { slot, ty }))
+        }
+        _ => Err(format!(
+            "expected `none` or `await_result(slot, type)` for {context}"
+        )),
     }
 }
 

@@ -8,6 +8,7 @@ The suites are:
 - `recursion` builds `probe_recursion.bsl` and runs `probe:main` to verify direct and mutual recursion, method and associated-function recursion, generic and trait method recursion, aggregate return recursion, the default depth limit boundary, and calls from an execute block.
 - `matrix` builds `probe_matrix.bsl` and runs `probe:main` to verify compile-time execute matrix ordering, sorting, deduplication, cartesian expansion, dimension and selector matrices, empty lists, and block-search matrix compatibility.
 - `failure` builds `probe_runtime_failure.bsl` with `--max-recursion-depth 8`, then runs separate public entry functions to verify the depth boundary, recursion overflow, array index out of bounds, invalid enum casts, synchronous entry stop, failure cleanup (`bs:__frames frames` is `{}`), root-cause suppression, the frozen `[bsc] runtime failure: ...` feedback text, and recovery through a later public entry.
+- `async` builds `probe_async.bsl` with `--max-concurrent-tasks 2` and verifies explicit `async fn main`, immediate `spawn`, repeated `await`, scheduler order relative to tick hooks and among spawned tasks, same-tick `wait` and `wait_until` resume, next-tick resume for tasks spawned mid-tick, execution context capture, sync hook task spawning, async methods/generics/traits/overloads, nested Task struct and array results, result retention and task slot cleanup, cooperative cancellation and propagation, and the `task-cancelled` and `task-limit` failure reports.
 
 Run one target from the repository root:
 
@@ -15,7 +16,7 @@ Run one target from the repository root:
 python tests/probes/run_probe.py --version 1.20.1
 ```
 
-Run every selectable target and suite (including the matrix suite):
+Run every selectable target and suite (including the matrix and async suites):
 
 ```text
 python tests/probes/run_probe.py --all --suite all

@@ -284,7 +284,7 @@ fn build_writes_owned_pack_files_and_summary() {
     assert_eq!(summary["kind"], "summary");
     assert_eq!(summary["command"], "build");
     assert_eq!(summary["ok"], true);
-    assert_eq!(summary["artifacts"].as_array().map(Vec::len), Some(7));
+    assert_eq!(summary["artifacts"].as_array().map(Vec::len), Some(49));
     assert_eq!(summary["entry"], "data/say-some/functions/main.mcfunction");
     let expected_root = std::path::absolute(&out).unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(summary["outputRoot"], argument(&expected_root));
@@ -292,8 +292,11 @@ fn build_writes_owned_pack_files_and_summary() {
     assert!(out.join(".bsc-pack.json").is_file());
     let main_path = out.join("data/say-some/functions/main.mcfunction");
     let main_contents = fs::read_to_string(&main_path).unwrap();
-    assert!(main_contents.contains("tellraw @a {\"text\":\"hi\"}"));
+    let body_path = out.join("data/say-some/functions/__bs/async/main/0.mcfunction");
+    let body_contents = fs::read_to_string(&body_path).unwrap();
+    assert!(body_contents.contains("tellraw @a {\"text\":\"hi\"}"));
     assert!(!main_contents.contains("manifest"));
+    assert!(!body_contents.contains("manifest"));
 
     // A generated file is replaced by a rebuild, while foreign files are
     // rejected by the ownership check in a separate test.
@@ -405,7 +408,7 @@ fn failed_build_preserves_the_previous_pack() {
     assert_eq!(second.status.code(), Some(1));
     let lines = json_lines(&second.stdout);
     assert_eq!(lines.len(), 2);
-    assert_eq!(lines[0]["code"], "BSL3202");
+    assert_eq!(lines[0]["code"], "BSL3103");
     assert_eq!(lines[1]["ok"], false);
     assert_eq!(fs::read_to_string(&main_path).unwrap(), before);
     assert!(out.join(".bsc-pack.json").is_file());
@@ -2025,6 +2028,217 @@ fn invalid_max_recursion_depth_values_are_rejected() {
     assert_eq!(configured.status.code(), Some(2));
     assert!(
         text(&configured.stderr).contains("`max_recursion_depth` must be a positive integer"),
+        "{}",
+        text(&configured.stderr)
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn max_concurrent_tasks_flows_through_config_cli_ir_and_manifest() {
+    let temp = TempDir::new("concurrent-tasks");
+    let source = "namespace taskscli;\nasync fn work() -> Int { return 1; }\nasync fn main() { let t = spawn work(); let v = await t; }\n";
+    fs::write(temp.path().join("tasks.bsl"), source).unwrap();
+
+    let emitted = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "tasks.bsl",
+            "--max-concurrent-tasks",
+            "3",
+            "--emit-ir",
+            "--output",
+            "ir",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(emitted.status.success(), "{}", text(&emitted.stderr));
+    let ir = fs::read_to_string(temp.path().join("ir/tasks.bslir")).unwrap();
+    assert!(
+        ir.contains(
+            "limits max_recursion_depth=64 max_concurrent_tasks=3 max_matrix_expansion=4096\n"
+        ),
+        "{ir}"
+    );
+    assert!(ir.contains("spawn slot="), "{ir}");
+
+    let built = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "tasks.bsl",
+            "--max-concurrent-tasks",
+            "5",
+            "--output",
+            "pack",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(temp.path().join("pack/.bsc-pack.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["limits"]["max_concurrent_tasks"], 5);
+    assert_eq!(manifest["limits"]["max_recursion_depth"], 64);
+    assert_eq!(manifest["limits"]["max_matrix_expansion"], 4096);
+    let snapshot = directory_snapshot(&temp.path().join("pack"));
+    let functions: String = snapshot
+        .iter()
+        .filter(|(path, _)| path.ends_with(".mcfunction"))
+        .map(|(_, contents)| String::from_utf8_lossy(contents).into_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        functions.contains("matches 5.. run function taskscli:__bs/fail/task_limit"),
+        "{functions}"
+    );
+
+    fs::write(
+        temp.path().join("backslash.json"),
+        "{\n  \"source\": \"tasks.bsl\",\n  \"output\": \"configured\",\n  \"max_concurrent_tasks\": 7\n}\n",
+    )
+    .unwrap();
+    let configured = run_bsc(Some(temp.path()), &["build", "--no-log"], None);
+    assert!(configured.status.success(), "{}", text(&configured.stderr));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(temp.path().join("configured/.bsc-pack.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["limits"]["max_concurrent_tasks"], 7);
+    let snapshot = directory_snapshot(&temp.path().join("configured"));
+    let functions: String = snapshot
+        .iter()
+        .filter(|(path, _)| path.ends_with(".mcfunction"))
+        .map(|(_, contents)| String::from_utf8_lossy(contents).into_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        functions.contains("matches 7.. run function taskscli:__bs/fail/task_limit"),
+        "{functions}"
+    );
+
+    let overridden = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "tasks.bsl",
+            "--max-concurrent-tasks",
+            "9",
+            "--output",
+            "override",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(overridden.status.success(), "{}", text(&overridden.stderr));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(temp.path().join("override/.bsc-pack.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["limits"]["max_concurrent_tasks"], 9);
+
+    fs::remove_file(temp.path().join("backslash.json")).unwrap();
+    let from_ir = run_bsc(
+        Some(temp.path()),
+        &["build", "ir/tasks.bslir", "--output", "from-ir", "--no-log"],
+        None,
+    );
+    assert!(from_ir.status.success(), "{}", text(&from_ir.stderr));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(temp.path().join("from-ir/.bsc-pack.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["limits"]["max_concurrent_tasks"], 3);
+    let overridden_ir = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "ir/tasks.bslir",
+            "--max-concurrent-tasks",
+            "4",
+            "--output",
+            "from-ir-override",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(
+        overridden_ir.status.success(),
+        "{}",
+        text(&overridden_ir.stderr)
+    );
+    let manifest: Value = serde_json::from_slice(
+        &fs::read(temp.path().join("from-ir-override/.bsc-pack.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(manifest["limits"]["max_concurrent_tasks"], 4);
+    let snapshot = directory_snapshot(&temp.path().join("from-ir-override"));
+    let functions: String = snapshot
+        .iter()
+        .filter(|(path, _)| path.ends_with(".mcfunction"))
+        .map(|(_, contents)| String::from_utf8_lossy(contents).into_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        functions.contains("matches 4.. run function taskscli:__bs/fail/task_limit"),
+        "{functions}"
+    );
+}
+
+#[test]
+fn invalid_max_concurrent_tasks_values_are_rejected() {
+    let temp = TempDir::new("concurrent-tasks-invalid");
+    fs::write(
+        temp.path().join("tasks.bsl"),
+        "namespace tasksbad;\nasync fn main() {}\n",
+    )
+    .unwrap();
+    for value in ["0", "abc", "1.5"] {
+        let build = run_bsc(
+            Some(temp.path()),
+            &[
+                "build",
+                "tasks.bsl",
+                "--max-concurrent-tasks",
+                value,
+                "--no-log",
+            ],
+            None,
+        );
+        assert_eq!(build.status.code(), Some(2), "{value}");
+        let stderr = text(&build.stderr);
+        assert!(
+            stderr.contains("`--max-concurrent-tasks` expects a positive integer"),
+            "{stderr}"
+        );
+        let check = run_bsc(
+            Some(temp.path()),
+            &[
+                "check",
+                "tasks.bsl",
+                "--max-concurrent-tasks",
+                value,
+                "--no-log",
+            ],
+            None,
+        );
+        assert_eq!(check.status.code(), Some(2), "{value}");
+        let direct = run_bsc(
+            Some(temp.path()),
+            &["tasks.bsl", "--max-concurrent-tasks", value, "--no-log"],
+            None,
+        );
+        assert_eq!(direct.status.code(), Some(2), "{value}");
+    }
+    fs::write(
+        temp.path().join("backslash.json"),
+        "{\n  \"source\": \"tasks.bsl\",\n  \"max_concurrent_tasks\": 0\n}\n",
+    )
+    .unwrap();
+    let configured = run_bsc(Some(temp.path()), &["build", "--no-log"], None);
+    assert_eq!(configured.status.code(), Some(2));
+    assert!(
+        text(&configured.stderr).contains("`max_concurrent_tasks` must be a positive integer"),
         "{}",
         text(&configured.stderr)
     );

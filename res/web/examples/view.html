@@ -119,6 +119,8 @@
         "if",
         "else",
         "while",
+        "async",
+        "spawn",
         "await",
         "return",
         "execute",
@@ -132,7 +134,7 @@
         "true",
         "false",
       ]);
-      const TYPES = new Set(["Int", "Void", "Bool", "String", "Long", "Float"]);
+      const TYPES = new Set(["Int", "Void", "Bool", "Array", "Task", "Selector", "Text", "NbtPath", "Position", "Self"]);
       const TOKEN_RE =
         /(\/\/[^\n]*)|("(?:\\[\s\S]|[^\\"\n])*")|(@[a-z])|(\b\d+(?:\.\d+)?\b)|(\b[A-Za-z_][A-Za-z0-9_]*\b)|(=>|->|&&|\|\||[+\-*/=!<>]=?)|([{}()\[\];,.:?])|(\s+)|([^\s])/g;
 

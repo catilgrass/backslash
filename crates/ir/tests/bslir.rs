@@ -300,6 +300,82 @@ fn bslir_roundtrips_non_default_v3_limits() {
 }
 
 #[test]
+fn bslir_roundtrips_async_tasks_and_legacy_async_inference() {
+    let program = lower_source(
+        "\
+namespace asyncdoc;
+use std.time;
+fn helper() {}
+async fn ticker(n: Int) -> Int {
+    let done = n > 0;
+    await wait_until(done);
+    await wait(1);
+    return n;
+}
+async fn main() {
+    let t = spawn ticker(1);
+    let v = await t;
+    let w = await ticker(v);
+    t.cancel();
+}",
+    );
+    let encoded = canonical_ir(&program);
+    assert!(encoded.contains("async=true"), "{encoded}");
+    assert!(encoded.contains("async=false"), "{encoded}");
+    assert!(encoded.contains("type_task("), "{encoded}");
+    assert!(encoded.contains("spawn slot="), "{encoded}");
+    assert!(encoded.contains("task_cancel task="), "{encoded}");
+    assert!(encoded.contains("wait_until condition="), "{encoded}");
+    assert!(encoded.contains("await_call function="), "{encoded}");
+    assert!(encoded.contains("await_task task="), "{encoded}");
+    let document = bslir::decode(&encoded).unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(document.format_version(), 3);
+    assert_eq!(document.encode(), encoded);
+    let decoded = document
+        .into_programs_for_target(TARGET)
+        .unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(decoded, vec![program]);
+
+    let legacy_program = lower_source(
+        "\
+namespace legacyasync;
+use std.time;
+async fn worker() {
+    await wait(4);
+}
+fn main() {}",
+    );
+    let v3 = canonical_ir(&legacy_program);
+    let mut without_async_fields = v3
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("async="))
+        .collect::<Vec<_>>()
+        .join("\n");
+    without_async_fields.push('\n');
+    let v2 = without_async_fields
+        .replacen("bslir 3\n", "bslir 2\n", 1)
+        .replacen(&format!("{LIMITS_LINE}\n"), "", 1);
+    let document = bslir::decode(&v2).unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(document.format_version(), 2);
+    let decoded = document
+        .into_programs_for_target(TARGET)
+        .unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(decoded.len(), 1);
+    let worker = decoded[0]
+        .functions
+        .iter()
+        .find(|function| function.name == "worker")
+        .unwrap_or_else(|| unreachable!("missing worker"));
+    assert!(worker.is_async);
+    let main = decoded[0]
+        .functions
+        .iter()
+        .find(|function| function.name == "main")
+        .unwrap_or_else(|| unreachable!("missing main"));
+    assert!(!main.is_async);
+}
+
+#[test]
 fn bslir_validates_v3_limits_metadata() {
     let canonical = canonical_ir(&minimal_program());
     let v2_with_limits = canonical.replacen("bslir 3\n", "bslir 2\n", 1);

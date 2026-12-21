@@ -6,8 +6,8 @@ use crate::ast::{
     ConstExpr, ExecuteClause, ExecuteStmt, FnDecl, HookDecl, IfStmt, ImplDecl, IntExpr, IntOp,
     LetStmt, LetTextStmt, Name, NbtExpr, ParamType, Path, PredicateExpr, ProcStmt, Program,
     RawBlock, RawBlockItem, RawCommand, RawCommandPart, ReturnStmt, SelectExpr, SelectorOperand,
-    SelectorValue, StateDecl, Stmt, StructDecl, StructFieldInit, TextExpr, TextOperand, TraitDecl,
-    TypeParamDecl, TypeRef, ValueExpr, ValueType, WhileStmt,
+    SelectorValue, SpawnStmt, StateDecl, Stmt, StructDecl, StructFieldInit, TextExpr, TextOperand,
+    TraitDecl, TypeParamDecl, TypeRef, ValueExpr, ValueType, WhileStmt,
 };
 use crate::commands;
 use crate::diagnostic::{Diagnostic, codes};
@@ -34,6 +34,10 @@ pub struct AnalyzedProgram {
     pub global_score_keys: BTreeSet<String>,
     /// Inline vanilla predicate JSON definitions in first-use order.
     pub predicate_conditions: Vec<String>,
+    /// Concrete struct declarations by canonical type name, with fields in
+    /// declaration order. Generic instantiations are included under their
+    /// instantiated canonical names.
+    pub structs: BTreeMap<String, Vec<(String, CheckedType)>>,
 }
 
 impl AnalyzedProgram {
@@ -76,6 +80,8 @@ pub struct AnalyzedHook {
     pub body: Vec<AnalyzedStmt>,
     /// Total local slots including state slots.
     pub local_count: u32,
+    /// Runtime types of all local slots in slot order.
+    pub local_types: Vec<CheckedType>,
     /// Runtime anchor slots allocated by this hook.
     pub anchor_count: u32,
     /// Source span.
@@ -284,6 +290,8 @@ pub struct AnalyzedFunction {
     pub public_name: Option<String>,
     /// Whether the function is exported at `namespace:name`.
     pub public: bool,
+    /// Whether this is an explicit `async fn`.
+    pub is_async: bool,
     /// Statements in source order.
     pub statements: Vec<AnalyzedStmt>,
     /// Number of runtime local slots allocated for this function.
@@ -292,6 +300,8 @@ pub struct AnalyzedFunction {
     pub parameter_count: u32,
     /// Runtime types of the leading parameter local slots in source order.
     pub parameter_types: Vec<CheckedType>,
+    /// Runtime types of all local slots in slot order.
+    pub local_types: Vec<CheckedType>,
     /// Number of runtime anchor slots allocated for this function.
     pub anchor_count: u32,
     /// Runtime return type, or `None` for a function without a return value.
@@ -415,6 +425,61 @@ pub enum AnalyzedStmt {
     Wait {
         /// Tick count in `1..=1_000_000`.
         ticks: u32,
+        /// Source span.
+        span: Span,
+    },
+    /// Wait until a runtime `Bool` condition first becomes true.
+    WaitUntil {
+        /// Condition re-evaluated each tick in the scheduler stage.
+        condition: AnalyzedCondition,
+        /// Source span.
+        span: Span,
+    },
+    /// Directly await an async function call in the current task chain.
+    AwaitCall {
+        /// Callee function name.
+        function: String,
+        /// Namespace that owns the callee.
+        namespace: String,
+        /// Public output name of the callee when the callee is public.
+        public_name: Option<String>,
+        /// Checked arguments in source order.
+        arguments: Vec<AnalyzedValueExpr>,
+        /// Optional local slot receiving the result.
+        result: Option<AnalyzedAwaitResult>,
+        /// Source span.
+        span: Span,
+    },
+    /// Await a `Task<T>` handle.
+    AwaitTask {
+        /// Task handle expression.
+        task: AnalyzedIntExpr,
+        /// Optional local slot receiving the result.
+        result: Option<AnalyzedAwaitResult>,
+        /// Source span.
+        span: Span,
+    },
+    /// Start an async function as a new task.
+    Spawn {
+        /// Local slot receiving the task handle.
+        slot: u32,
+        /// Callee function name.
+        function: String,
+        /// Namespace that owns the callee.
+        namespace: String,
+        /// Public output name of the callee when the callee is public.
+        public_name: Option<String>,
+        /// Checked arguments in source order.
+        arguments: Vec<AnalyzedValueExpr>,
+        /// Declared return type of the spawned async function.
+        return_type: Option<CheckedType>,
+        /// Source span.
+        span: Span,
+    },
+    /// Request cooperative cancellation of a task handle.
+    TaskCancel {
+        /// Task handle expression.
+        task: AnalyzedIntExpr,
         /// Source span.
         span: Span,
     },
@@ -587,6 +652,11 @@ impl AnalyzedStmt {
             | Self::Actionbar { span, .. }
             | Self::PlaySound { span, .. }
             | Self::Wait { span, .. }
+            | Self::WaitUntil { span, .. }
+            | Self::AwaitCall { span, .. }
+            | Self::AwaitTask { span, .. }
+            | Self::Spawn { span, .. }
+            | Self::TaskCancel { span, .. }
             | Self::Call { span, .. }
             | Self::Let { span, .. }
             | Self::Assign { span, .. }
@@ -603,6 +673,15 @@ impl AnalyzedStmt {
             | Self::AnchorDestroy { span, .. } => *span,
         }
     }
+}
+
+/// Result slot written by an awaited operation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnalyzedAwaitResult {
+    /// Local slot receiving the result.
+    pub slot: u32,
+    /// Result value type.
+    pub ty: CheckedType,
 }
 
 /// One component of a runtime mixed `tellraw` message.
@@ -1235,10 +1314,14 @@ struct Analyzer {
     top_nbt_values: BTreeMap<String, NbtValue>,
     top_nbt_state: BTreeMap<String, u8>,
     variables: BTreeMap<String, LocalVariable>,
+    local_types: BTreeMap<u32, CheckedType>,
     next_local: u32,
     current_function: String,
+    current_function_is_async: bool,
     return_type: Option<CheckedType>,
     control_depth: usize,
+    in_while_condition: bool,
+    await_prelude: Vec<AnalyzedStmt>,
     signatures: BTreeMap<String, FunctionSignature>,
     methods: BTreeMap<(String, String), Vec<MethodEntry>>,
     method_declarations: Vec<MethodDeclaration>,
@@ -1275,6 +1358,8 @@ pub fn type_identity_key(ty: &CheckedType) -> String {
         CheckedType::Bool => "Bool".to_owned(),
         CheckedType::Enum(name) | CheckedType::Struct(name) => name.clone(),
         CheckedType::Array(inner) => format!("Array<{}>", type_identity_key(inner)),
+        CheckedType::Task(Some(inner)) => format!("Task<{}>", type_identity_key(inner)),
+        CheckedType::Task(None) => "Task<Void>".to_owned(),
     }
 }
 
@@ -1296,7 +1381,7 @@ fn type_ref_name(ty: &TypeRef) -> String {
 fn is_builtin_type_name(name: &str) -> bool {
     matches!(
         name,
-        "Int" | "Bool" | "Void" | "Selector" | "Text" | "Array"
+        "Int" | "Bool" | "Void" | "Selector" | "Text" | "Array" | "Task"
     )
 }
 
@@ -1386,6 +1471,8 @@ fn method_type_key(ty: &CheckedType) -> String {
         CheckedType::Int => "Int".to_owned(),
         CheckedType::Bool => "Bool".to_owned(),
         CheckedType::Array(inner) => format!("Array<{}>", type_identity_key(inner)),
+        CheckedType::Task(Some(inner)) => format!("Task<{}>", type_identity_key(inner)),
+        CheckedType::Task(None) => "Task<Void>".to_owned(),
     }
 }
 
@@ -1733,6 +1820,9 @@ pub enum CheckedType {
     Struct(String),
     /// A runtime array with the given element type.
     Array(Box<Self>),
+    /// A runtime task handle; `None` is a task whose async function returns
+    /// `Void`.
+    Task(Option<Box<Self>>),
 }
 
 impl CheckedType {
@@ -1744,6 +1834,17 @@ impl CheckedType {
             Self::Bool => "Bool".to_owned(),
             Self::Enum(name) | Self::Struct(name) => display_type_name(name),
             Self::Array(inner) => format!("Array<{}>", inner.display()),
+            Self::Task(Some(inner)) => format!("Task<{}>", inner.display()),
+            Self::Task(None) => "Task<Void>".to_owned(),
+        }
+    }
+
+    /// Returns the awaited result type of a task handle.
+    #[must_use]
+    pub fn task_result(&self) -> Option<&Self> {
+        match self {
+            Self::Task(inner) => inner.as_deref(),
+            _ => None,
         }
     }
 
@@ -1761,7 +1862,7 @@ impl CheckedType {
     /// Returns whether this type is represented by one scalar scoreboard value.
     #[must_use]
     pub const fn is_scalar(&self) -> bool {
-        matches!(self, Self::Int | Self::Bool | Self::Enum(_))
+        matches!(self, Self::Int | Self::Bool | Self::Enum(_) | Self::Task(_))
     }
 }
 
@@ -1911,6 +2012,7 @@ enum StructAccess {
 
 #[derive(Clone, Debug)]
 struct FunctionSignature {
+    is_async: bool,
     parameter_types: Vec<SignatureParameter>,
     return_type: Option<CheckedType>,
     template: bool,
@@ -2047,7 +2149,7 @@ const fn call_value_expression(
     span: Span,
 ) -> AnalyzedValueExpr {
     match return_type {
-        CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) => {
+        CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) | CheckedType::Task(_) => {
             AnalyzedValueExpr::Scalar(AnalyzedIntExpr::Call {
                 function,
                 namespace,
@@ -2070,6 +2172,27 @@ const fn call_value_expression(
             arguments,
             span,
         }),
+    }
+}
+
+const fn value_from_slot(slot: u32, ty: &CheckedType) -> AnalyzedValueExpr {
+    match ty {
+        CheckedType::Struct(_) => AnalyzedValueExpr::Struct(AnalyzedStructExpr::Local(slot)),
+        CheckedType::Array(_) => AnalyzedValueExpr::Array(AnalyzedArrayExpr::Local(slot)),
+        CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) | CheckedType::Task(_) => {
+            AnalyzedValueExpr::Scalar(AnalyzedIntExpr::Local(slot))
+        }
+    }
+}
+
+fn condition_from_bool_value(value: AnalyzedIntExpr) -> AnalyzedCondition {
+    match value {
+        AnalyzedIntExpr::Literal(value) => AnalyzedCondition::Bool(value != 0),
+        other => AnalyzedCondition::Compare {
+            op: CompareOp::Eq,
+            left: other,
+            right: AnalyzedIntExpr::Literal(1),
+        },
     }
 }
 
@@ -2327,6 +2450,8 @@ fn public_type_token(ty: &CheckedType) -> String {
             format!("s_{}", sanitize_public_type_name(&display_type_name(name)))
         }
         CheckedType::Array(inner) => format!("array_{}", public_type_token(inner)),
+        CheckedType::Task(Some(inner)) => format!("task_{}", public_type_token(inner)),
+        CheckedType::Task(None) => "task_void".to_owned(),
     }
 }
 
@@ -2375,6 +2500,7 @@ struct TemplateBodyScan<'a> {
     caller: &'a str,
     edges: Vec<CallEdge>,
     await_span: Option<Span>,
+    spawn_span: Option<Span>,
 }
 
 impl<'a> TemplateBodyScan<'a> {
@@ -2384,6 +2510,7 @@ impl<'a> TemplateBodyScan<'a> {
             caller,
             edges: Vec::new(),
             await_span: None,
+            spawn_span: None,
         }
     }
 
@@ -2399,7 +2526,13 @@ impl<'a> TemplateBodyScan<'a> {
                 if self.await_span.is_none() {
                     self.await_span = Some(statement.span);
                 }
-                self.scan_int_expr(&statement.ticks);
+                self.scan_value_expr(&statement.value);
+            }
+            Stmt::Spawn(statement) => {
+                if self.spawn_span.is_none() {
+                    self.spawn_span = Some(statement.span);
+                }
+                self.scan_int_expr(&statement.value);
             }
             Stmt::Call(statement) => {
                 self.record_call(&statement.callee, statement.span);
@@ -2535,6 +2668,21 @@ impl<'a> TemplateBodyScan<'a> {
 
     fn scan_int_expr(&mut self, expression: &IntExpr) {
         match expression {
+            IntExpr::Await { value, span } => {
+                if self.await_span.is_none() {
+                    self.await_span = Some(*span);
+                }
+                self.scan_int_expr(value);
+            }
+            IntExpr::Spawn {
+                callee, args, span, ..
+            } => {
+                if self.spawn_span.is_none() {
+                    self.spawn_span = Some(*span);
+                }
+                self.record_call(callee, *span);
+                self.scan_call_args(args);
+            }
             IntExpr::Call {
                 callee, args, span, ..
             } => {
@@ -2888,10 +3036,14 @@ impl Analyzer {
             top_nbt_values: BTreeMap::new(),
             top_nbt_state: BTreeMap::new(),
             variables: BTreeMap::new(),
+            local_types: BTreeMap::new(),
             next_local: 0,
             current_function: String::new(),
+            current_function_is_async: false,
             return_type: None,
             control_depth: 0,
+            in_while_condition: false,
+            await_prelude: Vec::new(),
             signatures: BTreeMap::new(),
             methods: BTreeMap::new(),
             method_declarations: Vec::new(),
@@ -3059,6 +3211,19 @@ impl Analyzer {
         self.pending_generic_functions.clear();
         self.generic_analysis_stack.clear();
         functions.extend(std::mem::take(&mut self.generated_functions));
+        let structs = self
+            .structs
+            .iter()
+            .map(|(name, info)| {
+                (
+                    name.clone(),
+                    info.fields
+                        .iter()
+                        .map(|field| (field.name.clone(), field.ty.clone()))
+                        .collect(),
+                )
+            })
+            .collect();
         let analyzed = if self.diagnostics.is_empty() {
             namespace.map(|namespace| AnalyzedProgram {
                 namespace,
@@ -3068,6 +3233,7 @@ impl Analyzer {
                 location_score_keys: std::mem::take(&mut self.location_score_keys),
                 global_score_keys: std::mem::take(&mut self.global_score_keys),
                 predicate_conditions: std::mem::take(&mut self.predicate_conditions),
+                structs,
             })
         } else {
             None
@@ -3153,6 +3319,15 @@ impl Analyzer {
         let mut groups: BTreeMap<(String, String), Vec<(usize, String)>> = BTreeMap::new();
         for (index, (function, canonical_name)) in functions.iter().zip(canonical_names).enumerate()
         {
+            if function.public && function.is_async {
+                self.error(
+                    codes::UNSUPPORTED,
+                    "name",
+                    function.span,
+                    "async functions cannot be `pub`; use `export` to share an async function",
+                );
+                continue;
+            }
             if !function.public
                 || function_is_template(function)
                 || !function.type_params.is_empty()
@@ -3249,11 +3424,16 @@ impl Analyzer {
             signatures.insert(
                 canonical_name.clone(),
                 FunctionSignature {
+                    is_async: function.is_async,
                     parameter_types,
                     return_type,
                     template: function_is_template(function),
                     namespace: canonical_namespace(canonical_name, root_namespace),
-                    public_name: public_output_name(&function.name.text, function.public),
+                    public_name: if function.public && !function.is_async {
+                        public_output_name(&function.name.text, function.public)
+                    } else {
+                        None
+                    },
                 },
             );
         }
@@ -3278,7 +3458,15 @@ impl Analyzer {
                 continue;
             }
             let source_name = source_function_name_from_group(&function.name.text);
-            let invalid = function.public || function.name.text == "main";
+            let invalid = function.public || function.name.text == "main" || function.is_async;
+            if function.is_async {
+                self.error(
+                    codes::UNSUPPORTED,
+                    "type",
+                    function.span,
+                    format!("template function `{source_name}` cannot be declared `async`"),
+                );
+            }
             if function.public {
                 self.error(
                     codes::UNSUPPORTED,
@@ -3322,6 +3510,15 @@ impl Analyzer {
                     "type",
                     span,
                     "template functions cannot contain `await`",
+                );
+                self.invalid_templates.insert(canonical_name.clone());
+            }
+            if let Some(span) = scan.spawn_span {
+                self.error(
+                    codes::UNSUPPORTED,
+                    "type",
+                    span,
+                    "template functions cannot contain `spawn`",
                 );
                 self.invalid_templates.insert(canonical_name.clone());
             }
@@ -4322,9 +4519,11 @@ impl Analyzer {
             CheckedType::Array(inner) if through_arrays => {
                 self.type_reaches_struct(inner, target, through_arrays, visited)
             }
-            CheckedType::Array(_) | CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) => {
-                false
-            }
+            CheckedType::Array(_)
+            | CheckedType::Int
+            | CheckedType::Bool
+            | CheckedType::Enum(_)
+            | CheckedType::Task(_) => false,
         }
     }
 
@@ -4348,7 +4547,10 @@ impl Analyzer {
                 CheckedType::Struct(child) => {
                     self.collect_struct_leaves(child, &path, leaves);
                 }
-                CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) => leaves.push(path),
+                CheckedType::Int
+                | CheckedType::Bool
+                | CheckedType::Enum(_)
+                | CheckedType::Task(_) => leaves.push(path),
                 CheckedType::Array(_) => {}
             }
         }
@@ -4367,6 +4569,7 @@ impl Analyzer {
             CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) => {
                 Some(AnalyzedCompareShape::Scalar)
             }
+            CheckedType::Task(_) => None,
             CheckedType::Struct(name) => {
                 if stack.contains(name) {
                     return Some(AnalyzedCompareShape::StructRef(name.clone()));
@@ -4577,11 +4780,15 @@ impl Analyzer {
         self.local_selectors.clear();
         self.local_nbt.clear();
         self.variables.clear();
+        self.local_types.clear();
         self.next_local = 0;
         self.anchors.clear();
         self.next_anchor = 0;
         self.current_function.clear();
         self.current_function.push_str(canonical_name);
+        self.current_function_is_async = function.is_async;
+        self.in_while_condition = false;
+        self.await_prelude.clear();
         self.namespace = canonical_namespace(canonical_name, root_namespace);
         self.definition_namespace.clone_from(&self.namespace);
         if let Some(imports) = self.declaration_imports_for(canonical_name) {
@@ -4602,6 +4809,7 @@ impl Analyzer {
         if let Some(receiver_type) = receiver_type {
             let slot = self.next_local;
             self.next_local += 1;
+            self.local_types.insert(slot, receiver_type.clone());
             self.variables.insert(
                 "self".to_owned(),
                 LocalVariable {
@@ -4639,14 +4847,27 @@ impl Analyzer {
                 .cloned()
                 .or_else(|| canonical_public_name(canonical_name, function.public)),
             public: function.public,
+            is_async: function.is_async,
             statements,
             local_count: self.next_local,
             parameter_count: u32::try_from(parameter_types.len()).unwrap_or(u32::MAX),
             parameter_types,
+            local_types: self.collect_local_types(),
             anchor_count: self.next_anchor,
             return_type: self.return_type.clone(),
             span: function.span,
         })
+    }
+
+    fn collect_local_types(&self) -> Vec<CheckedType> {
+        (0..self.next_local)
+            .map(|slot| {
+                self.local_types
+                    .get(&slot)
+                    .cloned()
+                    .unwrap_or(CheckedType::Int)
+            })
+            .collect()
     }
 
     fn type_base_name(&self, name: &str) -> String {
@@ -4911,6 +5132,19 @@ impl Analyzer {
         impl_method: &FnDecl,
         target_ref: &TypeRef,
     ) -> bool {
+        if trait_method.is_async != impl_method.is_async {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                impl_method.span,
+                format!(
+                    "method `{}` must match the async marker of trait `{}`",
+                    impl_method.name.text,
+                    display_type_name(&entry.trait_name)
+                ),
+            );
+            return false;
+        }
         if trait_method.receiver.is_some() != impl_method.receiver.is_some() {
             self.error(
                 codes::INVALID_ARGUMENT,
@@ -5535,6 +5769,7 @@ impl Analyzer {
             self.signatures.insert(
                 canonical_name.clone(),
                 FunctionSignature {
+                    is_async: method.is_async,
                     parameter_types,
                     return_type,
                     template: false,
@@ -5813,7 +6048,10 @@ impl Analyzer {
             };
             let type_name = match &receiver_type {
                 CheckedType::Struct(name) | CheckedType::Enum(name) => name.clone(),
-                CheckedType::Int | CheckedType::Bool | CheckedType::Array(_) => {
+                CheckedType::Int
+                | CheckedType::Bool
+                | CheckedType::Array(_)
+                | CheckedType::Task(_) => {
                     self.error(
                         codes::UNSUPPORTED,
                         "type",
@@ -5960,6 +6198,7 @@ impl Analyzer {
                 self.signatures.insert(
                     canonical_name.clone(),
                     FunctionSignature {
+                        is_async: method.is_async,
                         parameter_types,
                         return_type,
                         template: false,
@@ -6037,6 +6276,7 @@ impl Analyzer {
             }
             let slot = self.next_local;
             self.next_local += 1;
+            self.local_types.insert(slot, parameter_type.clone());
             self.variables.insert(
                 name.to_owned(),
                 LocalVariable {
@@ -6054,6 +6294,8 @@ impl Analyzer {
     ) -> Vec<AnalyzedStmt> {
         let mut checked = Vec::new();
         for statement in statements {
+            let prelude_start = self.await_prelude.len();
+            let before = checked.len();
             match statement {
                 Stmt::Const(declaration) => self.check_local_constant(declaration, declared),
                 Stmt::Let(statement) => {
@@ -6070,17 +6312,10 @@ impl Analyzer {
                     }
                 }
                 Stmt::Await(await_statement) => {
-                    if self.current_function != "main" {
-                        self.error(
-                            codes::INVALID_AWAIT,
-                            "type",
-                            await_statement.span,
-                            "`await` is only allowed in `fn main()` in v0.1",
-                        );
-                    }
-                    if let Some(statement) = self.check_await(await_statement) {
-                        checked.push(statement);
-                    }
+                    self.check_await_statement(await_statement);
+                }
+                Stmt::Spawn(spawn_statement) => {
+                    self.check_spawn_statement(spawn_statement);
                 }
                 Stmt::Call(call) => {
                     let caller = self.current_function.clone();
@@ -6123,10 +6358,15 @@ impl Analyzer {
                     );
                 }
             }
+            let added = checked.split_off(before);
+            let preludes: Vec<AnalyzedStmt> = self.await_prelude.drain(prelude_start..).collect();
+            checked.extend(preludes);
+            checked.extend(added);
         }
         checked
     }
 
+    #[allow(clippy::too_many_lines)]
     fn check_hook(
         &mut self,
         hook: &HookDecl,
@@ -6149,11 +6389,15 @@ impl Analyzer {
         let saved_nbt = self.local_nbt.clone();
         let saved_anchors = self.anchors.clone();
         let saved_next_local = self.next_local;
+        let saved_local_types = std::mem::take(&mut self.local_types);
         let saved_next_anchor = self.next_anchor;
         let saved_current_function = self.current_function.clone();
         let saved_return_type = self.return_type.clone();
         let saved_control_depth = self.control_depth;
         let saved_in_execute_block = self.in_execute_block;
+        let saved_current_function_is_async = self.current_function_is_async;
+        let saved_in_while_condition = self.in_while_condition;
+        let saved_await_prelude = std::mem::take(&mut self.await_prelude);
         let saved_hook_self_available = self.hook_self_available;
         let saved_hook_entity_bindings = self.hook_entity_bindings.clone();
         self.local_constants.clear();
@@ -6168,6 +6412,8 @@ impl Analyzer {
         self.return_type = None;
         self.control_depth = 0;
         self.in_execute_block = false;
+        self.current_function_is_async = false;
+        self.in_while_condition = false;
         self.hook_self_available = event != "tick";
         self.hook_entity_bindings.clear();
         if let Some(binding) = hook.bindings.first()
@@ -6198,6 +6444,7 @@ impl Analyzer {
         }
         let body = self.check_statements(&hook.body.statements[first_body..], declared);
         let local_count = self.next_local;
+        let local_types = self.collect_local_types();
         let anchor_count = self.next_anchor;
         self.variables = saved_variables;
         self.local_constants = saved_constants;
@@ -6206,11 +6453,15 @@ impl Analyzer {
         self.local_nbt = saved_nbt;
         self.anchors = saved_anchors;
         self.next_local = saved_next_local;
+        self.local_types = saved_local_types;
         self.next_anchor = saved_next_anchor;
         self.current_function = saved_current_function;
         self.return_type = saved_return_type;
         self.control_depth = saved_control_depth;
         self.in_execute_block = saved_in_execute_block;
+        self.current_function_is_async = saved_current_function_is_async;
+        self.in_while_condition = saved_in_while_condition;
+        self.await_prelude = saved_await_prelude;
         self.hook_self_available = saved_hook_self_available;
         self.hook_entity_bindings = saved_hook_entity_bindings;
         Some(AnalyzedHook {
@@ -6224,6 +6475,7 @@ impl Analyzer {
             states,
             body,
             local_count,
+            local_types,
             anchor_count,
             span: hook.span,
         })
@@ -6603,7 +6855,11 @@ impl Analyzer {
         statement: &WhileStmt,
         declared: &BTreeMap<String, bool>,
     ) -> Option<AnalyzedStmt> {
-        let condition = self.analyze_condition(&statement.condition)?;
+        let saved_in_while_condition = self.in_while_condition;
+        self.in_while_condition = true;
+        let condition = self.analyze_condition(&statement.condition);
+        self.in_while_condition = saved_in_while_condition;
+        let condition = condition?;
         let outer_variables = self.variables.clone();
         let outer_constants = self.local_constants.clone();
         let outer_texts = self.local_texts.clone();
@@ -6915,11 +7171,15 @@ impl Analyzer {
         let saved_nbt = self.local_nbt.clone();
         let saved_anchors = self.anchors.clone();
         let saved_next_local = self.next_local;
+        let saved_local_types = std::mem::take(&mut self.local_types);
         let saved_next_anchor = self.next_anchor;
         let saved_current_function = self.current_function.clone();
         let saved_return_type = self.return_type.clone();
         let saved_control_depth = self.control_depth;
         let saved_in_execute_block = self.in_execute_block;
+        let saved_current_function_is_async = self.current_function_is_async;
+        let saved_in_while_condition = self.in_while_condition;
+        let saved_await_prelude = std::mem::take(&mut self.await_prelude);
         self.variables.clear();
         self.anchors.clear();
         self.next_local = 0;
@@ -6928,18 +7188,23 @@ impl Analyzer {
         self.return_type = None;
         self.control_depth = 0;
         self.in_execute_block = true;
+        self.current_function_is_async = false;
+        self.in_while_condition = false;
         let body = self.check_statements(&statement.body.statements, declared);
         let local_count = self.next_local;
+        let local_types = self.collect_local_types();
         let anchor_count = self.next_anchor;
         self.generated_functions.push(AnalyzedFunction {
             name: function.clone(),
             namespace: self.namespace.clone(),
             public_name: None,
             public: false,
+            is_async: false,
             statements: body,
             local_count,
             parameter_count: 0,
             parameter_types: Vec::new(),
+            local_types,
             anchor_count,
             return_type: None,
             span: statement.span,
@@ -6951,11 +7216,15 @@ impl Analyzer {
         self.local_nbt = saved_nbt;
         self.anchors = saved_anchors;
         self.next_local = saved_next_local;
+        self.local_types = saved_local_types;
         self.next_anchor = saved_next_anchor;
         self.current_function = saved_current_function;
         self.return_type = saved_return_type;
         self.control_depth = saved_control_depth;
         self.in_execute_block = saved_in_execute_block;
+        self.current_function_is_async = saved_current_function_is_async;
+        self.in_while_condition = saved_in_while_condition;
+        self.await_prelude = saved_await_prelude;
 
         if is_matrix {
             let mut branches = Vec::with_capacity(combinations.len());
@@ -7698,6 +7967,8 @@ impl Analyzer {
             | IntExpr::BoolLiteral { .. }
             | IntExpr::EnumVariant { .. }
             | IntExpr::StructLiteral { .. }
+            | IntExpr::Await { .. }
+            | IntExpr::Spawn { .. }
             | IntExpr::Call { .. }
             | IntExpr::AssociatedCall { .. }
             | IntExpr::EntityNbtInt { .. }
@@ -7779,6 +8050,15 @@ impl Analyzer {
                     left_type.display(),
                     right_type.display()
                 ),
+            );
+            return None;
+        }
+        if self.type_contains_task(&left_type) {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                span,
+                "values containing `Task` handles do not support `==` or `!=`",
             );
             return None;
         }
@@ -7970,6 +8250,26 @@ impl Analyzer {
                 .resolve_enum_variant_discriminant(path, variant, type_args, None)
                 .map(|(value, ty)| (AnalyzedIntExpr::Literal(value), ty)),
             IntExpr::Cast { value, ty, span } => self.analyze_cast(value, ty, *span),
+            IntExpr::Await { value, span } => {
+                let (value, ty) = self.analyze_await_expression(value, *span, true)??;
+                let (scalar, ty) = self.expect_scalar_value(value, ty, *span)?;
+                Some((scalar, ty))
+            }
+            IntExpr::Spawn {
+                callee,
+                type_args,
+                method_type_args,
+                args,
+                associated,
+                span,
+            } => self.analyze_spawn_expression(
+                callee,
+                type_args,
+                method_type_args,
+                args,
+                *associated,
+                *span,
+            ),
             IntExpr::Constant(path) => {
                 if path
                     .segments
@@ -8679,6 +8979,26 @@ impl Analyzer {
                 )
             }
             TypeRef::Generic { path, args } => {
+                if path.segments.len() == 1 && path.segments[0].text == "Task" {
+                    if args.len() != 1 {
+                        self.error(
+                            codes::INVALID_ARGUMENT,
+                            "type",
+                            path.span,
+                            "`Task` requires one result type argument: write `Task<T>` or `Task<Void>`",
+                        );
+                        return None;
+                    }
+                    if matches!(
+                        &args[0],
+                        TypeRef::Named(void)
+                            if void.segments.len() == 1 && void.segments[0].text == "Void"
+                    ) {
+                        return Some(CheckedType::Task(None));
+                    }
+                    let inner = self.resolve_type_ref_with(&args[0], bindings)?;
+                    return Some(CheckedType::Task(Some(Box::new(inner))));
+                }
                 let mut resolved = Vec::with_capacity(args.len());
                 for argument in args {
                     resolved.push(self.resolve_type_ref_with(argument, bindings)?);
@@ -8786,6 +9106,15 @@ impl Analyzer {
                         "type",
                         path.span,
                         "`Array` requires an element type: write `Array<T>`",
+                    );
+                    return None;
+                }
+                "Task" => {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        path.span,
+                        "`Task` requires a result type: write `Task<T>` or `Task<Void>`",
                     );
                     return None;
                 }
@@ -9022,7 +9351,10 @@ impl Analyzer {
         match ty {
             CheckedType::Bool => Some(vec![0, 1]),
             CheckedType::Enum(name) => self.enums.get(name).map(|info| info.discriminants.clone()),
-            CheckedType::Int | CheckedType::Struct(_) | CheckedType::Array(_) => None,
+            CheckedType::Int
+            | CheckedType::Struct(_)
+            | CheckedType::Array(_)
+            | CheckedType::Task(_) => None,
         }
     }
 
@@ -9258,15 +9590,16 @@ impl Analyzer {
                         },
                         ty: field.ty,
                     },
-                    CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) => {
-                        StructAccess::Scalar {
-                            value: AnalyzedIntExpr::StructField {
-                                base: Box::new(base),
-                                field: field.name,
-                            },
-                            ty: field.ty,
-                        }
-                    }
+                    CheckedType::Int
+                    | CheckedType::Bool
+                    | CheckedType::Enum(_)
+                    | CheckedType::Task(_) => StructAccess::Scalar {
+                        value: AnalyzedIntExpr::StructField {
+                            base: Box::new(base),
+                            field: field.name,
+                        },
+                        ty: field.ty,
+                    },
                 });
             }
             let CheckedType::Struct(child) = field.ty else {
@@ -9657,6 +9990,14 @@ impl Analyzer {
             }
             TypeRef::Generic { path, args } => {
                 let name = path.joined();
+                if name == "Task" {
+                    return args.len() == 1
+                        && (matches!(
+                            &args[0],
+                            TypeRef::Named(void)
+                                if void.segments.len() == 1 && void.segments[0].text == "Void"
+                        ) || self.type_ref_resolvable(&args[0], bindings));
+                }
                 (self.generic_structs.contains_key(&name) || self.generic_enums.contains_key(&name))
                     && args
                         .iter()
@@ -9687,6 +10028,25 @@ impl Analyzer {
             }
             TypeRef::Generic { path, args } => {
                 let base = path.joined();
+                if base == "Task" {
+                    let CheckedType::Task(actual_inner) = actual else {
+                        return false;
+                    };
+                    if args.len() != 1 {
+                        return false;
+                    }
+                    if matches!(
+                        &args[0],
+                        TypeRef::Named(void)
+                            if void.segments.len() == 1 && void.segments[0].text == "Void"
+                    ) {
+                        return actual_inner.is_none();
+                    }
+                    let Some(actual_inner) = actual_inner else {
+                        return false;
+                    };
+                    return self.unify_type_pattern(&args[0], actual_inner, params, bindings);
+                }
                 let actual_args = match actual {
                     CheckedType::Struct(name) => self.struct_instance_info(name),
                     CheckedType::Enum(name) => self.enum_instance_info(name),
@@ -9834,7 +10194,10 @@ impl Analyzer {
             return None;
         };
         match element {
-            ty @ (CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_)) => Some((
+            ty @ (CheckedType::Int
+            | CheckedType::Bool
+            | CheckedType::Enum(_)
+            | CheckedType::Task(_)) => Some((
                 AnalyzedValueExpr::Scalar(AnalyzedIntExpr::ArrayIndex {
                     base: Box::new(array),
                     index: Box::new(index_value),
@@ -9904,13 +10267,15 @@ impl Analyzer {
         let name = field_info.name.clone();
         let ty = field_info.ty;
         match ty.clone() {
-            CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) => Some((
-                AnalyzedValueExpr::Scalar(AnalyzedIntExpr::StructField {
-                    base: Box::new(base_struct),
-                    field: name,
-                }),
-                ty,
-            )),
+            CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) | CheckedType::Task(_) => {
+                Some((
+                    AnalyzedValueExpr::Scalar(AnalyzedIntExpr::StructField {
+                        base: Box::new(base_struct),
+                        field: name,
+                    }),
+                    ty,
+                ))
+            }
             CheckedType::Struct(_) => Some((
                 AnalyzedValueExpr::Struct(AnalyzedStructExpr::Field {
                     base: Box::new(base_struct),
@@ -9949,6 +10314,15 @@ impl Analyzer {
             }
             return self.analyze_array_method_value(receiver_value, receiver_type, method, args);
         }
+        if matches!(receiver_type, CheckedType::Task(_)) && method.text == "cancel" {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                method.span,
+                "`cancel()` returns Void and cannot be used as a value",
+            );
+            return None;
+        }
         let call_args = Self::value_args_to_call_args(args);
         let call = self.resolve_user_method_call(
             receiver_value,
@@ -9959,6 +10333,9 @@ impl Analyzer {
             method.span,
             expected_return,
         )?;
+        if !self.ensure_sync_call(&call.function, method.span) {
+            return None;
+        }
         let Some(return_type) = call.return_type else {
             self.error(
                 codes::INVALID_CALL,
@@ -10146,6 +10523,7 @@ impl Analyzer {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn analyze_value_int_expr(
         &mut self,
         expression: &IntExpr,
@@ -10153,6 +10531,10 @@ impl Analyzer {
     ) -> Option<(AnalyzedValueExpr, CheckedType)> {
         match expression {
             IntExpr::Group { inner, .. } => self.analyze_value_int_expr(inner, expected),
+            IntExpr::Await { value, span } => {
+                let (value, ty) = self.analyze_await_expression(value, *span, true)??;
+                Some((value, ty))
+            }
             IntExpr::StructLiteral { .. } => {
                 let (value, ty) = self.analyze_struct_literal(expression, expected)?;
                 Some((AnalyzedValueExpr::Struct(value), ty))
@@ -10350,6 +10732,7 @@ impl Analyzer {
         }
         let slot = self.next_local;
         self.next_local += 1;
+        self.local_types.insert(slot, expected.clone());
         self.variables
             .insert(name.to_owned(), LocalVariable { slot, ty: expected });
         Some(match value {
@@ -11164,6 +11547,7 @@ impl Analyzer {
             &template.signature_key,
         );
         let signature = FunctionSignature {
+            is_async: template.method.is_async,
             parameter_types,
             return_type,
             template: false,
@@ -11403,7 +11787,7 @@ impl Analyzer {
             CheckedType::Struct(name) => self.struct_instance_info(name),
             CheckedType::Enum(name) => self.enum_instance_info(name),
             CheckedType::Array(inner) => Some(("Array".to_owned(), vec![inner.as_ref().clone()])),
-            CheckedType::Int | CheckedType::Bool => None,
+            CheckedType::Int | CheckedType::Bool | CheckedType::Task(_) => None,
         }
     }
 
@@ -11421,6 +11805,27 @@ impl Analyzer {
             CheckedType::Array(inner) => Some(TypeRef::Array(Box::new(Self::concrete_type_ref(
                 inner, span,
             )?))),
+            CheckedType::Task(inner) => Some(TypeRef::Generic {
+                path: Path {
+                    segments: vec![Name {
+                        text: "Task".to_owned(),
+                        span,
+                    }],
+                    span,
+                },
+                args: vec![inner.as_ref().map_or_else(
+                    || {
+                        Some(TypeRef::Named(Path {
+                            segments: vec![Name {
+                                text: "Void".to_owned(),
+                                span,
+                            }],
+                            span,
+                        }))
+                    },
+                    |inner| Self::concrete_type_ref(inner, span),
+                )?],
+            }),
         }
     }
 
@@ -12375,7 +12780,7 @@ impl Analyzer {
                     format!("type `Bool` has no associated function `{}`", name.text),
                 );
             }
-            CheckedType::Int | CheckedType::Array(_) => {
+            CheckedType::Int | CheckedType::Array(_) | CheckedType::Task(_) => {
                 self.error(
                     codes::UNKNOWN_CALL,
                     "name",
@@ -12411,6 +12816,15 @@ impl Analyzer {
             span: receiver_span,
         });
         let (receiver_value, receiver_type) = self.analyze_value_int_expr(&receiver, None)?;
+        if matches!(receiver_type, CheckedType::Task(_)) && method.text == "cancel" {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                method.span,
+                "`cancel()` returns Void and cannot be used as a value",
+            );
+            return None;
+        }
         self.resolve_user_method_call(
             receiver_value,
             &receiver_type,
@@ -12448,6 +12862,9 @@ impl Analyzer {
             span,
             expected_return,
         )?;
+        if !self.ensure_sync_call(&call.function, span) {
+            return None;
+        }
         let Some(return_type) = call.return_type.clone() else {
             self.error(
                 codes::INVALID_CALL,
@@ -12664,6 +13081,7 @@ impl Analyzer {
             ValueType::Value(ty) => Some(self.resolve_type_ref_with(ty, &bindings)?),
         };
         let signature = FunctionSignature {
+            is_async: template.function.is_async,
             parameter_types,
             return_type,
             template: false,
@@ -13037,6 +13455,9 @@ impl Analyzer {
             }
             let call =
                 self.resolve_method_path_call(callee, type_args, args, span, expected_return)?;
+            if !self.ensure_sync_call(&call.function, span) {
+                return None;
+            }
             let Some(return_type) = call.return_type.clone() else {
                 self.error(
                     codes::INVALID_CALL,
@@ -13072,6 +13493,9 @@ impl Analyzer {
             return None;
         }
         let call = self.resolve_top_level_call(&name, type_args, args, span, expected_return)?;
+        if !self.ensure_sync_call(&call.function, span) {
+            return None;
+        }
         let Some(return_type) = call.return_type.clone() else {
             self.error(
                 codes::INVALID_CALL,
@@ -13144,7 +13568,7 @@ impl Analyzer {
             return None;
         };
         let value = match local.ty.clone() {
-            CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) => {
+            CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) | CheckedType::Task(_) => {
                 AnalyzedValueExpr::Scalar(AnalyzedIntExpr::Local(local.slot))
             }
             CheckedType::Struct(_) => {
@@ -13516,46 +13940,677 @@ impl Analyzer {
         self.register_predicate(condition, span)
     }
 
-    fn check_await(&mut self, statement: &AwaitStmt) -> Option<AnalyzedStmt> {
-        match self.lookup_await_builtin(&statement.callee) {
-            Some(Builtin::Wait) => {}
-            Some(
-                Builtin::Tellraw
-                | Builtin::FillRelative
-                | Builtin::Translate
-                | Builtin::Actionbar
-                | Builtin::PlaySound
-                | Builtin::SetLocationScore
-                | Builtin::SetEntityScore
-                | Builtin::SetGlobalScore,
-            ) => {
+    fn check_await_statement(&mut self, statement: &AwaitStmt) {
+        let ValueExpr::Int(expression) = &statement.value else {
+            self.error(
+                codes::INVALID_AWAIT,
+                "type",
+                statement.span,
+                "expected an `await` expression",
+            );
+            return;
+        };
+        let IntExpr::Await { value, span } = expression else {
+            self.error(
+                codes::INVALID_AWAIT,
+                "type",
+                statement.span,
+                "expected an `await` expression",
+            );
+            return;
+        };
+        let _ = self.analyze_await_expression(value, *span, false);
+    }
+
+    fn check_spawn_statement(&mut self, statement: &SpawnStmt) {
+        let IntExpr::Spawn {
+            callee,
+            type_args,
+            method_type_args,
+            args,
+            associated,
+            span,
+        } = &statement.value
+        else {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                statement.span,
+                "expected a `spawn` expression",
+            );
+            return;
+        };
+        let _ = self.analyze_spawn_expression(
+            callee,
+            type_args,
+            method_type_args,
+            args,
+            *associated,
+            *span,
+        );
+    }
+
+    #[allow(clippy::option_option, clippy::too_many_lines)]
+    fn analyze_await_expression(
+        &mut self,
+        expression: &IntExpr,
+        span: Span,
+        want_value: bool,
+    ) -> Option<Option<(AnalyzedValueExpr, CheckedType)>> {
+        if self.in_execute_block {
+            self.error(
+                codes::INVALID_AWAIT,
+                "type",
+                span,
+                "`await` cannot be used inside an execute block",
+            );
+            return None;
+        }
+        if self.in_while_condition {
+            self.error(
+                codes::INVALID_AWAIT,
+                "type",
+                span,
+                "`await` is not allowed in a `while` condition",
+            );
+            return None;
+        }
+        if !self.current_function_is_async {
+            self.error(
+                codes::INVALID_AWAIT,
+                "type",
+                span,
+                "`await` is only allowed in an `async fn`",
+            );
+            return None;
+        }
+        if !self.template_stack.is_empty() {
+            self.error(
+                codes::INVALID_AWAIT,
+                "type",
+                span,
+                "template functions cannot contain `await`",
+            );
+            return None;
+        }
+        if let IntExpr::Call {
+            callee,
+            type_args,
+            args,
+            span: call_span,
+        } = expression
+            && let Some(builtin) = self.lookup_await_builtin(callee)
+        {
+            if !type_args.is_empty() {
                 self.error(
-                    codes::INVALID_AWAIT,
+                    codes::INVALID_CALL,
                     "type",
-                    statement.callee.span,
-                    "only `wait` can be awaited in v0.1",
+                    callee.span,
+                    format!("`{}` does not take type arguments", callee.joined()),
                 );
                 return None;
             }
-            None => {
-                self.report_unresolved_call(&statement.callee);
-                return None;
+            return match builtin {
+                Builtin::Wait => self.analyze_wait_primitive(args, span, want_value),
+                Builtin::WaitUntil => self.analyze_wait_until_primitive(args, span, want_value),
+                _ => {
+                    self.error(
+                        codes::INVALID_AWAIT,
+                        "type",
+                        *call_span,
+                        format!(
+                            "`{}` is not a waiting primitive or async function",
+                            callee.joined()
+                        ),
+                    );
+                    None
+                }
+            };
+        }
+        match expression {
+            IntExpr::Call { .. } | IntExpr::AssociatedCall { .. } => {
+                let call = self.resolve_awaited_call(expression, span)?;
+                self.analyze_await_resolved_call(call, span, want_value)
+            }
+            IntExpr::MethodCall {
+                receiver,
+                method,
+                type_args,
+                args,
+                span: method_span,
+            } => {
+                let (receiver_value, receiver_type) =
+                    self.analyze_value_int_expr(receiver, None)?;
+                if matches!(receiver_type, CheckedType::Array(_)) {
+                    if !type_args.is_empty() {
+                        self.error(
+                            codes::INVALID_CALL,
+                            "type",
+                            method.span,
+                            "array methods do not take type arguments",
+                        );
+                        return None;
+                    }
+                    let (_, ty) = self.analyze_array_method_value(
+                        receiver_value,
+                        receiver_type,
+                        method,
+                        args,
+                    )?;
+                    self.error(
+                        codes::INVALID_AWAIT,
+                        "type",
+                        span,
+                        format!(
+                            "`await` requires an async function call or a `Task<T>` handle, found `{}`",
+                            ty.display()
+                        ),
+                    );
+                    return None;
+                }
+                if matches!(receiver_type, CheckedType::Task(_)) {
+                    self.report_missing_method(&receiver_type, method);
+                    return None;
+                }
+                let call_args = Self::value_args_to_call_args(args);
+                let call = self.resolve_user_method_call(
+                    receiver_value,
+                    &receiver_type,
+                    method,
+                    type_args,
+                    &call_args,
+                    *method_span,
+                    None,
+                )?;
+                self.analyze_await_resolved_call(call, span, want_value)
+            }
+            _ => {
+                let (value, ty) = self.analyze_scalar_expr(expression)?;
+                if !matches!(ty, CheckedType::Task(_)) {
+                    self.error(
+                        codes::INVALID_AWAIT,
+                        "type",
+                        span,
+                        format!(
+                            "`await` requires an async function call or a `Task<T>` handle, found `{}`",
+                            ty.display()
+                        ),
+                    );
+                    return None;
+                }
+                self.analyze_await_task(value, &ty, span, want_value)
             }
         }
-        let value = self.evaluate(&statement.ticks)?;
+    }
+
+    fn resolve_awaited_call(&mut self, expression: &IntExpr, span: Span) -> Option<ResolvedCall> {
+        match expression {
+            IntExpr::Call {
+                callee,
+                type_args,
+                args,
+                span: call_span,
+            } => {
+                if callee.segments.len() != 1 {
+                    if !self.is_value_path_prefix(&callee.segments) {
+                        if callee
+                            .segments
+                            .first()
+                            .is_some_and(|first| first.text == "self")
+                        {
+                            self.error(
+                                codes::UNKNOWN_VARIABLE,
+                                "name",
+                                callee.span,
+                                "`self` is only available in methods with a `self` receiver",
+                            );
+                        } else {
+                            self.report_unresolved_call(callee);
+                        }
+                        return None;
+                    }
+                    return self
+                        .resolve_method_path_call(callee, type_args, args, *call_span, None);
+                }
+                let name = callee.segments[0].text.clone();
+                let source_name = source_function_name_from_group(&name);
+                if source_name == "main" {
+                    self.error(
+                        codes::INVALID_CALL,
+                        "type",
+                        callee.span,
+                        "`main` cannot be called as an expression",
+                    );
+                    return None;
+                }
+                if !self.overload_groups.contains_key(&name) && !self.signatures.contains_key(&name)
+                {
+                    self.report_unresolved_call(callee);
+                    return None;
+                }
+                self.resolve_top_level_call(&name, type_args, args, *call_span, None)
+            }
+            IntExpr::AssociatedCall {
+                type_path,
+                type_args,
+                method_type_args,
+                name,
+                args,
+                span: call_span,
+            } => self.resolve_associated_call(
+                type_path,
+                name,
+                type_args,
+                method_type_args,
+                args,
+                *call_span,
+                None,
+            ),
+            _ => {
+                let _ = span;
+                None
+            }
+        }
+    }
+
+    #[allow(clippy::option_option)]
+    fn analyze_await_resolved_call(
+        &mut self,
+        call: ResolvedCall,
+        span: Span,
+        want_value: bool,
+    ) -> Option<Option<(AnalyzedValueExpr, CheckedType)>> {
+        if self.call_is_async(&call.function) {
+            let result = if want_value {
+                let Some(result_ty) = call.return_type.clone() else {
+                    self.error(
+                        codes::INVALID_AWAIT,
+                        "type",
+                        span,
+                        "an async function returning Void cannot be awaited as a value",
+                    );
+                    return None;
+                };
+                let slot = self.next_local;
+                self.next_local += 1;
+                self.local_types.insert(slot, result_ty.clone());
+                Some(AnalyzedAwaitResult {
+                    slot,
+                    ty: result_ty,
+                })
+            } else {
+                None
+            };
+            self.await_prelude.push(AnalyzedStmt::AwaitCall {
+                function: call.function,
+                namespace: call.namespace,
+                public_name: call.public_name,
+                arguments: call.arguments,
+                result: result.clone(),
+                span,
+            });
+            return Some(
+                result.map(|result| (value_from_slot(result.slot, &result.ty), result.ty)),
+            );
+        }
+        let Some(return_type) = call.return_type.clone() else {
+            self.error(
+                codes::INVALID_AWAIT,
+                "type",
+                span,
+                "`await` requires an async function call or a `Task<T>` handle",
+            );
+            return None;
+        };
+        if !matches!(return_type, CheckedType::Task(_)) {
+            self.error(
+                codes::INVALID_AWAIT,
+                "type",
+                span,
+                "`await` requires an async function call or a `Task<T>` handle",
+            );
+            return None;
+        }
+        let value = call_value_expression(
+            call.function,
+            call.namespace,
+            call.public_name,
+            call.arguments,
+            &return_type,
+            span,
+        );
+        let AnalyzedValueExpr::Scalar(task) = value else {
+            return None;
+        };
+        self.analyze_await_task(task, &return_type, span, want_value)
+    }
+
+    #[allow(clippy::option_option)]
+    fn analyze_await_task(
+        &mut self,
+        task: AnalyzedIntExpr,
+        ty: &CheckedType,
+        span: Span,
+        want_value: bool,
+    ) -> Option<Option<(AnalyzedValueExpr, CheckedType)>> {
+        let result = if want_value {
+            let Some(result_ty) = ty.task_result().cloned() else {
+                self.error(
+                    codes::INVALID_AWAIT,
+                    "type",
+                    span,
+                    "a task returning Void cannot be awaited as a value",
+                );
+                return None;
+            };
+            let slot = self.next_local;
+            self.next_local += 1;
+            self.local_types.insert(slot, result_ty.clone());
+            Some(AnalyzedAwaitResult {
+                slot,
+                ty: result_ty,
+            })
+        } else {
+            None
+        };
+        self.await_prelude.push(AnalyzedStmt::AwaitTask {
+            task,
+            result: result.clone(),
+            span,
+        });
+        Some(result.map(|result| (value_from_slot(result.slot, &result.ty), result.ty)))
+    }
+
+    #[allow(clippy::option_option)]
+    fn analyze_wait_primitive(
+        &mut self,
+        args: &[CallArg],
+        span: Span,
+        want_value: bool,
+    ) -> Option<Option<(AnalyzedValueExpr, CheckedType)>> {
+        if args.len() != 1 {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                span,
+                format!(
+                    "`wait` expects one compile-time `Int` tick count, found {} argument(s)",
+                    args.len()
+                ),
+            );
+            return None;
+        }
+        let CallArgValue::Int(ticks_expression) = &args[0].value else {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                args[0].span,
+                "`wait` expects a compile-time `Int` tick count",
+            );
+            return None;
+        };
+        let value = self.evaluate(ticks_expression)?;
         if !(1..=1_000_000).contains(&value) {
             self.error(
                 codes::WAIT_RANGE,
                 "const",
-                statement.ticks.span(),
+                args[0].span,
                 "wait ticks must be an integer from 1 through 1,000,000",
             );
             return None;
         }
-        Some(AnalyzedStmt::Wait {
+        if want_value {
+            self.error(
+                codes::INVALID_AWAIT,
+                "type",
+                span,
+                "`wait` does not produce a value",
+            );
+            return None;
+        }
+        self.await_prelude.push(AnalyzedStmt::Wait {
             ticks: u32::try_from(value).unwrap_or(1),
-            span: statement.span,
-        })
+            span,
+        });
+        Some(None)
+    }
+
+    #[allow(clippy::option_option)]
+    fn analyze_wait_until_primitive(
+        &mut self,
+        args: &[CallArg],
+        span: Span,
+        want_value: bool,
+    ) -> Option<Option<(AnalyzedValueExpr, CheckedType)>> {
+        if args.len() != 1 {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                span,
+                format!(
+                    "`wait_until` expects one runtime `Bool` condition, found {} argument(s)",
+                    args.len()
+                ),
+            );
+            return None;
+        }
+        let condition = match &args[0].value {
+            CallArgValue::Bool(condition) => self.analyze_condition(condition)?,
+            CallArgValue::Int(expression) => {
+                let (value, ty) = self.analyze_scalar_expr(expression)?;
+                if ty != CheckedType::Bool {
+                    self.error(
+                        codes::INVALID_ARGUMENT,
+                        "type",
+                        args[0].span,
+                        format!(
+                            "`wait_until` condition must be a `Bool` expression, found `{}`",
+                            ty.display()
+                        ),
+                    );
+                    return None;
+                }
+                condition_from_bool_value(value)
+            }
+            _ => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    args[0].span,
+                    "`wait_until` expects a runtime `Bool` condition",
+                );
+                return None;
+            }
+        };
+        if want_value {
+            self.error(
+                codes::INVALID_AWAIT,
+                "type",
+                span,
+                "`wait_until` does not produce a value",
+            );
+            return None;
+        }
+        self.await_prelude
+            .push(AnalyzedStmt::WaitUntil { condition, span });
+        Some(None)
+    }
+
+    fn analyze_spawn_expression(
+        &mut self,
+        callee: &Path,
+        type_args: &[TypeRef],
+        method_type_args: &[TypeRef],
+        args: &[CallArg],
+        associated: bool,
+        span: Span,
+    ) -> Option<(AnalyzedIntExpr, CheckedType)> {
+        if self.in_execute_block {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                span,
+                "`spawn` cannot be used inside an execute block",
+            );
+            return None;
+        }
+        if self.in_while_condition {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                span,
+                "`spawn` is not allowed in a `while` condition",
+            );
+            return None;
+        }
+        if !self.template_stack.is_empty() {
+            self.error(
+                codes::UNSUPPORTED,
+                "type",
+                span,
+                "template functions cannot contain `spawn`",
+            );
+            return None;
+        }
+        let call =
+            self.resolve_spawn_call(callee, type_args, method_type_args, args, associated, span)?;
+        if !self.call_is_async(&call.function) {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                span,
+                "`spawn` requires an async function",
+            );
+            return None;
+        }
+        let slot = self.next_local;
+        self.next_local += 1;
+        let return_type = call.return_type;
+        let task_type = CheckedType::Task(return_type.clone().map(Box::new));
+        self.local_types.insert(slot, task_type.clone());
+        self.await_prelude.push(AnalyzedStmt::Spawn {
+            slot,
+            function: call.function,
+            namespace: call.namespace,
+            public_name: call.public_name,
+            arguments: call.arguments,
+            return_type,
+            span,
+        });
+        Some((AnalyzedIntExpr::Local(slot), task_type))
+    }
+
+    fn resolve_spawn_call(
+        &mut self,
+        callee: &Path,
+        type_args: &[TypeRef],
+        method_type_args: &[TypeRef],
+        args: &[CallArg],
+        associated: bool,
+        span: Span,
+    ) -> Option<ResolvedCall> {
+        if associated {
+            let (name, type_segments) = callee.segments.split_last()?;
+            if type_segments.is_empty() {
+                self.report_unresolved_call(callee);
+                return None;
+            }
+            let type_span = type_segments
+                .first()
+                .zip(type_segments.last())
+                .map_or(callee.span, |(first, last)| first.span.join(last.span));
+            let type_path = Path {
+                segments: type_segments.to_vec(),
+                span: type_span,
+            };
+            return self.resolve_associated_call(
+                &type_path,
+                name,
+                type_args,
+                method_type_args,
+                args,
+                span,
+                None,
+            );
+        }
+        if callee.segments.len() != 1 {
+            if !self.is_value_path_prefix(&callee.segments) {
+                if callee
+                    .segments
+                    .first()
+                    .is_some_and(|first| first.text == "self")
+                {
+                    self.error(
+                        codes::UNKNOWN_VARIABLE,
+                        "name",
+                        callee.span,
+                        "`self` is only available in methods with a `self` receiver",
+                    );
+                } else {
+                    self.report_unresolved_call(callee);
+                }
+                return None;
+            }
+            return self.resolve_method_path_call(callee, type_args, args, span, None);
+        }
+        let name = callee.segments[0].text.clone();
+        let source_name = source_function_name_from_group(&name);
+        if source_name == "main" {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                callee.span,
+                "`main` cannot be spawned",
+            );
+            return None;
+        }
+        if !self.overload_groups.contains_key(&name) && !self.signatures.contains_key(&name) {
+            self.report_unresolved_call(callee);
+            return None;
+        }
+        self.resolve_top_level_call(&name, type_args, args, span, None)
+    }
+
+    fn call_is_async(&self, function: &str) -> bool {
+        self.signatures
+            .get(function)
+            .is_some_and(|signature| signature.is_async)
+    }
+
+    fn ensure_sync_call(&mut self, function: &str, span: Span) -> bool {
+        if !self.call_is_async(function) {
+            return true;
+        }
+        let message = if self.in_execute_block {
+            "async functions cannot be called inside an execute block"
+        } else {
+            "async functions must be awaited or started with `spawn`"
+        };
+        self.error(codes::INVALID_AWAIT, "type", span, message);
+        false
+    }
+
+    fn type_contains_task(&self, ty: &CheckedType) -> bool {
+        let mut visited = BTreeSet::new();
+        self.type_contains_task_with(ty, &mut visited)
+    }
+
+    fn type_contains_task_with(&self, ty: &CheckedType, visited: &mut BTreeSet<String>) -> bool {
+        match ty {
+            CheckedType::Task(_) => true,
+            CheckedType::Array(inner) => self.type_contains_task_with(inner, visited),
+            CheckedType::Struct(name) => {
+                if !visited.insert(name.clone()) {
+                    return false;
+                }
+                self.structs.get(name).is_some_and(|info| {
+                    info.fields
+                        .iter()
+                        .any(|field| self.type_contains_task_with(&field.ty, visited))
+                })
+            }
+            CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) => false,
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -13565,6 +14620,56 @@ impl Analyzer {
         caller: &str,
         declared: &BTreeMap<String, bool>,
     ) -> Option<AnalyzedStmt> {
+        if !statement.associated
+            && statement.callee.segments.len() >= 2
+            && statement
+                .callee
+                .segments
+                .last()
+                .is_some_and(|segment| segment.text == "cancel")
+            && self.is_value_path_prefix(&statement.callee.segments)
+        {
+            let receiver_segments =
+                &statement.callee.segments[..statement.callee.segments.len() - 1];
+            let receiver_span = receiver_segments
+                .first()
+                .zip(receiver_segments.last())
+                .map_or(statement.callee.span, |(first, last)| {
+                    first.span.join(last.span)
+                });
+            let receiver = IntExpr::Constant(Path {
+                segments: receiver_segments.to_vec(),
+                span: receiver_span,
+            });
+            let (value, ty) = self.analyze_value_int_expr(&receiver, None)?;
+            if matches!(ty, CheckedType::Task(_)) {
+                if !statement.type_args.is_empty() || !statement.method_type_args.is_empty() {
+                    self.error(
+                        codes::INVALID_CALL,
+                        "type",
+                        statement.callee.span,
+                        "`cancel()` does not take type arguments",
+                    );
+                    return None;
+                }
+                if !statement.args.is_empty() {
+                    self.error(
+                        codes::INVALID_CALL,
+                        "type",
+                        statement.span,
+                        "`cancel()` expects no arguments",
+                    );
+                    return None;
+                }
+                let AnalyzedValueExpr::Scalar(task) = value else {
+                    return None;
+                };
+                return Some(AnalyzedStmt::TaskCancel {
+                    task,
+                    span: statement.span,
+                });
+            }
+        }
         if statement.associated {
             let (name, type_segments) = statement.callee.segments.split_last()?;
             if type_segments.is_empty() {
@@ -13590,6 +14695,9 @@ impl Analyzer {
                 statement.span,
                 None,
             )?;
+            if !self.ensure_sync_call(&call.function, statement.span) {
+                return None;
+            }
             return Some(AnalyzedStmt::Call {
                 function: call.function,
                 namespace: call.namespace,
@@ -13661,6 +14769,9 @@ impl Analyzer {
                     statement.span,
                     None,
                 )?;
+                if !self.ensure_sync_call(&call.function, statement.span) {
+                    return None;
+                }
                 return Some(AnalyzedStmt::Call {
                     function: call.function,
                     namespace: call.namespace,
@@ -13680,6 +14791,9 @@ impl Analyzer {
                 statement.span,
                 None,
             )?;
+            if !self.ensure_sync_call(&call.function, statement.span) {
+                return None;
+            }
             return Some(AnalyzedStmt::Call {
                 function: call.function,
                 namespace: call.namespace,
@@ -13824,6 +14938,7 @@ impl Analyzer {
         let saved_template_bindings = std::mem::take(&mut self.template_bindings);
         let saved_anchors = std::mem::take(&mut self.anchors);
         let saved_next_local = self.next_local;
+        let saved_local_types = std::mem::take(&mut self.local_types);
         let saved_next_anchor = self.next_anchor;
         let saved_current_function = std::mem::take(&mut self.current_function);
         let saved_definition_namespace = std::mem::take(&mut self.definition_namespace);
@@ -13831,6 +14946,9 @@ impl Analyzer {
         let saved_return_type = self.return_type.clone();
         let saved_control_depth = self.control_depth;
         let saved_in_execute_block = self.in_execute_block;
+        let saved_current_function_is_async = self.current_function_is_async;
+        let saved_in_while_condition = self.in_while_condition;
+        let saved_await_prelude = std::mem::take(&mut self.await_prelude);
         let saved_hook_self_available = self.hook_self_available;
         let saved_hook_entity_bindings = std::mem::take(&mut self.hook_entity_bindings);
 
@@ -13841,6 +14959,8 @@ impl Analyzer {
         self.return_type.clone_from(&signature.return_type);
         self.control_depth = 0;
         self.in_execute_block = false;
+        self.current_function_is_async = false;
+        self.in_while_condition = false;
         self.hook_self_available = false;
         self.template_stack.push(name.to_owned());
 
@@ -13885,6 +15005,7 @@ impl Analyzer {
                 } => {
                     let slot = self.next_local;
                     self.next_local += 1;
+                    self.local_types.insert(slot, ty.clone());
                     self.variables.insert(
                         parameter_name.to_owned(),
                         LocalVariable {
@@ -13922,6 +15043,7 @@ impl Analyzer {
             );
         }
         let local_count = self.next_local;
+        let local_types = self.collect_local_types();
         let anchor_count = self.next_anchor;
         let failed = binding_failed || self.diagnostics.len() != diagnostics_before;
         let generated = if failed {
@@ -13932,10 +15054,12 @@ impl Analyzer {
                 namespace: specialization_namespace.clone(),
                 public_name: None,
                 public: false,
+                is_async: false,
                 statements,
                 local_count,
                 parameter_count: u32::try_from(runtime_arguments.len()).unwrap_or(u32::MAX),
                 parameter_types: runtime_argument_types,
+                local_types,
                 anchor_count,
                 return_type: signature.return_type.clone(),
                 span: template.span,
@@ -13950,12 +15074,16 @@ impl Analyzer {
         self.template_bindings = saved_template_bindings;
         self.anchors = saved_anchors;
         self.next_local = saved_next_local;
+        self.local_types = saved_local_types;
         self.next_anchor = saved_next_anchor;
         self.current_function = saved_current_function;
         self.definition_namespace = saved_definition_namespace;
         self.return_type = saved_return_type;
         self.control_depth = saved_control_depth;
         self.in_execute_block = saved_in_execute_block;
+        self.current_function_is_async = saved_current_function_is_async;
+        self.in_while_condition = saved_in_while_condition;
+        self.await_prelude = saved_await_prelude;
         self.hook_self_available = saved_hook_self_available;
         self.hook_entity_bindings = saved_hook_entity_bindings;
         self.imports = saved_imports;
@@ -14214,6 +15342,15 @@ impl Analyzer {
                     "type",
                     statement.callee.span,
                     "`wait` must be used as `await wait(...)`",
+                );
+                None
+            }
+            Builtin::WaitUntil => {
+                self.error(
+                    codes::INVALID_CALL,
+                    "type",
+                    statement.callee.span,
+                    "`wait_until` must be used as `await wait_until(...)`",
                 );
                 None
             }
@@ -14797,7 +15934,9 @@ impl Analyzer {
             IntExpr::Binary { left, right, .. } => {
                 self.int_expr_has_runtime_value(left) || self.int_expr_has_runtime_value(right)
             }
-            IntExpr::Call { .. }
+            IntExpr::Await { .. }
+            | IntExpr::Spawn { .. }
+            | IntExpr::Call { .. }
             | IntExpr::AssociatedCall { .. }
             | IntExpr::StructLiteral { .. }
             | IntExpr::ArrayLiteral { .. }
@@ -15157,6 +16296,7 @@ impl Analyzer {
                 Some(Builtin::SetGlobalScore)
             }
             ["wait"] if self.imports.contains("std.time") => Some(Builtin::Wait),
+            ["wait_until"] if self.imports.contains("std.time") => Some(Builtin::WaitUntil),
             ["std", "exe", "tellraw"] => Some(Builtin::Tellraw),
             ["std", "exe", "fill_relative"] if allow_migrated => Some(Builtin::FillRelative),
             ["std", "exe", "translate"] if allow_migrated => Some(Builtin::Translate),
@@ -15168,6 +16308,7 @@ impl Analyzer {
             ["std", "exe", "set_entity_score"] if allow_migrated => Some(Builtin::SetEntityScore),
             ["std", "exe", "set_global_score"] if allow_migrated => Some(Builtin::SetGlobalScore),
             ["std", "time", "wait"] => Some(Builtin::Wait),
+            ["std", "time", "wait_until"] => Some(Builtin::WaitUntil),
             _ => None,
         }
     }
@@ -15185,13 +16326,19 @@ impl Analyzer {
                     "tellraw" | "fill_relative" | "translate" | "actionbar" | "play_sound"
                     | "set_location_score" | "set_entity_score" | "set_global_score",
                 ] => "std.exe",
-                ["wait"] => "std.time",
+                ["wait" | "wait_until"] => "std.time",
                 _ => "the matching std module",
             };
             let note = if self.allow_builtin_std {
                 format!("import `{module}` with `use` or use the fully qualified name")
-            } else if matches!(segments.as_slice(), ["wait"] | ["std", "time", "wait"]) {
-                "`wait` is a compiler-provided special form and is unavailable with `--no-std`; omit `--no-std` to use it".to_owned()
+            } else if matches!(
+                segments.as_slice(),
+                ["wait" | "wait_until"] | ["std", "time", "wait" | "wait_until"]
+            ) {
+                format!(
+                    "`{}` is a compiler-provided special form and is unavailable with `--no-std`; omit `--no-std` to use it",
+                    segments.last().copied().unwrap_or("wait")
+                )
             } else {
                 "`--no-std` disables built-in standard APIs; supply a module declaring `namespace std;` with `--include` or omit `--no-std`".to_owned()
             };
@@ -15230,7 +16377,8 @@ impl Analyzer {
                 | "set_location_score"
                 | "set_entity_score"
                 | "set_global_score"
-                | "wait"]
+                | "wait"
+                | "wait_until"]
                 | [
                     "std",
                     "exe",
@@ -15243,7 +16391,7 @@ impl Analyzer {
                         | "set_entity_score"
                         | "set_global_score"
                 ]
-                | ["std", "time", "wait"]
+                | ["std", "time", "wait" | "wait_until"]
         )
     }
 
@@ -15457,6 +16605,15 @@ impl Analyzer {
                 let equal = const_values_equal(&left_value, &right_value);
                 Some(if op == CompareOp::Eq { equal } else { !equal })
             }
+            CheckedType::Task(_) => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    span,
+                    "task handles do not support comparisons",
+                );
+                None
+            }
         }
     }
 
@@ -15468,6 +16625,15 @@ impl Analyzer {
     ) -> Option<ConstValue> {
         match expression {
             IntExpr::Literal { value, .. } => Some(ConstValue::scalar(*value, CheckedType::Int)),
+            IntExpr::Await { span, .. } | IntExpr::Spawn { span, .. } => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    *span,
+                    "await and spawn are runtime operations and cannot be used in compile-time constants",
+                );
+                None
+            }
             IntExpr::StructLiteral { .. } => {
                 self.evaluate_struct_literal_compile_time(expression, expected)
             }
@@ -16260,6 +17426,7 @@ enum Builtin {
     SetEntityScore,
     SetGlobalScore,
     Wait,
+    WaitUntil,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

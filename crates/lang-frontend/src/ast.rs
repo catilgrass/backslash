@@ -389,6 +389,8 @@ pub struct TypeParamDecl {
 pub struct FnDecl {
     /// Whether the function is public.
     pub public: bool,
+    /// Whether the declaration is an explicit `async fn`.
+    pub is_async: bool,
     /// Source span of a by-value `self` receiver when this is an inherent method.
     pub receiver: Option<Span>,
     /// Generic type parameters in declaration order.
@@ -586,8 +588,10 @@ pub struct Block {
 /// A statement.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Stmt {
-    /// `await wait(expression);`
+    /// An `await` expression statement.
     Await(AwaitStmt),
+    /// A `spawn ...;` expression statement that discards the task handle.
+    Spawn(SpawnStmt),
     /// A command-function call.
     Call(CallStmt),
     /// A block-local compile-time constant.
@@ -620,6 +624,7 @@ impl Stmt {
     pub const fn span(&self) -> Span {
         match self {
             Self::Await(statement) => statement.span,
+            Self::Spawn(statement) => statement.span,
             Self::Call(statement) => statement.span,
             Self::Const(declaration) => declaration.span,
             Self::Let(statement) => statement.span,
@@ -1197,10 +1202,17 @@ pub struct AssignStmt {
 /// An `await` statement.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AwaitStmt {
-    /// Awaited call path.
-    pub callee: Path,
-    /// Compile-time tick expression.
-    pub ticks: IntExpr,
+    /// Awaited expression.
+    pub value: ValueExpr,
+    /// Span of the whole statement.
+    pub span: Span,
+}
+
+/// A `spawn` statement that discards the returned task handle.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SpawnStmt {
+    /// Spawn expression.
+    pub value: IntExpr,
     /// Span of the whole statement.
     pub span: Span,
 }
@@ -1404,6 +1416,28 @@ pub enum IntExpr {
     },
     /// A reference to an imported or qualified constant.
     Constant(Path),
+    /// `await <expression>`.
+    Await {
+        /// Awaited call, task handle, or wait primitive.
+        value: Box<Self>,
+        /// Span of the whole await expression.
+        span: Span,
+    },
+    /// `spawn <call>` starts an async function and returns a `Task<T>` handle.
+    Spawn {
+        /// Called function or method path.
+        callee: Path,
+        /// Explicit generic type arguments.
+        type_args: Vec<TypeRef>,
+        /// Explicit generic type arguments for an associated function.
+        method_type_args: Vec<TypeRef>,
+        /// Source arguments.
+        args: Vec<CallArg>,
+        /// Whether this call uses `Type::name(...)` associated-function syntax.
+        associated: bool,
+        /// Span of the whole spawn expression.
+        span: Span,
+    },
     /// A call to a user function or a method reached through a dotted path.
     Call {
         /// Called function path.
@@ -1579,6 +1613,8 @@ impl IntExpr {
             | Self::BlockNbtMatches { span, .. }
             | Self::GameTime { span }
             | Self::GameRule { span, .. }
+            | Self::Await { span, .. }
+            | Self::Spawn { span, .. }
             | Self::Call { span, .. }
             | Self::AssociatedCall { span, .. } => *span,
             Self::Constant(path) => path.span,

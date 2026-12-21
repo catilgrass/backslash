@@ -1,7 +1,7 @@
 //! IR bundle validation and link-time structure tests.
 
 use ir::{Block, Function, Hook, Operation, Program, Terminator, validate_bundle};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn function(name: &str, public: bool) -> Function {
     Function {
@@ -9,11 +9,13 @@ fn function(name: &str, public: bool) -> Function {
         public_name: None,
         overload_group: None,
         public,
+        is_async: false,
         local_count: 0,
         parameter_count: 0,
         parameter_types: Vec::new(),
         anchor_count: 0,
         return_type: None,
+        local_types: Vec::new(),
         blocks: vec![Block {
             operations: Vec::new(),
             terminator: Terminator::Return,
@@ -30,6 +32,7 @@ fn program(namespace: &str, functions: Vec<Function>, hooks: Vec<Hook>) -> Progr
         location_score_keys: BTreeSet::new(),
         global_score_keys: BTreeSet::new(),
         predicate_conditions: Vec::new(),
+        structs: BTreeMap::new(),
     }
 }
 

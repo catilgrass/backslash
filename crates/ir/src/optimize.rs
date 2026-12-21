@@ -138,13 +138,14 @@ fn simplify_operation(operation: &mut Operation) -> bool {
             let value_changed = simplify_value(value);
             index_changed || value_changed
         }
-        Operation::Call { arguments, .. } => {
+        Operation::Call { arguments, .. } | Operation::Spawn { arguments, .. } => {
             let mut changed = false;
             for argument in arguments {
                 changed |= simplify_value(argument);
             }
             changed
         }
+        Operation::TaskCancel { task } => simplify_expression(task),
         _ => false,
     }
 }
@@ -231,9 +232,17 @@ fn simplify_text_parts(parts: &mut [AnalyzedTextPart]) -> bool {
 
 fn simplify_terminator_expression(terminator: &mut Terminator) -> bool {
     match terminator {
-        Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
-            simplify_condition(condition)
+        Terminator::Branch { condition, .. }
+        | Terminator::LoopBranch { condition, .. }
+        | Terminator::WaitUntil { condition, .. } => simplify_condition(condition),
+        Terminator::AwaitCall { arguments, .. } => {
+            let mut changed = false;
+            for argument in arguments {
+                changed |= simplify_value(argument);
+            }
+            changed
         }
+        Terminator::AwaitTask { task, .. } => simplify_expression(task),
         Terminator::ReturnValue { value } => simplify_value(value),
         Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => false,
     }
@@ -532,7 +541,10 @@ fn thread_function_jumps(function: &mut Function) -> bool {
             Terminator::LoopBranch { exit_block, .. } => {
                 protected.insert(*exit_block);
             }
-            Terminator::Suspend { next, .. } => {
+            Terminator::Suspend { next, .. }
+            | Terminator::WaitUntil { next, .. }
+            | Terminator::AwaitCall { next, .. }
+            | Terminator::AwaitTask { next, .. } => {
                 protected.insert(*next);
             }
             _ => {}
@@ -603,7 +615,10 @@ fn rewrite_terminator_targets(
         }
     };
     match terminator {
-        Terminator::Suspend { next, .. } => replace(next),
+        Terminator::Suspend { next, .. }
+        | Terminator::WaitUntil { next, .. }
+        | Terminator::AwaitCall { next, .. }
+        | Terminator::AwaitTask { next, .. } => replace(next),
         Terminator::Jump { target } => replace(target),
         Terminator::Branch {
             then_block,
@@ -677,7 +692,10 @@ fn prune_function_blocks(function: &mut Function) -> bool {
 
 fn terminator_targets(terminator: &Terminator) -> Vec<usize> {
     match terminator {
-        Terminator::Suspend { next, .. } => vec![*next],
+        Terminator::Suspend { next, .. }
+        | Terminator::WaitUntil { next, .. }
+        | Terminator::AwaitCall { next, .. }
+        | Terminator::AwaitTask { next, .. } => vec![*next],
         Terminator::Jump { target } => vec![*target],
         Terminator::Branch {
             then_block,
@@ -695,7 +713,10 @@ fn terminator_targets(terminator: &Terminator) -> Vec<usize> {
 
 fn remap_terminator_targets(terminator: &mut Terminator, remap: &BTreeMap<usize, usize>) {
     match terminator {
-        Terminator::Suspend { next, .. } => *next = remap_target(remap, *next),
+        Terminator::Suspend { next, .. }
+        | Terminator::WaitUntil { next, .. }
+        | Terminator::AwaitCall { next, .. }
+        | Terminator::AwaitTask { next, .. } => *next = remap_target(remap, *next),
         Terminator::Jump { target } => *target = remap_target(remap, *target),
         Terminator::Branch {
             then_block,
@@ -771,15 +792,23 @@ fn merge_function_jumps(function: &mut Function) -> bool {
         if let Terminator::Jump { target } = &block.terminator {
             // The backend anchors loop-exit claim guards at the exit block
             // entry, so an exit target must keep its own generated function.
-            let target_is_loop_exit = function.blocks.iter().any(|candidate| {
-                matches!(
-                    &candidate.terminator,
-                    Terminator::LoopBranch { exit_block, .. } if exit_block == target
-                )
-            });
+            // Suspension resume blocks are referenced by saved state and must
+            // keep their block index as well.
+            let target_is_protected =
+                function
+                    .blocks
+                    .iter()
+                    .any(|candidate| match &candidate.terminator {
+                        Terminator::LoopBranch { exit_block, .. } if exit_block == target => true,
+                        Terminator::Suspend { next, .. }
+                        | Terminator::WaitUntil { next, .. }
+                        | Terminator::AwaitCall { next, .. }
+                        | Terminator::AwaitTask { next, .. } => next == target,
+                        _ => false,
+                    });
             if *target != index
                 && *target != 0
-                && !target_is_loop_exit
+                && !target_is_protected
                 && predecessors.get(*target).is_some_and(|count| *count == 1)
             {
                 merge = Some((index, *target));
@@ -807,7 +836,10 @@ fn merge_function_jumps(function: &mut Function) -> bool {
 
 const fn remove_block_target(terminator: &mut Terminator, removed: usize) {
     match terminator {
-        Terminator::Suspend { next, .. } => shift_target(next, removed),
+        Terminator::Suspend { next, .. }
+        | Terminator::WaitUntil { next, .. }
+        | Terminator::AwaitCall { next, .. }
+        | Terminator::AwaitTask { next, .. } => shift_target(next, removed),
         Terminator::Jump { target } => shift_target(target, removed),
         Terminator::Branch {
             then_block,
@@ -855,18 +887,27 @@ fn local_read_slots(function: &Function) -> BTreeSet<u32> {
                     collect_expression_reads(index, &mut reads);
                     collect_value_reads(value, &mut reads);
                 }
-                Operation::Call { arguments, .. } => {
+                Operation::Call { arguments, .. } | Operation::Spawn { arguments, .. } => {
                     for argument in arguments {
                         collect_value_reads(argument, &mut reads);
                     }
                 }
+                Operation::TaskCancel { task } => collect_expression_reads(task, &mut reads),
                 _ => {}
             }
         }
         match &block.terminator {
-            Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
+            Terminator::Branch { condition, .. }
+            | Terminator::LoopBranch { condition, .. }
+            | Terminator::WaitUntil { condition, .. } => {
                 collect_condition_reads(condition, &mut reads);
             }
+            Terminator::AwaitCall { arguments, .. } => {
+                for argument in arguments {
+                    collect_value_reads(argument, &mut reads);
+                }
+            }
+            Terminator::AwaitTask { task, .. } => collect_expression_reads(task, &mut reads),
             Terminator::ReturnValue { value } => {
                 collect_value_reads(value, &mut reads);
             }
@@ -1037,6 +1078,40 @@ fn function_has_raw(function: &Function) -> bool {
     })
 }
 
+fn function_has_task_control(function: &Function) -> bool {
+    function.blocks.iter().any(|block| {
+        matches!(
+            block.terminator,
+            Terminator::Suspend { .. }
+                | Terminator::WaitUntil { .. }
+                | Terminator::AwaitCall { .. }
+                | Terminator::AwaitTask { .. }
+        ) || block
+            .operations
+            .iter()
+            .any(|operation| matches!(operation, Operation::Spawn { .. }))
+    })
+}
+
+fn type_contains_task(ty: &CheckedType) -> bool {
+    match ty {
+        CheckedType::Task(_) => true,
+        CheckedType::Array(inner) => type_contains_task(inner),
+        CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) | CheckedType::Struct(_) => {
+            false
+        }
+    }
+}
+
+fn function_uses_tasks(function: &Function) -> bool {
+    function.local_types.iter().any(type_contains_task)
+        || function.parameter_types.iter().any(type_contains_task)
+        || function
+            .return_type
+            .as_ref()
+            .is_some_and(type_contains_task)
+}
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Scope {
     Function(usize),
@@ -1110,8 +1185,28 @@ fn collect_function_references(
         }
         let container = Container::Terminator;
         match &block.terminator {
-            Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
+            Terminator::Branch { condition, .. }
+            | Terminator::LoopBranch { condition, .. }
+            | Terminator::WaitUntil { condition, .. } => {
                 collect_condition_references(condition, scope, block_index, container, references);
+            }
+            Terminator::AwaitCall {
+                function,
+                arguments,
+                ..
+            } => {
+                references.push(FunctionReference {
+                    callee: function.clone(),
+                    kind: ReferenceKind::Other,
+                    scope,
+                    site: None,
+                });
+                for argument in arguments {
+                    collect_value_references(argument, scope, block_index, container, references);
+                }
+            }
+            Terminator::AwaitTask { task, .. } => {
+                collect_expression_references(task, scope, block_index, container, references);
             }
             Terminator::ReturnValue { value } => {
                 collect_value_references(value, scope, block_index, container, references);
@@ -1179,6 +1274,24 @@ fn collect_operation_references(
             for argument in arguments {
                 collect_value_references(argument, scope, block, container, references);
             }
+        }
+        Operation::Spawn {
+            function,
+            arguments,
+            ..
+        } => {
+            references.push(FunctionReference {
+                callee: function.clone(),
+                kind: ReferenceKind::Other,
+                scope,
+                site: None,
+            });
+            for argument in arguments {
+                collect_value_references(argument, scope, block, container, references);
+            }
+        }
+        Operation::TaskCancel { task } => {
+            collect_expression_references(task, scope, block, container, references);
         }
         _ => {}
     }
@@ -1491,6 +1604,8 @@ where
         if target.public
             || target.name == "main"
             || target.is_coroutine()
+            || function_has_task_control(target)
+            || function_uses_tasks(target)
             || cyclic.contains(&target.name)
             || (!allow_raw && function_has_raw(target))
             || refused.contains(&target.name)
@@ -1650,6 +1765,21 @@ fn inline_into(caller: &mut Function, callee: &Function, candidate: &InlineCandi
     let Some(new_local_count) = caller.local_count.checked_add(local_extra) else {
         return false;
     };
+    let mut new_local_types = caller.local_types.clone();
+    let caller_locals = usize::try_from(caller.local_count).unwrap_or(usize::MAX);
+    new_local_types.resize(caller_locals, CheckedType::Int);
+    for index in 0..usize::try_from(callee.local_count).unwrap_or(0) {
+        new_local_types.push(
+            callee
+                .local_types
+                .get(index)
+                .cloned()
+                .unwrap_or(CheckedType::Int),
+        );
+    }
+    if result_kind.is_some() {
+        new_local_types.push(callee.return_type.clone().unwrap_or(CheckedType::Int));
+    }
     let Some(new_anchor_count) = caller.anchor_count.checked_add(callee.anchor_count) else {
         return false;
     };
@@ -1777,6 +1907,7 @@ fn inline_into(caller: &mut Function, callee: &Function, candidate: &InlineCandi
     caller.blocks.push(continuation);
     caller.blocks.extend(cloned_blocks);
     caller.local_count = new_local_count;
+    caller.local_types = new_local_types;
     caller.anchor_count = new_anchor_count;
     true
 }
@@ -1820,7 +1951,10 @@ fn clone_callee_blocks(
                     target: continuation,
                 }
             }
-            Terminator::Suspend { .. } => return None,
+            Terminator::Suspend { .. }
+            | Terminator::WaitUntil { .. }
+            | Terminator::AwaitCall { .. }
+            | Terminator::AwaitTask { .. } => return None,
             Terminator::Jump { target } => Terminator::Jump {
                 target: clone_base.checked_add(target)?,
             },
@@ -1854,8 +1988,26 @@ fn clone_callee_blocks(
 
 fn remap_terminator_locals(terminator: &mut Terminator, local_base: u32) {
     match terminator {
-        Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
+        Terminator::Branch { condition, .. }
+        | Terminator::LoopBranch { condition, .. }
+        | Terminator::WaitUntil { condition, .. } => {
             remap_condition(condition, local_base);
+        }
+        Terminator::AwaitCall {
+            arguments, result, ..
+        } => {
+            for argument in arguments {
+                remap_value(argument, local_base);
+            }
+            if let Some(result) = result {
+                result.slot += local_base;
+            }
+        }
+        Terminator::AwaitTask { task, result, .. } => {
+            remap_expression(task, local_base);
+            if let Some(result) = result {
+                result.slot += local_base;
+            }
         }
         Terminator::ReturnValue { value } => remap_value(value, local_base),
         Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => {}
@@ -1886,6 +2038,15 @@ fn remap_operation(operation: &mut Operation, local_base: u32, anchor_base: u32)
                 remap_value(argument, local_base);
             }
         }
+        Operation::Spawn {
+            slot, arguments, ..
+        } => {
+            *slot += local_base;
+            for argument in arguments {
+                remap_value(argument, local_base);
+            }
+        }
+        Operation::TaskCancel { task } => remap_expression(task, local_base),
         Operation::ExecuteBlock {
             at_anchor: Some(slot),
             ..
@@ -2062,13 +2223,14 @@ fn replace_operation_call(
             replace_expression_call(index, target, replacement)
                 + replace_value_call(value, target, replacement)
         }
-        Operation::Call { arguments, .. } => {
+        Operation::Call { arguments, .. } | Operation::Spawn { arguments, .. } => {
             let mut replaced = 0;
             for argument in arguments {
                 replaced += replace_value_call(argument, target, replacement);
             }
             replaced
         }
+        Operation::TaskCancel { task } => replace_expression_call(task, target, replacement),
         _ => 0,
     }
 }
@@ -2079,9 +2241,19 @@ fn replace_terminator_call(
     replacement: &CallReplacement,
 ) -> usize {
     match terminator {
-        Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
+        Terminator::Branch { condition, .. }
+        | Terminator::LoopBranch { condition, .. }
+        | Terminator::WaitUntil { condition, .. } => {
             replace_condition_call(condition, target, replacement)
         }
+        Terminator::AwaitCall { arguments, .. } => {
+            let mut replaced = 0;
+            for argument in arguments {
+                replaced += replace_value_call(argument, target, replacement);
+            }
+            replaced
+        }
+        Terminator::AwaitTask { task, .. } => replace_expression_call(task, target, replacement),
         Terminator::ReturnValue { value } => replace_value_call(value, target, replacement),
         Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => 0,
     }

@@ -13,7 +13,8 @@
 use ir::{Block, Function, Limits, Operation, Program, Terminator};
 use lang_frontend::{
     AnalyzedArrayExpr, AnalyzedCompareShape, AnalyzedCondition, AnalyzedExecuteBranch,
-    AnalyzedIntExpr, AnalyzedStructExpr, AnalyzedTextPart, AnalyzedValueExpr, CompareOp, IntOp,
+    AnalyzedIntExpr, AnalyzedStructExpr, AnalyzedTextPart, AnalyzedValueExpr, CheckedType,
+    CompareOp, IntOp,
 };
 use mc_profile::{BackendProfile, PackFormat, ProfileId};
 use std::collections::BTreeSet;
@@ -22,9 +23,11 @@ use std::fmt::Write as _;
 mod array;
 mod optimize;
 mod runtime;
+mod task;
 mod text;
 
 use runtime::{CallResultSource, EmitContext, ResultKind};
+use task::{TASK_OBJECTIVE, TASK_STORAGE, TaskRuntimeInfo};
 use text::TextComponent;
 
 const PACK_DESCRIPTION: &str = "backslash data pack";
@@ -130,7 +133,15 @@ pub fn emit_many_with_options(programs: &[Program], options: EmitOptions) -> Pac
             limits: options.limits,
         };
     };
-    let layouts = compute_layouts(programs, options.optimize, options.limits, profile);
+    let task_info = build_task_runtime_info(programs, options.limits.max_concurrent_tasks);
+    let tasks_ref = task_info.as_ref();
+    let layouts = compute_layouts(
+        programs,
+        options.optimize,
+        options.limits,
+        profile,
+        tasks_ref,
+    );
     let runtime_flags: Vec<bool> = programs
         .iter()
         .map(runtime::program_needs_runtime)
@@ -153,7 +164,9 @@ pub fn emit_many_with_options(programs: &[Program], options: EmitOptions) -> Pac
             layouts: &layouts,
             namespace: &program.namespace,
             max_recursion_depth: options.limits.max_recursion_depth,
+            max_concurrent_tasks: options.limits.max_concurrent_tasks,
             runtime_enabled: runtime_flags[program_index],
+            tasks: tasks_ref,
         };
         emit_namespace(
             program,
@@ -257,11 +270,115 @@ fn emit_namespace<'a>(
     .emit();
 }
 
+fn build_task_runtime_info(
+    programs: &[Program],
+    max_concurrent_tasks: u32,
+) -> Option<TaskRuntimeInfo> {
+    let mut functions = Vec::new();
+    let mut main_namespaces = Vec::new();
+    let mut uses_tasks = false;
+    for program in programs {
+        for function in &program.functions {
+            if function.is_async {
+                uses_tasks = true;
+                if function.name == "main" {
+                    main_namespaces.push(program.namespace.clone());
+                }
+            }
+        }
+        for hook in &program.hooks {
+            if hook.function.is_async {
+                uses_tasks = true;
+            }
+        }
+    }
+    for program in programs {
+        for function in program
+            .functions
+            .iter()
+            .chain(program.hooks.iter().map(|hook| &hook.function))
+        {
+            for block in &function.blocks {
+                if block.operations.iter().any(|operation| {
+                    matches!(
+                        operation,
+                        Operation::Spawn { .. } | Operation::TaskCancel { .. }
+                    )
+                }) || matches!(
+                    block.terminator,
+                    Terminator::WaitUntil { .. }
+                        | Terminator::AwaitCall { .. }
+                        | Terminator::AwaitTask { .. }
+                        | Terminator::Suspend { .. }
+                ) {
+                    uses_tasks = true;
+                }
+            }
+        }
+    }
+    if !uses_tasks {
+        return None;
+    }
+    let helper_namespace = programs.first()?.namespace.clone();
+    let mut next_id = 0_u32;
+    for program in programs {
+        for function in &program.functions {
+            if !function.is_async {
+                continue;
+            }
+            let mut wait_sites = Vec::new();
+            for block in &function.blocks {
+                if let Terminator::WaitUntil { site, .. } = &block.terminator {
+                    wait_sites.push(*site);
+                }
+            }
+            wait_sites.sort_unstable();
+            wait_sites.dedup();
+            let id = next_id;
+            next_id += 1;
+            functions.push(task::AsyncFunctionInfo {
+                namespace: program.namespace.clone(),
+                name: function.name.clone(),
+                id,
+                blocks: (0..function.blocks.len()).collect(),
+                wait_sites,
+                local_types: function.local_types.clone(),
+            });
+        }
+    }
+    let shapes = task::TaskShapes::build(programs);
+    let mut signatures = std::collections::BTreeMap::new();
+    for program in programs {
+        for function in program
+            .functions
+            .iter()
+            .chain(program.hooks.iter().map(|hook| &hook.function))
+        {
+            signatures.insert(
+                (program.namespace.clone(), function.name.clone()),
+                task::FunctionSignature {
+                    parameters: function.parameter_types.clone(),
+                    return_type: function.return_type.clone(),
+                },
+            );
+        }
+    }
+    Some(TaskRuntimeInfo::new(
+        helper_namespace,
+        max_concurrent_tasks,
+        functions,
+        main_namespaces,
+        shapes,
+        signatures,
+    ))
+}
+
 fn compute_layouts(
     programs: &[Program],
     optimize: bool,
     limits: Limits,
     profile: &'static BackendProfile,
+    tasks: Option<&TaskRuntimeInfo>,
 ) -> runtime::LayoutMap {
     let mut layouts = runtime::analyze_bundle(programs);
     let runtime_flags: Vec<bool> = programs
@@ -275,7 +392,9 @@ fn compute_layouts(
             layouts: &layouts,
             namespace: &program.namespace,
             max_recursion_depth: limits.max_recursion_depth,
+            max_concurrent_tasks: limits.max_concurrent_tasks,
             runtime_enabled: runtime_flags[program_index],
+            tasks,
         };
         for function in &program.functions {
             let function_optimize = optimize && !function_has_raw(function);
@@ -306,40 +425,22 @@ fn count_function_temps(
     profile: &BackendProfile,
     context: &EmitContext<'_>,
 ) -> u32 {
-    let coroutine_main = function.name == "main" && function.is_coroutine();
-    let objective = format!("bs.{}.state", program.namespace);
-    let objective = coroutine_main.then_some(objective.as_str());
+    let async_function = function.is_async;
     let block_context = BlockContext {
         program,
         function,
         namespace: &program.namespace,
         vars_objective,
-        coroutine_main,
+        async_function,
         optimize,
         context: *context,
     };
     let mut lines = Vec::new();
     let mut next_temp = 0_u32;
-    append_operations(
-        &mut lines,
-        program,
-        function,
-        vars_objective,
-        &mut next_temp,
-        &function.entry().operations,
-        optimize,
-        profile,
-        context,
-    );
-    append_terminator(
-        &mut lines,
-        function.entry(),
-        objective,
-        &block_context,
-        &mut next_temp,
-    );
-    for (index, block) in function.blocks.iter().enumerate().skip(1) {
-        append_loop_exit_guard(&mut lines, function, index, vars_objective);
+    for (index, block) in function.blocks.iter().enumerate() {
+        if index > 0 {
+            append_loop_exit_guard(&mut lines, function, index, vars_objective);
+        }
         append_operations(
             &mut lines,
             program,
@@ -351,9 +452,31 @@ fn count_function_temps(
             profile,
             context,
         );
-        append_terminator(&mut lines, block, objective, &block_context, &mut next_temp);
+        append_terminator(&mut lines, block, None, &block_context, &mut next_temp);
     }
-    next_temp
+    let mut max_temps = next_temp;
+    if async_function {
+        for block in &function.blocks {
+            if let Terminator::WaitUntil { condition, .. } = &block.terminator {
+                let mut wait_temp = 0_u32;
+                let mut discard = Vec::new();
+                emit_condition_flag_to_score(
+                    &mut discard,
+                    program,
+                    condition,
+                    &function.name,
+                    vars_objective,
+                    &mut wait_temp,
+                    optimize,
+                    context,
+                    task::TASK_COND_HOLDER,
+                    TASK_OBJECTIVE,
+                );
+                max_temps = max_temps.max(wait_temp);
+            }
+        }
+    }
+    max_temps
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -381,14 +504,8 @@ impl NamespaceEmitter<'_, '_> {
     #[allow(clippy::too_many_lines)]
     fn emit(&mut self) {
         let namespace = self.namespace;
-        let objective = format!("bs.{namespace}.state");
         let vars_objective = format!("bs.{namespace}.vars");
-        let main = self
-            .program
-            .functions
-            .iter()
-            .find(|function| function.name == "main");
-        let coroutine = main.is_some_and(Function::is_coroutine);
+        let helper_tasks = self.creates_shared_runtime && self.context.tasks.is_some();
         let has_tick_hooks = self.program.hooks.iter().any(|hook| hook.event == "tick");
         let has_mined_stat_hooks = self
             .program
@@ -429,14 +546,11 @@ impl NamespaceEmitter<'_, '_> {
         let functions = self.program.functions.clone();
         for function in &functions {
             let is_main = function.name == "main";
-            if is_main && coroutine {
-                self.emit_coroutine_main(
-                    function,
-                    &objective,
-                    &vars_objective,
-                    has_locals,
-                    has_anchors,
-                );
+            if function.is_async {
+                self.emit_async_function_states(function, &vars_objective);
+                if is_main {
+                    self.emit_async_main_entry(function);
+                }
             } else {
                 let entry_kind = if is_main {
                     EntryKind::Main
@@ -462,8 +576,8 @@ impl NamespaceEmitter<'_, '_> {
                 &self.context,
             ));
         }
+        let mut helper_categories = Vec::new();
         if self.context.runtime_enabled {
-            let mut helper_categories = Vec::new();
             if runtime::program_has_calls(self.program) || uses_arrays {
                 helper_categories.push(runtime::FAILURE_RECURSION_LIMIT);
             }
@@ -473,21 +587,39 @@ impl NamespaceEmitter<'_, '_> {
             if runtime::program_has_enum_cast(self.program) {
                 helper_categories.push(runtime::FAILURE_ENUM_CAST);
             }
-            for category in helper_categories {
-                let name = runtime::failure_helper_name(category);
-                let path =
-                    function_file_path(namespace, self.profile, &format!("__bs/fail/{name}"));
-                let text = lines_to_text(&runtime::failure_helper_lines(
-                    category,
-                    self.context.max_recursion_depth,
-                ));
-                self.files.push(file(&path, text));
+        }
+        if helper_tasks {
+            if !helper_categories.contains(&runtime::FAILURE_TASK_LIMIT) {
+                helper_categories.push(runtime::FAILURE_TASK_LIMIT);
+            }
+            if !helper_categories.contains(&runtime::FAILURE_TASK_CANCELLED) {
+                helper_categories.push(runtime::FAILURE_TASK_CANCELLED);
             }
         }
-        if has_tick_dispatch {
+        for category in helper_categories {
+            let name = runtime::failure_helper_name(category);
+            let path = function_file_path(namespace, self.profile, &format!("__bs/fail/{name}"));
+            let text = lines_to_text(&runtime::failure_helper_lines(
+                category,
+                self.context.max_recursion_depth,
+            ));
+            self.files.push(file(&path, text));
+        }
+        if helper_tasks {
+            let tasks = self
+                .context
+                .tasks
+                .expect("helper task runtime requires metadata");
+            self.files.extend(task::runtime_files(tasks, self.profile));
+        }
+        if has_tick_dispatch || helper_tasks {
             let mut lines = Vec::new();
-            if coroutine {
-                lines.push(format!("function {namespace}:__bs/runtime"));
+            if helper_tasks {
+                let tasks = self
+                    .context
+                    .tasks
+                    .expect("helper task runtime requires metadata");
+                lines.push(format!("function {}", tasks.helper_id("scheduler")));
             }
             for (index, hook) in self.program.hooks.iter().enumerate() {
                 if hook.event != "tick" {
@@ -512,17 +644,22 @@ impl NamespaceEmitter<'_, '_> {
                 lines_to_text(&lines),
             ));
             self.tick.push(format!("{namespace}:__bs/tick"));
-        } else if coroutine {
-            self.tick.push(format!("{namespace}:__bs/runtime"));
         }
         let creates_runtime_init = self.creates_shared_runtime && self.bundle_runtime;
-        if (has_locals || has_anchors || creates_runtime_init) && !coroutine {
+        if has_locals || has_anchors || creates_runtime_init || helper_tasks {
             let mut init_lines = Vec::new();
             if has_locals {
                 init_lines.push(format!("scoreboard objectives add {vars_objective} dummy"));
             }
             if creates_runtime_init {
                 init_lines.extend(runtime::init_lines());
+            }
+            if helper_tasks {
+                let tasks = self
+                    .context
+                    .tasks
+                    .expect("helper task runtime requires metadata");
+                init_lines.extend(task::init_lines(tasks));
             }
             init_lines.extend(anchor_cleanup_lines(self.program, namespace));
             init_lines.extend(hook_init_lines(
@@ -614,83 +751,58 @@ impl NamespaceEmitter<'_, '_> {
         }
     }
 
-    fn emit_coroutine_main(
-        &mut self,
-        function: &Function,
-        objective: &str,
-        vars_objective: &str,
-        has_locals: bool,
-        has_anchors: bool,
-    ) {
+    fn async_layout_parts(&self, function: &Function) -> (Vec<u32>, Vec<u32>) {
+        let aggregate_slots = self
+            .context
+            .layout(self.namespace, &function.name)
+            .map_or_else(
+                || {
+                    function
+                        .local_types
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(slot, ty)| {
+                            if ty.is_scalar() {
+                                None
+                            } else {
+                                Some(u32::try_from(slot).unwrap_or(u32::MAX))
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                },
+                |layout| layout.aggregate_slots.clone(),
+            );
+        let aggregate_set: BTreeSet<u32> = aggregate_slots.iter().copied().collect();
+        let scalar_slots = (0..function.local_count)
+            .filter(|slot| !aggregate_set.contains(slot))
+            .collect::<Vec<_>>();
+        (scalar_slots, aggregate_slots)
+    }
+
+    fn emit_async_function_states(&mut self, function: &Function, vars_objective: &str) {
+        let Some(tasks) = self.context.tasks else {
+            return;
+        };
+        if tasks.function_id(self.namespace, &function.name).is_none() {
+            return;
+        }
         let namespace = self.namespace;
-        let mut next_temp = 0_u32;
         let optimize = self.optimize && !function_has_raw(function);
         let context = BlockContext {
             program: self.program,
             function,
             namespace,
             vars_objective,
-            coroutine_main: true,
+            async_function: true,
             optimize,
             context: self.context,
         };
-        let mut main_lines = Vec::new();
-        if self.context.runtime_enabled {
-            runtime::append_entry_reset(&mut main_lines);
-        }
-        main_lines.push(format!(
-            "execute unless score #main.state {objective} matches 0 run return 0"
-        ));
-        main_lines.push(format!("scoreboard players set #main.state {objective} -1"));
-        append_operations(
-            &mut main_lines,
-            self.program,
-            function,
-            vars_objective,
-            &mut next_temp,
-            &function.entry().operations,
-            optimize,
-            self.profile,
-            &self.context,
-        );
-        append_terminator(
-            &mut main_lines,
-            function.entry(),
-            Some(objective),
-            &context,
-            &mut next_temp,
-        );
-        self.files.push(file(
-            &function_path(namespace, function, self.profile),
-            lines_to_text(&main_lines),
-        ));
-        let mut init = init_lines(objective, has_locals.then_some(vars_objective));
-        if self.creates_shared_runtime && self.bundle_runtime {
-            init.extend(runtime::init_lines());
-        }
-        if has_anchors {
-            init.extend(anchor_cleanup_lines(self.program, namespace));
-        }
-        init.extend(hook_init_lines(
-            self.program,
-            namespace,
-            vars_objective,
-            self.profile,
-        ));
-        self.files.push(file(
-            &function_file_path(namespace, self.profile, "__bs/init"),
-            lines_to_text(&init),
-        ));
-        self.files.push(file(
-            &function_file_path(namespace, self.profile, "__bs/runtime"),
-            lines_to_text(&runtime_lines(function, objective, namespace)),
-        ));
-        for (index, block) in function.blocks.iter().enumerate().skip(1) {
+        let mut next_temp = 0_u32;
+        for (index, block) in function.blocks.iter().enumerate() {
             let mut lines = Vec::new();
-            if self.context.runtime_enabled {
-                runtime::append_entry_reset(&mut lines);
+            if index > 0 {
+                append_loop_exit_guard(&mut lines, function, index, vars_objective);
             }
-            append_loop_exit_guard(&mut lines, function, index, vars_objective);
             append_operations(
                 &mut lines,
                 self.program,
@@ -702,13 +814,293 @@ impl NamespaceEmitter<'_, '_> {
                 self.profile,
                 &self.context,
             );
-            append_terminator(&mut lines, block, Some(objective), &context, &mut next_temp);
+            append_terminator(&mut lines, block, None, &context, &mut next_temp);
             self.files.push(file(
-                &function_file_path(namespace, self.profile, &format!("__bs/state/main/{index}")),
+                &function_file_path(
+                    namespace,
+                    self.profile,
+                    &format!("__bs/async/{}/{index}", function.name),
+                ),
                 lines_to_text(&lines),
             ));
         }
-        self.load.push(format!("{namespace}:__bs/init"));
+        self.emit_async_load_save(function, vars_objective);
+        for block in &function.blocks {
+            if let Terminator::WaitUntil {
+                condition, site, ..
+            } = &block.terminator
+            {
+                let mut lines = Vec::new();
+                let mut wait_temp = 0_u32;
+                emit_condition_flag_to_score(
+                    &mut lines,
+                    self.program,
+                    condition,
+                    &function.name,
+                    vars_objective,
+                    &mut wait_temp,
+                    optimize,
+                    &self.context,
+                    task::TASK_COND_HOLDER,
+                    TASK_OBJECTIVE,
+                );
+                self.files.push(file(
+                    &function_file_path(
+                        namespace,
+                        self.profile,
+                        &format!("__bs/async/{}/wait/{site}", function.name),
+                    ),
+                    lines_to_text(&lines),
+                ));
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn emit_async_load_save(&mut self, function: &Function, vars_objective: &str) {
+        let namespace = self.namespace;
+        let (scalar_slots, aggregate_slots) = self.async_layout_parts(function);
+        let storage = aggregate_storage_id(namespace);
+        let mut load = Vec::new();
+        for slot in &scalar_slots {
+            let holder = local_holder(&function.name, *slot);
+            load.push(format!(
+                "scoreboard players set {holder} {vars_objective} 0"
+            ));
+            load.push(format!(
+                "execute if data storage {TASK_STORAGE} current.frames[0].scalars.l{slot} run execute store result score {holder} {vars_objective} run data get storage {TASK_STORAGE} current.frames[0].scalars.l{slot}"
+            ));
+        }
+        for slot in &aggregate_slots {
+            let destination = aggregate_slot_path(&function.name, *slot);
+            load.push(format!("data remove storage {storage} {destination}"));
+            load.push(format!(
+                "execute if data storage {TASK_STORAGE} current.frames[0].aggregates.s{slot} run data modify storage {storage} {destination} set from storage {TASK_STORAGE} current.frames[0].aggregates.s{slot}"
+            ));
+        }
+        load.push(format!(
+            "scoreboard players set {} {TASK_OBJECTIVE} 0",
+            task::TASK_DEST_HOLDER
+        ));
+        load.push(format!(
+            "execute if data storage {TASK_STORAGE} current.frames[0].await_dest_slot run execute store result score {} {TASK_OBJECTIVE} run data get storage {TASK_STORAGE} current.frames[0].await_dest_slot",
+            task::TASK_DEST_HOLDER
+        ));
+        for slot in &scalar_slots {
+            let holder = local_holder(&function.name, *slot);
+            if let Some(tasks) = self.context.tasks
+                && function
+                    .local_types
+                    .get(usize::try_from(*slot).unwrap_or(usize::MAX))
+                    .is_some_and(|ty| matches!(ty, CheckedType::Task(_)))
+            {
+                let apply_conditions = format!(
+                    "if data storage {TASK_STORAGE} current.frames[0].await_scalar if score {} {TASK_OBJECTIVE} matches {slot}",
+                    task::TASK_DEST_HOLDER
+                );
+                emit_task_release_score_guarded(
+                    &mut load,
+                    &apply_conditions,
+                    &holder,
+                    vars_objective,
+                    tasks,
+                );
+            }
+            load.push(format!(
+                "execute if data storage {TASK_STORAGE} current.frames[0].await_scalar if score {} {TASK_OBJECTIVE} matches {slot} run execute store result score {holder} {vars_objective} run data get storage {TASK_STORAGE} current.frames[0].await_scalar",
+                task::TASK_DEST_HOLDER
+            ));
+        }
+        for slot in &aggregate_slots {
+            let destination = aggregate_slot_path(&function.name, *slot);
+            if let Some(tasks) = self.context.tasks
+                && let Some(ty) = function
+                    .local_types
+                    .get(usize::try_from(*slot).unwrap_or(usize::MAX))
+            {
+                let shape = tasks.shape_of(ty);
+                if shape != 0 {
+                    let apply_conditions = format!(
+                        "if data storage {TASK_STORAGE} current.frames[0].await_aggregate if score {} {TASK_OBJECTIVE} matches {slot}",
+                        task::TASK_DEST_HOLDER
+                    );
+                    emit_task_shape_at_guarded(
+                        &mut load,
+                        &apply_conditions,
+                        &storage,
+                        &destination,
+                        shape,
+                        task::TASK_RELEASE,
+                        tasks,
+                    );
+                }
+            }
+            load.push(format!(
+                "execute if data storage {TASK_STORAGE} current.frames[0].await_aggregate if score {} {TASK_OBJECTIVE} matches {slot} run data modify storage {storage} {destination} set from storage {TASK_STORAGE} current.frames[0].await_aggregate",
+                task::TASK_DEST_HOLDER
+            ));
+        }
+        for field in [
+            "await_scalar",
+            "await_aggregate",
+            "await_dest_kind",
+            "await_dest_slot",
+        ] {
+            load.push(format!(
+                "data remove storage {TASK_STORAGE} current.frames[0].{field}"
+            ));
+        }
+        self.files.push(file(
+            &function_file_path(
+                namespace,
+                self.profile,
+                &format!("__bs/async/{}/load", function.name),
+            ),
+            lines_to_text(&load),
+        ));
+        let mut save = vec![
+            format!("data modify storage {TASK_STORAGE} current.frames[0].scalars set value {{}}"),
+            format!(
+                "data modify storage {TASK_STORAGE} current.frames[0].aggregates set value {{}}"
+            ),
+        ];
+        for slot in &scalar_slots {
+            let holder = local_holder(&function.name, *slot);
+            save.push(format!(
+                "scoreboard players add {holder} {vars_objective} 0"
+            ));
+            save.push(format!(
+                "execute store result storage {TASK_STORAGE} current.frames[0].scalars.l{slot} int 1 run scoreboard players get {holder} {vars_objective}"
+            ));
+        }
+        for slot in &aggregate_slots {
+            let destination = aggregate_slot_path(&function.name, *slot);
+            save.push(format!(
+                "execute if data storage {storage} {destination} run data modify storage {TASK_STORAGE} current.frames[0].aggregates.s{slot} set from storage {storage} {destination}"
+            ));
+        }
+        self.files.push(file(
+            &function_file_path(
+                namespace,
+                self.profile,
+                &format!("__bs/async/{}/save", function.name),
+            ),
+            lines_to_text(&save),
+        ));
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn emit_async_main_entry(&mut self, function: &Function) {
+        let Some(tasks) = self.context.tasks else {
+            return;
+        };
+        let namespace = self.namespace;
+        let Some(main_id) = tasks.function_id(namespace, &function.name) else {
+            return;
+        };
+        let main_path = format!("mains.{namespace}");
+        let marker = TaskRuntimeInfo::main_marker_tag(namespace);
+        let executor = TaskRuntimeInfo::main_executor_tag(namespace);
+        let mut lines = Vec::new();
+        if self.context.runtime_enabled {
+            runtime::append_entry_reset(&mut lines);
+            runtime::append_failure_guard(&mut lines);
+        }
+        lines.push(format!(
+            "execute if data storage {TASK_STORAGE} {main_path} run return 0"
+        ));
+        task::push_executor_tag_remove(&mut lines, "", &executor);
+        task::push_marker_kill(&mut lines, "", &marker);
+        lines.push(format!(
+            "summon minecraft:marker ~ ~ ~ {{Tags:[\"bs.task\",\"{marker}\"]}}"
+        ));
+        lines.push(format!("execute if entity @s run tag @s add {executor}"));
+        lines.push(format!(
+            "data modify storage {TASK_STORAGE} current set value {{id:0,status:1,main:1,result_kind:0,frames:[{{fn:{main_id},state:0}}]}}"
+        ));
+        lines.push(format!(
+            "data modify storage {TASK_STORAGE} current.frames[0].scalars set value {{}}"
+        ));
+        lines.push(format!(
+            "data modify storage {TASK_STORAGE} current.frames[0].aggregates set value {{}}"
+        ));
+        lines.push(format!("function {}", tasks.helper_id("drive")));
+        lines.push(format!(
+            "scoreboard players set {} {TASK_OBJECTIVE} 0",
+            task::TASK_STATUS_HOLDER
+        ));
+        lines.push(format!(
+            "execute if data storage {TASK_STORAGE} current.status run execute store result score {} {TASK_OBJECTIVE} run data get storage {TASK_STORAGE} current.status",
+            task::TASK_STATUS_HOLDER
+        ));
+        lines.push(format!(
+            "execute if score {} {TASK_OBJECTIVE} matches 1 run data modify storage {TASK_STORAGE} {main_path} set from storage {TASK_STORAGE} current",
+            task::TASK_STATUS_HOLDER
+        ));
+        lines.push(format!(
+            "execute if score {} {TASK_OBJECTIVE} matches 2..3 run function {namespace}:__bs/task/main_cleanup",
+            task::TASK_STATUS_HOLDER
+        ));
+        self.files.push(file(
+            &function_path(namespace, function, self.profile),
+            lines_to_text(&lines),
+        ));
+        let mut cleanup = Vec::new();
+        task::push_marker_kill(&mut cleanup, "", &marker);
+        task::push_executor_tag_remove(&mut cleanup, "", &executor);
+        cleanup.push(format!("data remove storage {TASK_STORAGE} {main_path}"));
+        self.files.push(file(
+            &function_file_path(namespace, self.profile, "__bs/task/main_cleanup"),
+            lines_to_text(&cleanup),
+        ));
+        let helper = tasks.helper_namespace.as_str();
+        let read_status = [
+            format!(
+                "scoreboard players set {} {TASK_OBJECTIVE} 0",
+                task::TASK_STATUS_HOLDER
+            ),
+            format!(
+                "execute if data storage {TASK_STORAGE} current.status run execute store result score {} {TASK_OBJECTIVE} run data get storage {TASK_STORAGE} current.status",
+                task::TASK_STATUS_HOLDER
+            ),
+        ];
+        let mut resume = vec![
+            format!("function {helper}:__bs/task/prepare_segment"),
+            read_status[0].clone(),
+            read_status[1].clone(),
+            format!(
+                "execute if score {} {TASK_OBJECTIVE} matches 1 if data storage {TASK_STORAGE} current.cancel run function {helper}:__bs/task/cancel_current",
+                task::TASK_STATUS_HOLDER
+            ),
+        ];
+        resume.extend(read_status.iter().cloned());
+        resume.push(format!(
+            "execute if score {} {TASK_OBJECTIVE} matches 1 if data storage {TASK_STORAGE} current.cancel_propagated run function {helper}:__bs/task/cancel_propagated",
+            task::TASK_STATUS_HOLDER
+        ));
+        resume.extend(read_status.iter().cloned());
+        resume.push(format!(
+            "execute if score {} {TASK_OBJECTIVE} matches 1 if score #__bs_failed bs.__runtime matches 1 run function {helper}:__bs/task/cancel_propagated",
+            task::TASK_STATUS_HOLDER
+        ));
+        resume.extend(read_status.iter().cloned());
+        resume.push(format!(
+            "execute if score {} {TASK_OBJECTIVE} matches 1 unless data storage {TASK_STORAGE} current.cancel unless data storage {TASK_STORAGE} current.cancel_propagated if score #__bs_failed bs.__runtime matches 0 run function {helper}:__bs/task/drive",
+            task::TASK_STATUS_HOLDER
+        ));
+        resume.extend(read_status.iter().cloned());
+        resume.push(format!(
+            "execute if score {} {TASK_OBJECTIVE} matches 1 run data modify storage {TASK_STORAGE} {main_path} set from storage {TASK_STORAGE} current",
+            task::TASK_STATUS_HOLDER
+        ));
+        resume.push(format!(
+            "execute if score {} {TASK_OBJECTIVE} matches 2..3 run function {namespace}:__bs/task/main_cleanup",
+            task::TASK_STATUS_HOLDER
+        ));
+        self.files.push(file(
+            &function_file_path(namespace, self.profile, "__bs/task/main_resume"),
+            lines_to_text(&resume),
+        ));
     }
 
     fn emit_sync_function(
@@ -725,7 +1117,7 @@ impl NamespaceEmitter<'_, '_> {
             function,
             namespace,
             vars_objective,
-            coroutine_main: false,
+            async_function: false,
             optimize,
             context: self.context,
         };
@@ -973,38 +1365,6 @@ fn lines_to_text(lines: &[String]) -> String {
     let mut text = lines.join("\n");
     text.push('\n');
     text
-}
-
-fn init_lines(objective: &str, vars_objective: Option<&str>) -> Vec<String> {
-    let mut lines = vec![
-        format!("scoreboard objectives add {objective} dummy"),
-        format!("scoreboard players set #main.state {objective} 0"),
-        format!("scoreboard players set #main.due {objective} 0"),
-    ];
-    if let Some(vars_objective) = vars_objective {
-        lines.push(format!("scoreboard objectives add {vars_objective} dummy"));
-    }
-    lines
-}
-
-fn runtime_lines(main: &Function, objective: &str, namespace: &str) -> Vec<String> {
-    let mut lines = vec![format!(
-        "execute store result score #bs.now {objective} run time query gametime"
-    )];
-    let resume_targets: BTreeSet<usize> = main
-        .blocks
-        .iter()
-        .filter_map(|block| match &block.terminator {
-            Terminator::Suspend { next, .. } => Some(*next),
-            _ => None,
-        })
-        .collect();
-    for index in resume_targets {
-        lines.push(format!(
-            "execute if score #main.state {objective} matches {index} if score #main.due {objective} <= #bs.now {objective} run function {namespace}:__bs/state/main/{index}"
-        ));
-    }
-    lines
 }
 
 fn anchor_tag(namespace: &str, function: &str, slot: u32) -> String {
@@ -1433,6 +1793,38 @@ fn append_operations(
                     context,
                 );
             }
+            Operation::Spawn {
+                slot,
+                function: callee,
+                namespace,
+                public_name,
+                arguments,
+                return_type,
+            } => append_spawn_operation(
+                lines,
+                program,
+                function,
+                vars_objective,
+                next_temp,
+                *slot,
+                callee,
+                namespace,
+                public_name.as_deref(),
+                arguments,
+                return_type.as_ref(),
+                optimize,
+                context,
+            ),
+            Operation::TaskCancel { task } => append_task_cancel_operation(
+                lines,
+                program,
+                function,
+                vars_objective,
+                next_temp,
+                task,
+                optimize,
+                context,
+            ),
             Operation::ExecuteBlock {
                 selector,
                 position,
@@ -1473,17 +1865,52 @@ fn append_operations(
             Operation::LetValue { slot, value } | Operation::AssignValue { slot, value } => {
                 let storage = aggregate_storage_id(&program.namespace);
                 let destination = aggregate_slot_path(&function.name, *slot);
-                emit_value_into_storage(
-                    lines,
-                    program,
-                    value,
-                    &function.name,
-                    vars_objective,
-                    next_temp,
-                    &storage,
-                    &destination,
-                    context,
-                );
+                let target_ty = function
+                    .local_types
+                    .get(usize::try_from(*slot).unwrap_or(usize::MAX))
+                    .cloned();
+                let shape = target_ty
+                    .as_ref()
+                    .map_or(0, |ty| context.tasks.map_or(0, |tasks| tasks.shape_of(ty)));
+                if shape != 0 {
+                    let scratch = allocate_aggregate_temp(next_temp, &function.name);
+                    emit_value_into_storage_typed(
+                        lines,
+                        program,
+                        value,
+                        &function.name,
+                        vars_objective,
+                        next_temp,
+                        &storage,
+                        &scratch,
+                        target_ty.as_ref(),
+                        context,
+                    );
+                    if let Some(ty) = &target_ty {
+                        emit_release_storage_value(
+                            lines,
+                            program,
+                            &storage,
+                            &destination,
+                            ty,
+                            context,
+                            true,
+                        );
+                    }
+                    emit_move_aggregate(lines, &storage, &destination, &storage, &scratch);
+                } else {
+                    emit_value_into_storage(
+                        lines,
+                        program,
+                        value,
+                        &function.name,
+                        vars_objective,
+                        next_temp,
+                        &storage,
+                        &destination,
+                        context,
+                    );
+                }
             }
             Operation::SetField {
                 slot,
@@ -1496,17 +1923,53 @@ fn append_operations(
                     destination.push('.');
                     destination.push_str(field);
                 }
-                emit_value_into_storage(
-                    lines,
-                    program,
-                    value,
-                    &function.name,
-                    vars_objective,
-                    next_temp,
-                    &storage,
-                    &destination,
-                    context,
-                );
+                let target_ty = function
+                    .local_types
+                    .get(usize::try_from(*slot).unwrap_or(usize::MAX))
+                    .cloned()
+                    .and_then(|ty| field_path_type(program, &ty, fields));
+                let shape = target_ty
+                    .as_ref()
+                    .map_or(0, |ty| context.tasks.map_or(0, |tasks| tasks.shape_of(ty)));
+                if shape != 0 {
+                    let scratch = allocate_aggregate_temp(next_temp, &function.name);
+                    emit_value_into_storage_typed(
+                        lines,
+                        program,
+                        value,
+                        &function.name,
+                        vars_objective,
+                        next_temp,
+                        &storage,
+                        &scratch,
+                        target_ty.as_ref(),
+                        context,
+                    );
+                    if let Some(ty) = &target_ty {
+                        emit_release_storage_value(
+                            lines,
+                            program,
+                            &storage,
+                            &destination,
+                            ty,
+                            context,
+                            true,
+                        );
+                    }
+                    emit_move_aggregate(lines, &storage, &destination, &storage, &scratch);
+                } else {
+                    emit_value_into_storage(
+                        lines,
+                        program,
+                        value,
+                        &function.name,
+                        vars_objective,
+                        next_temp,
+                        &storage,
+                        &destination,
+                        context,
+                    );
+                }
             }
             Operation::SetIndex {
                 slot,
@@ -1528,6 +1991,34 @@ fn append_operations(
                 );
             }
             Operation::Let { slot, value } | Operation::Assign { slot, value } => {
+                let local_ty = function
+                    .local_types
+                    .get(usize::try_from(*slot).unwrap_or(usize::MAX))
+                    .cloned();
+                if matches!(local_ty, Some(CheckedType::Task(_))) {
+                    let holder = local_holder(&function.name, *slot);
+                    let new_value = emit_task_scalar_owned(
+                        lines,
+                        program,
+                        value,
+                        &function.name,
+                        vars_objective,
+                        next_temp,
+                        optimize,
+                        context,
+                    );
+                    if let Some(tasks) = context.tasks {
+                        emit_task_release_score(lines, &holder, vars_objective, tasks);
+                    }
+                    lines.push(format!(
+                        "scoreboard players operation {holder} {vars_objective} = {new_value} {vars_objective}"
+                    ));
+                    lines.push(format!(
+                        "scoreboard players set {new_value} {vars_objective} 0"
+                    ));
+                    index += 1;
+                    continue;
+                }
                 if optimize
                     && emit_local_store_optimized(
                         lines,
@@ -1697,6 +2188,8 @@ fn append_position_run(
 enum EvaluatedArgument {
     Scalar(String),
     Aggregate(String),
+    OwnedScalar(String),
+    OwnedAggregate(String),
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -1721,38 +2214,100 @@ fn emit_runtime_call(
     let target_objective = format!("bs.{target_namespace}.vars");
     let target_storage = aggregate_storage_id(target_namespace);
     let caller_storage = aggregate_storage_id(&program.namespace);
+    let result_shape = context
+        .tasks
+        .map_or(0, |tasks| tasks.return_shape(target_namespace, callee));
+    let result_ty = context
+        .tasks
+        .and_then(|tasks| tasks.signature(target_namespace, callee))
+        .and_then(|signature| signature.return_type.clone());
+    if let Some(tasks) = context.tasks
+        && result_shape != 0
+    {
+        if result_ty.as_ref().is_some_and(CheckedType::is_scalar) {
+            let holder = result_holder(callee);
+            emit_task_release_score(lines, &holder, &target_objective, tasks);
+        } else {
+            let path = aggregate_result_path(callee);
+            emit_task_shape_at(
+                lines,
+                &target_storage,
+                &path,
+                result_shape,
+                task::TASK_RELEASE,
+                tasks,
+            );
+            lines.push(format!(
+                "execute if data storage {target_storage} {path} run data remove storage {target_storage} {path}"
+            ));
+        }
+    }
+    let parameter_types = callee_parameter_types(program, namespace, callee, context);
     let mut evaluated = Vec::with_capacity(arguments.len());
-    for argument in arguments {
+    for (argument_index, argument) in arguments.iter().enumerate() {
+        let expected = parameter_types.get(argument_index);
         match argument {
             AnalyzedValueExpr::Scalar(expression) => {
-                let operand = emit_int_expression(
-                    lines,
-                    program,
-                    expression,
-                    caller_function,
-                    caller_objective,
-                    next_temp,
-                    optimize,
-                    context,
-                );
-                let temp = allocate_temp(next_temp, caller_function);
-                copy_operand(lines, &temp, caller_objective, operand, caller_objective);
-                evaluated.push(EvaluatedArgument::Scalar(temp));
+                if expected.is_some_and(|ty| matches!(ty, CheckedType::Task(_))) {
+                    let owned = emit_task_scalar_owned(
+                        lines,
+                        program,
+                        expression,
+                        caller_function,
+                        caller_objective,
+                        next_temp,
+                        optimize,
+                        context,
+                    );
+                    evaluated.push(EvaluatedArgument::OwnedScalar(owned));
+                } else {
+                    let operand = emit_int_expression(
+                        lines,
+                        program,
+                        expression,
+                        caller_function,
+                        caller_objective,
+                        next_temp,
+                        optimize,
+                        context,
+                    );
+                    let temp = allocate_temp(next_temp, caller_function);
+                    copy_operand(lines, &temp, caller_objective, operand, caller_objective);
+                    evaluated.push(EvaluatedArgument::Scalar(temp));
+                }
             }
             AnalyzedValueExpr::Struct(_) | AnalyzedValueExpr::Array(_) => {
+                let shape =
+                    expected.map_or(0, |ty| context.tasks.map_or(0, |tasks| tasks.shape_of(ty)));
                 let temp = allocate_aggregate_temp(next_temp, caller_function);
-                emit_value_into_storage(
-                    lines,
-                    program,
-                    argument,
-                    caller_function,
-                    caller_objective,
-                    next_temp,
-                    &caller_storage,
-                    &temp,
-                    context,
-                );
-                evaluated.push(EvaluatedArgument::Aggregate(temp));
+                if shape != 0 && expected.is_some() {
+                    emit_value_into_storage_typed(
+                        lines,
+                        program,
+                        argument,
+                        caller_function,
+                        caller_objective,
+                        next_temp,
+                        &caller_storage,
+                        &temp,
+                        expected,
+                        context,
+                    );
+                    evaluated.push(EvaluatedArgument::OwnedAggregate(temp));
+                } else {
+                    emit_value_into_storage(
+                        lines,
+                        program,
+                        argument,
+                        caller_function,
+                        caller_objective,
+                        next_temp,
+                        &caller_storage,
+                        &temp,
+                        context,
+                    );
+                    evaluated.push(EvaluatedArgument::Aggregate(temp));
+                }
             }
         }
     }
@@ -1778,11 +2333,16 @@ fn emit_runtime_call(
     for (index, argument) in evaluated.iter().enumerate() {
         let slot = u32::try_from(index).unwrap_or(u32::MAX);
         match argument {
-            EvaluatedArgument::Scalar(holder) => {
+            EvaluatedArgument::Scalar(holder) | EvaluatedArgument::OwnedScalar(holder) => {
                 lines.push(format!(
                     "scoreboard players operation {} {target_objective} = {holder} {caller_objective}",
                     local_holder(callee, slot)
                 ));
+                if matches!(argument, EvaluatedArgument::OwnedScalar(_)) {
+                    lines.push(format!(
+                        "scoreboard players set {holder} {caller_objective} 0"
+                    ));
+                }
             }
             EvaluatedArgument::Aggregate(path) => {
                 let destination = aggregate_slot_path(callee, slot);
@@ -1793,6 +2353,19 @@ fn emit_runtime_call(
                     &caller_storage,
                     path,
                 );
+            }
+            EvaluatedArgument::OwnedAggregate(path) => {
+                let destination = aggregate_slot_path(callee, slot);
+                copy_storage_value_between(
+                    lines,
+                    &target_storage,
+                    &destination,
+                    &caller_storage,
+                    path,
+                );
+                lines.push(format!(
+                    "execute if data storage {caller_storage} {path} run data remove storage {caller_storage} {path}"
+                ));
             }
         }
     }
@@ -1822,6 +2395,19 @@ fn emit_runtime_call(
             }
             ResultKind::Void => {}
         }
+        if result_shape != 0 {
+            if result_ty.as_ref().is_some_and(CheckedType::is_scalar) {
+                lines.push(format!(
+                    "scoreboard players set {holder} {target_objective} 0",
+                    holder = result_holder(callee),
+                ));
+            } else {
+                let source = aggregate_result_path(callee);
+                lines.push(format!(
+                    "execute if data storage {target_storage} {source} run data remove storage {target_storage} {source}"
+                ));
+            }
+        }
         if cyclic && let Some(layout) = layout {
             runtime::append_frame_pop(
                 lines,
@@ -1833,6 +2419,34 @@ fn emit_runtime_call(
             );
         }
         runtime::append_failure_guard(lines);
+        if result_shape != 0 {
+            match result_kind {
+                ResultKind::Scalar => {
+                    let destination = allocate_temp(next_temp, caller_function);
+                    lines.push(format!(
+                        "scoreboard players operation {destination} {caller_objective} = {ret} {runtime_obj}",
+                        ret = runtime::RETURN_HOLDER,
+                        runtime_obj = runtime::RUNTIME_OBJECTIVE,
+                    ));
+                    return CallResultSource::Scalar {
+                        holder: destination,
+                        objective: caller_objective.to_owned(),
+                    };
+                }
+                ResultKind::Aggregate => {
+                    let destination = allocate_aggregate_temp(next_temp, caller_function);
+                    lines.push(format!(
+                        "execute if data storage {frames} ret run data modify storage {caller_storage} {destination} set from storage {frames} ret",
+                        frames = runtime::FRAMES_STORAGE,
+                    ));
+                    return CallResultSource::Aggregate {
+                        storage: caller_storage,
+                        path: destination,
+                    };
+                }
+                ResultKind::Void => return CallResultSource::Void,
+            }
+        }
         match result_kind {
             ResultKind::Scalar => {
                 let destination = allocate_temp(next_temp, caller_function);
@@ -1859,6 +2473,40 @@ fn emit_runtime_call(
             }
             ResultKind::Void => return CallResultSource::Void,
         }
+    }
+    if result_shape != 0 && context.tasks.is_some() {
+        return match result_kind {
+            ResultKind::Scalar => {
+                let destination = allocate_temp(next_temp, caller_function);
+                lines.push(format!(
+                    "scoreboard players operation {destination} {caller_objective} = {holder} {target_objective}",
+                    holder = result_holder(callee),
+                ));
+                lines.push(format!(
+                    "scoreboard players set {holder} {target_objective} 0",
+                    holder = result_holder(callee),
+                ));
+                CallResultSource::Scalar {
+                    holder: destination,
+                    objective: caller_objective.to_owned(),
+                }
+            }
+            ResultKind::Aggregate => {
+                let destination = allocate_aggregate_temp(next_temp, caller_function);
+                let source = aggregate_result_path(callee);
+                lines.push(format!(
+                    "execute if data storage {target_storage} {source} run data modify storage {caller_storage} {destination} set from storage {target_storage} {source}"
+                ));
+                lines.push(format!(
+                    "execute if data storage {target_storage} {source} run data remove storage {target_storage} {source}"
+                ));
+                CallResultSource::Aggregate {
+                    storage: caller_storage,
+                    path: destination,
+                }
+            }
+            ResultKind::Void => CallResultSource::Void,
+        };
     }
     match result_kind {
         ResultKind::Scalar => CallResultSource::Scalar {
@@ -1900,6 +2548,324 @@ fn append_call_operation(
         optimize,
         context,
     );
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::needless_pass_by_value
+)]
+fn append_spawn_operation(
+    lines: &mut Vec<String>,
+    program: &Program,
+    function: &Function,
+    vars_objective: &str,
+    next_temp: &mut u32,
+    slot: u32,
+    callee: &str,
+    namespace: &str,
+    _public_name: Option<&str>,
+    arguments: &[AnalyzedValueExpr],
+    return_type: Option<&CheckedType>,
+    optimize: bool,
+    context: &EmitContext<'_>,
+) {
+    let Some(tasks) = context.tasks else {
+        return;
+    };
+    let target_namespace = if namespace.is_empty() {
+        program.namespace.as_str()
+    } else {
+        namespace
+    };
+    let Some(callee_id) = tasks.function_id(target_namespace, callee) else {
+        return;
+    };
+    let caller_storage = aggregate_storage_id(&program.namespace);
+    let parameter_types = callee_parameter_types(program, namespace, callee, context);
+    let mut evaluated: Vec<(bool, String, bool)> = Vec::new();
+    for (argument_index, argument) in arguments.iter().enumerate() {
+        let expected = parameter_types.get(argument_index);
+        match argument {
+            AnalyzedValueExpr::Scalar(expression) => {
+                if expected.is_some_and(|ty| matches!(ty, CheckedType::Task(_))) {
+                    let owned = emit_task_scalar_owned(
+                        lines,
+                        program,
+                        expression,
+                        &function.name,
+                        vars_objective,
+                        next_temp,
+                        optimize,
+                        context,
+                    );
+                    evaluated.push((true, owned, true));
+                } else {
+                    let operand = emit_int_expression(
+                        lines,
+                        program,
+                        expression,
+                        &function.name,
+                        vars_objective,
+                        next_temp,
+                        optimize,
+                        context,
+                    );
+                    let temp = allocate_temp(next_temp, &function.name);
+                    copy_operand(lines, &temp, vars_objective, operand, vars_objective);
+                    evaluated.push((true, temp, false));
+                }
+            }
+            AnalyzedValueExpr::Struct(_) | AnalyzedValueExpr::Array(_) => {
+                let shape =
+                    expected.map_or(0, |ty| context.tasks.map_or(0, |tasks| tasks.shape_of(ty)));
+                let temp = allocate_aggregate_temp(next_temp, &function.name);
+                if shape != 0 && expected.is_some() {
+                    emit_value_into_storage_typed(
+                        lines,
+                        program,
+                        argument,
+                        &function.name,
+                        vars_objective,
+                        next_temp,
+                        &caller_storage,
+                        &temp,
+                        expected,
+                        context,
+                    );
+                    evaluated.push((false, temp, true));
+                } else {
+                    emit_value_into_storage(
+                        lines,
+                        program,
+                        argument,
+                        &function.name,
+                        vars_objective,
+                        next_temp,
+                        &caller_storage,
+                        &temp,
+                        context,
+                    );
+                    evaluated.push((false, temp, false));
+                }
+            }
+        }
+    }
+    let helper = tasks.helper_namespace.as_str();
+    let limit = context.max_concurrent_tasks.max(1);
+    lines.push(format!(
+        "execute if score {} {TASK_OBJECTIVE} matches {limit}.. run function {helper}:__bs/fail/task_limit",
+        task::TASK_ACTIVE_HOLDER
+    ));
+    lines.push(format!(
+        "execute if score {} {} matches 1 run return 0",
+        runtime::FAILED_HOLDER,
+        runtime::RUNTIME_OBJECTIVE
+    ));
+    lines.push(format!("function {}", tasks.helper_id("alloc")));
+    lines.push(format!(
+        "execute if score {} {TASK_OBJECTIVE} matches 0 run function {helper}:__bs/fail/task_limit",
+        task::TASK_NEW_SLOT_HOLDER
+    ));
+    lines.push(format!(
+        "execute if score {} {TASK_OBJECTIVE} matches 0 run return 0",
+        task::TASK_NEW_SLOT_HOLDER
+    ));
+    lines.push(format!("function {}", tasks.helper_id("capture_context")));
+    let sync_saved_handle = if function.is_async {
+        let holder = local_holder(&function.name, slot);
+        emit_task_release_score(lines, &holder, vars_objective, tasks);
+        lines.push(format!(
+            "function {}:__bs/async/{}/save",
+            program.namespace, function.name
+        ));
+        lines.push(format!(
+            "execute store result storage {TASK_STORAGE} current.frames[0].scalars.l{slot} int 1 run scoreboard players get {} {TASK_OBJECTIVE}",
+            task::TASK_NEW_SLOT_HOLDER
+        ));
+        None
+    } else {
+        let holder = allocate_temp(next_temp, &function.name);
+        lines.push(format!(
+            "scoreboard players operation {holder} {vars_objective} = {} {TASK_OBJECTIVE}",
+            task::TASK_NEW_SLOT_HOLDER
+        ));
+        let local = local_holder(&function.name, slot);
+        emit_task_release_score(lines, &local, vars_objective, tasks);
+        Some(holder)
+    };
+    lines.push(format!(
+        "execute unless data storage {TASK_STORAGE} current run data modify storage {TASK_STORAGE} current set value {{}}"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} saved insert 0 value {{}}"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} saved[0].current set from storage {TASK_STORAGE} current"
+    ));
+    lines.push(format!(
+        "execute store result storage {TASK_STORAGE} saved[0].depth int 1 run scoreboard players get {} {}",
+        runtime::DEPTH_HOLDER,
+        runtime::RUNTIME_OBJECTIVE
+    ));
+    lines.push(format!(
+        "execute store result storage {TASK_STORAGE} saved[0].failed int 1 run scoreboard players get {} {}",
+        runtime::FAILED_HOLDER,
+        runtime::RUNTIME_OBJECTIVE
+    ));
+    lines.push(format!(
+        "execute if data storage {} frames run data modify storage {TASK_STORAGE} saved[0].frames set from storage {} frames",
+        runtime::FRAMES_STORAGE,
+        runtime::FRAMES_STORAGE
+    ));
+    lines.push(format!(
+        "execute unless data storage {} frames run data modify storage {TASK_STORAGE} saved[0].frames set value {{}}",
+        runtime::FRAMES_STORAGE
+    ));
+    lines.push(format!(
+        "scoreboard players add {} {TASK_OBJECTIVE} 1",
+        task::TASK_ACTIVE_HOLDER
+    ));
+    let kind = task::result_kind(return_type);
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current set value {{}}"
+    ));
+    lines.push(format!(
+        "execute store result storage {TASK_STORAGE} current.id int 1 run scoreboard players get {} {TASK_OBJECTIVE}",
+        task::TASK_NEW_SLOT_HOLDER
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.status set value 1"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.active set value 1b"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.result_kind set value {}",
+        kind.as_i32()
+    ));
+    let result_shape = tasks.return_shape(target_namespace, callee);
+    if result_shape != 0 {
+        lines.push(format!(
+            "data modify storage {TASK_STORAGE} current.result_shape set value {result_shape}"
+        ));
+    }
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.action set value 0"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.frames set value [{{}}]"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.frames[0].fn set value {callee_id}"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.frames[0].state set value 0"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.frames[0].scalars set value {{}}"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.frames[0].aggregates set value {{}}"
+    ));
+    for (index, (is_scalar, path, owned)) in evaluated.iter().enumerate() {
+        if *is_scalar {
+            lines.push(format!(
+                "execute store result storage {TASK_STORAGE} current.frames[0].scalars.l{index} int 1 run scoreboard players get {path} {vars_objective}"
+            ));
+            if *owned {
+                lines.push(format!("scoreboard players set {path} {vars_objective} 0"));
+            }
+        } else {
+            lines.push(format!(
+                "data modify storage {TASK_STORAGE} current.frames[0].aggregates.s{index} set from storage {caller_storage} {path}"
+            ));
+            if *owned {
+                lines.push(format!(
+                    "execute if data storage {caller_storage} {path} run data remove storage {caller_storage} {path}"
+                ));
+            }
+        }
+    }
+    lines.push(format!("function {helper}:__bs/task/prepare_segment"));
+    lines.push(format!("function {}", tasks.helper_id("drive")));
+    lines.push(format!("function {}", tasks.helper_id("finalize_task")));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current set from storage {TASK_STORAGE} saved[0].current"
+    ));
+    lines.push(format!(
+        "execute store result score {} {} run data get storage {TASK_STORAGE} saved[0].depth",
+        runtime::DEPTH_HOLDER,
+        runtime::RUNTIME_OBJECTIVE
+    ));
+    lines.push(format!(
+        "execute store result score {} {} run data get storage {TASK_STORAGE} saved[0].failed",
+        runtime::FAILED_HOLDER,
+        runtime::RUNTIME_OBJECTIVE
+    ));
+    lines.push(format!(
+        "data modify storage {} frames set from storage {TASK_STORAGE} saved[0].frames",
+        runtime::FRAMES_STORAGE
+    ));
+    lines.push(format!("data remove storage {TASK_STORAGE} saved[0]"));
+    if function.is_async {
+        lines.push(format!(
+            "function {}:__bs/async/{}/load",
+            program.namespace, function.name
+        ));
+    } else if let Some(holder) = sync_saved_handle {
+        assign_holder(
+            lines,
+            &local_holder(&function.name, slot),
+            Operand::Holder(holder),
+            vars_objective,
+        );
+    }
+    lines.push(format!(
+        "execute if score {} {} matches 1 run return 0",
+        runtime::FAILED_HOLDER,
+        runtime::RUNTIME_OBJECTIVE
+    ));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_task_cancel_operation(
+    lines: &mut Vec<String>,
+    program: &Program,
+    function: &Function,
+    vars_objective: &str,
+    next_temp: &mut u32,
+    task_expression: &AnalyzedIntExpr,
+    optimize: bool,
+    context: &EmitContext<'_>,
+) {
+    let Some(tasks) = context.tasks else {
+        return;
+    };
+    let operand = emit_int_expression(
+        lines,
+        program,
+        task_expression,
+        &function.name,
+        vars_objective,
+        next_temp,
+        optimize,
+        context,
+    );
+    let holder = materialize(lines, operand, &function.name, vars_objective, next_temp);
+    lines.push(format!(
+        "scoreboard players operation {} {TASK_OBJECTIVE} = {holder} {vars_objective}",
+        task::TASK_HANDLE_HOLDER
+    ));
+    lines.push(format!(
+        "scoreboard players set {} {TASK_OBJECTIVE} 0",
+        task::TASK_CUR_ID_HOLDER
+    ));
+    lines.push(format!(
+        "execute if data storage {TASK_STORAGE} current.id run execute store result score {} {TASK_OBJECTIVE} run data get storage {TASK_STORAGE} current.id",
+        task::TASK_CUR_ID_HOLDER
+    ));
+    lines.push(format!("function {}", tasks.helper_id("request_cancel")));
 }
 
 fn append_execute_invocation(
@@ -2462,6 +3428,86 @@ fn render_text_components(
     components
 }
 
+#[allow(clippy::too_many_arguments)]
+fn emit_condition_flag_to_score(
+    lines: &mut Vec<String>,
+    program: &Program,
+    condition: &AnalyzedCondition,
+    function: &str,
+    vars_objective: &str,
+    next_temp: &mut u32,
+    optimize: bool,
+    context: &EmitContext<'_>,
+    destination: &str,
+    destination_objective: &str,
+) {
+    match condition {
+        AnalyzedCondition::Bool(value) => {
+            lines.push(format!(
+                "scoreboard players set {destination} {destination_objective} {}",
+                i32::from(*value)
+            ));
+        }
+        AnalyzedCondition::Compare { op, left, right } => {
+            let left = emit_int_expression(
+                lines,
+                program,
+                left,
+                function,
+                vars_objective,
+                next_temp,
+                optimize,
+                context,
+            );
+            let right = emit_int_expression(
+                lines,
+                program,
+                right,
+                function,
+                vars_objective,
+                next_temp,
+                optimize,
+                context,
+            );
+            if let (Operand::Literal(left), Operand::Literal(right)) = (&left, &right) {
+                lines.push(format!(
+                    "scoreboard players set {destination} {destination_objective} {}",
+                    i32::from(compare_literal_ints(*op, *left, *right))
+                ));
+                return;
+            }
+            let left = materialize(lines, left, function, vars_objective, next_temp);
+            let right = materialize(lines, right, function, vars_objective, next_temp);
+            lines.push(format!(
+                "scoreboard players set {destination} {destination_objective} 0"
+            ));
+            let test = match op {
+                CompareOp::Lt => {
+                    format!("if score {left} {vars_objective} < {right} {vars_objective}")
+                }
+                CompareOp::Le => {
+                    format!("if score {left} {vars_objective} <= {right} {vars_objective}")
+                }
+                CompareOp::Gt => {
+                    format!("if score {left} {vars_objective} > {right} {vars_objective}")
+                }
+                CompareOp::Ge => {
+                    format!("if score {left} {vars_objective} >= {right} {vars_objective}")
+                }
+                CompareOp::Eq => {
+                    format!("if score {left} {vars_objective} = {right} {vars_objective}")
+                }
+                CompareOp::Ne => {
+                    format!("unless score {left} {vars_objective} = {right} {vars_objective}")
+                }
+            };
+            lines.push(format!(
+                "execute {test} run scoreboard players set {destination} {destination_objective} 1"
+            ));
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn emit_boolean_expression(
     lines: &mut Vec<String>,
@@ -2826,6 +3872,666 @@ fn emit_struct_into(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn emit_release_storage_value(
+    lines: &mut Vec<String>,
+    program: &Program,
+    storage: &str,
+    path: &str,
+    ty: &CheckedType,
+    context: &EmitContext<'_>,
+    remove: bool,
+) {
+    let Some(tasks) = context.tasks else {
+        return;
+    };
+    let shape = tasks.shape_of(ty);
+    if shape != 0 {
+        emit_task_shape_at(lines, storage, path, shape, task::TASK_RELEASE, tasks);
+    }
+    if remove {
+        lines.push(format!(
+            "execute if data storage {storage} {path} run data remove storage {storage} {path}"
+        ));
+    }
+    let _ = program;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_copy_aggregate_owned(
+    lines: &mut Vec<String>,
+    storage: &str,
+    destination: &str,
+    source_storage: &str,
+    source: &str,
+    ty: &CheckedType,
+    context: &EmitContext<'_>,
+) {
+    if storage == source_storage && destination == source {
+        return;
+    }
+    copy_storage_value_between(lines, storage, destination, source_storage, source);
+    if let Some(tasks) = context.tasks {
+        let shape = tasks.shape_of(ty);
+        if shape != 0 {
+            emit_task_shape_at(lines, storage, destination, shape, task::TASK_RETAIN, tasks);
+        }
+    }
+}
+
+fn emit_move_aggregate(
+    lines: &mut Vec<String>,
+    storage: &str,
+    destination: &str,
+    source_storage: &str,
+    source: &str,
+) {
+    if storage == source_storage && destination == source {
+        return;
+    }
+    copy_storage_value_between(lines, storage, destination, source_storage, source);
+    lines.push(format!(
+        "execute if data storage {source_storage} {source} run data remove storage {source_storage} {source}"
+    ));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_value_into_storage_typed(
+    lines: &mut Vec<String>,
+    program: &Program,
+    value: &AnalyzedValueExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+    storage: &str,
+    destination: &str,
+    expected: Option<&CheckedType>,
+    context: &EmitContext<'_>,
+) {
+    let inferred = value_expr_type(program, function, value, expected, context);
+    let ty = expected.cloned().unwrap_or(inferred);
+    if matches!(ty, CheckedType::Task(_))
+        && let AnalyzedValueExpr::Scalar(expression) = value
+    {
+        let owned = emit_task_scalar_owned(
+            lines, program, expression, function, objective, next_temp, false, context,
+        );
+        lines.push(format!(
+            "execute store result storage {storage} {destination} int 1 run scoreboard players get {owned} {objective}"
+        ));
+        lines.push(format!("scoreboard players set {owned} {objective} 0"));
+        return;
+    }
+    let shape = context.tasks.map_or(0, |tasks| tasks.shape_of(&ty));
+    if shape == 0 {
+        emit_value_into_storage(
+            lines,
+            program,
+            value,
+            function,
+            objective,
+            next_temp,
+            storage,
+            destination,
+            context,
+        );
+        return;
+    }
+    match value {
+        AnalyzedValueExpr::Scalar(expression) => {
+            let owned = emit_task_scalar_owned(
+                lines, program, expression, function, objective, next_temp, false, context,
+            );
+            lines.push(format!(
+                "execute store result storage {storage} {destination} int 1 run scoreboard players get {owned} {objective}"
+            ));
+            lines.push(format!("scoreboard players set {owned} {objective} 0"));
+        }
+        AnalyzedValueExpr::Struct(expression) => emit_struct_into_typed(
+            lines,
+            program,
+            expression,
+            function,
+            objective,
+            next_temp,
+            storage,
+            destination,
+            &ty,
+            context,
+        ),
+        AnalyzedValueExpr::Array(expression) => emit_array_into_typed(
+            lines,
+            program,
+            expression,
+            function,
+            objective,
+            next_temp,
+            storage,
+            destination,
+            &ty,
+            context,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn emit_struct_into_typed(
+    lines: &mut Vec<String>,
+    program: &Program,
+    expression: &AnalyzedStructExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+    storage: &str,
+    destination: &str,
+    ty: &CheckedType,
+    context: &EmitContext<'_>,
+) {
+    match expression {
+        AnalyzedStructExpr::Construct {
+            ty: construct_ty,
+            fields,
+        } => {
+            let built = allocate_aggregate_temp(next_temp, function);
+            lines.push(format!(
+                "data modify storage {storage} {built} set value {{}}"
+            ));
+            let construct_type = CheckedType::Struct(construct_ty.clone());
+            for field in fields {
+                let field_path = format!("{built}.{}", field.name);
+                let field_ty = struct_field_type(program, &construct_type, &field.name)
+                    .or_else(|| struct_field_type(program, ty, &field.name));
+                if let Some(field_ty) = field_ty {
+                    emit_value_into_storage_typed(
+                        lines,
+                        program,
+                        &field.value,
+                        function,
+                        objective,
+                        next_temp,
+                        storage,
+                        &field_path,
+                        Some(&field_ty),
+                        context,
+                    );
+                } else {
+                    emit_value_into_storage(
+                        lines,
+                        program,
+                        &field.value,
+                        function,
+                        objective,
+                        next_temp,
+                        storage,
+                        &field_path,
+                        context,
+                    );
+                }
+            }
+            emit_move_aggregate(lines, storage, destination, storage, &built);
+        }
+        AnalyzedStructExpr::Local(slot) => {
+            let source = aggregate_slot_path(function, *slot);
+            emit_copy_aggregate_owned(lines, storage, destination, storage, &source, ty, context);
+        }
+        AnalyzedStructExpr::Field { base, field } => {
+            let (base_storage, base_path, base_owned) = emit_struct_base_typed(
+                lines, program, base, function, objective, next_temp, storage, context,
+            );
+            let field_ty = struct_expr_type(program, function, base, context)
+                .and_then(|base_type| struct_field_type(program, &base_type, field))
+                .unwrap_or_else(|| ty.clone());
+            let source = format!("{base_path}.{field}");
+            emit_copy_aggregate_owned(
+                lines,
+                storage,
+                destination,
+                &base_storage,
+                &source,
+                &field_ty,
+                context,
+            );
+            if let Some((owned_path, base_ty)) = base_owned {
+                emit_release_storage_value(
+                    lines,
+                    program,
+                    storage,
+                    &owned_path,
+                    &base_ty,
+                    context,
+                    true,
+                );
+            }
+        }
+        AnalyzedStructExpr::ArrayElement { base, index } => {
+            let index_operand = emit_int_expression(
+                lines, program, index, function, objective, next_temp, false, context,
+            );
+            let array_ty = array_expr_type(program, function, base, None, context);
+            let (base_path, base_owned) = if let Some(ty) = &array_ty {
+                let (path, owned) = emit_array_base_typed(
+                    lines, program, base, function, objective, next_temp, storage, ty, context,
+                );
+                (path, owned)
+            } else {
+                let temp = allocate_aggregate_temp(next_temp, function);
+                emit_array_into(
+                    lines, program, base, function, objective, next_temp, storage, &temp, context,
+                );
+                (temp, None)
+            };
+            copy_storage_value(lines, storage, array::WORK_PATH, &base_path);
+            assign_holder(lines, array::HOLDER_INDEX, index_operand, objective);
+            lines.push(format!("function {}:__bs/array/select", program.namespace));
+            runtime::append_failure_guard(lines);
+            if let Some(element_ty) = array_ty.as_ref().and_then(|ty| match ty {
+                CheckedType::Array(inner) => Some((**inner).clone()),
+                _ => None,
+            }) {
+                emit_copy_aggregate_owned(
+                    lines,
+                    storage,
+                    destination,
+                    storage,
+                    array::RESULT_PATH,
+                    &element_ty,
+                    context,
+                );
+            } else {
+                copy_storage_value(lines, storage, destination, array::RESULT_PATH);
+            }
+            if let Some((owned_path, owned_ty)) = base_owned {
+                emit_release_storage_value(
+                    lines,
+                    program,
+                    storage,
+                    &owned_path,
+                    &owned_ty,
+                    context,
+                    true,
+                );
+            }
+            lines.push(format!(
+                "execute if data storage {storage} {} run data remove storage {storage} {}",
+                array::RESULT_PATH,
+                array::RESULT_PATH
+            ));
+        }
+        AnalyzedStructExpr::Call {
+            function: callee,
+            namespace,
+            public_name,
+            arguments,
+            ..
+        } => {
+            let source = emit_runtime_call(
+                lines,
+                program,
+                function,
+                objective,
+                next_temp,
+                callee,
+                namespace,
+                public_name.as_deref(),
+                arguments,
+                false,
+                context,
+            );
+            if let CallResultSource::Aggregate {
+                storage: source_storage,
+                path,
+            } = source
+            {
+                emit_move_aggregate(lines, storage, destination, &source_storage, &path);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_struct_base_typed(
+    lines: &mut Vec<String>,
+    program: &Program,
+    expression: &AnalyzedStructExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+    storage: &str,
+    context: &EmitContext<'_>,
+) -> (String, String, Option<(String, CheckedType)>) {
+    if let AnalyzedStructExpr::Local(slot) = expression {
+        return (
+            storage.to_owned(),
+            aggregate_slot_path(function, *slot),
+            None,
+        );
+    }
+    let ty = struct_expr_type(program, function, expression, context);
+    let temp = allocate_aggregate_temp(next_temp, function);
+    if let Some(ty) = ty
+        && let Some(tasks) = context.tasks
+        && tasks.shape_of(&ty) != 0
+    {
+        emit_struct_into_typed(
+            lines, program, expression, function, objective, next_temp, storage, &temp, &ty,
+            context,
+        );
+        return (storage.to_owned(), temp.clone(), Some((temp, ty)));
+    }
+    emit_struct_into(
+        lines, program, expression, function, objective, next_temp, storage, &temp, context,
+    );
+    (storage.to_owned(), temp, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_array_base_typed(
+    lines: &mut Vec<String>,
+    program: &Program,
+    expression: &AnalyzedArrayExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+    storage: &str,
+    ty: &CheckedType,
+    context: &EmitContext<'_>,
+) -> (String, Option<(String, CheckedType)>) {
+    if let AnalyzedArrayExpr::Local(slot) = expression {
+        return (aggregate_slot_path(function, *slot), None);
+    }
+    let temp = allocate_aggregate_temp(next_temp, function);
+    let shape = context.tasks.map_or(0, |tasks| tasks.shape_of(ty));
+    if shape != 0 {
+        emit_array_into_typed(
+            lines, program, expression, function, objective, next_temp, storage, &temp, ty, context,
+        );
+        return (temp.clone(), Some((temp, ty.clone())));
+    }
+    emit_array_into(
+        lines, program, expression, function, objective, next_temp, storage, &temp, context,
+    );
+    (temp, None)
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn emit_array_into_typed(
+    lines: &mut Vec<String>,
+    program: &Program,
+    expression: &AnalyzedArrayExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+    storage: &str,
+    destination: &str,
+    ty: &CheckedType,
+    context: &EmitContext<'_>,
+) {
+    let Some(tasks) = context.tasks else {
+        emit_array_into(
+            lines,
+            program,
+            expression,
+            function,
+            objective,
+            next_temp,
+            storage,
+            destination,
+            context,
+        );
+        return;
+    };
+    let element_ty = match ty {
+        CheckedType::Array(inner) => Some((**inner).clone()),
+        _ => None,
+    };
+    let shape = tasks.shape_of(ty);
+    match expression {
+        AnalyzedArrayExpr::Local(slot) => {
+            let source = aggregate_slot_path(function, *slot);
+            if shape != 0 {
+                emit_copy_aggregate_owned(
+                    lines,
+                    storage,
+                    destination,
+                    storage,
+                    &source,
+                    ty,
+                    context,
+                );
+            } else {
+                copy_storage_value(lines, storage, destination, &source);
+            }
+        }
+        AnalyzedArrayExpr::Field { base, field } => {
+            let (base_storage, base_path, base_owned) = emit_struct_base_typed(
+                lines, program, base, function, objective, next_temp, storage, context,
+            );
+            let source = format!("{base_path}.{field}");
+            let field_ty = struct_expr_type(program, function, base, context)
+                .and_then(|base_type| struct_field_type(program, &base_type, field))
+                .unwrap_or_else(|| ty.clone());
+            if tasks.shape_of(&field_ty) != 0 {
+                emit_copy_aggregate_owned(
+                    lines,
+                    storage,
+                    destination,
+                    &base_storage,
+                    &source,
+                    &field_ty,
+                    context,
+                );
+            } else {
+                copy_storage_value_between(lines, storage, destination, &base_storage, &source);
+            }
+            if let Some((owned_path, base_ty)) = base_owned {
+                emit_release_storage_value(
+                    lines,
+                    program,
+                    storage,
+                    &owned_path,
+                    &base_ty,
+                    context,
+                    true,
+                );
+            }
+        }
+        AnalyzedArrayExpr::Index { base, index } => {
+            let index_operand = emit_int_expression(
+                lines, program, index, function, objective, next_temp, false, context,
+            );
+            let base_ty = array_expr_type(program, function, base, None, context);
+            let (base_path, base_owned) = if let Some(base_ty) = &base_ty {
+                emit_array_base_typed(
+                    lines, program, base, function, objective, next_temp, storage, base_ty, context,
+                )
+            } else {
+                let temp = allocate_aggregate_temp(next_temp, function);
+                emit_array_into(
+                    lines, program, base, function, objective, next_temp, storage, &temp, context,
+                );
+                (temp, None)
+            };
+            copy_storage_value(lines, storage, array::WORK_PATH, &base_path);
+            assign_holder(lines, array::HOLDER_INDEX, index_operand, objective);
+            lines.push(format!("function {}:__bs/array/select", program.namespace));
+            runtime::append_failure_guard(lines);
+            if shape != 0 {
+                emit_copy_aggregate_owned(
+                    lines,
+                    storage,
+                    destination,
+                    storage,
+                    array::RESULT_PATH,
+                    ty,
+                    context,
+                );
+            } else {
+                copy_storage_value(lines, storage, destination, array::RESULT_PATH);
+            }
+            if let Some((owned_path, owned_ty)) = base_owned {
+                emit_release_storage_value(
+                    lines,
+                    program,
+                    storage,
+                    &owned_path,
+                    &owned_ty,
+                    context,
+                    true,
+                );
+            }
+            lines.push(format!(
+                "execute if data storage {storage} {} run data remove storage {storage} {}",
+                array::RESULT_PATH,
+                array::RESULT_PATH
+            ));
+        }
+        AnalyzedArrayExpr::Literal(elements) => {
+            let built = allocate_aggregate_temp(next_temp, function);
+            lines.push(format!(
+                "data modify storage {storage} {built} set value []"
+            ));
+            for element in elements {
+                let element_path = allocate_aggregate_temp(next_temp, function);
+                let element_type = element_ty
+                    .clone()
+                    .or_else(|| Some(value_expr_type(program, function, element, None, context)));
+                emit_value_into_storage_typed(
+                    lines,
+                    program,
+                    element,
+                    function,
+                    objective,
+                    next_temp,
+                    storage,
+                    &element_path,
+                    element_type.as_ref(),
+                    context,
+                );
+                lines.push(format!(
+                    "data modify storage {storage} {built} append from storage {storage} {element_path}"
+                ));
+                lines.push(format!(
+                    "execute if data storage {storage} {element_path} run data remove storage {storage} {element_path}"
+                ));
+            }
+            emit_move_aggregate(lines, storage, destination, storage, &built);
+        }
+        AnalyzedArrayExpr::Push { base, value } => {
+            let built = allocate_aggregate_temp(next_temp, function);
+            emit_array_into_typed(
+                lines, program, base, function, objective, next_temp, storage, &built, ty, context,
+            );
+            let value_path = allocate_aggregate_temp(next_temp, function);
+            emit_value_into_storage_typed(
+                lines,
+                program,
+                value,
+                function,
+                objective,
+                next_temp,
+                storage,
+                &value_path,
+                element_ty.as_ref(),
+                context,
+            );
+            lines.push(format!(
+                "data modify storage {storage} {built} append from storage {storage} {value_path}"
+            ));
+            lines.push(format!(
+                "execute if data storage {storage} {value_path} run data remove storage {storage} {value_path}"
+            ));
+            emit_move_aggregate(lines, storage, destination, storage, &built);
+        }
+        AnalyzedArrayExpr::Concat { left, right } => {
+            let left_path = allocate_aggregate_temp(next_temp, function);
+            emit_array_into_typed(
+                lines, program, left, function, objective, next_temp, storage, &left_path, ty,
+                context,
+            );
+            let right_path = allocate_aggregate_temp(next_temp, function);
+            emit_array_into_typed(
+                lines,
+                program,
+                right,
+                function,
+                objective,
+                next_temp,
+                storage,
+                &right_path,
+                ty,
+                context,
+            );
+            copy_storage_value(lines, storage, array::WORK_PATH, &left_path);
+            copy_storage_value(lines, storage, array::OTHER_PATH, &right_path);
+            lines.push(format!("function {}:__bs/array/concat", program.namespace));
+            runtime::append_failure_guard(lines);
+            emit_task_shape_at(
+                lines,
+                storage,
+                array::BUILT_PATH,
+                shape,
+                task::TASK_RETAIN,
+                tasks,
+            );
+            emit_release_storage_value(lines, program, storage, &left_path, ty, context, true);
+            emit_release_storage_value(lines, program, storage, &right_path, ty, context, true);
+            emit_move_aggregate(lines, storage, destination, storage, array::BUILT_PATH);
+        }
+        AnalyzedArrayExpr::Remove { base, index } => {
+            let index_operand = emit_int_expression(
+                lines, program, index, function, objective, next_temp, false, context,
+            );
+            let base_path = allocate_aggregate_temp(next_temp, function);
+            emit_array_into_typed(
+                lines, program, base, function, objective, next_temp, storage, &base_path, ty,
+                context,
+            );
+            copy_storage_value(lines, storage, array::WORK_PATH, &base_path);
+            assign_holder(lines, array::HOLDER_INDEX, index_operand, objective);
+            lines.push(format!("function {}:__bs/array/remove", program.namespace));
+            runtime::append_failure_guard(lines);
+            emit_task_shape_at(
+                lines,
+                storage,
+                array::BUILT_PATH,
+                shape,
+                task::TASK_RETAIN,
+                tasks,
+            );
+            emit_release_storage_value(lines, program, storage, &base_path, ty, context, true);
+            emit_move_aggregate(lines, storage, destination, storage, array::BUILT_PATH);
+        }
+        AnalyzedArrayExpr::Call {
+            function: callee,
+            namespace,
+            public_name,
+            arguments,
+            ..
+        } => {
+            let source = emit_runtime_call(
+                lines,
+                program,
+                function,
+                objective,
+                next_temp,
+                callee,
+                namespace,
+                public_name.as_deref(),
+                arguments,
+                false,
+                context,
+            );
+            if let CallResultSource::Aggregate {
+                storage: source_storage,
+                path,
+            } = source
+            {
+                emit_move_aggregate(lines, storage, destination, &source_storage, &path);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_value_into_storage(
     lines: &mut Vec<String>,
     program: &Program,
@@ -3143,7 +4849,7 @@ fn emit_value_compare_operand(
     Operand::Temp(destination)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn emit_set_index(
     lines: &mut Vec<String>,
     program: &Program,
@@ -3172,18 +4878,47 @@ fn emit_set_index(
         false,
         context,
     );
+    let slot_type = function
+        .local_types
+        .get(usize::try_from(slot).unwrap_or(usize::MAX))
+        .cloned();
+    let container_ty = slot_type
+        .as_ref()
+        .and_then(|ty| field_path_type(program, ty, fields));
+    let element_ty = container_ty.as_ref().and_then(|ty| match ty {
+        CheckedType::Array(inner) => Some((**inner).clone()),
+        _ => None,
+    });
+    let element_shape = element_ty
+        .as_ref()
+        .map_or(0, |ty| context.tasks.map_or(0, |tasks| tasks.shape_of(ty)));
     let value_path = allocate_aggregate_temp(next_temp, &function.name);
-    emit_value_into_storage(
-        lines,
-        program,
-        value,
-        &function.name,
-        objective,
-        next_temp,
-        &storage,
-        &value_path,
-        context,
-    );
+    if element_shape != 0 {
+        emit_value_into_storage_typed(
+            lines,
+            program,
+            value,
+            &function.name,
+            objective,
+            next_temp,
+            &storage,
+            &value_path,
+            element_ty.as_ref(),
+            context,
+        );
+    } else {
+        emit_value_into_storage(
+            lines,
+            program,
+            value,
+            &function.name,
+            objective,
+            next_temp,
+            &storage,
+            &value_path,
+            context,
+        );
+    }
     lines.push(format!(
         "data modify storage {storage} {} set from storage {storage} {target}",
         array::WORK_PATH
@@ -3195,10 +4930,46 @@ fn emit_set_index(
     ));
     lines.push(format!("function {}:__bs/array/write", program.namespace));
     runtime::append_failure_guard(lines);
-    lines.push(format!(
-        "data modify storage {storage} {target} set from storage {storage} {}",
-        array::BUILT_PATH
-    ));
+    if element_shape != 0
+        && let Some(tasks) = context.tasks
+    {
+        if let Some(container_ty) = &container_ty {
+            let container_shape = tasks.shape_of(container_ty);
+            emit_task_shape_at(
+                lines,
+                &storage,
+                array::BUILT_PATH,
+                container_shape,
+                task::TASK_RETAIN,
+                tasks,
+            );
+            emit_task_shape_at(
+                lines,
+                &storage,
+                &target,
+                container_shape,
+                task::TASK_RELEASE,
+                tasks,
+            );
+        }
+        if let Some(element_ty) = &element_ty {
+            emit_release_storage_value(
+                lines,
+                program,
+                &storage,
+                &value_path,
+                element_ty,
+                context,
+                true,
+            );
+        }
+        emit_move_aggregate(lines, &storage, &target, &storage, array::BUILT_PATH);
+    } else {
+        lines.push(format!(
+            "data modify storage {storage} {target} set from storage {storage} {}",
+            array::BUILT_PATH
+        ));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4900,8 +6671,8 @@ fn build_holder_literal_tests(
     }
 }
 
-fn is_noop_block(function: &Function, index: usize, coroutine_main: bool) -> bool {
-    if coroutine_main {
+fn is_noop_block(function: &Function, index: usize, async_function: bool) -> bool {
+    if async_function {
         return false;
     }
     let is_loop_exit = function.blocks.iter().any(|block| {
@@ -4926,8 +6697,8 @@ fn append_branch_optimized(
     let (then_block, else_block) = targets;
     let function = context.function;
     let objective = context.vars_objective;
-    let then_noop = is_noop_block(function, then_block, context.coroutine_main);
-    let else_noop = is_noop_block(function, else_block, context.coroutine_main);
+    let then_noop = is_noop_block(function, then_block, context.async_function);
+    let else_noop = is_noop_block(function, else_block, context.async_function);
     if then_noop && else_noop {
         return;
     }
@@ -4935,13 +6706,13 @@ fn append_branch_optimized(
         context.namespace,
         function,
         then_block,
-        context.coroutine_main,
+        context.async_function,
     );
     let else_id = block_target_id(
         context.namespace,
         function,
         else_block,
-        context.coroutine_main,
+        context.async_function,
     );
     let tests = build_condition_tests(
         lines,
@@ -5005,13 +6776,13 @@ fn append_loop_branch_optimized(
         context.namespace,
         function,
         body_block,
-        context.coroutine_main,
+        context.async_function,
     );
     let exit_id = block_target_id(
         context.namespace,
         function,
         exit_block,
-        context.coroutine_main,
+        context.async_function,
     );
     let counter = local_holder(&function.name, remaining_slot);
     if matches!(condition, AnalyzedCondition::Bool(false)) {
@@ -5316,6 +7087,7 @@ fn allocate_temp(next_temp: &mut u32, function: &str) -> String {
     holder
 }
 
+#[allow(clippy::too_many_lines)]
 fn append_terminator(
     lines: &mut Vec<String>,
     block: &Block,
@@ -5323,23 +7095,67 @@ fn append_terminator(
     context: &BlockContext<'_, '_>,
     next_temp: &mut u32,
 ) {
+    let _ = objective;
     let function = context.function;
     match &block.terminator {
         Terminator::Return => {
-            if let Some(objective) = objective {
-                lines.push(format!("scoreboard players set #main.state {objective} 0"));
-                lines.push(format!("scoreboard players set #main.due {objective} 0"));
+            emit_task_local_cleanup(
+                lines,
+                context.program,
+                &function.name,
+                context.vars_objective,
+                &context.context,
+            );
+            if context.async_function {
+                lines.push(format!(
+                    "data modify storage {TASK_STORAGE} current.action set value 1"
+                ));
             }
         }
         Terminator::Suspend { ticks, next } => {
-            if let Some(objective) = objective {
-                append_suspend(lines, objective, *ticks, *next);
+            if context.async_function {
+                append_async_suspend(lines, context, *ticks, *next);
+            }
+        }
+        Terminator::WaitUntil {
+            condition: _,
+            next,
+            site,
+        } => {
+            if context.async_function {
+                append_async_wait_until(lines, context, *next, *site);
+            }
+        }
+        Terminator::AwaitCall {
+            function: callee,
+            namespace,
+            public_name: _,
+            arguments,
+            result,
+            next,
+        } => {
+            if context.async_function {
+                append_async_await_call(
+                    lines,
+                    context,
+                    next_temp,
+                    callee,
+                    namespace,
+                    arguments,
+                    result.as_ref(),
+                    *next,
+                );
+            }
+        }
+        Terminator::AwaitTask { task, result, next } => {
+            if context.async_function {
+                append_async_await_task(lines, context, next_temp, task, result.as_ref(), *next);
             }
         }
         Terminator::Jump { target } => {
             lines.push(format!(
                 "function {}",
-                block_target_id(context.namespace, function, *target, context.coroutine_main,)
+                block_target_id(context.namespace, function, *target, context.async_function,)
             ));
         }
         Terminator::Branch {
@@ -5367,43 +7183,1135 @@ fn append_terminator(
             context,
             next_temp,
         ),
-        Terminator::ReturnValue { value } => match (&function.return_type, value) {
-            (Some(ty), AnalyzedValueExpr::Scalar(expression)) if ty.is_scalar() => {
-                let operand = emit_int_expression(
-                    lines,
-                    context.program,
-                    expression,
-                    &function.name,
-                    context.vars_objective,
-                    next_temp,
-                    context.optimize,
-                    &context.context,
-                );
-                assign_holder(
-                    lines,
-                    &result_holder(&function.name),
-                    operand,
-                    context.vars_objective,
-                );
+        Terminator::ReturnValue { value } => {
+            let return_type = function.return_type.clone();
+            match (&return_type, value) {
+                (Some(CheckedType::Task(_)), AnalyzedValueExpr::Scalar(expression)) => {
+                    let tasks = context
+                        .context
+                        .tasks
+                        .expect("task return requires task runtime metadata");
+                    let new_value = emit_task_scalar_owned(
+                        lines,
+                        context.program,
+                        expression,
+                        &function.name,
+                        context.vars_objective,
+                        next_temp,
+                        context.optimize,
+                        &context.context,
+                    );
+                    if context.async_function {
+                        emit_task_release_nbt(
+                            lines,
+                            TASK_STORAGE,
+                            "current.frames[0].result_scalar",
+                            tasks,
+                        );
+                        lines.push(format!(
+                            "execute store result storage {TASK_STORAGE} current.frames[0].result_scalar int 1 run scoreboard players get {new_value} {}",
+                            context.vars_objective
+                        ));
+                    } else {
+                        let target = result_holder(&function.name);
+                        emit_task_release_score(lines, &target, context.vars_objective, tasks);
+                        lines.push(format!(
+                            "scoreboard players operation {target} {} = {new_value} {}",
+                            context.vars_objective, context.vars_objective
+                        ));
+                    }
+                    lines.push(format!(
+                        "scoreboard players set {new_value} {} 0",
+                        context.vars_objective
+                    ));
+                }
+                (Some(ty), AnalyzedValueExpr::Scalar(expression)) if ty.is_scalar() => {
+                    let operand = emit_int_expression(
+                        lines,
+                        context.program,
+                        expression,
+                        &function.name,
+                        context.vars_objective,
+                        next_temp,
+                        context.optimize,
+                        &context.context,
+                    );
+                    assign_holder(
+                        lines,
+                        &result_holder(&function.name),
+                        operand,
+                        context.vars_objective,
+                    );
+                    if context.async_function {
+                        lines.push(format!(
+                            "execute store result storage {TASK_STORAGE} current.frames[0].result_scalar int 1 run scoreboard players get {} {}",
+                            result_holder(&function.name),
+                            context.vars_objective
+                        ));
+                    }
+                }
+                (Some(ty), _) if !ty.is_scalar() => {
+                    let storage = aggregate_storage_id(context.namespace);
+                    let destination = aggregate_result_path(&function.name);
+                    if let Some(tasks) = context.context.tasks {
+                        let shape = tasks.shape_of(ty);
+                        if shape != 0 {
+                            let scratch = allocate_aggregate_temp(next_temp, &function.name);
+                            emit_value_into_storage_typed(
+                                lines,
+                                context.program,
+                                value,
+                                &function.name,
+                                context.vars_objective,
+                                next_temp,
+                                &storage,
+                                &scratch,
+                                Some(ty),
+                                &context.context,
+                            );
+                            emit_task_shape_at(
+                                lines,
+                                &storage,
+                                &destination,
+                                shape,
+                                task::TASK_RELEASE,
+                                tasks,
+                            );
+                            lines.push(format!(
+                                "execute if data storage {storage} {destination} run data remove storage {storage} {destination}"
+                            ));
+                            copy_storage_value(lines, &storage, &destination, &scratch);
+                            lines.push(format!(
+                                "execute if data storage {storage} {scratch} run data remove storage {storage} {scratch}"
+                            ));
+                            if context.async_function {
+                                lines.push(format!(
+                                    "execute if data storage {storage} {destination} run data modify storage {TASK_STORAGE} current.frames[0].result_aggregate set from storage {storage} {destination}"
+                                ));
+                                lines.push(format!(
+                                    "execute if data storage {storage} {destination} run data remove storage {storage} {destination}"
+                                ));
+                            }
+                            emit_task_local_cleanup(
+                                lines,
+                                context.program,
+                                &function.name,
+                                context.vars_objective,
+                                &context.context,
+                            );
+                            if context.async_function {
+                                lines.push(format!(
+                                    "data modify storage {TASK_STORAGE} current.action set value 1"
+                                ));
+                            }
+                            return;
+                        }
+                    }
+                    emit_value_into_storage(
+                        lines,
+                        context.program,
+                        value,
+                        &function.name,
+                        context.vars_objective,
+                        next_temp,
+                        &storage,
+                        &destination,
+                        &context.context,
+                    );
+                    if context.async_function {
+                        lines.push(format!(
+                            "execute if data storage {storage} {destination} run data modify storage {TASK_STORAGE} current.frames[0].result_aggregate set from storage {storage} {destination}"
+                        ));
+                    }
+                }
+                _ => {}
             }
-            (Some(ty), _) if !ty.is_scalar() => {
-                let storage = aggregate_storage_id(context.namespace);
-                let destination = aggregate_result_path(&function.name);
-                emit_value_into_storage(
+            emit_task_local_cleanup(
+                lines,
+                context.program,
+                &function.name,
+                context.vars_objective,
+                &context.context,
+            );
+            if context.async_function {
+                lines.push(format!(
+                    "data modify storage {TASK_STORAGE} current.action set value 1"
+                ));
+            }
+        }
+    }
+}
+
+fn emit_task_set_direction(lines: &mut Vec<String>, direction: u8) {
+    lines.push(format!(
+        "scoreboard players set {} {TASK_OBJECTIVE} {direction}",
+        task::TASK_DIRECTION_HOLDER
+    ));
+}
+
+fn emit_task_retain_score(
+    lines: &mut Vec<String>,
+    holder: &str,
+    objective: &str,
+    tasks: &TaskRuntimeInfo,
+) {
+    lines.push(format!(
+        "scoreboard players operation {} {TASK_OBJECTIVE} = {holder} {objective}",
+        task::TASK_HANDLE_HOLDER
+    ));
+    lines.push(format!("function {}", tasks.helper_id("retain_handle")));
+}
+
+fn emit_task_release_score(
+    lines: &mut Vec<String>,
+    holder: &str,
+    objective: &str,
+    tasks: &TaskRuntimeInfo,
+) {
+    lines.push(format!(
+        "scoreboard players operation {} {TASK_OBJECTIVE} = {holder} {objective}",
+        task::TASK_HANDLE_HOLDER
+    ));
+    lines.push(format!("function {}", tasks.helper_id("release_handle")));
+    lines.push(format!("scoreboard players set {holder} {objective} 0"));
+}
+
+fn emit_task_retain_score_guarded(
+    lines: &mut Vec<String>,
+    conditions: &str,
+    holder: &str,
+    objective: &str,
+    tasks: &TaskRuntimeInfo,
+) {
+    lines.push(format!(
+        "execute {conditions} run scoreboard players operation {} {TASK_OBJECTIVE} = {holder} {objective}",
+        task::TASK_HANDLE_HOLDER
+    ));
+    lines.push(format!(
+        "execute {conditions} run function {}",
+        tasks.helper_id("retain_handle")
+    ));
+}
+
+fn emit_task_release_score_guarded(
+    lines: &mut Vec<String>,
+    conditions: &str,
+    holder: &str,
+    objective: &str,
+    tasks: &TaskRuntimeInfo,
+) {
+    lines.push(format!(
+        "execute {conditions} run scoreboard players operation {} {TASK_OBJECTIVE} = {holder} {objective}",
+        task::TASK_HANDLE_HOLDER
+    ));
+    lines.push(format!(
+        "execute {conditions} run function {}",
+        tasks.helper_id("release_handle")
+    ));
+    lines.push(format!(
+        "execute {conditions} run scoreboard players set {holder} {objective} 0"
+    ));
+}
+
+fn emit_task_shape_at_guarded(
+    lines: &mut Vec<String>,
+    conditions: &str,
+    storage: &str,
+    path: &str,
+    shape_id: u32,
+    direction: u8,
+    tasks: &TaskRuntimeInfo,
+) {
+    if shape_id == 0 {
+        return;
+    }
+    lines.push(format!(
+        "execute {conditions} run scoreboard players set {} {TASK_OBJECTIVE} {direction}",
+        task::TASK_DIRECTION_HOLDER
+    ));
+    lines.push(format!(
+        "execute {conditions} run scoreboard players set {} {TASK_OBJECTIVE} {shape_id}",
+        task::TASK_SHAPE_HOLDER
+    ));
+    let source_cond = format!("{conditions} if data storage {storage} {path}");
+    lines.push(format!(
+        "execute {source_cond} run data modify storage {} {} set from storage {storage} {path}",
+        task::TASK_WORK_STORAGE,
+        task::TASK_ITEM_PATH
+    ));
+    lines.push(format!(
+        "execute {source_cond} run function {}",
+        tasks.apply_shape_helper_id()
+    ));
+}
+
+fn emit_task_release_nbt(
+    lines: &mut Vec<String>,
+    storage: &str,
+    path: &str,
+    tasks: &TaskRuntimeInfo,
+) {
+    lines.push(format!(
+        "scoreboard players set {} {TASK_OBJECTIVE} 0",
+        task::TASK_HANDLE_HOLDER
+    ));
+    lines.push(format!(
+        "execute if data storage {storage} {path} run execute store result score {} {TASK_OBJECTIVE} run data get storage {storage} {path}",
+        task::TASK_HANDLE_HOLDER
+    ));
+    lines.push(format!("function {}", tasks.helper_id("release_handle")));
+}
+
+/// Applies a shape walker operation to a value stored in NBT storage at
+/// `storage path`. `direction` is `TASK_RELEASE` or `TASK_RETAIN`.
+fn emit_task_shape_at(
+    lines: &mut Vec<String>,
+    storage: &str,
+    path: &str,
+    shape_id: u32,
+    direction: u8,
+    tasks: &TaskRuntimeInfo,
+) {
+    if shape_id == 0 {
+        return;
+    }
+    emit_task_set_direction(lines, direction);
+    lines.push(format!(
+        "scoreboard players set {} {TASK_OBJECTIVE} {shape_id}",
+        task::TASK_SHAPE_HOLDER
+    ));
+    lines.push(format!(
+        "execute if data storage {storage} {path} run data modify storage {} {} set from storage {storage} {path}",
+        task::TASK_WORK_STORAGE,
+        task::TASK_ITEM_PATH
+    ));
+    lines.push(format!(
+        "execute if data storage {storage} {path} run function {}",
+        tasks.apply_shape_helper_id()
+    ));
+}
+
+fn function_definition<'a>(program: &'a Program, function_name: &str) -> Option<&'a Function> {
+    program
+        .functions
+        .iter()
+        .chain(program.hooks.iter().map(|hook| &hook.function))
+        .find(|function| function.name == function_name)
+}
+
+fn function_local_type(program: &Program, function_name: &str, slot: u32) -> Option<CheckedType> {
+    let slot_index = usize::try_from(slot).ok()?;
+    function_definition(program, function_name)
+        .and_then(|function| function.local_types.get(slot_index))
+        .cloned()
+}
+
+fn callee_return_type(
+    program: &Program,
+    namespace: &str,
+    callee: &str,
+    context: &EmitContext<'_>,
+) -> Option<CheckedType> {
+    let target_namespace = if namespace.is_empty() {
+        program.namespace.as_str()
+    } else {
+        namespace
+    };
+    if let Some(tasks) = context.tasks
+        && let Some(signature) = tasks.signature(target_namespace, callee)
+    {
+        return signature.return_type.clone();
+    }
+    if target_namespace == program.namespace {
+        program
+            .functions
+            .iter()
+            .find(|function| function.name == callee)
+            .and_then(|function| function.return_type.clone())
+    } else {
+        None
+    }
+}
+
+fn callee_parameter_types(
+    program: &Program,
+    namespace: &str,
+    callee: &str,
+    context: &EmitContext<'_>,
+) -> Vec<CheckedType> {
+    let target_namespace = if namespace.is_empty() {
+        program.namespace.as_str()
+    } else {
+        namespace
+    };
+    if let Some(tasks) = context.tasks
+        && let Some(signature) = tasks.signature(target_namespace, callee)
+    {
+        return signature.parameters.clone();
+    }
+    if target_namespace == program.namespace {
+        program
+            .functions
+            .iter()
+            .find(|function| function.name == callee)
+            .map_or_else(Vec::new, |function| function.parameter_types.clone())
+    } else {
+        Vec::new()
+    }
+}
+
+fn struct_field_type(program: &Program, ty: &CheckedType, field: &str) -> Option<CheckedType> {
+    let CheckedType::Struct(name) = ty else {
+        return None;
+    };
+    program
+        .structs
+        .get(name)
+        .and_then(|fields| fields.iter().find(|(name, _)| name == field))
+        .map(|(_, ty)| ty.clone())
+}
+
+fn field_path_type(program: &Program, ty: &CheckedType, fields: &[String]) -> Option<CheckedType> {
+    let mut current = ty.clone();
+    for field in fields {
+        current = struct_field_type(program, &current, field)?;
+    }
+    Some(current)
+}
+
+fn struct_expr_type(
+    program: &Program,
+    function: &str,
+    expression: &AnalyzedStructExpr,
+    context: &EmitContext<'_>,
+) -> Option<CheckedType> {
+    match expression {
+        AnalyzedStructExpr::Construct { ty, .. } => Some(CheckedType::Struct(ty.clone())),
+        AnalyzedStructExpr::Local(slot) => function_local_type(program, function, *slot),
+        AnalyzedStructExpr::Field { base, field } => {
+            let base_type = struct_expr_type(program, function, base, context)?;
+            struct_field_type(program, &base_type, field)
+        }
+        AnalyzedStructExpr::ArrayElement { base, .. } => {
+            let base_type = array_expr_type(program, function, base, None, context)?;
+            let CheckedType::Array(inner) = base_type else {
+                return None;
+            };
+            Some(*inner)
+        }
+        AnalyzedStructExpr::Call {
+            function: callee,
+            namespace,
+            ..
+        } => callee_return_type(program, namespace, callee, context),
+    }
+}
+
+fn array_expr_type(
+    program: &Program,
+    function: &str,
+    expression: &AnalyzedArrayExpr,
+    expected: Option<&CheckedType>,
+    context: &EmitContext<'_>,
+) -> Option<CheckedType> {
+    match expression {
+        AnalyzedArrayExpr::Local(slot) => function_local_type(program, function, *slot),
+        AnalyzedArrayExpr::Field { base, field } => {
+            let base_type = struct_expr_type(program, function, base, context)?;
+            struct_field_type(program, &base_type, field)
+        }
+        AnalyzedArrayExpr::Index { base, .. } => {
+            let base_type = array_expr_type(program, function, base, None, context)?;
+            let CheckedType::Array(inner) = base_type else {
+                return None;
+            };
+            Some(*inner)
+        }
+        AnalyzedArrayExpr::Call {
+            function: callee,
+            namespace,
+            ..
+        } => callee_return_type(program, namespace, callee, context),
+        AnalyzedArrayExpr::Literal(_) => expected.cloned(),
+        AnalyzedArrayExpr::Push { base, .. } | AnalyzedArrayExpr::Remove { base, .. } => {
+            array_expr_type(program, function, base, expected, context)
+        }
+        AnalyzedArrayExpr::Concat { left, right } => {
+            array_expr_type(program, function, left, expected, context)
+                .or_else(|| array_expr_type(program, function, right, expected, context))
+        }
+    }
+}
+
+fn int_expr_type(
+    program: &Program,
+    function: &str,
+    expression: &AnalyzedIntExpr,
+    context: &EmitContext<'_>,
+) -> CheckedType {
+    match expression {
+        AnalyzedIntExpr::Local(slot) => {
+            function_local_type(program, function, *slot).unwrap_or(CheckedType::Int)
+        }
+        AnalyzedIntExpr::StructField { base, field } => {
+            struct_expr_type(program, function, base, context)
+                .and_then(|base_type| struct_field_type(program, &base_type, field))
+                .unwrap_or(CheckedType::Int)
+        }
+        AnalyzedIntExpr::ArrayIndex { base, .. } => {
+            array_expr_type(program, function, base, None, context)
+                .and_then(|base_type| match base_type {
+                    CheckedType::Array(inner) => Some(*inner),
+                    _ => None,
+                })
+                .unwrap_or(CheckedType::Int)
+        }
+        AnalyzedIntExpr::Call {
+            namespace,
+            function: callee,
+            ..
+        } => callee_return_type(program, namespace, callee, context).unwrap_or(CheckedType::Int),
+        _ => CheckedType::Int,
+    }
+}
+
+fn value_expr_type(
+    program: &Program,
+    function: &str,
+    expression: &AnalyzedValueExpr,
+    expected: Option<&CheckedType>,
+    context: &EmitContext<'_>,
+) -> CheckedType {
+    match expression {
+        AnalyzedValueExpr::Scalar(value) => int_expr_type(program, function, value, context),
+        AnalyzedValueExpr::Struct(value) => struct_expr_type(program, function, value, context)
+            .or_else(|| expected.cloned())
+            .unwrap_or(CheckedType::Int),
+        AnalyzedValueExpr::Array(value) => {
+            array_expr_type(program, function, value, expected, context)
+                .or_else(|| expected.cloned())
+                .unwrap_or(CheckedType::Int)
+        }
+    }
+}
+
+/// Evaluates a scalar `Task<T>` expression into a fresh temporary score that
+/// owns one task reference.
+#[allow(clippy::too_many_arguments)]
+fn emit_task_scalar_owned(
+    lines: &mut Vec<String>,
+    program: &Program,
+    expression: &AnalyzedIntExpr,
+    function: &str,
+    objective: &str,
+    next_temp: &mut u32,
+    optimize: bool,
+    context: &EmitContext<'_>,
+) -> String {
+    let tasks = context
+        .tasks
+        .expect("task ownership helpers require task runtime metadata");
+    if let AnalyzedIntExpr::Call {
+        function: callee,
+        namespace,
+        public_name,
+        arguments,
+        ..
+    } = expression
+    {
+        let target_namespace = if namespace.is_empty() {
+            program.namespace.as_str()
+        } else {
+            namespace
+        };
+        if tasks.return_shape(target_namespace, callee) != 0 {
+            let source = emit_runtime_call(
+                lines,
+                program,
+                function,
+                objective,
+                next_temp,
+                callee,
+                namespace,
+                public_name.as_deref(),
+                arguments,
+                optimize,
+                context,
+            );
+            if let CallResultSource::Scalar {
+                holder: source,
+                objective: source_objective,
+            } = source
+            {
+                if source_objective == objective {
+                    return source;
+                }
+                let destination = allocate_temp(next_temp, function);
+                lines.push(format!(
+                    "scoreboard players operation {destination} {objective} = {source} {source_objective}"
+                ));
+                lines.push(format!(
+                    "scoreboard players set {source} {source_objective} 0"
+                ));
+                return destination;
+            }
+        }
+    }
+    let operand = emit_int_expression(
+        lines, program, expression, function, objective, next_temp, optimize, context,
+    );
+    let holder = materialize(lines, operand, function, objective, next_temp);
+    let destination = allocate_temp(next_temp, function);
+    lines.push(format!(
+        "scoreboard players operation {destination} {objective} = {holder} {objective}"
+    ));
+    emit_task_retain_score(lines, &destination, objective, tasks);
+    destination
+}
+
+fn emit_task_local_cleanup(
+    lines: &mut Vec<String>,
+    program: &Program,
+    function: &str,
+    objective: &str,
+    context: &EmitContext<'_>,
+) {
+    let Some(tasks) = context.tasks else {
+        return;
+    };
+    let Some(found) = program
+        .functions
+        .iter()
+        .chain(program.hooks.iter().map(|hook| &hook.function))
+        .find(|candidate| candidate.name == function)
+    else {
+        return;
+    };
+    let storage = aggregate_storage_id(&program.namespace);
+    for slot in 0..found.local_count {
+        let Some(ty) = found
+            .local_types
+            .get(usize::try_from(slot).unwrap_or(usize::MAX))
+        else {
+            continue;
+        };
+        if matches!(ty, CheckedType::Task(_)) {
+            let holder = local_holder(function, slot);
+            emit_task_release_score(lines, &holder, objective, tasks);
+            continue;
+        }
+        let shape = tasks.shape_of(ty);
+        if shape == 0 {
+            continue;
+        }
+        let path = aggregate_slot_path(function, slot);
+        emit_task_shape_at(lines, &storage, &path, shape, task::TASK_RELEASE, tasks);
+        lines.push(format!(
+            "execute if data storage {storage} {path} run data remove storage {storage} {path}"
+        ));
+    }
+}
+
+fn append_async_cancel_guard(lines: &mut Vec<String>, tasks: &TaskRuntimeInfo) {
+    let helper = tasks.helper_namespace.as_str();
+    let read_status = [
+        format!(
+            "scoreboard players set {} {TASK_OBJECTIVE} 0",
+            task::TASK_STATUS_HOLDER
+        ),
+        format!(
+            "execute if data storage {TASK_STORAGE} current.status run execute store result score {} {TASK_OBJECTIVE} run data get storage {TASK_STORAGE} current.status",
+            task::TASK_STATUS_HOLDER
+        ),
+    ];
+    lines.extend(read_status.iter().cloned());
+    lines.push(format!(
+        "execute if score {} {TASK_OBJECTIVE} matches 1 if data storage {TASK_STORAGE} current.cancel run function {helper}:__bs/task/save_dispatch",
+        task::TASK_STATUS_HOLDER
+    ));
+    lines.push(format!(
+        "execute if score {} {TASK_OBJECTIVE} matches 1 if data storage {TASK_STORAGE} current.cancel run function {helper}:__bs/task/cancel_current",
+        task::TASK_STATUS_HOLDER
+    ));
+    lines.extend(read_status.iter().cloned());
+    lines.push(format!(
+        "execute unless score {} {TASK_OBJECTIVE} matches 1 run return 0",
+        task::TASK_STATUS_HOLDER
+    ));
+    lines.push(format!(
+        "execute if score {} {TASK_OBJECTIVE} matches 1 if data storage {TASK_STORAGE} current.cancel_propagated run function {helper}:__bs/task/save_dispatch",
+        task::TASK_STATUS_HOLDER
+    ));
+    lines.push(format!(
+        "execute if score {} {TASK_OBJECTIVE} matches 1 if data storage {TASK_STORAGE} current.cancel_propagated run function {helper}:__bs/task/cancel_propagated",
+        task::TASK_STATUS_HOLDER
+    ));
+    lines.extend(read_status.iter().cloned());
+    lines.push(format!(
+        "execute unless score {} {TASK_OBJECTIVE} matches 1 run return 0",
+        task::TASK_STATUS_HOLDER
+    ));
+}
+
+fn append_async_suspend(
+    lines: &mut Vec<String>,
+    context: &BlockContext<'_, '_>,
+    ticks: u32,
+    next: usize,
+) {
+    let Some(tasks) = context.context.tasks else {
+        return;
+    };
+    append_async_cancel_guard(lines, tasks);
+    lines.push(format!(
+        "execute store result score {} {TASK_OBJECTIVE} run time query gametime",
+        task::TASK_NOW_HOLDER
+    ));
+    lines.push(format!(
+        "scoreboard players operation {} {TASK_OBJECTIVE} = {} {TASK_OBJECTIVE}",
+        task::TASK_DUE_HOLDER,
+        task::TASK_NOW_HOLDER
+    ));
+    lines.push(format!(
+        "scoreboard players add {} {TASK_OBJECTIVE} {ticks}",
+        task::TASK_DUE_HOLDER
+    ));
+    lines.push(format!(
+        "execute store result storage {TASK_STORAGE} current.frames[0].due int 1 run scoreboard players get {} {TASK_OBJECTIVE}",
+        task::TASK_DUE_HOLDER
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.frames[0].wait_kind set value 1"
+    ));
+    lines.push(format!(
+        "data remove storage {TASK_STORAGE} current.frames[0].wait_site"
+    ));
+    lines.push(format!(
+        "data remove storage {TASK_STORAGE} current.frames[0].wait_handle"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.frames[0].state set value {next}"
+    ));
+    lines.push(format!(
+        "function {}:__bs/async/{}/save",
+        context.namespace, context.function.name
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.action set value 2"
+    ));
+}
+
+fn append_async_wait_until(
+    lines: &mut Vec<String>,
+    context: &BlockContext<'_, '_>,
+    next: usize,
+    site: u32,
+) {
+    let Some(tasks) = context.context.tasks else {
+        return;
+    };
+    append_async_cancel_guard(lines, tasks);
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.frames[0].wait_kind set value 2"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.frames[0].wait_site set value {site}"
+    ));
+    lines.push(format!(
+        "data remove storage {TASK_STORAGE} current.frames[0].wait_handle"
+    ));
+    lines.push(format!(
+        "data remove storage {TASK_STORAGE} current.frames[0].due"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.frames[0].state set value {next}"
+    ));
+    lines.push(format!(
+        "function {}:__bs/async/{}/save",
+        context.namespace, context.function.name
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.action set value 2"
+    ));
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn append_async_await_call(
+    lines: &mut Vec<String>,
+    context: &BlockContext<'_, '_>,
+    next_temp: &mut u32,
+    callee: &str,
+    namespace: &str,
+    arguments: &[AnalyzedValueExpr],
+    result: Option<&ir::AwaitResult>,
+    next: usize,
+) {
+    let Some(tasks) = context.context.tasks else {
+        return;
+    };
+    let target_namespace = if namespace.is_empty() {
+        context.program.namespace.as_str()
+    } else {
+        namespace
+    };
+    let Some(callee_id) = tasks.function_id(target_namespace, callee) else {
+        return;
+    };
+    append_async_cancel_guard(lines, tasks);
+    let caller_storage = aggregate_storage_id(context.namespace);
+    let parameter_types =
+        callee_parameter_types(context.program, namespace, callee, &context.context);
+    let mut evaluated: Vec<(bool, String, bool)> = Vec::new();
+    for (argument_index, argument) in arguments.iter().enumerate() {
+        let expected = parameter_types.get(argument_index);
+        match argument {
+            AnalyzedValueExpr::Scalar(expression) => {
+                if expected.is_some_and(|ty| matches!(ty, CheckedType::Task(_))) {
+                    let owned = emit_task_scalar_owned(
+                        lines,
+                        context.program,
+                        expression,
+                        &context.function.name,
+                        context.vars_objective,
+                        next_temp,
+                        context.optimize,
+                        &context.context,
+                    );
+                    evaluated.push((true, owned, true));
+                } else {
+                    let operand = emit_int_expression(
+                        lines,
+                        context.program,
+                        expression,
+                        &context.function.name,
+                        context.vars_objective,
+                        next_temp,
+                        context.optimize,
+                        &context.context,
+                    );
+                    let temp = allocate_temp(next_temp, &context.function.name);
+                    copy_operand(
+                        lines,
+                        &temp,
+                        context.vars_objective,
+                        operand,
+                        context.vars_objective,
+                    );
+                    evaluated.push((true, temp, false));
+                }
+            }
+            AnalyzedValueExpr::Struct(_) | AnalyzedValueExpr::Array(_) => {
+                let shape = expected.map_or(0, |ty| {
+                    context.context.tasks.map_or(0, |tasks| tasks.shape_of(ty))
+                });
+                let temp = allocate_aggregate_temp(next_temp, &context.function.name);
+                if shape != 0 && expected.is_some() {
+                    emit_value_into_storage_typed(
+                        lines,
+                        context.program,
+                        argument,
+                        &context.function.name,
+                        context.vars_objective,
+                        next_temp,
+                        &caller_storage,
+                        &temp,
+                        expected,
+                        &context.context,
+                    );
+                    evaluated.push((false, temp, true));
+                } else {
+                    emit_value_into_storage(
+                        lines,
+                        context.program,
+                        argument,
+                        &context.function.name,
+                        context.vars_objective,
+                        next_temp,
+                        &caller_storage,
+                        &temp,
+                        &context.context,
+                    );
+                    evaluated.push((false, temp, false));
+                }
+            }
+        }
+    }
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.frames[0].state set value {next}"
+    ));
+    lines.push(format!(
+        "data remove storage {TASK_STORAGE} current.frames[0].wait_kind"
+    ));
+    lines.push(format!(
+        "function {}:__bs/async/{}/save",
+        context.namespace, context.function.name
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} new_frame set value {{}}"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} new_frame.fn set value {callee_id}"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} new_frame.state set value 0"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} new_frame.scalars set value {{}}"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} new_frame.aggregates set value {{}}"
+    ));
+    for (index, (is_scalar, path, owned)) in evaluated.iter().enumerate() {
+        if *is_scalar {
+            lines.push(format!(
+                "execute store result storage {TASK_STORAGE} new_frame.scalars.l{index} int 1 run scoreboard players get {path} {}",
+                context.vars_objective
+            ));
+            if *owned {
+                lines.push(format!(
+                    "scoreboard players set {path} {} 0",
+                    context.vars_objective
+                ));
+            }
+        } else {
+            lines.push(format!(
+                "data modify storage {TASK_STORAGE} new_frame.aggregates.s{index} set from storage {caller_storage} {path}"
+            ));
+            if *owned {
+                lines.push(format!(
+                    "execute if data storage {caller_storage} {path} run data remove storage {caller_storage} {path}"
+                ));
+            }
+        }
+    }
+    if let Some(result) = result {
+        let kind = if result.ty.is_scalar() { 1 } else { 2 };
+        lines.push(format!(
+            "data modify storage {TASK_STORAGE} new_frame.dest_kind set value {kind}"
+        ));
+        lines.push(format!(
+            "data modify storage {TASK_STORAGE} new_frame.dest_slot set value {}",
+            result.slot
+        ));
+    }
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.frames insert 0 from storage {TASK_STORAGE} new_frame"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} new_frame set value {{}}"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.action set value 3"
+    ));
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn append_async_await_task(
+    lines: &mut Vec<String>,
+    context: &BlockContext<'_, '_>,
+    next_temp: &mut u32,
+    task_expression: &AnalyzedIntExpr,
+    result: Option<&ir::AwaitResult>,
+    next: usize,
+) {
+    let Some(tasks) = context.context.tasks else {
+        return;
+    };
+    append_async_cancel_guard(lines, tasks);
+    let owned = emit_task_scalar_owned(
+        lines,
+        context.program,
+        task_expression,
+        &context.function.name,
+        context.vars_objective,
+        next_temp,
+        context.optimize,
+        &context.context,
+    );
+    lines.push(format!(
+        "scoreboard players operation {} {TASK_OBJECTIVE} = {owned} {}",
+        task::TASK_HANDLE_HOLDER,
+        context.vars_objective
+    ));
+    lines.push(format!("function {}", tasks.helper_id("probe_handle")));
+    lines.push(format!(
+        "scoreboard players set {} {TASK_OBJECTIVE} 0",
+        task::TASK_STATUS_HOLDER
+    ));
+    lines.push(format!(
+        "execute if data storage {TASK_STORAGE} peek.status run execute store result score {} {TASK_OBJECTIVE} run data get storage {TASK_STORAGE} peek.status",
+        task::TASK_STATUS_HOLDER
+    ));
+    let status = format!(
+        "if score {} {TASK_OBJECTIVE} matches",
+        task::TASK_STATUS_HOLDER
+    );
+    if let Some(result) = result {
+        let storage = aggregate_storage_id(context.namespace);
+        let status_two = format!("{status} 2");
+        let dest_type = context
+            .function
+            .local_types
+            .get(usize::try_from(result.slot).unwrap_or(usize::MAX))
+            .cloned();
+        if result.ty.is_scalar() {
+            let destination = local_holder(&context.function.name, result.slot);
+            if dest_type
+                .as_ref()
+                .is_some_and(|ty| matches!(ty, CheckedType::Task(_)))
+            {
+                emit_task_release_score_guarded(
                     lines,
-                    context.program,
-                    value,
-                    &function.name,
+                    &status_two,
+                    &destination,
                     context.vars_objective,
-                    next_temp,
+                    tasks,
+                );
+                lines.push(format!(
+                    "execute {status_two} run scoreboard players set {destination} {} 0",
+                    context.vars_objective
+                ));
+                let source = format!("if data storage {TASK_STORAGE} peek.result_scalar");
+                lines.push(format!(
+                    "execute {status_two} {source} run execute store result score {destination} {} run data get storage {TASK_STORAGE} peek.result_scalar",
+                    context.vars_objective
+                ));
+                emit_task_retain_score_guarded(
+                    lines,
+                    &format!("{status_two} {source}"),
+                    &destination,
+                    context.vars_objective,
+                    tasks,
+                );
+            } else {
+                lines.push(format!(
+                    "execute {status_two} if data storage {TASK_STORAGE} peek.result_scalar run execute store result score {destination} {} run data get storage {TASK_STORAGE} peek.result_scalar",
+                    context.vars_objective
+                ));
+            }
+        } else {
+            let destination = aggregate_slot_path(&context.function.name, result.slot);
+            let shape = tasks.shape_of(&result.ty);
+            if shape != 0 {
+                emit_task_shape_at_guarded(
+                    lines,
+                    &status_two,
                     &storage,
                     &destination,
-                    &context.context,
+                    shape,
+                    task::TASK_RELEASE,
+                    tasks,
                 );
+                let source = format!("if data storage {TASK_STORAGE} peek.result_aggregate");
+                lines.push(format!(
+                    "execute {status_two} {source} run data modify storage {storage} {destination} set from storage {TASK_STORAGE} peek.result_aggregate"
+                ));
+                emit_task_shape_at_guarded(
+                    lines,
+                    &format!("{status_two} {source}"),
+                    &storage,
+                    &destination,
+                    shape,
+                    task::TASK_RETAIN,
+                    tasks,
+                );
+            } else {
+                lines.push(format!(
+                    "execute {status_two} if data storage {TASK_STORAGE} peek.result_aggregate run data modify storage {storage} {destination} set from storage {TASK_STORAGE} peek.result_aggregate"
+                ));
             }
-            _ => {}
-        },
+        }
     }
+    // Completed child: result copied above, release the temporary pin.
+    emit_task_release_score_guarded(
+        lines,
+        &format!("{status} 2"),
+        &owned,
+        context.vars_objective,
+        tasks,
+    );
+    lines.push(format!(
+        "execute {status} 2 run data modify storage {TASK_STORAGE} current.frames[0].state set value {next}"
+    ));
+    lines.push(format!(
+        "execute {status} 2 run function {}:__bs/async/{}/save",
+        context.namespace, context.function.name
+    ));
+    lines.push(format!(
+        "execute {status} 2 run data modify storage {TASK_STORAGE} current.action set value 5"
+    ));
+    lines.push(format!("execute {status} 2 run return 0"));
+    // Missing task slot: cancel the current task.
+    lines.push(format!(
+        "execute {status} 0 run function {}:__bs/task/save_dispatch",
+        tasks.helper_namespace
+    ));
+    emit_task_release_score_guarded(
+        lines,
+        &format!("{status} 0"),
+        &owned,
+        context.vars_objective,
+        tasks,
+    );
+    lines.push(format!(
+        "execute {status} 0 run function {}:__bs/task/cancel_current",
+        tasks.helper_namespace
+    ));
+    lines.push(format!("execute {status} 0 run return 0"));
+    // Cancelled child task: propagate cancellation.
+    lines.push(format!(
+        "execute {status} 3 run function {}:__bs/task/save_dispatch",
+        tasks.helper_namespace
+    ));
+    emit_task_release_score_guarded(
+        lines,
+        &format!("{status} 3"),
+        &owned,
+        context.vars_objective,
+        tasks,
+    );
+    lines.push(format!(
+        "execute {status} 3 run function {}:__bs/task/cancel_propagated",
+        tasks.helper_namespace
+    ));
+    lines.push(format!("execute {status} 3 run return 0"));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.frames[0].state set value {next}"
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.frames[0].wait_kind set value 3"
+    ));
+    lines.push(format!(
+        "data remove storage {TASK_STORAGE} current.frames[0].wait_site"
+    ));
+    lines.push(format!(
+        "data remove storage {TASK_STORAGE} current.frames[0].due"
+    ));
+    lines.push(format!(
+        "execute store result storage {TASK_STORAGE} current.frames[0].wait_handle int 1 run scoreboard players get {owned} {}",
+        context.vars_objective
+    ));
+    lines.push(format!(
+        "scoreboard players set {owned} {} 0",
+        context.vars_objective
+    ));
+    if let Some(result) = result {
+        let kind = if result.ty.is_scalar() { 1 } else { 2 };
+        lines.push(format!(
+            "data modify storage {TASK_STORAGE} current.frames[0].await_dest_kind set value {kind}"
+        ));
+        lines.push(format!(
+            "data modify storage {TASK_STORAGE} current.frames[0].await_dest_slot set value {}",
+            result.slot
+        ));
+    }
+    lines.push(format!(
+        "function {}:__bs/async/{}/save",
+        context.namespace, context.function.name
+    ));
+    lines.push(format!(
+        "data modify storage {TASK_STORAGE} current.action set value 2"
+    ));
 }
 
 struct BlockContext<'a, 'b> {
@@ -5411,7 +8319,7 @@ struct BlockContext<'a, 'b> {
     function: &'a Function,
     namespace: &'a str,
     vars_objective: &'a str,
-    coroutine_main: bool,
+    async_function: bool,
     optimize: bool,
     context: EmitContext<'b>,
 }
@@ -5430,13 +8338,13 @@ fn append_branch(
         context.namespace,
         function,
         then_block,
-        context.coroutine_main,
+        context.async_function,
     );
     let else_id = block_target_id(
         context.namespace,
         function,
         else_block,
-        context.coroutine_main,
+        context.async_function,
     );
     if context.optimize {
         append_branch_optimized(lines, condition, targets, context, next_temp);
@@ -5522,13 +8430,13 @@ fn append_loop_branch(
         context.namespace,
         function,
         body_block,
-        context.coroutine_main,
+        context.async_function,
     );
     let exit_id = block_target_id(
         context.namespace,
         function,
         exit_block,
-        context.coroutine_main,
+        context.async_function,
     );
     let counter = local_holder(&function.name, remaining_slot);
     if matches!(condition, AnalyzedCondition::Bool(false)) {
@@ -5633,38 +8541,15 @@ fn block_target_id(
     namespace: &str,
     function: &Function,
     target: usize,
-    coroutine_main: bool,
+    async_function: bool,
 ) -> String {
-    if target == 0 {
+    if async_function {
+        format!("{namespace}:__bs/async/{}/{target}", function.name)
+    } else if target == 0 {
         function_id(namespace, function)
-    } else if coroutine_main {
-        format!("{namespace}:__bs/state/main/{target}")
     } else {
         format!("{namespace}:__bs/blocks/{}/{target}", function.name)
     }
-}
-
-fn append_suspend(lines: &mut Vec<String>, objective: &str, ticks: u32, next: usize) {
-    let latest_start = 2_147_483_647_u32.saturating_sub(ticks);
-    let valid_range = format!("0..{latest_start}");
-    lines.push(format!(
-        "execute store result score #bs.now {objective} run time query gametime"
-    ));
-    lines.push(format!(
-        "execute unless score #bs.now {objective} matches {valid_range} run scoreboard players set #main.state {objective} 0"
-    ));
-    lines.push(format!(
-        "execute unless score #bs.now {objective} matches {valid_range} run scoreboard players set #main.due {objective} 0"
-    ));
-    lines.push(format!(
-        "execute if score #bs.now {objective} matches {valid_range} run scoreboard players operation #main.due {objective} = #bs.now {objective}"
-    ));
-    lines.push(format!(
-        "execute if score #bs.now {objective} matches {valid_range} run scoreboard players add #main.due {objective} {ticks}"
-    ));
-    lines.push(format!(
-        "execute if score #bs.now {objective} matches {valid_range} run scoreboard players set #main.state {objective} {next}"
-    ));
 }
 
 fn json_string(text: &str) -> String {
@@ -5710,6 +8595,7 @@ mod tests {
             location_score_keys: BTreeSet::new(),
             global_score_keys: BTreeSet::new(),
             predicate_conditions: Vec::new(),
+            structs: std::collections::BTreeMap::new(),
         }
     }
 
@@ -5788,7 +8674,9 @@ mod tests {
             layouts: &layouts,
             namespace: "demo",
             max_recursion_depth: 64,
+            max_concurrent_tasks: 64,
             runtime_enabled: false,
+            tasks: None,
         };
 
         let mut json_lines = Vec::new();

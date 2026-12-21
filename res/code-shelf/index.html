@@ -227,6 +227,8 @@
                     "if",
                     "else",
                     "while",
+                    "async",
+                    "spawn",
                     "await",
                     "return",
                     "execute",
@@ -240,7 +242,7 @@
                 ]);
                 const hookKinds = new Set(["stat", "tick"]);
                 const literals = new Set(["true", "false"]);
-                const types = new Set(["Int", "Void"]);
+                const types = new Set(["Int", "Void", "Task"]);
                 const tokenPattern =
                     /("(?:[^"\\]|\\.)*")|(\/\/.*$)|(@[A-Za-z_][A-Za-z0-9_]*)|(\b\d+\b)|([A-Za-z_][A-Za-z0-9_]*)|(\s+)|([^\s])/g;
 

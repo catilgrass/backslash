@@ -78,8 +78,12 @@ pub struct EmitContext<'a> {
     pub namespace: &'a str,
     /// Effective maximum active call-frame depth.
     pub max_recursion_depth: u32,
+    /// Effective maximum number of active spawned tasks.
+    pub max_concurrent_tasks: u32,
     /// Whether this program contains calls or failure-capable operations.
     pub runtime_enabled: bool,
+    /// Bundle-wide async function index when the bundle uses async tasks.
+    pub tasks: Option<&'a crate::task::TaskRuntimeInfo>,
 }
 
 impl<'a> EmitContext<'a> {
@@ -230,6 +234,9 @@ pub fn program_needs_runtime(program: &Program) -> bool {
                 needs = true;
             }
         });
+        if function.is_async {
+            needs = true;
+        }
         for block in &function.blocks {
             if terminator_has_call(&block.terminator) || terminator_has_enum_cast(&block.terminator)
             {
@@ -361,6 +368,12 @@ fn aggregate_usage(function: &Function) -> (Vec<u32>, bool) {
             slots.insert(u32::try_from(index).unwrap_or(u32::MAX));
         }
     }
+    for (index, ty) in function.local_types.iter().enumerate() {
+        if !ty.is_scalar() {
+            has_aggregates = true;
+            slots.insert(u32::try_from(index).unwrap_or(u32::MAX));
+        }
+    }
     if function
         .return_type
         .as_ref()
@@ -386,7 +399,7 @@ fn aggregate_usage(function: &Function) -> (Vec<u32>, bool) {
                     scan_expression_aggregates(index, &mut slots);
                     scan_value_aggregates(value, &mut slots);
                 }
-                Operation::Call { arguments, .. } => {
+                Operation::Call { arguments, .. } | Operation::Spawn { arguments, .. } => {
                     for argument in arguments {
                         scan_value_aggregates(argument, &mut slots);
                     }
@@ -403,17 +416,26 @@ fn aggregate_usage(function: &Function) -> (Vec<u32>, bool) {
                 | Operation::SetGlobalScore { value, .. }
                 | Operation::Let { value, .. }
                 | Operation::Assign { value, .. } => scan_expression_aggregates(value, &mut slots),
+                Operation::TaskCancel { task } => scan_expression_aggregates(task, &mut slots),
                 _ => {}
             }
         }
         match &block.terminator {
-            Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
+            Terminator::Branch { condition, .. }
+            | Terminator::LoopBranch { condition, .. }
+            | Terminator::WaitUntil { condition, .. } => {
                 if let AnalyzedCondition::Compare { left, right, .. } = condition {
                     scan_expression_aggregates(left, &mut slots);
                     scan_expression_aggregates(right, &mut slots);
                 }
             }
             Terminator::ReturnValue { value } => scan_value_aggregates(value, &mut slots),
+            Terminator::AwaitCall { arguments, .. } => {
+                for argument in arguments {
+                    scan_value_aggregates(argument, &mut slots);
+                }
+            }
+            Terminator::AwaitTask { task, .. } => scan_expression_aggregates(task, &mut slots),
             Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => {}
         }
     }
@@ -536,7 +558,7 @@ fn operation_needs_runtime(operation: &Operation) -> bool {
 
 fn operation_has_call(operation: &Operation) -> bool {
     match operation {
-        Operation::Call { .. } => true,
+        Operation::Call { .. } | Operation::Spawn { .. } => true,
         Operation::Let { value, .. }
         | Operation::Assign { value, .. }
         | Operation::SetLocationScore { value, .. }
@@ -554,6 +576,7 @@ fn operation_has_call(operation: &Operation) -> bool {
                 _ => false,
             })
         }
+        Operation::TaskCancel { task } => expression_has_call(task),
         _ => false,
     }
 }
@@ -571,13 +594,16 @@ fn operation_has_enum_cast(operation: &Operation) -> bool {
         Operation::SetIndex { index, value, .. } => {
             expression_has_enum_cast(index) || value_has_enum_cast(value)
         }
-        Operation::Call { arguments, .. } => arguments.iter().any(value_has_enum_cast),
+        Operation::Call { arguments, .. } | Operation::Spawn { arguments, .. } => {
+            arguments.iter().any(value_has_enum_cast)
+        }
         Operation::TellrawParts { parts, .. } | Operation::Actionbar { parts, .. } => {
             parts.iter().any(|part| match part {
                 AnalyzedTextPart::Score(expression) => expression_has_enum_cast(expression),
                 _ => false,
             })
         }
+        Operation::TaskCancel { task } => expression_has_enum_cast(task),
         _ => false,
     }
 }
@@ -593,6 +619,14 @@ fn terminator_has_call(terminator: &Terminator) -> bool {
             }
         }
         Terminator::ReturnValue { value } => value_has_call(value),
+        Terminator::WaitUntil { condition, .. } => match condition {
+            AnalyzedCondition::Compare { left, right, .. } => {
+                expression_has_call(left) || expression_has_call(right)
+            }
+            AnalyzedCondition::Bool(_) => false,
+        },
+        Terminator::AwaitCall { arguments, .. } => arguments.iter().any(value_has_call),
+        Terminator::AwaitTask { task, .. } => expression_has_call(task),
         _ => false,
     }
 }
@@ -608,6 +642,14 @@ fn terminator_has_enum_cast(terminator: &Terminator) -> bool {
             }
         }
         Terminator::ReturnValue { value } => value_has_enum_cast(value),
+        Terminator::WaitUntil { condition, .. } => match condition {
+            AnalyzedCondition::Compare { left, right, .. } => {
+                expression_has_enum_cast(left) || expression_has_enum_cast(right)
+            }
+            AnalyzedCondition::Bool(_) => false,
+        },
+        Terminator::AwaitCall { arguments, .. } => arguments.iter().any(value_has_enum_cast),
+        Terminator::AwaitTask { task, .. } => expression_has_enum_cast(task),
         _ => false,
     }
 }
@@ -762,6 +804,31 @@ fn collect_function_calls(
             Terminator::ReturnValue { value } => {
                 collect_value_calls(namespace, value, targets);
             }
+            Terminator::WaitUntil { condition, .. } => {
+                if let AnalyzedCondition::Compare { left, right, .. } = condition {
+                    collect_expression_calls(namespace, left, targets);
+                    collect_expression_calls(namespace, right, targets);
+                }
+            }
+            Terminator::AwaitCall {
+                function,
+                namespace: target_namespace,
+                arguments,
+                ..
+            } => {
+                let target = if target_namespace.is_empty() {
+                    namespace.to_owned()
+                } else {
+                    target_namespace.clone()
+                };
+                targets.insert((target, function.clone()));
+                for argument in arguments {
+                    collect_value_calls(namespace, argument, targets);
+                }
+            }
+            Terminator::AwaitTask { task, .. } => {
+                collect_expression_calls(namespace, task, targets);
+            }
             Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => {}
         }
     }
@@ -774,6 +841,12 @@ fn collect_operation_calls(
 ) {
     match operation {
         Operation::Call {
+            function,
+            namespace: target_namespace,
+            arguments,
+            ..
+        }
+        | Operation::Spawn {
             function,
             namespace: target_namespace,
             arguments,
@@ -814,6 +887,9 @@ fn collect_operation_calls(
                     collect_expression_calls(namespace, expression, targets);
                 }
             }
+        }
+        Operation::TaskCancel { task } => {
+            collect_expression_calls(namespace, task, targets);
         }
         _ => {}
     }
@@ -1215,7 +1291,9 @@ mod tests {
             layouts: &layouts,
             namespace: "demo",
             max_recursion_depth: 7,
+            max_concurrent_tasks: 64,
             runtime_enabled: true,
+            tasks: None,
         };
         let mut lines = Vec::new();
         super::append_depth_guard(&mut lines, &context);

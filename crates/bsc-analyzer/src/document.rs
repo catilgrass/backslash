@@ -812,10 +812,11 @@ fn function_symbol(declaration: &FnDecl) -> DocumentSymbol {
         })
         .collect::<Vec<_>>();
     collect_block(&declaration.body, &mut children);
+    let async_prefix = if declaration.is_async { "async " } else { "" };
     DocumentSymbol {
         name: declaration.name.text.clone(),
         detail: Some(format!(
-            "{type_params}({parameters}) -> {}",
+            "{async_prefix}{type_params}({parameters}) -> {}",
             type_name(&declaration.return_type)
         )),
         kind: DocumentSymbolKind::Function,
@@ -837,8 +838,9 @@ fn method_detail(type_label: &str, method: &FnDecl) -> String {
             param_type_name(&parameter.ty)
         )
     }));
+    let async_prefix = if method.is_async { "async " } else { "" };
     format!(
-        "fn {type_label}::{}{}({}) -> {}",
+        "{async_prefix}fn {type_label}::{}{}({}) -> {}",
         method.name.text,
         type_params_suffix(&method.type_params),
         parameters.join(", "),
@@ -879,10 +881,11 @@ fn impl_method_symbol(type_label: &str, method: &FnDecl) -> DocumentSymbol {
         children: Vec::new(),
     }));
     collect_block(&method.body, &mut children);
-    let kind = if method.receiver.is_some() {
-        "method"
-    } else {
-        "associated fn"
+    let kind = match (method.is_async, method.receiver.is_some()) {
+        (false, true) => "method",
+        (false, false) => "associated fn",
+        (true, true) => "async method",
+        (true, false) => "async associated fn",
     };
     DocumentSymbol {
         name: format!("{type_label}::{}", method.name.text),
@@ -969,6 +972,7 @@ fn collect_block(block: &Block, symbols: &mut Vec<DocumentSymbol>) {
             Stmt::While(statement) => collect_block(&statement.body, symbols),
             Stmt::Execute(statement) => collect_block(&statement.body, symbols),
             Stmt::Await(_)
+            | Stmt::Spawn(_)
             | Stmt::Call(_)
             | Stmt::Assign(_)
             | Stmt::Return(_)
@@ -1964,7 +1968,8 @@ impl<'a> Resolver<'a> {
                         ValueBucket::State,
                     );
                 }
-                Stmt::Await(statement) => self.walk_int_expr(&statement.ticks),
+                Stmt::Await(statement) => self.walk_value_expr(&statement.value),
+                Stmt::Spawn(statement) => self.walk_int_expr(&statement.value),
                 Stmt::Call(statement) => self.walk_call(statement),
                 Stmt::If(statement) => {
                     self.walk_condition(&statement.condition);
@@ -2246,7 +2251,9 @@ impl<'a> Resolver<'a> {
     fn int_expr_struct_type(&self, expression: &IntExpr) -> Option<StructTypeRef> {
         match expression {
             IntExpr::StructLiteral { path, .. } => self.resolve_struct_type_path(path),
-            IntExpr::Group { inner, .. } => self.int_expr_struct_type(inner),
+            IntExpr::Group { inner, .. } | IntExpr::Await { value: inner, .. } => {
+                self.int_expr_struct_type(inner)
+            }
             IntExpr::Constant(path) => {
                 if path.segments.len() == 1 {
                     self.lookup_value_struct_type(&path.segments[0].text)
@@ -2319,7 +2326,9 @@ impl<'a> Resolver<'a> {
             } => self
                 .receiver_method_return(receiver, &method.text)
                 .and_then(|info| info.array_element),
-            IntExpr::Group { inner, .. } => self.int_expr_array_element_struct_type(inner),
+            IntExpr::Group { inner, .. } | IntExpr::Await { value: inner, .. } => {
+                self.int_expr_array_element_struct_type(inner)
+            }
             _ => None,
         }
     }
@@ -2327,7 +2336,9 @@ impl<'a> Resolver<'a> {
     fn int_expr_enum_type(&self, expression: &IntExpr) -> Option<EnumTypeRef> {
         match expression {
             IntExpr::EnumVariant { path, .. } => self.resolve_enum_type_path(path),
-            IntExpr::Group { inner, .. } => self.int_expr_enum_type(inner),
+            IntExpr::Group { inner, .. } | IntExpr::Await { value: inner, .. } => {
+                self.int_expr_enum_type(inner)
+            }
             IntExpr::Constant(path) if path.segments.len() == 1 => {
                 self.lookup_value_enum_type(&path.segments[0].text).cloned()
             }
@@ -3365,6 +3376,15 @@ impl<'a> Resolver<'a> {
                 self.add_occurrence(&segment.text, path.span, Some(target), None);
                 return;
             }
+            if segment.text == "Task" {
+                self.add_occurrence(
+                    &segment.text,
+                    path.span,
+                    None,
+                    Some("builtin type Task".to_owned()),
+                );
+                return;
+            }
             if segment.text == "Bool"
                 && let Some(canonical) = &self.canonical_bool
             {
@@ -3690,6 +3710,30 @@ impl<'a> Resolver<'a> {
                 self.walk_int_expr(left);
                 self.walk_int_expr(right);
             }
+            IntExpr::Await { value, .. } => self.walk_int_expr(value),
+            IntExpr::Spawn {
+                callee,
+                args,
+                associated,
+                ..
+            } => {
+                let argument_kinds = call_argument_kinds(args);
+                if *associated {
+                    if let Some((name, type_segments)) = callee.segments.split_last() {
+                        let type_path = Path {
+                            segments: type_segments.to_vec(),
+                            span: callee.span,
+                        };
+                        self.reference_type_path(&type_path);
+                        self.reference_associated_method(&type_path, name, &argument_kinds);
+                    }
+                } else if !self.walk_method_callee(callee, args) {
+                    self.reference_callee(callee, &argument_kinds);
+                }
+                for argument in args {
+                    self.walk_call_arg(argument, false);
+                }
+            }
         }
     }
 
@@ -3842,6 +3886,9 @@ impl<'a> Resolver<'a> {
                 Some("standard-library set_global_score(key, value)")
             }
             "wait" if self.imports.contains("std.time") => Some("builtin wait(ticks)"),
+            "wait_until" if self.imports.contains("std.time") => {
+                Some("builtin wait_until(condition)")
+            }
             "std.exe.tellraw" => Some("builtin tellraw(selector, text)"),
             "std.exe.fill_relative" => {
                 Some("standard-library fill_relative(x1, y1, z1, x2, y2, z2, block)")
@@ -3855,6 +3902,7 @@ impl<'a> Resolver<'a> {
             "std.exe.set_entity_score" => Some("standard-library set_entity_score(key, value)"),
             "std.exe.set_global_score" => Some("standard-library set_global_score(key, value)"),
             "std.time.wait" => Some("builtin wait(ticks)"),
+            "std.time.wait_until" => Some("builtin wait_until(condition)"),
             "anchor.spawn" if self.imports.contains("std.anchor") => {
                 Some("builtin anchor.spawn(x, y, z)")
             }
@@ -4124,8 +4172,9 @@ fn function_detail(function: &FnDecl, public_name: Option<&str>) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ");
+    let async_prefix = if function.is_async { "async " } else { "" };
     let detail = format!(
-        "fn {}{}({parameters}) -> {}",
+        "{async_prefix}fn {}{}({parameters}) -> {}",
         function.name.text,
         type_params_suffix(&function.type_params),
         type_name(&function.return_type)
@@ -4259,6 +4308,20 @@ fn resolve_public_parameter_type(
             })
         }
         TypeRef::Generic { path, args } => {
+            if path.segments.len() == 1 && path.segments[0].text == "Task" {
+                if args.len() != 1 {
+                    return None;
+                }
+                if matches!(
+                    &args[0],
+                    TypeRef::Named(void)
+                        if void.segments.len() == 1 && void.segments[0].text == "Void"
+                ) {
+                    return Some(CheckedType::Task(None));
+                }
+                let inner = resolve_public_parameter_type(graph, module, program, &args[0])?;
+                return Some(CheckedType::Task(Some(Box::new(inner))));
+            }
             let (base, is_enum) = resolve_named_declaration(graph, module, program, path)?;
             let mut resolved = Vec::with_capacity(args.len());
             for argument in args {

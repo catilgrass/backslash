@@ -41,6 +41,9 @@ pub struct BuildOptions<'a> {
     pub backend: Option<&'a str>,
     /// Explicit maximum call-frame depth selected on the command line, if any.
     pub max_recursion_depth: Option<&'a str>,
+    /// Explicit maximum concurrent active spawned tasks selected on the command
+    /// line, if any.
+    pub max_concurrent_tasks: Option<&'a str>,
     /// Explicit maximum matrix expansion selected on the command line, if any.
     pub max_matrix_expansion: Option<&'a str>,
     /// Whether to run the optional aggressive optimization pipeline.
@@ -63,6 +66,9 @@ pub struct CheckOptions<'a> {
     pub backend: Option<&'a str>,
     /// Explicit maximum call-frame depth selected on the command line, if any.
     pub max_recursion_depth: Option<&'a str>,
+    /// Explicit maximum concurrent active spawned tasks selected on the command
+    /// line, if any.
+    pub max_concurrent_tasks: Option<&'a str>,
     /// Explicit maximum matrix expansion selected on the command line, if any.
     pub max_matrix_expansion: Option<&'a str>,
     /// Whether to run the optional aggressive optimization pipeline.
@@ -86,6 +92,7 @@ struct ResolvedBuild {
 }
 
 /// Runs `check` against one source argument and produces its final report.
+#[allow(clippy::too_many_lines)]
 pub fn run_check(
     source_argument: &str,
     stdin_filename: Option<&str>,
@@ -95,6 +102,7 @@ pub fn run_check(
         json_output,
         backend,
         max_recursion_depth,
+        max_concurrent_tasks,
         max_matrix_expansion,
         optimize,
         emit_ir,
@@ -105,6 +113,11 @@ pub fn run_check(
     let max_recursion_depth =
         match parse_positive_limit("--max-recursion-depth", max_recursion_depth) {
             Ok(depth) => depth,
+            Err(message) => return usage_error("check", &message),
+        };
+    let max_concurrent_tasks =
+        match parse_positive_limit("--max-concurrent-tasks", max_concurrent_tasks) {
+            Ok(tasks) => tasks,
             Err(message) => return usage_error("check", &message),
         };
     let max_matrix_expansion =
@@ -162,6 +175,7 @@ pub fn run_check(
         target_version: Some(selection.version),
         no_std,
         max_recursion_depth,
+        max_concurrent_tasks,
         max_matrix_expansion,
     };
     log::debug!("optimization enabled: {}", compile_options.optimize);
@@ -219,6 +233,12 @@ fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) 
         Err(message) => return usage_error(command, &message),
     };
     let max_recursion_depth = cli_depth.or(config.max_recursion_depth);
+    let cli_tasks =
+        match parse_positive_limit("--max-concurrent-tasks", options.max_concurrent_tasks) {
+            Ok(tasks) => tasks,
+            Err(message) => return usage_error(command, &message),
+        };
+    let max_concurrent_tasks = cli_tasks.or(config.max_concurrent_tasks);
     let cli_expansion =
         match parse_positive_limit("--max-matrix-expansion", options.max_matrix_expansion) {
             Ok(expansion) => expansion,
@@ -294,6 +314,7 @@ fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) 
         target_version: Some(selection.version),
         no_std: options.no_std,
         max_recursion_depth,
+        max_concurrent_tasks,
         max_matrix_expansion,
     };
     log::debug!("optimization enabled: {}", compile_options.optimize);

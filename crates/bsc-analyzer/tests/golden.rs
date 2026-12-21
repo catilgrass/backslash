@@ -14,12 +14,54 @@ use std::path::PathBuf;
 
 const HELLO_SOURCE: &str = include_str!("../../../examples/hello.bsl");
 
-const HELLO_PATHS: [&str; 7] = [
+const HELLO_PATHS: [&str; 49] = [
     "pack.mcmeta",
+    "data/say-some/functions/__bs/async/main/0.mcfunction",
+    "data/say-some/functions/__bs/async/main/1.mcfunction",
+    "data/say-some/functions/__bs/async/main/load.mcfunction",
+    "data/say-some/functions/__bs/async/main/save.mcfunction",
     "data/say-some/functions/main.mcfunction",
+    "data/say-some/functions/__bs/task/main_cleanup.mcfunction",
+    "data/say-some/functions/__bs/task/main_resume.mcfunction",
+    "data/say-some/functions/__bs/fail/task_limit.mcfunction",
+    "data/say-some/functions/__bs/fail/task_cancelled.mcfunction",
+    "data/say-some/functions/__bs/task/alloc.mcfunction",
+    "data/say-some/functions/__bs/task/save_slot.mcfunction",
+    "data/say-some/functions/__bs/task/remove_slot.mcfunction",
+    "data/say-some/functions/__bs/task/cleanup_context.mcfunction",
+    "data/say-some/functions/__bs/task/capture_context.mcfunction",
+    "data/say-some/functions/__bs/task/probe_handle.mcfunction",
+    "data/say-some/functions/__bs/task/request_cancel.mcfunction",
+    "data/say-some/functions/__bs/task/retain_handle.mcfunction",
+    "data/say-some/functions/__bs/task/release_handle.mcfunction",
+    "data/say-some/functions/__bs/task/drop_slot.mcfunction",
+    "data/say-some/functions/__bs/task/release_drop_result.mcfunction",
+    "data/say-some/functions/__bs/task/apply_shape.mcfunction",
+    "data/say-some/functions/__bs/task/walk.mcfunction",
+    "data/say-some/functions/__bs/task/prepare_segment.mcfunction",
+    "data/say-some/functions/__bs/task/cancel_current.mcfunction",
+    "data/say-some/functions/__bs/task/cancel_propagated.mcfunction",
+    "data/say-some/functions/__bs/task/release_frames.mcfunction",
+    "data/say-some/functions/__bs/task/save_dispatch.mcfunction",
+    "data/say-some/functions/__bs/task/release_frame/0.mcfunction",
+    "data/say-some/functions/__bs/task/finalize_task.mcfunction",
+    "data/say-some/functions/__bs/task/run_task_current.mcfunction",
+    "data/say-some/functions/__bs/task/load_dispatch.mcfunction",
+    "data/say-some/functions/__bs/task/wait_condition_dispatch.mcfunction",
+    "data/say-some/functions/__bs/task/drive.mcfunction",
+    "data/say-some/functions/__bs/task/drive_frame_complete.mcfunction",
+    "data/say-some/functions/__bs/task/drive_pop_frame.mcfunction",
+    "data/say-some/functions/__bs/task/drive_root_complete.mcfunction",
+    "data/say-some/functions/__bs/task/drive_run_child.mcfunction",
+    "data/say-some/functions/__bs/task/check_ready_raw.mcfunction",
+    "data/say-some/functions/__bs/task/check_wait.mcfunction",
+    "data/say-some/functions/__bs/task/check_wait_ticks.mcfunction",
+    "data/say-some/functions/__bs/task/check_wait_until.mcfunction",
+    "data/say-some/functions/__bs/task/check_wait_task.mcfunction",
+    "data/say-some/functions/__bs/task/check_wait_task_done.mcfunction",
+    "data/say-some/functions/__bs/task/scheduler.mcfunction",
+    "data/say-some/functions/__bs/tick.mcfunction",
     "data/say-some/functions/__bs/init.mcfunction",
-    "data/say-some/functions/__bs/runtime.mcfunction",
-    "data/say-some/functions/__bs/state/main/1.mcfunction",
     "data/minecraft/tags/functions/load.json",
     "data/minecraft/tags/functions/tick.json",
 ];
@@ -144,7 +186,7 @@ fn main() {
     let output = compile(source);
     assert!(output.pack.is_none());
     assert_eq!(output.diagnostics.len(), 1);
-    assert_eq!(output.diagnostics[0].code, "BSL3202");
+    assert_eq!(output.diagnostics[0].code, "BSL3103");
     assert_eq!(output.diagnostics[0].severity.as_str(), "error");
 }
 
@@ -254,13 +296,13 @@ fn duplicate_namespace_across_sources_is_rejected_with_a_located_diagnostic() {
 }
 
 #[test]
-fn coroutine_mains_from_multiple_namespaces_share_tag_files() {
+fn async_mains_from_multiple_namespaces_share_one_scheduler() {
     let first = SourceFile {
         path: "first.bsl".to_owned(),
         source: "\
 namespace first;
 use std.time;
-fn main() { await wait(20); }
+async fn main() { await wait(20); }
 "
         .to_owned(),
     };
@@ -269,22 +311,34 @@ fn main() { await wait(20); }
         source: "\
 namespace second;
 use std.time;
-fn main() { await wait(20); }
+async fn main() { await wait(20); }
 "
         .to_owned(),
     };
     let output = compile_files(&[first, second]);
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
     let pack = output.pack.unwrap_or_else(|| unreachable!());
-    for tag in ["load", "tick"] {
-        let path = format!("data/minecraft/tags/functions/{tag}.json");
-        let contents = pack
-            .files
+    let contents = |path: &str| {
+        pack.files
             .iter()
             .find(|file| file.path == path)
-            .map_or_else(|| unreachable!(), |file| file.contents.as_str());
-        assert!(contents.contains("first:__bs/"), "{contents}");
-        assert!(contents.contains("second:__bs/"), "{contents}");
+            .map_or_else(|| unreachable!(), |file| file.contents.as_str())
+    };
+    let load = contents("data/minecraft/tags/functions/load.json");
+    assert!(load.contains("first:__bs/init"), "{load}");
+    assert!(load.contains("second:__bs/init"), "{load}");
+    let tick = contents("data/minecraft/tags/functions/tick.json");
+    assert_eq!(tick, "{\"values\":[\"first:__bs/tick\"]}\n");
+    let scheduler = contents("data/first/functions/__bs/task/scheduler.mcfunction");
+    assert!(scheduler.contains("mains.first"), "{scheduler}");
+    assert!(scheduler.contains("mains.second"), "{scheduler}");
+    for shared in ["scheduler", "alloc", "drive"] {
+        assert!(
+            !pack.files.iter().any(|file| {
+                file.path == format!("data/second/functions/__bs/task/{shared}.mcfunction")
+            }),
+            "shared task helper `{shared}` must live only in the helper namespace"
+        );
     }
 }
 
@@ -764,11 +818,11 @@ fn main() {
 }
 
 #[test]
-fn coroutine_control_flow_uses_state_blocks_and_only_resumes_suspend_targets() {
+fn async_control_flow_uses_async_blocks_and_only_resumes_suspend_targets() {
     let source = "\
 namespace coro;
 use std.time;
-fn main() {
+async fn main() {
     let i = 0;
     if i < 1 {
         await wait(1);
@@ -791,36 +845,33 @@ fn main() {
             .map_or_else(|| unreachable!(), |file| file.contents.as_str())
     };
     assert_eq!(
-        contents("data/coro/functions/__bs/runtime.mcfunction"),
-        "execute store result score #bs.now bs.coro.state run time query gametime\n\
-execute if score #main.state bs.coro.state matches 4 if score #main.due bs.coro.state <= #bs.now bs.coro.state run function coro:__bs/state/main/4\n\
-execute if score #main.state bs.coro.state matches 5 if score #main.due bs.coro.state <= #bs.now bs.coro.state run function coro:__bs/state/main/5\n\
-execute if score #main.state bs.coro.state matches 9 if score #main.due bs.coro.state <= #bs.now bs.coro.state run function coro:__bs/state/main/9\n"
+        contents("data/coro/functions/__bs/tick.mcfunction"),
+        "function coro:__bs/task/scheduler\n"
     );
     assert_eq!(
-        contents("data/coro/functions/__bs/state/main/4.mcfunction"),
-        "function coro:__bs/state/main/3\n"
+        contents("data/coro/functions/__bs/async/main/4.mcfunction"),
+        "function coro:__bs/async/main/3\n"
     );
     assert_eq!(
-        contents("data/coro/functions/__bs/state/main/5.mcfunction"),
-        "function coro:__bs/state/main/3\n"
+        contents("data/coro/functions/__bs/async/main/5.mcfunction"),
+        "function coro:__bs/async/main/3\n"
     );
     assert_eq!(
-        contents("data/coro/functions/__bs/state/main/9.mcfunction"),
+        contents("data/coro/functions/__bs/async/main/9.mcfunction"),
         "scoreboard players remove #main.__local.1 bs.coro.vars 1\n\
-function coro:__bs/state/main/6\n"
+function coro:__bs/async/main/6\n"
     );
     assert!(
-        contents("data/coro/functions/__bs/state/main/1.mcfunction")
-            .contains("scoreboard players add #main.due bs.coro.state 1\n")
+        contents("data/coro/functions/__bs/async/main/1.mcfunction")
+            .contains("scoreboard players add #__bs_due bs.__tasks 1\n")
     );
     assert!(
-        contents("data/coro/functions/__bs/state/main/1.mcfunction")
-            .ends_with("scoreboard players set #main.state bs.coro.state 4\n")
+        contents("data/coro/functions/__bs/async/main/1.mcfunction")
+            .contains("data modify storage bs:__tasks current.frames[0].state set value 4\n")
     );
     assert!(
-        contents("data/coro/functions/__bs/state/main/2.mcfunction")
-            .ends_with("scoreboard players set #main.state bs.coro.state 5\n")
+        contents("data/coro/functions/__bs/async/main/2.mcfunction")
+            .contains("data modify storage bs:__tasks current.frames[0].state set value 5\n")
     );
     assert!(
         contents("data/coro/functions/__bs/init.mcfunction")
@@ -939,7 +990,7 @@ fn tick_hooks_run_after_coroutine_runtime_in_one_namespace_dispatcher() {
 namespace tickcoro;
 use std.exe;
 use std.time;
-fn main() {
+async fn main() {
     await wait(1);
 }
 hook tick {
@@ -957,7 +1008,7 @@ hook tick {
     };
     assert!(
         contents("data/tickcoro/functions/__bs/tick.mcfunction")
-            .starts_with("function tickcoro:__bs/runtime\n")
+            .starts_with("function tickcoro:__bs/task/scheduler\n")
     );
     assert_eq!(
         contents("data/minecraft/tags/functions/tick.json"),

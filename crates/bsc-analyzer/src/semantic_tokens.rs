@@ -131,6 +131,8 @@ fn classify_tokens(
                             || detail.starts_with("standard-library const ")
                         {
                             Some(SemanticTokenKind::Variable)
+                        } else if detail.starts_with("builtin type ") {
+                            Some(SemanticTokenKind::Keyword)
                         } else if detail.starts_with("builtin ")
                             || detail.starts_with("standard-library fn ")
                         {

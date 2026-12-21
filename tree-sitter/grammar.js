@@ -20,7 +20,9 @@ module.exports = grammar({
                 $.declaration_keyword,
                 $.control_keyword,
                 $.return_keyword,
+                $.async_keyword,
                 $.await_keyword,
+                $.spawn_keyword,
                 $.effect_keyword,
                 $.builtin_type,
                 $.boolean,
@@ -95,7 +97,11 @@ module.exports = grammar({
 
         return_keyword: (_) => token("return"),
 
+        async_keyword: (_) => token("async"),
+
         await_keyword: (_) => token("await"),
+
+        spawn_keyword: (_) => token("spawn"),
 
         effect_keyword: (_) =>
             token(choice("execute", "as", "at", "in", "positioned")),
@@ -112,6 +118,7 @@ module.exports = grammar({
                     "NbtPath",
                     "Position",
                     "Self",
+                    "Task",
                 ),
             ),
 

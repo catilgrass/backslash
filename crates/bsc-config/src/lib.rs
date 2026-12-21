@@ -29,6 +29,9 @@ pub struct BackslashConfig {
     pub backend: Option<String>,
     /// Positive maximum active call-frame depth, or `None` for the default.
     pub max_recursion_depth: Option<u32>,
+    /// Positive maximum concurrent active spawned tasks, or `None` for the
+    /// default.
+    pub max_concurrent_tasks: Option<u32>,
     /// Positive maximum number of results produced by one `execute` matrix,
     /// or `None` for the default.
     pub max_matrix_expansion: Option<u32>,
@@ -53,7 +56,11 @@ pub fn load(current_dir: &Path) -> Result<BackslashConfig, String> {
         .map_err(|error| format!("`{}` is not valid UTF-8: {error}", path.display()))?;
     let value: serde_json::Value = serde_json::from_str(&text)
         .map_err(|error| format!("cannot parse `{}`: {error}", path.display()))?;
-    for field in ["max_recursion_depth", "max_matrix_expansion"] {
+    for field in [
+        "max_recursion_depth",
+        "max_concurrent_tasks",
+        "max_matrix_expansion",
+    ] {
         if let Some(limit) = value.get(field) {
             let valid = limit
                 .as_u64()
@@ -104,6 +111,7 @@ mod tests {
                 "level": "worlds/demo",
                 "backend": "1.20.4",
                 "max_recursion_depth": 12,
+                "max_concurrent_tasks": 16,
                 "max_matrix_expansion": 2048
             }"#,
         )
@@ -115,6 +123,7 @@ mod tests {
         assert_eq!(config.level.as_deref(), Some("worlds/demo"));
         assert_eq!(config.backend.as_deref(), Some("1.20.4"));
         assert_eq!(config.max_recursion_depth, Some(12));
+        assert_eq!(config.max_concurrent_tasks, Some(16));
         assert_eq!(config.max_matrix_expansion, Some(2048));
         fs::remove_dir_all(directory).unwrap();
     }
@@ -136,6 +145,22 @@ mod tests {
                     .unwrap_err()
                     .contains("`max_recursion_depth` must be a positive integer"),
                 "{depth}"
+            );
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn non_positive_concurrent_tasks_is_rejected() {
+        let directory = temporary_directory("tasks");
+        let path = directory.join("backslash.json");
+        for limit in ["0", "-1", "null", r#""12""#, "1.5", "true", "4294967296"] {
+            fs::write(&path, format!(r#"{{"max_concurrent_tasks": {limit}}}"#)).unwrap();
+            assert!(
+                load(&directory)
+                    .unwrap_err()
+                    .contains("`max_concurrent_tasks` must be a positive integer"),
+                "{limit}"
             );
         }
         fs::remove_dir_all(directory).unwrap();
