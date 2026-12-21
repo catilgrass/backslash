@@ -6,10 +6,10 @@
 #![allow(clippy::assert_is_empty)]
 
 use lang_frontend::{
-    AnalyzedIntExpr, AnalyzedStmt, ConstExpr, HookCapabilities, Keyword, NbtEntry, NbtExpr,
-    ProfileId, Severity, SourceAnalysis, TokenKind, analyze, analyze_source,
-    analyze_source_with_hook_capabilities, analyze_source_with_profile, analyze_source_with_target,
-    codes, conditional, lex, parse,
+    AnalyzedIntExpr, AnalyzedStmt, AnalyzedValueExpr, CheckedType, ConstExpr, HookCapabilities,
+    Keyword, NbtEntry, NbtExpr, ProfileId, Severity, SourceAnalysis, TokenKind, analyze,
+    analyze_source, analyze_source_with_hook_capabilities, analyze_source_with_profile,
+    analyze_source_with_target, codes, conditional, lex, parse,
 };
 
 const fn hello_source() -> &'static str {
@@ -461,11 +461,11 @@ fn main() {
         .unwrap_or_else(|| unreachable!());
     assert_eq!(add.parameter_count, 2);
     assert_eq!(add.local_count, 3);
-    assert!(add.returns_int);
+    assert_eq!(add.return_type, Some(CheckedType::Int));
     assert!(matches!(
         &add.statements[1],
         AnalyzedStmt::Return {
-            value: AnalyzedIntExpr::Local(2),
+            value: Some(AnalyzedValueExpr::Scalar(AnalyzedIntExpr::Local(2))),
             ..
         }
     ));
@@ -475,7 +475,7 @@ fn main() {
         .find(|function| function.name == "report")
         .unwrap_or_else(|| unreachable!());
     assert_eq!(report.parameter_count, 1);
-    assert!(!report.returns_int);
+    assert!(report.return_type.is_none());
     let main = analyzed.main_function();
     assert_eq!(main.parameter_count, 0);
     let AnalyzedStmt::Let { value, .. } = &main.statements[0] else {
@@ -495,7 +495,10 @@ fn main() {
         unreachable!();
     };
     assert_eq!(function, "report");
-    assert_eq!(arguments, &[AnalyzedIntExpr::Local(0)]);
+    assert_eq!(
+        arguments,
+        &[AnalyzedValueExpr::Scalar(AnalyzedIntExpr::Local(0))]
+    );
 }
 
 #[test]
@@ -506,19 +509,46 @@ fn typed_function_type_errors_are_reported() {
         ),
         vec![codes::INVALID_CALL]
     );
-    assert_eq!(
+    assert!(
         diagnostic_codes(
             "namespace ns; use std.exe; fn bad() -> Int { raw { say hi; }; return 1; } fn main() {}"
-        ),
-        vec![codes::PURITY_VIOLATION]
+        )
+        .is_empty()
     );
     assert_eq!(
         diagnostic_codes("namespace ns; fn f() -> Int { let x = 1; } fn main() {}"),
         vec![codes::MISSING_RETURN]
     );
+    assert!(diagnostic_codes("namespace ns; fn p() { return; } fn main() {}").is_empty());
     assert_eq!(
-        diagnostic_codes("namespace ns; fn p() { return; } fn main() {}"),
+        diagnostic_codes("namespace ns; fn p() { return 1; } fn main() {}"),
         vec![codes::INVALID_RETURN]
+    );
+    let mismatch =
+        diagnostic_codes("namespace ns; fn f(x: Int) -> Bool { return x; } fn main() {}");
+    assert!(mismatch.contains(&codes::INVALID_RETURN));
+    assert!(mismatch.contains(&codes::MISSING_RETURN));
+    assert!(
+        diagnostic_codes(
+            "namespace ns; fn f() -> Int { if true { return 1; } else { return 2; }; } fn main() {}"
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        diagnostic_codes("namespace ns; fn f() -> Int { if true { return 1; }; } fn main() {}"),
+        vec![codes::MISSING_RETURN]
+    );
+    assert!(
+        diagnostic_codes(
+            "namespace ns; fn f() -> Int { while false { return 1; }; return 2; } fn main() {}"
+        )
+        .is_empty()
+    );
+    assert!(
+        diagnostic_codes(
+            "namespace ns; use std.exe; fn f() -> Int { execute { raw { say hi; }; return 1; }; return 2; } fn main() {}"
+        )
+        .contains(&codes::INVALID_RETURN)
     );
     assert_eq!(
         diagnostic_codes("namespace ns; fn f(x: Int) -> Int { return f(x); } fn main() {}"),
@@ -1400,11 +1430,11 @@ fn execute_block_errors_are_reported() {
         diagnostic_codes("namespace ns; use std.exe; fn main() { tellraw(self, \"hi\"); }"),
         vec![codes::INVALID_ARGUMENT]
     );
-    assert_eq!(
+    assert!(
         diagnostic_codes(
             "namespace ns; use std.exe; fn bad() -> Int { execute { raw { say hi; }; }; return 1; } fn main() {}"
-        ),
-        vec![codes::PURITY_VIOLATION]
+        )
+        .is_empty()
     );
     assert_eq!(
         diagnostic_codes("namespace ns; use std.time; fn main() { execute { await wait(1); }; }"),
@@ -1690,11 +1720,11 @@ fn runtime_anchor_errors_are_reported() {
         diagnostic_codes("namespace ns; fn main() { let p = std.anchor.spawn(1, 2); }"),
         vec![codes::INVALID_CALL]
     );
-    assert_eq!(
+    assert!(
         diagnostic_codes(
             "namespace ns; fn f() -> Int { let p = std.anchor.spawn(1, 2, 3); return 1; } fn main() {}"
-        ),
-        vec![codes::PURITY_VIOLATION]
+        )
+        .is_empty()
     );
     assert_eq!(
         diagnostic_codes(

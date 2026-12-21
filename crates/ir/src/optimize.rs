@@ -3,7 +3,7 @@
 use crate::{Block, Function, Operation, Program, Terminator};
 use lang_frontend::{
     AnalyzedArrayExpr, AnalyzedCondition, AnalyzedIntExpr, AnalyzedStructExpr, AnalyzedTextPart,
-    AnalyzedValueExpr, CompareOp, IntOp, TEMPLATE_FUNCTION_PREFIX,
+    AnalyzedValueExpr, CheckedType, CompareOp, IntOp, TEMPLATE_FUNCTION_PREFIX,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -140,7 +140,7 @@ fn simplify_operation(operation: &mut Operation) -> bool {
         Operation::Call { arguments, .. } => {
             let mut changed = false;
             for argument in arguments {
-                changed |= simplify_expression(argument);
+                changed |= simplify_value(argument);
             }
             changed
         }
@@ -169,6 +169,13 @@ fn simplify_struct(expression: &mut AnalyzedStructExpr) -> bool {
             let mut changed = false;
             for field in fields {
                 changed |= simplify_value(&mut field.value);
+            }
+            changed
+        }
+        AnalyzedStructExpr::Call { arguments, .. } => {
+            let mut changed = false;
+            for argument in arguments {
+                changed |= simplify_value(argument);
             }
             changed
         }
@@ -201,6 +208,13 @@ fn simplify_array(expression: &mut AnalyzedArrayExpr) -> bool {
             let right_changed = simplify_array(right);
             left_changed || right_changed
         }
+        AnalyzedArrayExpr::Call { arguments, .. } => {
+            let mut changed = false;
+            for argument in arguments {
+                changed |= simplify_value(argument);
+            }
+            changed
+        }
     }
 }
 
@@ -219,7 +233,7 @@ fn simplify_terminator_expression(terminator: &mut Terminator) -> bool {
         Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
             simplify_condition(condition)
         }
-        Terminator::ReturnValue { value } => simplify_expression(value),
+        Terminator::ReturnValue { value } => simplify_value(value),
         Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => false,
     }
 }
@@ -287,7 +301,7 @@ fn simplify_expression(expression: &mut AnalyzedIntExpr) -> bool {
         AnalyzedIntExpr::Call { arguments, .. } => {
             let mut changed = false;
             for argument in arguments {
-                changed |= simplify_expression(argument);
+                changed |= simplify_value(argument);
             }
             changed
         }
@@ -842,7 +856,7 @@ fn local_read_slots(function: &Function) -> BTreeSet<u32> {
                 }
                 Operation::Call { arguments, .. } => {
                     for argument in arguments {
-                        collect_expression_reads(argument, &mut reads);
+                        collect_value_reads(argument, &mut reads);
                     }
                 }
                 _ => {}
@@ -853,7 +867,7 @@ fn local_read_slots(function: &Function) -> BTreeSet<u32> {
                 collect_condition_reads(condition, &mut reads);
             }
             Terminator::ReturnValue { value } => {
-                collect_expression_reads(value, &mut reads);
+                collect_value_reads(value, &mut reads);
             }
             Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => {}
         }
@@ -918,7 +932,7 @@ fn collect_expression_reads(expression: &AnalyzedIntExpr, reads: &mut BTreeSet<u
         }
         AnalyzedIntExpr::Call { arguments, .. } => {
             for argument in arguments {
-                collect_expression_reads(argument, reads);
+                collect_value_reads(argument, reads);
             }
         }
         _ => {}
@@ -948,6 +962,11 @@ fn collect_struct_reads(expression: &AnalyzedStructExpr, reads: &mut BTreeSet<u3
                 collect_value_reads(&field.value, reads);
             }
         }
+        AnalyzedStructExpr::Call { arguments, .. } => {
+            for argument in arguments {
+                collect_value_reads(argument, reads);
+            }
+        }
     }
 }
 
@@ -973,6 +992,11 @@ fn collect_array_reads(expression: &AnalyzedArrayExpr, reads: &mut BTreeSet<u32>
         AnalyzedArrayExpr::Concat { left, right } => {
             collect_array_reads(left, reads);
             collect_array_reads(right, reads);
+        }
+        AnalyzedArrayExpr::Call { arguments, .. } => {
+            for argument in arguments {
+                collect_value_reads(argument, reads);
+            }
         }
     }
 }
@@ -1021,7 +1045,9 @@ enum Scope {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ReferenceKind {
     StatementCall,
-    ExpressionCall,
+    ScalarCall,
+    StructCall,
+    ArrayCall,
     Other,
 }
 
@@ -1035,7 +1061,7 @@ enum Container {
 struct CallSite {
     block: usize,
     container: Container,
-    arguments: Vec<AnalyzedIntExpr>,
+    arguments: Vec<AnalyzedValueExpr>,
 }
 
 #[derive(Clone, Debug)]
@@ -1087,7 +1113,7 @@ fn collect_function_references(
                 collect_condition_references(condition, scope, block_index, container, references);
             }
             Terminator::ReturnValue { value } => {
-                collect_expression_references(value, scope, block_index, container, references);
+                collect_value_references(value, scope, block_index, container, references);
             }
             Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => {}
         }
@@ -1149,7 +1175,7 @@ fn collect_operation_references(
                 }),
             });
             for argument in arguments {
-                collect_expression_references(argument, scope, block, container, references);
+                collect_value_references(argument, scope, block, container, references);
             }
         }
         _ => {}
@@ -1172,7 +1198,7 @@ fn collect_expression_references(
         } => {
             references.push(FunctionReference {
                 callee: function.clone(),
-                kind: ReferenceKind::ExpressionCall,
+                kind: ReferenceKind::ScalarCall,
                 scope,
                 site: Some(CallSite {
                     block,
@@ -1181,7 +1207,7 @@ fn collect_expression_references(
                 }),
             });
             for argument in arguments {
-                collect_expression_references(argument, scope, block, container, references);
+                collect_value_references(argument, scope, block, container, references);
             }
         }
         AnalyzedIntExpr::Neg(inner)
@@ -1259,6 +1285,25 @@ fn collect_struct_references(
                 collect_value_references(&field.value, scope, block, container, references);
             }
         }
+        AnalyzedStructExpr::Call {
+            function,
+            arguments,
+            ..
+        } => {
+            references.push(FunctionReference {
+                callee: function.clone(),
+                kind: ReferenceKind::StructCall,
+                scope,
+                site: Some(CallSite {
+                    block,
+                    container,
+                    arguments: arguments.clone(),
+                }),
+            });
+            for argument in arguments {
+                collect_value_references(argument, scope, block, container, references);
+            }
+        }
     }
 }
 
@@ -1290,6 +1335,25 @@ fn collect_array_references(
         AnalyzedArrayExpr::Concat { left, right } => {
             collect_array_references(left, scope, block, container, references);
             collect_array_references(right, scope, block, container, references);
+        }
+        AnalyzedArrayExpr::Call {
+            function,
+            arguments,
+            ..
+        } => {
+            references.push(FunctionReference {
+                callee: function.clone(),
+                kind: ReferenceKind::ArrayCall,
+                scope,
+                site: Some(CallSite {
+                    block,
+                    container,
+                    arguments: arguments.clone(),
+                }),
+            });
+            for argument in arguments {
+                collect_value_references(argument, scope, block, container, references);
+            }
         }
     }
 }
@@ -1393,25 +1457,6 @@ where
         {
             continue;
         }
-        if target.returns_int {
-            if target
-                .blocks
-                .iter()
-                .any(|block| matches!(block.terminator, Terminator::Return))
-                || !target
-                    .blocks
-                    .iter()
-                    .any(|block| matches!(block.terminator, Terminator::ReturnValue { .. }))
-            {
-                continue;
-            }
-        } else if target
-            .blocks
-            .iter()
-            .any(|block| matches!(block.terminator, Terminator::ReturnValue { .. }))
-        {
-            continue;
-        }
         let mut matching = references
             .iter()
             .filter(|reference| reference.callee == target.name);
@@ -1421,12 +1466,14 @@ where
         if matching.next().is_some() {
             continue;
         }
-        let expected = if target.returns_int {
-            ReferenceKind::ExpressionCall
-        } else {
-            ReferenceKind::StatementCall
+        let supported = match reference.kind {
+            ReferenceKind::StatementCall => target.return_type.is_none(),
+            ReferenceKind::ScalarCall => target.has_scalar_return(),
+            ReferenceKind::StructCall => matches!(target.return_type, Some(CheckedType::Struct(_))),
+            ReferenceKind::ArrayCall => matches!(target.return_type, Some(CheckedType::Array(_))),
+            ReferenceKind::Other => false,
         };
-        if reference.kind != expected || reference.scope == Scope::Function(target_index) {
+        if !supported || reference.scope == Scope::Function(target_index) {
             continue;
         }
         let Some(site) = &reference.site else {
@@ -1435,13 +1482,16 @@ where
         let Ok(parameter_count) = usize::try_from(target.parameter_count) else {
             continue;
         };
-        if parameter_count != site.arguments.len() || target.parameter_count > target.local_count {
+        if parameter_count != site.arguments.len()
+            || target.parameter_count > target.local_count
+            || target.parameter_types.len() != parameter_count
+        {
             continue;
         }
         return Some(InlineCandidate {
             target_index,
             target_name: target.name.clone(),
-            kind: expected,
+            kind: reference.kind,
             scope: reference.scope,
             site: site.clone(),
         });
@@ -1489,12 +1539,30 @@ fn inline_candidate(program: &mut Program, candidate: &InlineCandidate) -> bool 
     true
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum InlineResult {
+    Scalar,
+    Struct,
+    Array,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ResultTarget {
+    Scalar(u32),
+    Struct(u32),
+    Array(u32),
+}
+
+#[derive(Clone, Debug)]
+enum CallReplacement {
+    Scalar(AnalyzedIntExpr),
+    Struct(u32),
+    Array(u32),
+}
+
 #[allow(clippy::similar_names, clippy::too_many_lines)]
 fn inline_into(caller: &mut Function, callee: &Function, candidate: &InlineCandidate) -> bool {
     if callee.blocks.is_empty() || callee.name == caller.name {
-        return false;
-    }
-    if callee.returns_int != (candidate.kind == ReferenceKind::ExpressionCall) {
         return false;
     }
     let Ok(parameter_count) = usize::try_from(callee.parameter_count) else {
@@ -1502,10 +1570,39 @@ fn inline_into(caller: &mut Function, callee: &Function, candidate: &InlineCandi
     };
     if parameter_count != candidate.site.arguments.len()
         || callee.parameter_count > callee.local_count
+        || callee.parameter_types.len() != parameter_count
     {
         return false;
     }
-    let extra_locals = u32::from(callee.returns_int);
+    for (ty, argument) in callee.parameter_types.iter().zip(&candidate.site.arguments) {
+        let valid = match (ty, argument) {
+            (ty, AnalyzedValueExpr::Scalar(_)) if ty.is_scalar() => true,
+            (CheckedType::Struct(_), AnalyzedValueExpr::Struct(_))
+            | (CheckedType::Array(_), AnalyzedValueExpr::Array(_)) => true,
+            _ => false,
+        };
+        if !valid {
+            return false;
+        }
+    }
+    let result_kind = match candidate.kind {
+        ReferenceKind::StatementCall => None,
+        ReferenceKind::ScalarCall => Some(InlineResult::Scalar),
+        ReferenceKind::StructCall => Some(InlineResult::Struct),
+        ReferenceKind::ArrayCall => Some(InlineResult::Array),
+        ReferenceKind::Other => return false,
+    };
+    let return_matches = match (result_kind, &callee.return_type) {
+        (Some(InlineResult::Scalar), Some(ty)) => ty.is_scalar(),
+        (None, None)
+        | (Some(InlineResult::Struct), Some(CheckedType::Struct(_)))
+        | (Some(InlineResult::Array), Some(CheckedType::Array(_))) => true,
+        _ => false,
+    };
+    if !return_matches {
+        return false;
+    }
+    let extra_locals = u32::from(result_kind.is_some());
     let Some(local_extra) = callee.local_count.checked_add(extra_locals) else {
         return false;
     };
@@ -1520,7 +1617,13 @@ fn inline_into(caller: &mut Function, callee: &Function, candidate: &InlineCandi
     };
     let local_base = caller.local_count;
     let anchor_base = caller.anchor_count;
-    let result_slot = callee.returns_int.then(|| local_base + callee.local_count);
+    let result_target = result_kind
+        .zip(result_kind.map(|_| local_base + callee.local_count))
+        .map(|(kind, slot)| match kind {
+            InlineResult::Scalar => ResultTarget::Scalar(slot),
+            InlineResult::Struct => ResultTarget::Struct(slot),
+            InlineResult::Array => ResultTarget::Array(slot),
+        });
     let continuation_index = caller.blocks.len();
     let Some(clone_base) = continuation_index.checked_add(1) else {
         return false;
@@ -1529,13 +1632,29 @@ fn inline_into(caller: &mut Function, callee: &Function, candidate: &InlineCandi
         return false;
     }
     let mut parameters = Vec::with_capacity(parameter_count);
-    for (index, argument) in candidate.site.arguments.iter().enumerate() {
+    for (index, (ty, argument)) in callee
+        .parameter_types
+        .iter()
+        .zip(&candidate.site.arguments)
+        .enumerate()
+    {
         let Ok(offset) = u32::try_from(index) else {
             return false;
         };
-        parameters.push(Operation::Let {
-            slot: local_base + offset,
-            value: argument.clone(),
+        let slot = local_base + offset;
+        parameters.push(if ty.is_scalar() {
+            let AnalyzedValueExpr::Scalar(value) = argument else {
+                return false;
+            };
+            Operation::Let {
+                slot,
+                value: value.clone(),
+            }
+        } else {
+            Operation::LetValue {
+                slot,
+                value: argument.clone(),
+            }
         });
     }
     // The call site becomes a jump to the cloned callee, and the rest of the
@@ -1557,7 +1676,10 @@ fn inline_into(caller: &mut Function, callee: &Function, candidate: &InlineCandi
                     original_block.operations[index + 1..].to_vec(),
                 )
             }
-            (ReferenceKind::ExpressionCall, Container::Operation(index)) => {
+            (
+                ReferenceKind::ScalarCall | ReferenceKind::StructCall | ReferenceKind::ArrayCall,
+                Container::Operation(index),
+            ) => {
                 if index >= original_block.operations.len() {
                     return false;
                 }
@@ -1566,17 +1688,19 @@ fn inline_into(caller: &mut Function, callee: &Function, candidate: &InlineCandi
                     original_block.operations[index..].to_vec(),
                 )
             }
-            (ReferenceKind::ExpressionCall, Container::Terminator) => {
-                (original_block.operations.clone(), Vec::new())
-            }
+            (
+                ReferenceKind::ScalarCall | ReferenceKind::StructCall | ReferenceKind::ArrayCall,
+                Container::Terminator,
+            ) => (original_block.operations.clone(), Vec::new()),
             _ => return false,
         };
     let mut continuation_terminator = original_block.terminator;
-    if candidate.kind == ReferenceKind::ExpressionCall {
-        let Some(result_slot) = result_slot else {
-            return false;
+    if let Some(result) = result_target {
+        let replacement = match result {
+            ResultTarget::Scalar(slot) => CallReplacement::Scalar(AnalyzedIntExpr::Local(slot)),
+            ResultTarget::Struct(slot) => CallReplacement::Struct(slot),
+            ResultTarget::Array(slot) => CallReplacement::Array(slot),
         };
-        let replacement = AnalyzedIntExpr::Local(result_slot);
         let replaced = match candidate.site.container {
             Container::Operation(_) => continuation_operations.first_mut().map_or(0, |operation| {
                 replace_operation_call(operation, &callee.name, &replacement)
@@ -1604,7 +1728,7 @@ fn inline_into(caller: &mut Function, callee: &Function, candidate: &InlineCandi
         anchor_base,
         clone_base,
         continuation_index,
-        result_slot,
+        result_target,
     ) else {
         return false;
     };
@@ -1622,7 +1746,7 @@ fn clone_callee_blocks(
     anchor_base: u32,
     clone_base: usize,
     continuation: usize,
-    result_slot: Option<u32>,
+    result_target: Option<ResultTarget>,
 ) -> Option<Vec<Block>> {
     let mut blocks = Vec::with_capacity(callee.blocks.len());
     for block in &callee.blocks {
@@ -1635,20 +1759,22 @@ fn clone_callee_blocks(
         // Returns route to the caller continuation; internal targets stay
         // within the contiguous clone range.
         block.terminator = match terminator {
-            Terminator::Return => {
-                if callee.returns_int {
-                    return None;
-                }
-                Terminator::Jump {
-                    target: continuation,
-                }
-            }
+            Terminator::Return => Terminator::Jump {
+                target: continuation,
+            },
             Terminator::ReturnValue { value } => {
-                let result_slot = result_slot?;
-                block.operations.push(Operation::Assign {
-                    slot: result_slot,
-                    value,
-                });
+                match (result_target, value) {
+                    (Some(ResultTarget::Scalar(slot)), AnalyzedValueExpr::Scalar(value)) => {
+                        block.operations.push(Operation::Assign { slot, value });
+                    }
+                    (Some(ResultTarget::Struct(slot)), value @ AnalyzedValueExpr::Struct(_))
+                    | (Some(ResultTarget::Array(slot)), value @ AnalyzedValueExpr::Array(_)) => {
+                        block
+                            .operations
+                            .push(Operation::AssignValue { slot, value });
+                    }
+                    _ => return None,
+                }
                 Terminator::Jump {
                     target: continuation,
                 }
@@ -1690,7 +1816,7 @@ fn remap_terminator_locals(terminator: &mut Terminator, local_base: u32) {
         Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
             remap_condition(condition, local_base);
         }
-        Terminator::ReturnValue { value } => remap_expression(value, local_base),
+        Terminator::ReturnValue { value } => remap_value(value, local_base),
         Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => {}
     }
     if let Terminator::LoopBranch {
@@ -1716,7 +1842,7 @@ fn remap_operation(operation: &mut Operation, local_base: u32, anchor_base: u32)
         }
         Operation::Call { arguments, .. } => {
             for argument in arguments {
-                remap_expression(argument, local_base);
+                remap_value(argument, local_base);
             }
         }
         Operation::ExecuteBlock {
@@ -1798,7 +1924,7 @@ fn remap_expression(expression: &mut AnalyzedIntExpr, local_base: u32) {
         }
         AnalyzedIntExpr::Call { arguments, .. } => {
             for argument in arguments {
-                remap_expression(argument, local_base);
+                remap_value(argument, local_base);
             }
         }
         _ => {}
@@ -1826,6 +1952,11 @@ fn remap_struct(expression: &mut AnalyzedStructExpr, local_base: u32) {
                 remap_value(&mut field.value, local_base);
             }
         }
+        AnalyzedStructExpr::Call { arguments, .. } => {
+            for argument in arguments {
+                remap_value(argument, local_base);
+            }
+        }
     }
 }
 
@@ -1850,13 +1981,18 @@ fn remap_array(expression: &mut AnalyzedArrayExpr, local_base: u32) {
             remap_array(left, local_base);
             remap_array(right, local_base);
         }
+        AnalyzedArrayExpr::Call { arguments, .. } => {
+            for argument in arguments {
+                remap_value(argument, local_base);
+            }
+        }
     }
 }
 
 fn replace_operation_call(
     operation: &mut Operation,
     target: &str,
-    replacement: &AnalyzedIntExpr,
+    replacement: &CallReplacement,
 ) -> usize {
     match operation {
         Operation::TellrawParts { parts, .. } | Operation::Actionbar { parts, .. } => {
@@ -1877,7 +2013,7 @@ fn replace_operation_call(
         Operation::Call { arguments, .. } => {
             let mut replaced = 0;
             for argument in arguments {
-                replaced += replace_expression_call(argument, target, replacement);
+                replaced += replace_value_call(argument, target, replacement);
             }
             replaced
         }
@@ -1888,13 +2024,13 @@ fn replace_operation_call(
 fn replace_terminator_call(
     terminator: &mut Terminator,
     target: &str,
-    replacement: &AnalyzedIntExpr,
+    replacement: &CallReplacement,
 ) -> usize {
     match terminator {
         Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
             replace_condition_call(condition, target, replacement)
         }
-        Terminator::ReturnValue { value } => replace_expression_call(value, target, replacement),
+        Terminator::ReturnValue { value } => replace_value_call(value, target, replacement),
         Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => 0,
     }
 }
@@ -1902,7 +2038,7 @@ fn replace_terminator_call(
 fn replace_text_parts_call(
     parts: &mut [AnalyzedTextPart],
     target: &str,
-    replacement: &AnalyzedIntExpr,
+    replacement: &CallReplacement,
 ) -> usize {
     let mut replaced = 0;
     for part in parts {
@@ -1916,7 +2052,7 @@ fn replace_text_parts_call(
 fn replace_condition_call(
     condition: &mut AnalyzedCondition,
     target: &str,
-    replacement: &AnalyzedIntExpr,
+    replacement: &CallReplacement,
 ) -> usize {
     if let AnalyzedCondition::Compare { left, right, .. } = condition {
         replace_expression_call(left, target, replacement)
@@ -1929,17 +2065,20 @@ fn replace_condition_call(
 fn replace_expression_call(
     expression: &mut AnalyzedIntExpr,
     target: &str,
-    replacement: &AnalyzedIntExpr,
+    replacement: &CallReplacement,
 ) -> usize {
     match expression {
         AnalyzedIntExpr::Call { function, .. } if function == target => {
-            *expression = replacement.clone();
+            let CallReplacement::Scalar(value) = replacement else {
+                return 0;
+            };
+            *expression = value.clone();
             1
         }
         AnalyzedIntExpr::Call { arguments, .. } => {
             let mut replaced = 0;
             for argument in arguments {
-                replaced += replace_expression_call(argument, target, replacement);
+                replaced += replace_value_call(argument, target, replacement);
             }
             replaced
         }
@@ -1976,7 +2115,7 @@ fn replace_expression_call(
 fn replace_value_call(
     value: &mut AnalyzedValueExpr,
     target: &str,
-    replacement: &AnalyzedIntExpr,
+    replacement: &CallReplacement,
 ) -> usize {
     match value {
         AnalyzedValueExpr::Scalar(expression) => {
@@ -1992,7 +2131,7 @@ fn replace_value_call(
 fn replace_struct_call(
     expression: &mut AnalyzedStructExpr,
     target: &str,
-    replacement: &AnalyzedIntExpr,
+    replacement: &CallReplacement,
 ) -> usize {
     match expression {
         AnalyzedStructExpr::Local(_) => 0,
@@ -2008,13 +2147,31 @@ fn replace_struct_call(
             }
             replaced
         }
+        AnalyzedStructExpr::Call {
+            function,
+            arguments,
+            ..
+        } => {
+            if function == target {
+                let CallReplacement::Struct(slot) = replacement else {
+                    return 0;
+                };
+                *expression = AnalyzedStructExpr::Local(*slot);
+                return 1;
+            }
+            let mut replaced = 0;
+            for argument in arguments {
+                replaced += replace_value_call(argument, target, replacement);
+            }
+            replaced
+        }
     }
 }
 
 fn replace_array_call(
     expression: &mut AnalyzedArrayExpr,
     target: &str,
-    replacement: &AnalyzedIntExpr,
+    replacement: &CallReplacement,
 ) -> usize {
     match expression {
         AnalyzedArrayExpr::Local(_) => 0,
@@ -2037,6 +2194,24 @@ fn replace_array_call(
         AnalyzedArrayExpr::Concat { left, right } => {
             replace_array_call(left, target, replacement)
                 + replace_array_call(right, target, replacement)
+        }
+        AnalyzedArrayExpr::Call {
+            function,
+            arguments,
+            ..
+        } => {
+            if function == target {
+                let CallReplacement::Array(slot) = replacement else {
+                    return 0;
+                };
+                *expression = AnalyzedArrayExpr::Local(*slot);
+                return 1;
+            }
+            let mut replaced = 0;
+            for argument in arguments {
+                replaced += replace_value_call(argument, target, replacement);
+            }
+            replaced
         }
     }
 }

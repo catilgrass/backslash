@@ -1357,44 +1357,32 @@ impl<'tokens> Parser<'tokens> {
             }
             return Some((ParamType::ConstInt, start.join(name.span)));
         }
-        let name = self.expect_name(role)?;
-        let ty = match name.text.as_str() {
-            "Int" => ParamType::Int,
-            "Selector" => ParamType::Selector,
-            "Text" => ParamType::Text,
-            _ => {
-                self.error(
-                    codes::SYNTAX,
-                    name.span,
-                    format!(
-                        "unknown parameter type `{}`; expected `Int`, `Selector`, `Text`, or `const Int`",
-                        name.text
-                    ),
-                );
-                return None;
+        let start = self.current().span;
+        let ty = self.parse_type_ref(role)?;
+        let span = start.join(self.previous_span());
+        let parameter = match ty {
+            TypeRef::Named(path)
+                if path.segments.len() == 1 && path.segments[0].text == "Selector" =>
+            {
+                ParamType::Selector
             }
+            TypeRef::Named(path) if path.segments.len() == 1 && path.segments[0].text == "Text" => {
+                ParamType::Text
+            }
+            other => ParamType::Value(other),
         };
-        Some((ty, name.span))
+        Some((parameter, span))
     }
 
     fn parse_return_type(&mut self, role: &str) -> Option<(ValueType, Span)> {
-        let name = self.expect_name(role)?;
-        let ty = match name.text.as_str() {
-            "Int" => ValueType::Int,
-            "Void" => ValueType::Void,
-            _ => {
-                self.error(
-                    codes::SYNTAX,
-                    name.span,
-                    format!(
-                        "unknown return type `{}`; expected `Int` or `Void`",
-                        name.text
-                    ),
-                );
-                return None;
-            }
-        };
-        Some((ty, name.span))
+        if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "Void") {
+            let name = self.expect_name(role)?;
+            return Some((ValueType::Void, name.span));
+        }
+        let start = self.current().span;
+        let ty = self.parse_type_ref(role)?;
+        let span = start.join(self.previous_span());
+        Some((ValueType::Value(ty), span))
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1853,29 +1841,10 @@ impl<'tokens> Parser<'tokens> {
         if self.eat_kind(&TokenKind::Semicolon) {
             return Some(ReturnStmt {
                 value: None,
-                bool_value: None,
                 span: start.join(self.previous_span()),
             });
         }
-        let bool_value = if self.check_keyword(Keyword::True) {
-            self.bump();
-            Some(true)
-        } else if self.check_keyword(Keyword::False) {
-            self.bump();
-            Some(false)
-        } else {
-            None
-        };
-        if let Some(bool_value) = bool_value {
-            let before_semicolon = self.previous_span();
-            self.expect_semicolon("after the return value");
-            return Some(ReturnStmt {
-                value: None,
-                bool_value: Some(bool_value),
-                span: start.join(before_semicolon),
-            });
-        }
-        let Some(value) = self.parse_int_expr() else {
+        let Some(value) = self.parse_value_expr() else {
             self.skip_to_statement_end();
             return None;
         };
@@ -1883,7 +1852,6 @@ impl<'tokens> Parser<'tokens> {
         self.expect_semicolon("after the return value");
         Some(ReturnStmt {
             value: Some(value),
-            bool_value: None,
             span: start.join(before_semicolon),
         })
     }
@@ -2791,7 +2759,10 @@ impl<'tokens> Parser<'tokens> {
                         };
                         CallArgValue::TextExpr(expression)
                     } else {
-                        CallArgValue::Int(self.parse_int_expr()?)
+                        match self.parse_value_expr()? {
+                            ValueExpr::Int(expression) => CallArgValue::Int(expression),
+                            ValueExpr::Bool(condition) => CallArgValue::Bool(condition),
+                        }
                     }
                 }
             }

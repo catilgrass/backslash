@@ -17,7 +17,7 @@ use crate::{Block, Function, Hook, HookState, Limits, Operation, Program, Termin
 use lang_frontend::{
     AnalyzedArrayExpr, AnalyzedCompareShape, AnalyzedCondition, AnalyzedDimensionFilter,
     AnalyzedHookPayloadSlot, AnalyzedIntExpr, AnalyzedStatHook, AnalyzedStructExpr,
-    AnalyzedStructField, AnalyzedTextPart, AnalyzedValueExpr, CompareOp, IntOp, Span,
+    AnalyzedStructField, AnalyzedTextPart, AnalyzedValueExpr, CheckedType, CompareOp, IntOp, Span,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -296,16 +296,27 @@ fn write_function(output: &mut String, indent: usize, function: &Function) {
         indent + 1,
         &format!("params={}", function.parameter_count),
     );
+    let parameter_types = function
+        .parameter_types
+        .iter()
+        .map(format_checked_type)
+        .collect::<Vec<_>>()
+        .join(", ");
+    write_line(
+        output,
+        indent + 1,
+        &format!("param_types=[{parameter_types}]"),
+    );
     write_line(
         output,
         indent + 1,
         &format!("anchors={}", function.anchor_count),
     );
-    write_line(
-        output,
-        indent + 1,
-        &format!("returns_int={}", function.returns_int),
-    );
+    let return_type = function
+        .return_type
+        .as_ref()
+        .map_or_else(|| "none".to_owned(), format_checked_type);
+    write_line(output, indent + 1, &format!("return_type={return_type}"));
     for (index, block) in function.blocks.iter().enumerate() {
         write_block(output, indent + 1, index, block);
     }
@@ -461,7 +472,7 @@ fn format_operation(operation: &Operation) -> String {
             if let Some(public_name) = public_name {
                 let _ = write!(fields, " public_name={}", quote(public_name));
             }
-            let _ = write!(fields, " arguments={}", format_expr_list(arguments));
+            let _ = write!(fields, " arguments={}", format_value_list(arguments));
             fields
         }
         Operation::ExecuteBlock {
@@ -563,7 +574,7 @@ fn format_terminator(terminator: &Terminator) -> String {
             format_condition(condition)
         ),
         Terminator::ReturnValue { value } => {
-            format!("return_value value={}", format_expr(value))
+            format!("return_value value={}", format_value(value))
         }
         Terminator::Return => "return".to_owned(),
     }
@@ -682,35 +693,61 @@ fn format_expr(expression: &AnalyzedIntExpr) -> String {
             public_name,
             arguments,
             ..
-        } => {
-            if namespace.is_empty() && public_name.is_none() {
-                format!("call({}, {})", quote(function), format_expr_list(arguments))
-            } else {
-                let namespace = if namespace.is_empty() {
-                    "none".to_owned()
-                } else {
-                    quote(namespace)
-                };
-                let public_name = public_name
-                    .as_deref()
-                    .map_or_else(|| "none".to_owned(), quote);
-                format!(
-                    "call({}, {namespace}, {public_name}, {})",
-                    quote(function),
-                    format_expr_list(arguments)
-                )
-            }
-        }
+        } => format_call(
+            "call",
+            function,
+            namespace,
+            public_name.as_deref(),
+            arguments,
+        ),
     }
 }
 
-fn format_expr_list(expressions: &[AnalyzedIntExpr]) -> String {
-    let items = expressions
+fn format_call(
+    name: &str,
+    function: &str,
+    namespace: &str,
+    public_name: Option<&str>,
+    arguments: &[AnalyzedValueExpr],
+) -> String {
+    if namespace.is_empty() && public_name.is_none() {
+        format!(
+            "{name}({}, {})",
+            quote(function),
+            format_value_list(arguments)
+        )
+    } else {
+        let namespace = if namespace.is_empty() {
+            "none".to_owned()
+        } else {
+            quote(namespace)
+        };
+        let public_name = public_name.map_or_else(|| "none".to_owned(), quote);
+        format!(
+            "{name}({}, {namespace}, {public_name}, {})",
+            quote(function),
+            format_value_list(arguments)
+        )
+    }
+}
+
+fn format_value_list(values: &[AnalyzedValueExpr]) -> String {
+    let items = values
         .iter()
-        .map(format_expr)
+        .map(format_value)
         .collect::<Vec<_>>()
         .join(", ");
     format!("[{items}]")
+}
+
+fn format_checked_type(ty: &CheckedType) -> String {
+    match ty {
+        CheckedType::Int => "type_int()".to_owned(),
+        CheckedType::Bool => "type_bool()".to_owned(),
+        CheckedType::Enum(name) => format!("type_enum({})", quote(name)),
+        CheckedType::Struct(name) => format!("type_struct({})", quote(name)),
+        CheckedType::Array(inner) => format!("type_array({})", format_checked_type(inner)),
+    }
 }
 
 fn format_value(value: &AnalyzedValueExpr) -> String {
@@ -760,6 +797,19 @@ fn format_array_expr(expression: &AnalyzedArrayExpr) -> String {
             "array_remove({}, {})",
             format_array_expr(base),
             format_expr(index)
+        ),
+        AnalyzedArrayExpr::Call {
+            function,
+            namespace,
+            public_name,
+            arguments,
+            ..
+        } => format_call(
+            "array_call",
+            function,
+            namespace,
+            public_name.as_deref(),
+            arguments,
         ),
     }
 }
@@ -815,6 +865,19 @@ fn format_struct_expr(expression: &AnalyzedStructExpr) -> String {
                 .join(", ");
             format!("struct_construct({}, [{items}])", quote(ty))
         }
+        AnalyzedStructExpr::Call {
+            function,
+            namespace,
+            public_name,
+            arguments,
+            ..
+        } => format_call(
+            "struct_call",
+            function,
+            namespace,
+            public_name.as_deref(),
+            arguments,
+        ),
     }
 }
 
@@ -1287,6 +1350,31 @@ impl<'a> Parser<'a> {
             }
         }
         let mut fields = Fields::new(fields);
+        let parameter_count = fields
+            .take_u32("params")
+            .map_err(|message| Self::error(header_offset, message))?;
+        let parameter_types = match fields.take_optional("param_types") {
+            Some(value) => checked_type_list_value(value, "field `param_types`")
+                .map_err(|message| Self::error(header_offset, message))?,
+            None => vec![CheckedType::Int; usize::try_from(parameter_count).unwrap_or(usize::MAX)],
+        };
+        if parameter_types.len() != usize::try_from(parameter_count).unwrap_or(usize::MAX) {
+            return Err(Self::error(
+                header_offset,
+                format!(
+                    "function `{name}` declares {} parameter type(s) for {parameter_count} parameter slot(s)",
+                    parameter_types.len()
+                ),
+            ));
+        }
+        let returns_int = fields
+            .take_optional_bool("returns_int")
+            .map_err(|message| Self::error(header_offset, message))?;
+        let return_type = match fields.take_optional("return_type") {
+            Some(value) => optional_checked_type_value(value, "field `return_type`")
+                .map_err(|message| Self::error(header_offset, message))?,
+            None => returns_int.unwrap_or(false).then_some(CheckedType::Int),
+        };
         let function = Function {
             name,
             public_name: fields
@@ -1298,15 +1386,12 @@ impl<'a> Parser<'a> {
             local_count: fields
                 .take_u32("locals")
                 .map_err(|message| Self::error(header_offset, message))?,
-            parameter_count: fields
-                .take_u32("params")
-                .map_err(|message| Self::error(header_offset, message))?,
+            parameter_count,
+            parameter_types,
             anchor_count: fields
                 .take_u32("anchors")
                 .map_err(|message| Self::error(header_offset, message))?,
-            returns_int: fields
-                .take_bool("returns_int")
-                .map_err(|message| Self::error(header_offset, message))?,
+            return_type,
             blocks,
         };
         fields
@@ -1854,6 +1939,17 @@ impl Fields {
         optional_string_value(value, &format!("field `{name}`"))
     }
 
+    fn take_optional(&mut self, name: &str) -> Option<Value> {
+        self.values.remove(name)
+    }
+
+    fn take_optional_bool(&mut self, name: &str) -> Result<Option<bool>, String> {
+        let Some(value) = self.values.remove(name) else {
+            return Ok(None);
+        };
+        bool_value(value, &format!("field `{name}`")).map(Some)
+    }
+
     fn take_dimension_filter(
         &mut self,
         name: &str,
@@ -2067,6 +2163,18 @@ fn array_value(value: Value, context: &str) -> Result<AnalyzedArrayExpr, String>
             Ok(AnalyzedArrayExpr::Remove {
                 base: Box::new(base),
                 index: Box::new(index),
+            })
+        }
+        "array_call" => {
+            let remaining = arguments.by_ref().collect::<Vec<_>>();
+            let (function, namespace, public_name, call_arguments) =
+                call_target_and_arguments("array_call", remaining, context)?;
+            Ok(AnalyzedArrayExpr::Call {
+                function,
+                namespace,
+                public_name,
+                arguments: call_arguments,
+                span: Span::default(),
             })
         }
         _ => Err(format!("unknown array value `{name}` in {context}")),
@@ -2304,6 +2412,17 @@ fn struct_value(value: Value, context: &str) -> Result<AnalyzedStructExpr, Strin
             }
             Ok(AnalyzedStructExpr::Construct { ty, fields })
         }
+        "struct_call" => {
+            let (function, namespace, public_name, call_arguments) =
+                call_target_and_arguments("struct_call", arguments, context)?;
+            Ok(AnalyzedStructExpr::Call {
+                function,
+                namespace,
+                public_name,
+                arguments: call_arguments,
+                span: Span::default(),
+            })
+        }
         _ => Err(format!("unknown struct value `{name}` in {context}")),
     }
 }
@@ -2508,7 +2627,7 @@ fn operation_from(name: &str, mut fields: Fields) -> Result<Operation, String> {
                 .take_optional_string_default("namespace")?
                 .unwrap_or_default(),
             public_name: fields.take_optional_string_default("public_name")?,
-            arguments: expression_list_value(fields.take("arguments")?, "field `arguments`")?,
+            arguments: call_arguments_value(fields.take("arguments")?, "field `arguments`")?,
         },
         "execute_block" => Operation::ExecuteBlock {
             selector: optional_string_value(fields.take("selector")?, "field `selector`")?,
@@ -2594,7 +2713,7 @@ fn terminator_from(name: &str, mut fields: Fields) -> Result<Terminator, String>
             exit_slot: u32_value(fields.take("exit_slot")?, "field `exit_slot`")?,
         },
         "return_value" => Terminator::ReturnValue {
-            value: expression_value(fields.take("value")?, "field `value`")?,
+            value: runtime_value_or_scalar(fields.take("value")?, "field `value`")?,
         },
         "return" => Terminator::Return,
         _ => return Err(format!("unknown terminator `{name}`")),
@@ -2613,11 +2732,108 @@ fn expression_value(value: Value, context: &str) -> Result<AnalyzedIntExpr, Stri
     }
 }
 
-fn expression_list_value(value: Value, context: &str) -> Result<Vec<AnalyzedIntExpr>, String> {
+fn call_arguments_value(value: Value, context: &str) -> Result<Vec<AnalyzedValueExpr>, String> {
     list_value(value, context)?
         .into_iter()
-        .map(|item| expression_value(item, context))
+        .map(|item| runtime_value_or_scalar(item, context))
         .collect()
+}
+
+fn runtime_value_or_scalar(value: Value, context: &str) -> Result<AnalyzedValueExpr, String> {
+    if let Value::Call { name, .. } = &value
+        && matches!(name.as_str(), "scalar" | "struct" | "array")
+    {
+        return value_value(value, context);
+    }
+    expression_value(value, context).map(AnalyzedValueExpr::Scalar)
+}
+
+fn checked_type_list_value(value: Value, context: &str) -> Result<Vec<CheckedType>, String> {
+    list_value(value, context)?
+        .into_iter()
+        .map(|item| checked_type_value(item, context))
+        .collect()
+}
+
+fn checked_type_value(value: Value, context: &str) -> Result<CheckedType, String> {
+    let Value::Call { name, arguments } = value else {
+        return Err(format!("expected a runtime type for {context}"));
+    };
+    let argument_count = arguments.len();
+    let mut arguments = arguments.into_iter();
+    match name.as_str() {
+        "type_int" if argument_count == 0 => Ok(CheckedType::Int),
+        "type_bool" if argument_count == 0 => Ok(CheckedType::Bool),
+        "type_enum" if argument_count == 1 => Ok(CheckedType::Enum(string_value(
+            arguments.next().unwrap_or(Value::None),
+            context,
+        )?)),
+        "type_struct" if argument_count == 1 => Ok(CheckedType::Struct(string_value(
+            arguments.next().unwrap_or(Value::None),
+            context,
+        )?)),
+        "type_array" if argument_count == 1 => {
+            Ok(CheckedType::Array(Box::new(checked_type_value(
+                arguments
+                    .next()
+                    .ok_or_else(|| format!("missing array element type in {context}"))?,
+                context,
+            )?)))
+        }
+        _ => Err(format!("unknown runtime type `{name}` in {context}")),
+    }
+}
+
+fn optional_checked_type_value(value: Value, context: &str) -> Result<Option<CheckedType>, String> {
+    match value {
+        Value::None => Ok(None),
+        other => checked_type_value(other, context).map(Some),
+    }
+}
+
+fn call_target_and_arguments(
+    name: &str,
+    arguments: Vec<Value>,
+    context: &str,
+) -> Result<(String, String, Option<String>, Vec<AnalyzedValueExpr>), String> {
+    let argument_count = arguments.len();
+    if argument_count != 2 && argument_count != 4 {
+        return Err(format!(
+            "`{name}` expects a function name and argument list, or a function name, namespace, public name, and argument list in {context}"
+        ));
+    }
+    let mut arguments = arguments.into_iter();
+    let function = string_value(
+        arguments
+            .next()
+            .ok_or_else(|| "missing function name".to_owned())?,
+        context,
+    )?;
+    let (namespace, public_name) = if argument_count == 4 {
+        let namespace = optional_string_value(
+            arguments
+                .next()
+                .ok_or_else(|| "missing call namespace".to_owned())?,
+            context,
+        )?
+        .unwrap_or_default();
+        let public_name = optional_string_value(
+            arguments
+                .next()
+                .ok_or_else(|| "missing call public name".to_owned())?,
+            context,
+        )?;
+        (namespace, public_name)
+    } else {
+        (String::new(), None)
+    };
+    let arguments = call_arguments_value(
+        arguments
+            .next()
+            .ok_or_else(|| "missing call arguments".to_owned())?,
+        context,
+    )?;
+    Ok((function, namespace, public_name, arguments))
 }
 
 fn expression_integer_list_value(value: Value, context: &str) -> Result<Vec<i32>, String> {
@@ -2955,36 +3171,9 @@ fn expression_call(
             }
         }
         "call" => {
-            if argument_count != 2 && argument_count != 4 {
-                return Err(format!(
-                    "`call` expects a function name and argument list, or a function name, namespace, public name, and argument list in {context}"
-                ));
-            }
-            let function = string_value(
-                arguments
-                    .next()
-                    .ok_or_else(|| "missing function name".to_owned())?,
-                context,
-            )?;
-            let (namespace, public_name) = if argument_count == 4 {
-                let namespace_value = arguments
-                    .next()
-                    .ok_or_else(|| "missing call namespace".to_owned())?;
-                let namespace =
-                    optional_string_value(namespace_value, context)?.unwrap_or_default();
-                let public_value = arguments
-                    .next()
-                    .ok_or_else(|| "missing call public name".to_owned())?;
-                (namespace, optional_string_value(public_value, context)?)
-            } else {
-                (String::new(), None)
-            };
-            let arguments = expression_list_value(
-                arguments
-                    .next()
-                    .ok_or_else(|| "missing call arguments".to_owned())?,
-                context,
-            )?;
+            let remaining = arguments.by_ref().collect::<Vec<_>>();
+            let (function, namespace, public_name, arguments) =
+                call_target_and_arguments("call", remaining, context)?;
             Ok(AnalyzedIntExpr::Call {
                 function,
                 namespace,

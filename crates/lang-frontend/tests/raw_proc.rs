@@ -433,18 +433,23 @@ fn main() {
 }
 
 #[test]
-fn raw_and_proc_are_rejected_in_pure_functions() {
+fn raw_and_proc_are_allowed_in_value_returning_functions() {
     let source = r"
 namespace rawpure;
 fn compute(value: Int) -> Int {
-    raw { /say nope; };
+    raw { /say okay; };
     proc {literal};
     return value;
 }
 fn main() {}
 ";
     let result = analyze_source(source);
-    assert_eq!(count_code(&result, codes::PURITY_VIOLATION), 2);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let program = result
+        .analyzed
+        .unwrap_or_else(|| unreachable!("a valid source has an analyzed program"));
+    assert_eq!(raw_commands(&program), vec!["say okay".to_owned()]);
+    assert_eq!(proc_texts(&program), vec!["literal".to_owned()]);
 }
 
 #[test]

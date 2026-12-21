@@ -537,7 +537,7 @@ fn scan_operation(
         }
         Operation::Call { arguments, .. } => {
             for argument in arguments {
-                scan_expression(argument, uses, shapes);
+                scan_value(argument, uses, shapes);
             }
         }
         Operation::TellrawParts { parts, .. } | Operation::Actionbar { parts, .. } => {
@@ -563,7 +563,7 @@ fn scan_terminator(
                 scan_expression(right, uses, shapes);
             }
         }
-        Terminator::ReturnValue { value } => scan_expression(value, uses, shapes),
+        Terminator::ReturnValue { value } => scan_value(value, uses, shapes),
         _ => {}
     }
 }
@@ -625,7 +625,7 @@ fn scan_expression(
         }
         AnalyzedIntExpr::Call { arguments, .. } => {
             for argument in arguments {
-                scan_expression(argument, uses, shapes);
+                scan_value(argument, uses, shapes);
             }
         }
         _ => {}
@@ -665,6 +665,11 @@ fn scan_struct(
                 scan_value(&field.value, uses, shapes);
             }
         }
+        AnalyzedStructExpr::Call { arguments, .. } => {
+            for argument in arguments {
+                scan_value(argument, uses, shapes);
+            }
+        }
     }
 }
 
@@ -693,6 +698,11 @@ fn scan_array(
         AnalyzedArrayExpr::Concat { left, right } => {
             scan_array(left, uses, shapes);
             scan_array(right, uses, shapes);
+        }
+        AnalyzedArrayExpr::Call { arguments, .. } => {
+            for argument in arguments {
+                scan_value(argument, uses, shapes);
+            }
         }
     }
 }

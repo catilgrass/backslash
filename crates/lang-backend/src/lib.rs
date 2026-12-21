@@ -261,14 +261,14 @@ impl NamespaceEmitter<'_> {
             matches!(hook.event.as_str(), "tick" | "stat")
                 || self.profile.hooks.mined(&hook.event).is_some()
                 || hook.function.local_count > 0
-                || hook.function.returns_int
+                || hook.function.returns_value()
         });
         let uses_arrays = array::program_uses_arrays(self.program);
         let has_locals = self
             .program
             .functions
             .iter()
-            .any(|function| function.local_count > 0 || function.returns_int)
+            .any(|function| function.local_count > 0 || function.returns_value())
             || has_hook_vars
             || program_uses_player_health(self.program)
             || uses_arrays
@@ -856,7 +856,49 @@ fn uses_player_health(expression: &AnalyzedIntExpr) -> bool {
         | AnalyzedIntExpr::Compare { left, right, .. }
         | AnalyzedIntExpr::And(left, right)
         | AnalyzedIntExpr::Or(left, right) => uses_player_health(left) || uses_player_health(right),
-        AnalyzedIntExpr::Call { arguments, .. } => arguments.iter().any(uses_player_health),
+        AnalyzedIntExpr::Call { arguments, .. } => arguments.iter().any(uses_player_health_value),
+    }
+}
+
+fn uses_player_health_value(value: &AnalyzedValueExpr) -> bool {
+    match value {
+        AnalyzedValueExpr::Scalar(expression) => uses_player_health(expression),
+        AnalyzedValueExpr::Struct(expression) => uses_player_health_struct(expression),
+        AnalyzedValueExpr::Array(expression) => uses_player_health_array(expression),
+    }
+}
+
+fn uses_player_health_struct(expression: &AnalyzedStructExpr) -> bool {
+    match expression {
+        AnalyzedStructExpr::Local(_) => false,
+        AnalyzedStructExpr::Field { base, .. } => uses_player_health_struct(base),
+        AnalyzedStructExpr::ArrayElement { base, index } => {
+            uses_player_health_array(base) || uses_player_health(index)
+        }
+        AnalyzedStructExpr::Construct { fields, .. } => fields
+            .iter()
+            .any(|field| uses_player_health_value(&field.value)),
+        AnalyzedStructExpr::Call { arguments, .. } => {
+            arguments.iter().any(uses_player_health_value)
+        }
+    }
+}
+
+fn uses_player_health_array(expression: &AnalyzedArrayExpr) -> bool {
+    match expression {
+        AnalyzedArrayExpr::Local(_) => false,
+        AnalyzedArrayExpr::Field { base, .. } => uses_player_health_struct(base),
+        AnalyzedArrayExpr::Index { base, index } | AnalyzedArrayExpr::Remove { base, index } => {
+            uses_player_health_array(base) || uses_player_health(index)
+        }
+        AnalyzedArrayExpr::Literal(elements) => elements.iter().any(uses_player_health_value),
+        AnalyzedArrayExpr::Push { base, value } => {
+            uses_player_health_array(base) || uses_player_health_value(value)
+        }
+        AnalyzedArrayExpr::Concat { left, right } => {
+            uses_player_health_array(left) || uses_player_health_array(right)
+        }
+        AnalyzedArrayExpr::Call { arguments, .. } => arguments.iter().any(uses_player_health_value),
     }
 }
 
@@ -872,7 +914,7 @@ fn condition_uses_player_health(condition: &AnalyzedCondition) -> bool {
 fn function_uses_player_health(function: &Function) -> bool {
     function.blocks.iter().any(|block| {
         let operation_uses_health = block.operations.iter().any(|operation| match operation {
-            Operation::Call { arguments, .. } => arguments.iter().any(uses_player_health),
+            Operation::Call { arguments, .. } => arguments.iter().any(uses_player_health_value),
             Operation::Let { value, .. }
             | Operation::Assign { value, .. }
             | Operation::SetLocationScore { value, .. }
@@ -894,7 +936,7 @@ fn function_uses_player_health(function: &Function) -> bool {
             Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
                 condition_uses_player_health(condition)
             }
-            Terminator::ReturnValue { value } => uses_player_health(value),
+            Terminator::ReturnValue { value } => uses_player_health_value(value),
             _ => false,
         };
         operation_uses_health || terminator_uses_health
@@ -1429,6 +1471,78 @@ fn append_position_run(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn emit_runtime_call(
+    lines: &mut Vec<String>,
+    program: &Program,
+    caller_function: &str,
+    caller_objective: &str,
+    next_temp: &mut u32,
+    callee: &str,
+    namespace: &str,
+    public_name: Option<&str>,
+    arguments: &[AnalyzedValueExpr],
+    optimize: bool,
+) -> String {
+    let target_namespace = if namespace.is_empty() {
+        program.namespace.as_str()
+    } else {
+        namespace
+    };
+    let target_objective = format!("bs.{target_namespace}.vars");
+    let target_storage = aggregate_storage_id(target_namespace);
+    let caller_storage = aggregate_storage_id(&program.namespace);
+    for (index, argument) in arguments.iter().enumerate() {
+        let slot = u32::try_from(index).unwrap_or(u32::MAX);
+        match argument {
+            AnalyzedValueExpr::Scalar(expression) => {
+                let operand = emit_int_expression(
+                    lines,
+                    program,
+                    expression,
+                    caller_function,
+                    caller_objective,
+                    next_temp,
+                    optimize,
+                );
+                assign_holder_from(
+                    lines,
+                    &local_holder(callee, slot),
+                    operand,
+                    &target_objective,
+                    caller_objective,
+                );
+            }
+            AnalyzedValueExpr::Struct(_) | AnalyzedValueExpr::Array(_) => {
+                let temp = allocate_aggregate_temp(next_temp, caller_function);
+                emit_value_into_storage(
+                    lines,
+                    program,
+                    argument,
+                    caller_function,
+                    caller_objective,
+                    next_temp,
+                    &caller_storage,
+                    &temp,
+                );
+                let destination = aggregate_slot_path(callee, slot);
+                copy_storage_value_between(
+                    lines,
+                    &target_storage,
+                    &destination,
+                    &caller_storage,
+                    &temp,
+                );
+            }
+        }
+    }
+    lines.push(format!(
+        "function {}",
+        call_id(program, namespace, callee, public_name)
+    ));
+    target_storage
+}
+
+#[allow(clippy::too_many_arguments)]
 fn append_call_operation(
     lines: &mut Vec<String>,
     program: &Program,
@@ -1438,34 +1552,21 @@ fn append_call_operation(
     callee: &str,
     namespace: &str,
     public_name: Option<&str>,
-    arguments: &[AnalyzedIntExpr],
+    arguments: &[AnalyzedValueExpr],
     optimize: bool,
 ) {
-    let target_namespace = if namespace.is_empty() {
-        &program.namespace
-    } else {
-        namespace
-    };
-    let target_objective = format!("bs.{target_namespace}.vars");
-    let operands = arguments
-        .iter()
-        .map(|argument| {
-            emit_int_expression(
-                lines,
-                program,
-                argument,
-                function,
-                vars_objective,
-                next_temp,
-                optimize,
-            )
-        })
-        .collect::<Vec<_>>();
-    assign_call_arguments(lines, callee, operands, &target_objective, vars_objective);
-    lines.push(format!(
-        "function {}",
-        call_id(program, namespace, callee, public_name)
-    ));
+    let _ = emit_runtime_call(
+        lines,
+        program,
+        function,
+        vars_objective,
+        next_temp,
+        callee,
+        namespace,
+        public_name,
+        arguments,
+        optimize,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2016,6 +2117,10 @@ fn aggregate_slot_path(function: &str, slot: u32) -> String {
     format!("slots.{}.v{slot}", aggregate_function_key(function))
 }
 
+fn aggregate_result_path(function: &str) -> String {
+    format!("results.{}", aggregate_function_key(function))
+}
+
 fn allocate_aggregate_temp(next_temp: &mut u32, function: &str) -> String {
     let index = *next_temp;
     *next_temp += 1;
@@ -2049,7 +2154,9 @@ fn direct_struct_path(expression: &AnalyzedStructExpr, function: &str) -> Option
         AnalyzedStructExpr::Field { base, field } => {
             direct_struct_path(base, function).map(|path| format!("{path}.{field}"))
         }
-        AnalyzedStructExpr::ArrayElement { .. } | AnalyzedStructExpr::Construct { .. } => None,
+        AnalyzedStructExpr::ArrayElement { .. }
+        | AnalyzedStructExpr::Construct { .. }
+        | AnalyzedStructExpr::Call { .. } => None,
     }
 }
 
@@ -2063,14 +2170,25 @@ fn direct_array_path(expression: &AnalyzedArrayExpr, function: &str) -> Option<S
         | AnalyzedArrayExpr::Literal(_)
         | AnalyzedArrayExpr::Push { .. }
         | AnalyzedArrayExpr::Concat { .. }
-        | AnalyzedArrayExpr::Remove { .. } => None,
+        | AnalyzedArrayExpr::Remove { .. }
+        | AnalyzedArrayExpr::Call { .. } => None,
     }
 }
 
 fn copy_storage_value(lines: &mut Vec<String>, storage: &str, destination: &str, source: &str) {
-    if destination != source {
+    copy_storage_value_between(lines, storage, destination, storage, source);
+}
+
+fn copy_storage_value_between(
+    lines: &mut Vec<String>,
+    target_storage: &str,
+    destination: &str,
+    source_storage: &str,
+    source: &str,
+) {
+    if target_storage != source_storage || destination != source {
         lines.push(format!(
-            "data modify storage {storage} {destination} set from storage {storage} {source}"
+            "data modify storage {target_storage} {destination} set from storage {source_storage} {source}"
         ));
     }
 }
@@ -2174,6 +2292,33 @@ fn emit_struct_into(
             assign_holder(lines, array::HOLDER_INDEX, index_operand, objective);
             lines.push(format!("function {}:__bs/array/select", program.namespace));
             copy_storage_value(lines, storage, destination, array::RESULT_PATH);
+        }
+        AnalyzedStructExpr::Call {
+            function: callee,
+            namespace,
+            public_name,
+            arguments,
+            ..
+        } => {
+            let target_storage = emit_runtime_call(
+                lines,
+                program,
+                function,
+                objective,
+                next_temp,
+                callee,
+                namespace,
+                public_name.as_deref(),
+                arguments,
+                false,
+            );
+            copy_storage_value_between(
+                lines,
+                storage,
+                destination,
+                &target_storage,
+                &aggregate_result_path(callee),
+            );
         }
     }
 }
@@ -2330,6 +2475,33 @@ fn emit_array_into(
             assign_holder(lines, array::HOLDER_INDEX, index_operand, objective);
             lines.push(format!("function {}:__bs/array/remove", program.namespace));
             copy_storage_value(lines, storage, destination, array::BUILT_PATH);
+        }
+        AnalyzedArrayExpr::Call {
+            function: callee,
+            namespace,
+            public_name,
+            arguments,
+            ..
+        } => {
+            let target_storage = emit_runtime_call(
+                lines,
+                program,
+                function,
+                objective,
+                next_temp,
+                callee,
+                namespace,
+                public_name.as_deref(),
+                arguments,
+                false,
+            );
+            copy_storage_value_between(
+                lines,
+                storage,
+                destination,
+                &target_storage,
+                &aggregate_result_path(callee),
+            );
         }
     }
 }
@@ -2729,24 +2901,23 @@ fn emit_int_expression(
             ..
         } => {
             let target_namespace = if namespace.is_empty() {
-                &program.namespace
+                program.namespace.as_str()
             } else {
                 namespace
             };
             let target_objective = format!("bs.{target_namespace}.vars");
-            let operands = arguments
-                .iter()
-                .map(|argument| {
-                    emit_int_expression(
-                        lines, program, argument, function, objective, next_temp, false,
-                    )
-                })
-                .collect::<Vec<_>>();
-            assign_call_arguments(lines, callee, operands, &target_objective, objective);
-            lines.push(format!(
-                "function {}",
-                call_id(program, namespace, callee, public_name.as_deref())
-            ));
+            let _ = emit_runtime_call(
+                lines,
+                program,
+                function,
+                objective,
+                next_temp,
+                callee,
+                namespace,
+                public_name.as_deref(),
+                arguments,
+                false,
+            );
             let result = result_holder(callee);
             let destination = allocate_temp(next_temp, function);
             lines.push(format!(
@@ -3157,24 +3328,23 @@ fn emit_int_expression_optimized(
             ..
         } => {
             let target_namespace = if namespace.is_empty() {
-                &program.namespace
+                program.namespace.as_str()
             } else {
                 namespace
             };
             let target_objective = format!("bs.{target_namespace}.vars");
-            let operands = arguments
-                .iter()
-                .map(|argument| {
-                    emit_int_expression_optimized(
-                        lines, program, argument, function, objective, next_temp,
-                    )
-                })
-                .collect::<Vec<_>>();
-            assign_call_arguments(lines, callee, operands, &target_objective, objective);
-            lines.push(format!(
-                "function {}",
-                call_id(program, namespace, callee, public_name.as_deref())
-            ));
+            let _ = emit_runtime_call(
+                lines,
+                program,
+                function,
+                objective,
+                next_temp,
+                callee,
+                namespace,
+                public_name.as_deref(),
+                arguments,
+                true,
+            );
             let result = result_holder(callee);
             let destination = allocate_temp(next_temp, function);
             lines.push(format!(
@@ -3238,6 +3408,17 @@ fn expression_reads_local(expression: &AnalyzedIntExpr, slot: u32) -> bool {
         AnalyzedIntExpr::Neg(inner)
         | AnalyzedIntExpr::Not(inner)
         | AnalyzedIntExpr::EnumCast { value: inner, .. } => expression_reads_local(inner, slot),
+        AnalyzedIntExpr::StructField { base, .. } => struct_reads_local(base, slot),
+        AnalyzedIntExpr::StructCompare { left, right, .. } => {
+            struct_reads_local(left, slot) || struct_reads_local(right, slot)
+        }
+        AnalyzedIntExpr::ArrayIndex { base, index } => {
+            array_reads_local(base, slot) || expression_reads_local(index, slot)
+        }
+        AnalyzedIntExpr::ArrayLen { base } => array_reads_local(base, slot),
+        AnalyzedIntExpr::ValueCompare { left, right, .. } => {
+            value_reads_local(left, slot) || value_reads_local(right, slot)
+        }
         AnalyzedIntExpr::Binary { left, right, .. }
         | AnalyzedIntExpr::Compare { left, right, .. }
         | AnalyzedIntExpr::And(left, right)
@@ -3246,8 +3427,54 @@ fn expression_reads_local(expression: &AnalyzedIntExpr, slot: u32) -> bool {
         }
         AnalyzedIntExpr::Call { arguments, .. } => arguments
             .iter()
-            .any(|argument| expression_reads_local(argument, slot)),
+            .any(|argument| value_reads_local(argument, slot)),
         _ => false,
+    }
+}
+
+fn value_reads_local(value: &AnalyzedValueExpr, slot: u32) -> bool {
+    match value {
+        AnalyzedValueExpr::Scalar(expression) => expression_reads_local(expression, slot),
+        AnalyzedValueExpr::Struct(expression) => struct_reads_local(expression, slot),
+        AnalyzedValueExpr::Array(expression) => array_reads_local(expression, slot),
+    }
+}
+
+fn struct_reads_local(expression: &AnalyzedStructExpr, slot: u32) -> bool {
+    match expression {
+        AnalyzedStructExpr::Local(candidate) => *candidate == slot,
+        AnalyzedStructExpr::Field { base, .. } => struct_reads_local(base, slot),
+        AnalyzedStructExpr::ArrayElement { base, index } => {
+            array_reads_local(base, slot) || expression_reads_local(index, slot)
+        }
+        AnalyzedStructExpr::Construct { fields, .. } => fields
+            .iter()
+            .any(|field| value_reads_local(&field.value, slot)),
+        AnalyzedStructExpr::Call { arguments, .. } => arguments
+            .iter()
+            .any(|argument| value_reads_local(argument, slot)),
+    }
+}
+
+fn array_reads_local(expression: &AnalyzedArrayExpr, slot: u32) -> bool {
+    match expression {
+        AnalyzedArrayExpr::Local(candidate) => *candidate == slot,
+        AnalyzedArrayExpr::Field { base, .. } => struct_reads_local(base, slot),
+        AnalyzedArrayExpr::Index { base, index } | AnalyzedArrayExpr::Remove { base, index } => {
+            array_reads_local(base, slot) || expression_reads_local(index, slot)
+        }
+        AnalyzedArrayExpr::Literal(elements) => elements
+            .iter()
+            .any(|element| value_reads_local(element, slot)),
+        AnalyzedArrayExpr::Push { base, value } => {
+            array_reads_local(base, slot) || value_reads_local(value, slot)
+        }
+        AnalyzedArrayExpr::Concat { left, right } => {
+            array_reads_local(left, slot) || array_reads_local(right, slot)
+        }
+        AnalyzedArrayExpr::Call { arguments, .. } => arguments
+            .iter()
+            .any(|argument| value_reads_local(argument, slot)),
     }
 }
 
@@ -3257,6 +3484,17 @@ fn expression_contains_call(expression: &AnalyzedIntExpr) -> bool {
         AnalyzedIntExpr::Neg(inner)
         | AnalyzedIntExpr::Not(inner)
         | AnalyzedIntExpr::EnumCast { value: inner, .. } => expression_contains_call(inner),
+        AnalyzedIntExpr::StructField { base, .. } => struct_contains_call(base),
+        AnalyzedIntExpr::StructCompare { left, right, .. } => {
+            struct_contains_call(left) || struct_contains_call(right)
+        }
+        AnalyzedIntExpr::ArrayIndex { base, index } => {
+            array_contains_call(base) || expression_contains_call(index)
+        }
+        AnalyzedIntExpr::ArrayLen { base } => array_contains_call(base),
+        AnalyzedIntExpr::ValueCompare { left, right, .. } => {
+            value_contains_call(left) || value_contains_call(right)
+        }
         AnalyzedIntExpr::Binary { left, right, .. }
         | AnalyzedIntExpr::Compare { left, right, .. }
         | AnalyzedIntExpr::And(left, right)
@@ -3267,20 +3505,111 @@ fn expression_contains_call(expression: &AnalyzedIntExpr) -> bool {
     }
 }
 
+fn value_contains_call(value: &AnalyzedValueExpr) -> bool {
+    match value {
+        AnalyzedValueExpr::Scalar(expression) => expression_contains_call(expression),
+        AnalyzedValueExpr::Struct(expression) => struct_contains_call(expression),
+        AnalyzedValueExpr::Array(expression) => array_contains_call(expression),
+    }
+}
+
+fn struct_contains_call(expression: &AnalyzedStructExpr) -> bool {
+    match expression {
+        AnalyzedStructExpr::Local(_) => false,
+        AnalyzedStructExpr::Field { base, .. } => struct_contains_call(base),
+        AnalyzedStructExpr::ArrayElement { base, index } => {
+            array_contains_call(base) || expression_contains_call(index)
+        }
+        AnalyzedStructExpr::Construct { fields, .. } => {
+            fields.iter().any(|field| value_contains_call(&field.value))
+        }
+        AnalyzedStructExpr::Call { .. } => true,
+    }
+}
+
+fn array_contains_call(expression: &AnalyzedArrayExpr) -> bool {
+    match expression {
+        AnalyzedArrayExpr::Local(_) => false,
+        AnalyzedArrayExpr::Field { base, .. } => struct_contains_call(base),
+        AnalyzedArrayExpr::Index { base, index } | AnalyzedArrayExpr::Remove { base, index } => {
+            array_contains_call(base) || expression_contains_call(index)
+        }
+        AnalyzedArrayExpr::Literal(elements) => elements.iter().any(value_contains_call),
+        AnalyzedArrayExpr::Push { base, value } => {
+            array_contains_call(base) || value_contains_call(value)
+        }
+        AnalyzedArrayExpr::Concat { left, right } => {
+            array_contains_call(left) || array_contains_call(right)
+        }
+        AnalyzedArrayExpr::Call { .. } => true,
+    }
+}
+
 fn expression_observes_scores(expression: &AnalyzedIntExpr) -> bool {
     match expression {
         AnalyzedIntExpr::PredicateMatches { .. } | AnalyzedIntExpr::EntityCount { .. } => true,
         AnalyzedIntExpr::Neg(inner)
         | AnalyzedIntExpr::Not(inner)
         | AnalyzedIntExpr::EnumCast { value: inner, .. } => expression_observes_scores(inner),
+        AnalyzedIntExpr::StructField { base, .. } => struct_observes_scores(base),
+        AnalyzedIntExpr::StructCompare { left, right, .. } => {
+            struct_observes_scores(left) || struct_observes_scores(right)
+        }
+        AnalyzedIntExpr::ArrayIndex { base, index } => {
+            array_observes_scores(base) || expression_observes_scores(index)
+        }
+        AnalyzedIntExpr::ArrayLen { base } => array_observes_scores(base),
+        AnalyzedIntExpr::ValueCompare { left, right, .. } => {
+            value_observes_scores(left) || value_observes_scores(right)
+        }
         AnalyzedIntExpr::Binary { left, right, .. }
         | AnalyzedIntExpr::Compare { left, right, .. }
         | AnalyzedIntExpr::And(left, right)
         | AnalyzedIntExpr::Or(left, right) => {
             expression_observes_scores(left) || expression_observes_scores(right)
         }
-        AnalyzedIntExpr::Call { arguments, .. } => arguments.iter().any(expression_observes_scores),
+        AnalyzedIntExpr::Call { arguments, .. } => arguments.iter().any(value_observes_scores),
         _ => false,
+    }
+}
+
+fn value_observes_scores(value: &AnalyzedValueExpr) -> bool {
+    match value {
+        AnalyzedValueExpr::Scalar(expression) => expression_observes_scores(expression),
+        AnalyzedValueExpr::Struct(expression) => struct_observes_scores(expression),
+        AnalyzedValueExpr::Array(expression) => array_observes_scores(expression),
+    }
+}
+
+fn struct_observes_scores(expression: &AnalyzedStructExpr) -> bool {
+    match expression {
+        AnalyzedStructExpr::Local(_) => false,
+        AnalyzedStructExpr::Field { base, .. } => struct_observes_scores(base),
+        AnalyzedStructExpr::ArrayElement { base, index } => {
+            array_observes_scores(base) || expression_observes_scores(index)
+        }
+        AnalyzedStructExpr::Construct { fields, .. } => fields
+            .iter()
+            .any(|field| value_observes_scores(&field.value)),
+        AnalyzedStructExpr::Call { arguments, .. } => arguments.iter().any(value_observes_scores),
+    }
+}
+
+fn array_observes_scores(expression: &AnalyzedArrayExpr) -> bool {
+    match expression {
+        AnalyzedArrayExpr::Local(_) => false,
+        AnalyzedArrayExpr::Field { base, .. } => struct_observes_scores(base),
+        AnalyzedArrayExpr::Index { base, index } | AnalyzedArrayExpr::Remove { base, index } => {
+            array_observes_scores(base) || expression_observes_scores(index)
+        }
+        AnalyzedArrayExpr::Literal(elements) => elements.iter().any(value_observes_scores),
+        AnalyzedArrayExpr::Push { base, value } => {
+            array_observes_scores(base) || value_observes_scores(value)
+        }
+        AnalyzedArrayExpr::Concat { left, right } => {
+            array_observes_scores(left) || array_observes_scores(right)
+        }
+        AnalyzedArrayExpr::Call { arguments, .. } => arguments.iter().any(value_observes_scores),
     }
 }
 
@@ -3381,29 +3710,23 @@ fn emit_expression_into_holder(
             ..
         } => {
             let target_namespace = if namespace.is_empty() {
-                &program.namespace
+                program.namespace.as_str()
             } else {
                 namespace
             };
             let target_objective = format!("bs.{target_namespace}.vars");
-            let operands = arguments
-                .iter()
-                .map(|argument| {
-                    emit_int_expression_optimized(
-                        lines,
-                        program,
-                        argument,
-                        function,
-                        vars_objective,
-                        next_temp,
-                    )
-                })
-                .collect::<Vec<_>>();
-            assign_call_arguments(lines, callee, operands, &target_objective, vars_objective);
-            lines.push(format!(
-                "function {}",
-                call_id(program, namespace, callee, public_name.as_deref())
-            ));
+            let _ = emit_runtime_call(
+                lines,
+                program,
+                function,
+                vars_objective,
+                next_temp,
+                callee,
+                namespace,
+                public_name.as_deref(),
+                arguments,
+                true,
+            );
             lines.push(format!(
                 "scoreboard players operation {destination} {destination_objective} = {} {target_objective}",
                 result_holder(callee)
@@ -3696,16 +4019,74 @@ impl ScoreTarget<'_> {
             AnalyzedIntExpr::Neg(inner)
             | AnalyzedIntExpr::Not(inner)
             | AnalyzedIntExpr::EnumCast { value: inner, .. } => self.expression_reads(inner),
+            AnalyzedIntExpr::StructField { base, .. } => self.struct_reads(base),
+            AnalyzedIntExpr::StructCompare { left, right, .. } => {
+                self.struct_reads(left) || self.struct_reads(right)
+            }
+            AnalyzedIntExpr::ArrayIndex { base, index } => {
+                self.array_reads(base) || self.expression_reads(index)
+            }
+            AnalyzedIntExpr::ArrayLen { base } => self.array_reads(base),
+            AnalyzedIntExpr::ValueCompare { left, right, .. } => {
+                self.value_reads(left) || self.value_reads(right)
+            }
             AnalyzedIntExpr::Binary { left, right, .. }
             | AnalyzedIntExpr::Compare { left, right, .. }
             | AnalyzedIntExpr::And(left, right)
             | AnalyzedIntExpr::Or(left, right) => {
                 self.expression_reads(left) || self.expression_reads(right)
             }
-            AnalyzedIntExpr::Call { arguments, .. } => arguments
-                .iter()
-                .any(|argument| self.expression_reads(argument)),
+            AnalyzedIntExpr::Call { arguments, .. } => {
+                arguments.iter().any(|argument| self.value_reads(argument))
+            }
             _ => false,
+        }
+    }
+
+    fn value_reads(&self, value: &AnalyzedValueExpr) -> bool {
+        match value {
+            AnalyzedValueExpr::Scalar(expression) => self.expression_reads(expression),
+            AnalyzedValueExpr::Struct(expression) => self.struct_reads(expression),
+            AnalyzedValueExpr::Array(expression) => self.array_reads(expression),
+        }
+    }
+
+    fn struct_reads(&self, expression: &AnalyzedStructExpr) -> bool {
+        match expression {
+            AnalyzedStructExpr::Local(_) => false,
+            AnalyzedStructExpr::Field { base, .. } => self.struct_reads(base),
+            AnalyzedStructExpr::ArrayElement { base, index } => {
+                self.array_reads(base) || self.expression_reads(index)
+            }
+            AnalyzedStructExpr::Construct { fields, .. } => {
+                fields.iter().any(|field| self.value_reads(&field.value))
+            }
+            AnalyzedStructExpr::Call { arguments, .. } => {
+                arguments.iter().any(|argument| self.value_reads(argument))
+            }
+        }
+    }
+
+    fn array_reads(&self, expression: &AnalyzedArrayExpr) -> bool {
+        match expression {
+            AnalyzedArrayExpr::Local(_) => false,
+            AnalyzedArrayExpr::Field { base, .. } => self.struct_reads(base),
+            AnalyzedArrayExpr::Index { base, index }
+            | AnalyzedArrayExpr::Remove { base, index } => {
+                self.array_reads(base) || self.expression_reads(index)
+            }
+            AnalyzedArrayExpr::Literal(elements) => {
+                elements.iter().any(|element| self.value_reads(element))
+            }
+            AnalyzedArrayExpr::Push { base, value } => {
+                self.array_reads(base) || self.value_reads(value)
+            }
+            AnalyzedArrayExpr::Concat { left, right } => {
+                self.array_reads(left) || self.array_reads(right)
+            }
+            AnalyzedArrayExpr::Call { arguments, .. } => {
+                arguments.iter().any(|argument| self.value_reads(argument))
+            }
         }
     }
 }
@@ -4342,25 +4723,6 @@ fn assign_local(
     assign_holder(lines, &local_holder(function, slot), operand, objective);
 }
 
-fn assign_call_arguments(
-    lines: &mut Vec<String>,
-    function: &str,
-    operands: Vec<Operand>,
-    target_objective: &str,
-    source_objective: &str,
-) {
-    for (index, operand) in operands.into_iter().enumerate() {
-        let slot = u32::try_from(index).unwrap_or(u32::MAX);
-        assign_holder_from(
-            lines,
-            &local_holder(function, slot),
-            operand,
-            target_objective,
-            source_objective,
-        );
-    }
-}
-
 fn assign_holder(lines: &mut Vec<String>, target: &str, operand: Operand, objective: &str) {
     assign_holder_from(lines, target, operand, objective, objective);
 }
@@ -4451,23 +4813,40 @@ fn append_terminator(
             context,
             next_temp,
         ),
-        Terminator::ReturnValue { value } => {
-            let operand = emit_int_expression(
-                lines,
-                context.program,
-                value,
-                &function.name,
-                context.vars_objective,
-                next_temp,
-                context.optimize,
-            );
-            assign_holder(
-                lines,
-                &result_holder(&function.name),
-                operand,
-                context.vars_objective,
-            );
-        }
+        Terminator::ReturnValue { value } => match (&function.return_type, value) {
+            (Some(ty), AnalyzedValueExpr::Scalar(expression)) if ty.is_scalar() => {
+                let operand = emit_int_expression(
+                    lines,
+                    context.program,
+                    expression,
+                    &function.name,
+                    context.vars_objective,
+                    next_temp,
+                    context.optimize,
+                );
+                assign_holder(
+                    lines,
+                    &result_holder(&function.name),
+                    operand,
+                    context.vars_objective,
+                );
+            }
+            (Some(ty), _) if !ty.is_scalar() => {
+                let storage = aggregate_storage_id(context.namespace);
+                let destination = aggregate_result_path(&function.name);
+                emit_value_into_storage(
+                    lines,
+                    context.program,
+                    value,
+                    &function.name,
+                    context.vars_objective,
+                    next_temp,
+                    &storage,
+                    &destination,
+                );
+            }
+            _ => {}
+        },
     }
 }
 

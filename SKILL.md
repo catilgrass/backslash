@@ -106,10 +106,10 @@ Rust-shaped forms:
 Important differences from Rust:
 
 - The root source file starts with `namespace <name>;`, then its `use` declarations, then items. Exactly one `fn main()` is required in the root source; it has no parameters and no return value. Included module files must not declare `main`; see Source modules.
-- Return types are `Int` and `Void`; ordinary parameters are `Int`. Template parameter types can also be `Selector`, `Text`, and `const Int`. Runtime locals can be `Int`, `Bool`, a unit enum type, a struct type, or an `Array<T>` type; `Bool`, enum, struct, and array types are not yet allowed as function parameters or return types. There is no `String`, float, tuple, slice, reference, lifetime, ownership or borrowing system, `trait`, `impl`, or generic type parameter. Enums are unit-only: variants have no payloads, and an enum is a distinct nominal type, not an `Int` alias. Structs are plain records; recursive struct types are allowed only through `Array<T>` fields, while direct recursive containment is rejected; structs and arrays have no user-defined methods, `impl` blocks, or generics. Templates use compile-time value parameters, not Rust-style type generics.
+- Function parameters and return types are explicit and can be any value type: `Int`, `Bool`, a unit enum type, a struct type, or an `Array<T>`. Write `-> Type` to return a value and omit it for a `Void` function. Template parameter types can also be `Selector`, `Text`, and `const Int`. Runtime locals use the same value types. There is no `String`, float, tuple, slice, reference, lifetime, ownership or borrowing system, `trait`, `impl`, or generic type parameter. Enums are unit-only: variants have no payloads, and an enum is a distinct nominal type, not an `Int` alias. Structs are plain records; recursive struct types are allowed only through `Array<T>` fields, while direct recursive containment is rejected; structs and arrays have no user-defined methods, `impl` blocks, or generics. Templates use compile-time value parameters, not Rust-style type generics.
 - `if` and `while` conditions are `Bool` expressions. Comparisons from `<`, `<=`, `>`, `>=`, `==`, and `!=` produce `Bool`; combine them with `!`, `&&`, `||`, and parentheses. Selector predicates use `&&` and are a separate form.
 - `if` and `while` are statements, not expressions. There is no `match`, `for`, `loop`, `break`, or `continue`. A `while` stops after 1000 iterations per entry.
-- `return` is allowed only in pure `fn ... -> Int` functions and only at the top level of the function, not inside `if` or `while`. Recursion is rejected.
+- `return` is allowed in any function and inside any nested `if` or `while` block. In a function with a declared return type, `return value;` must match that type; in a `Void` function, use `return;`. Functions may perform commands and side effects and still return a value. Recursion is rejected.
 - There is no `mut`, and a new declaration cannot shadow a visible name. Runtime locals are assigned with `name = expression;`.
 - Explicit casts use `as`, and only convert between `Int` and a unit enum (including `Bool`). There are no other `as` conversions.
 - Text is not a Rust `String`. A double-quoted literal is a compile-time text value; `let msg = "...";` and `const NAME = "...";` can bind compile-time text. Runtime text exists only inside message expressions.
@@ -146,7 +146,7 @@ export LIMIT;
 export Color;
 ```
 
-Only functions, templates, constants, enum types, and struct types can be exported; `main` and hooks cannot. The compiler keeps value and type namespaces separate: a constant or function and an enum or struct type may share the same name. `export name;` exports that name from both namespaces, and `use` imports both. Exporting the same name twice is a warning (BSL3024) and is deduplicated. `export` controls source-module visibility only. `pub fn` still controls whether a procedure is emitted as the Minecraft function `<namespace>:<name>`; a `pub fn` is not available to another source module unless it is also exported.
+Only functions, templates, constants, enum types, and struct types can be exported; `main` and hooks cannot. The compiler keeps value and type namespaces separate: a constant or function and an enum or struct type may share the same name. `export name;` exports that name from both namespaces, and `use` imports both. Exporting the same name twice is a warning (BSL3024) and is deduplicated. `export` controls source-module visibility only. `pub fn` still controls whether a function is emitted as the Minecraft function `<namespace>:<name>`; a `pub fn` is not available to another source module unless it is also exported.
 
 `use ns.file;` at the top of a file imports every name exported by that module, so you can use the names unqualified. There are no selective imports, aliases, wildcard imports, or re-exports. User modules must already be loaded in the compilation with `--include` or build includes; standard modules are loaded automatically. The root is also a module with identity `<namespace>.<root file stem>`; included files can import exported root names the same way, including across namespaces.
 
@@ -200,16 +200,16 @@ Modules do not have to use the root namespace. A file `util.bsl` containing `nam
 
 ## Values, variables, and text
 
-- `Int` is the integer type used in arithmetic and comparisons. `Void` denotes no return value. Integer expressions use decimal literals, constants, runtime locals, function parameters, pure function calls, and runtime queries. They support unary `-` and binary `+`, `-`, `*`, `/`, `%`, parentheses, and Rust-like precedence. There are no bitwise or boolean operators in integer expressions.
-- `Bool` is the boolean type for conditions and runtime locals. Its literal values are `true` and `false`. Comparisons from `<`, `<=`, `>`, `>=`, `==`, and `!=` between two expressions of the same type produce `Bool`; `!`, `&&`, `||`, and parentheses combine `Bool` expressions. `if` and `while` conditions must be `Bool`, and there is no implicit conversion between `Int` and `Bool`. Comparisons bind tighter than `&&`, which binds tighter than `||`; `!` negates the condition that follows it. `else if` is allowed.
+- `Int` is the integer type used in arithmetic and comparisons. `Void` denotes no return value. Integer expressions use decimal literals, constants, runtime locals, function parameters, function calls, and runtime queries. They support unary `-` and binary `+`, `-`, `*`, `/`, `%`, parentheses, and Rust-like precedence. There are no bitwise or boolean operators in integer expressions.
+- `Bool` is the boolean type for conditions, runtime locals, parameters, and return values. Its literal values are `true` and `false`. Comparisons from `<`, `<=`, `>`, `>=`, `==`, and `!=` between two expressions of the same type produce `Bool`; `!`, `&&`, `||`, and parentheses combine `Bool` expressions. `if` and `while` conditions must be `Bool`, and there is no implicit conversion between `Int` and `Bool`. Comparisons bind tighter than `&&`, which binds tighter than `||`; `!` negates the condition that follows it. `else if` is allowed.
 - `const NAME = value;` or `const NAME: Type = value;` declares a compile-time constant. A type annotation is for value constants and accepts `Int`, `Bool`, a declared enum or struct type, or `Array<T>` (including nested arrays); selector, NBT, and text constants stay unannotated. The value may be an `Int` or `Bool` expression, an enum value or enum cast, a selector (`@a` or `select(...)`), an NBT literal, a compile-time text expression, a struct literal, or an `Array<T>` literal. `const` can appear at top level or inside a function or hook.
-- Compile-time aggregate constants are evaluated during compilation. A struct literal works with or without an annotation, as in `const ORIGIN = Point { x: 1, y: 2 };`, while an array literal needs an `Array<T>` annotation, as in `const VALUES: Array<Int> = [1, 2];`; an unannotated `const` starting with `[` or `{` keeps its NBT literal meaning. Constant initializers can build struct and array literals, read fields and indexes, apply `len()`, `push()`, `concat()`, and `remove()`, compare aggregates with `==` and `!=`, and combine `Bool` comparisons and conditions. User function calls and methods other than the built-in array methods are rejected, and constants that depend on themselves are compile errors. Scalar field paths of a struct constant, such as `ORIGIN.x`, can be read from later constants and runtime expressions; a whole struct or array constant cannot be assigned to a runtime local, passed to a function, returned, placed in a scalar position, or interpolated into raw commands. Compile-time aggregates create no runtime storage or array helpers. Type mismatches, unknown fields, and out-of-bounds indexes are compile errors.
+- Compile-time aggregate constants are evaluated during compilation. A struct literal works with or without an annotation, as in `const ORIGIN = Point { x: 1, y: 2 };`, while an array literal needs an `Array<T>` annotation, as in `const VALUES: Array<Int> = [1, 2];`; an unannotated `const` starting with `[` or `{` keeps its NBT literal meaning. Constant initializers can build struct and array literals, read fields and indexes, apply `len()`, `push()`, `concat()`, and `remove()`, compare aggregates with `==` and `!=`, and combine `Bool` comparisons and conditions. User function calls and methods other than the built-in array methods are rejected, and constants that depend on themselves are compile errors. Scalar field paths of a struct constant, such as `ORIGIN.x`, can be read from later constants and runtime expressions; a whole struct or array compile-time constant still cannot be assigned to a runtime local, passed to a function, returned, placed in a scalar position, or interpolated into raw commands; create a runtime aggregate with `let` or a literal instead. Compile-time aggregates create no runtime storage or array helpers. Type mismatches, unknown fields, and out-of-bounds indexes are compile errors.
 - `let name = expression;` declares a runtime value with an inferred type (`Int`, `Bool`, a unit enum, a struct type, or an `Array<T>` type). `let name: Type = expression;` annotates it; `Int`, `Bool`, declared enum and struct types, and `Array<T>` (including nested arrays) are accepted. Assign to it with `name = <same-type expression>;`. There is no `mut` and no shadowing. Names are block-scoped.
 - Array literals use `[element, ...]` in runtime value expressions and array constants. A bare `[ ... ]` in an unannotated `const` initializer or an ordinary function-call argument is still an NBT list literal, not a language array value; with an `Array<T>` annotation, `const VALUES: Array<Int> = [1, 2];` is a compile-time array constant. Array method arguments such as `values.concat([6, 7])` are value expressions, so `[ ... ]` there is an array literal. See Arrays.
 - `let name = <compile-time text expression>;` and `const NAME = <compile-time text expression>;` bind compile-time text. The initializer starts with a string literal or a `json` object/array literal; further `+` operands may be compile-time text or compile-time integers. A text constant may be used as a complete text argument to `tellraw`, `actionbar`, or an `mc_*` wrapper, as the `predicate_matches` argument, or after a string or JSON literal in a text expression. Text bindings and text constants are compile-time values only: they cannot contain runtime values, cannot be stored as runtime strings, and cannot be reassigned.
 - `json { ... }` and `json [ ... ]` are explicit compile-time JSON literals. The body is strict JSON: object keys and strings are double-quoted, and comments and trailing commas are rejected. JSON escapes such as `\"`, `\\`, `\n`, and `\uXXXX` work inside the literal, and the original formatting is preserved.
 - Use the `json` prefix. A bare `{ ... }` or `[ ... ]` is an NBT literal, not JSON. JSON literals are compile-time text, not NBT values, and can be used in the text positions above, including text constants, text bindings, text concatenations, and the `predicate_matches` argument. JSON arrays are text data, not a language array type.
-- For a message with runtime values, start the message expression with a text literal, either a double-quoted string or a `json` object/array literal, for example `tellraw(@a, "Count: " + count);`. After that first literal, compile-time text locals, text constants, and runtime values can be joined with `+`; runtime values include `Int` expressions and `entity_nbt_text("path")`. For example, `tellraw(@a, "Players: " + label + count);` is valid when `label` is compile-time text. A runtime message cannot be stored in a text binding or constant: `let msg = "Count: " + count;` is a compile error.
+- For a message with runtime values, start the message expression with a text literal, either a double-quoted string or a `json` object/array literal, for example `tellraw(@a, "Count: " + count);`. After that first literal, compile-time text locals, text constants, and runtime values can be joined with `+`; runtime values are limited to `Int` expressions and `entity_nbt_text("path")`, so cast a `Bool` or enum value with `as Int` when needed and compute an `Int` for struct or array data first. For example, `tellraw(@a, "Players: " + label + count);` is valid when `label` is compile-time text. A runtime message cannot be stored in a text binding or constant: `let msg = "Count: " + count;` is a compile error.
 - String literals use double quotes. The only escapes are `\"` and `\\`; other escapes such as `\n` are rejected.
 - `let place = anchor.spawn(x, y, z);` declares a runtime position handle. See the context section.
 - NBT values and constants use their own syntax; see the NBT section.
@@ -313,7 +313,7 @@ fn main() {
 - Field access uses dot paths such as `p.x` and `segment.start.x`. A path ending at a struct field is a struct value; a path ending at a scalar field is a scalar value usable where that scalar type is accepted.
 - `let q = p;` copies a struct value, and `q = p;` copies a struct value into an existing struct local; later field assignments to `q` do not change `p`. Assign fields with `p.x = value;`, nested fields with `pair.left.y = value;`, and a whole nested struct with `pair.left = point;`. Field assignments require the same field type.
 - Struct equality supports only `==` and `!=` between two values of the same struct type. Equality compares every field, including nested struct fields and array fields; ordered comparisons (`<`, `<=`, `>`, `>=`), arithmetic, and mixing a struct with a scalar are compile errors.
-- A struct constant is written `const ORIGIN = Point { x: 1, y: 2 };` or with a type annotation, and is evaluated at compile time. Scalar field paths such as `ORIGIN.x` can be used in later constants and runtime expressions. A whole struct value cannot be a function parameter or return type, be assigned to a runtime local from a constant, or convert implicitly to or from `Int`; see Values, variables, and text and Compile-time versus runtime.
+- Struct values can be function parameters and return values: declare a parameter as `p: Point` and a return type as `-> Point`. Passing or returning a struct copies it by value, so assigning a field on the parameter or returned value does not change the caller's struct. A struct constant is written `const ORIGIN = Point { x: 1, y: 2 };` or with a type annotation, and is evaluated at compile time. Scalar field paths such as `ORIGIN.x` can be used in later constants and runtime expressions. A whole struct constant cannot be assigned to a runtime local, passed to a function, or returned, and structs do not convert implicitly to or from `Int`; see Values, variables, and text and Compile-time versus runtime.
 - Structs participate in the type namespace like enums: export a struct type with `export name;`, import it with `use ns.file;`, or qualify it as `ns.file.Point` in annotations, struct literals, and `Array<ns.file.Point>`.
 
 ### Arrays
@@ -359,14 +359,15 @@ fn main() {
 - Traverse arrays with `while` and an index counter, as in the example. There is no `for` loop, iterator, slice, in-place push/pop, sorting, or array length type parameter.
 - Arrays and structs containing arrays support `==` and `!=` between values of the same type, comparing lengths and elements in order. Ordered comparisons (`<`, `<=`, `>`, `>=`) and arithmetic on arrays are compile errors.
 - Structs can have `Array<T>` fields. Read a field array with `bag.tags`, read an element field with `bag.items[0].id`, and pass a field array to methods such as `bag.tags.push(8)`. Assigning a whole struct or array copies it. A recursive struct such as `Tree` is constructed from leaves with `children: []` and nested by putting child structs in the array literal; cyclic object graphs are impossible.
-- An array constant requires an `Array<T>` annotation, as in `const VALUES: Array<Int> = [1, 2];`, and is evaluated at compile time. Compile-time expressions over array constants support indexing, `len()`, `push()`, `concat()`, `remove()`, and structural `==` and `!=`; the result can feed later constants, such as `const FIRST = VALUES[0];` and `const MORE = VALUES.push(3);`. An array constant cannot be a function parameter or return type, be assigned to a runtime local, or be indexed at runtime (use a scalar constant), and there are no array matrices yet. Inside an unannotated `const` initializer or an ordinary function-call argument, `[ ... ]` keeps its NBT list literal meaning; array method arguments such as `concat([6, 7])` or `push([1, 2])` accept array literals in both runtime and constant expressions.
+- Arrays can be function parameters and return values: declare `values: Array<Int>` or `-> Array<Int>`. Passing or returning an array copies it by value, so mutating the parameter or returned value does not change the caller's array. Because `[ ... ]` in an ordinary function-call argument is still an NBT list literal, bind an array literal to an annotated local before passing it, as in `let base: Array<Int> = [1, 2]; take(base);`.
+- An array constant requires an `Array<T>` annotation, as in `const VALUES: Array<Int> = [1, 2];`, and is evaluated at compile time. Compile-time expressions over array constants support indexing, `len()`, `push()`, `concat()`, `remove()`, and structural `==` and `!=`; the result can feed later constants, such as `const FIRST = VALUES[0];` and `const MORE = VALUES.push(3);`. A whole array constant cannot be assigned to a runtime local or indexed at runtime (use a scalar constant), and there are no array matrices yet. Inside an unannotated `const` initializer or an ordinary function-call argument, `[ ... ]` keeps its NBT list literal meaning; array method arguments such as `concat([6, 7])` or `push([1, 2])` accept array literals in both runtime and constant expressions.
 - Arrays participate in the type namespace: export/import/qualify a struct or enum type used as an element type, as in `Array<Point>` or `Array<ns.file.Point>`.
 
 ### Compile-time versus runtime
 
 The compiler needs to know the shape of the data pack before it emits commands. These positions are compile-time: `namespace` and `use` names, `const` initial values, enum discriminants, selector predicates, hook event names and filters, hook periods, stat thresholds, `wait` ticks, `mc_*` wrapper arguments, raw command interpolation, NBT literals and paths, `execute positioned` coordinates, and anchor spawn coordinates. Template arguments for compile-time parameters must also be compile-time values, and inside a template those compile-time parameters can be used in these positions. Constant initializers additionally evaluate compile-time struct and array aggregates, including field and index reads, non-mutating array methods, and structural `==` and `!=`; see Values, variables, and text. A scalar field path of a struct constant, such as `ORIGIN.x`, can also be read in a runtime expression, while a whole aggregate constant cannot be used as a runtime value.
 
-Runtime values come from `let` locals (including `Bool`, enum, struct, and array locals and struct fields), runtime `Int` parameters (including template parameters declared `Int`), hook payloads, query expressions, and template calls returning `Int`. They can be used in expressions, conditions, message text, score writes, and command effect arguments where noted. A runtime value cannot be placed in a compile-time position. `bsc check` reports these mismatches.
+Runtime values come from `let` locals (including `Bool`, enum, struct, and array locals and struct fields), function parameters of any value type (including template runtime parameters), hook payloads, query expressions, function call results, and template call results. They can be used in expressions, conditions, message text, score writes, and command effect arguments where noted. A runtime value cannot be placed in a compile-time position. `bsc check` reports these mismatches.
 
 Compile-time struct and array constants:
 
@@ -391,44 +392,54 @@ fn main() {
 
 ## Functions and control flow
 
-- `fn name(parameter: Int, ...) -> Int { ... }` defines a pure value function. It must return an `Int` using a top-level `return`. It cannot issue commands, use an `execute` block, or create or destroy anchors.
-- `fn name(parameter: Int, ...) { ... }` defines a procedure. It can call commands and other functions and returns no value. `return` is not allowed in a procedure.
-- Ordinary function parameters are `Int` values and require type annotations; template parameters are described below. Return types are `-> Int` for pure functions; omit the return type for procedures.
+- `fn name(parameter: Type, ...) -> Type { ... }` defines a function that returns a value of any value type: `Int`, `Bool`, a unit enum type, a struct type, or an `Array<T>` type. It may issue commands, use an `execute` block, create or destroy anchors, and still return a value; there is no pure/procedure split.
+- `fn name(parameter: Type, ...) { ... }` defines a `Void` function with no return value.
+- Parameters and return types require explicit type annotations; template parameter types are described below. Struct and array arguments and results are copied by value: changing a parameter or a returned value does not change the caller's copy.
 - User functions can call other user functions in the same file before or after their declaration. Recursion is rejected.
-- `return` must be at the top level of a pure function, not inside `if` or `while`. Use a local accumulator and return after the branches.
-- `pub fn name()` on a no-argument procedure exports it as the Minecraft function `<namespace>:name`, callable with `/function`. `main` is always exported. `pub` is not module visibility; use `export name;` to make a function available to other source modules.
+- `return value;` returns from a value-returning function, and `return;` returns from a `Void` function. `return` may appear inside `if` or `while` at any nesting depth. A value-returning function must return a matching value on every path; use a local accumulator if you prefer a single exit.
+- `pub fn name()` on a no-argument function exports it as the Minecraft function `<namespace>:name`, callable with `/function`. `main` is always exported. `pub` is not module visibility; use `export name;` to make a function available to other source modules.
 - `main` is `fn main()` with no parameters and no return value. It is the required entry point but must be started manually. Only `main` may contain `await`; hooks and other functions cannot.
 - `if <condition> { ... } else if <condition> { ... } else { ... };` chooses a branch. `while <condition> { ... };` repeats until the condition is false or 1000 iterations have run in that entry, whichever comes first. There is no `break`, `continue`, `for`, or `match`.
 - `await wait(<compile-time ticks>);` or `await std.time.wait(<compile-time ticks>);` pauses `main` for 1 through 1,000,000 game ticks. The unqualified spelling requires `use std.time;`; the fully qualified spelling loads the standard module automatically. `std.time` provides `TICK` (1) and `SECOND` (20), so `await wait(2 * SECOND);` waits two seconds. `await` may appear inside `if` or `while` in `main`, but not inside an `execute` block.
 - Blocks introduce scopes. A declaration in a nested block cannot reuse a visible name.
 
-This complete program shows a pure `Int` function, a procedure, calls, and `main`:
+This complete program shows a side-effecting function returning `Int`, an early return inside `if`, a struct parameter and return, calls, and `main`:
 
 ```bsl
 namespace helpers;
 
 use std.exe;
 
+struct Point {
+    x: Int,
+    y: Int,
+}
+
 fn doubled(value: Int) -> Int {
+    tellraw(@a, "doubling " + value);
+    if value < 0 {
+        return 0;
+    };
     return value * 2;
 }
 
-fn announce(value: Int) {
-    tellraw(@a, "Value: " + value);
+fn shift(point: Point, dx: Int) -> Point {
+    return Point { x: point.x + dx, y: point.y };
 }
 
 fn main() {
-    announce(doubled(21));
+    let moved = shift(Point { x: 1, y: 2 }, 21);
+    let answer = doubled(moved.x - 1);
 }
 ```
 
-`doubled` is pure; `announce` is a procedure. Call `/function helpers:main` to run this program. Without a hook, nothing runs until you call `main`.
+`doubled` issues a command and returns `Int`, and `shift` takes and returns a struct by value. Call `/function helpers:main` to run this program. Without a hook, nothing runs until you call `main`.
 
 ### Template functions
 
-- A function with at least one compile-time parameter is a template. The compile-time parameter types are `Selector`, `Text`, and `const Int`; runtime `Int` parameters can be mixed with them. Example: `fn announce(target: Selector, message: Text, times: const Int) { ... }`. A function with only `Int` parameters is ordinary.
+- A function with at least one compile-time parameter is a template. The compile-time parameter types are `Selector`, `Text`, and `const Int`; runtime parameters of any value type (`Int`, `Bool`, a unit enum, a struct, or `Array<T>`) can be mixed with them. Example: `fn announce(target: Selector, message: Text, times: const Int) { ... }` or `fn shift(point: Point, dx: const Int) -> Point { ... }`. A function with only runtime parameters is ordinary. Runtime struct and array arguments are copied by value like ordinary parameters.
 - A compile-time argument must be a compile-time value. A `Selector` argument accepts selector syntax valid in that call position (`@a`, `select(...)`, a selector constant, or a hook entity binding). A `Text` argument accepts a compile-time text value such as a string or JSON literal, a text constant, or a compile-time text expression. A `const Int` argument accepts a compile-time integer expression. Runtime locals and runtime query results cannot fill compile-time parameters.
-- Template calls are specialized for their compile-time arguments and expanded into the caller; they do not create a Minecraft function named after the template. The compiler may still split generated control flow into internal helper functions, so expanded commands are not guaranteed to appear directly in the caller's `.mcfunction` file. Templates may return `Int` or `Void`. A returned `Int` is a runtime value, and the call cannot be used as a compile-time value in `const`, selector predicates, `wait`, or command-wrapper arguments. A template returning `Int` follows the pure `Int` function rules.
+- Template calls are specialized for their compile-time arguments and expanded into the caller; they do not create a Minecraft function named after the template. The compiler may still split generated control flow into internal helper functions, so expanded commands are not guaranteed to appear directly in the caller's `.mcfunction` file. Templates may return any runtime value type or `Void`, and may contain commands and side effects. A returned value is a runtime value, and the call cannot be used as a compile-time value in `const`, selector predicates, `wait`, or command-wrapper arguments. A template returning a value follows the same return and type rules as an ordinary function.
 - Templates cannot be `pub`, cannot call themselves recursively, and cannot contain `await`. They can be called from ordinary functions, hooks, `execute` blocks, and other source files (including the root) when exported with `export`. Compile-time parameters can be used in compile-time positions inside the template body, including raw-block interpolation.
 - Function names, whether ordinary or template, are unique; there is no overloading.
 
@@ -445,9 +456,19 @@ fn scaled(value: Int, factor: const Int) -> Int {
     return value * factor;
 }
 
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+fn shifted(point: Point, dx: const Int) -> Point {
+    return Point { x: point.x + dx, y: point.y };
+}
+
 fn main() {
     announce(@a, "hello");
     let result = scaled(2, 5);
+    let moved = shifted(Point { x: 1, y: 2 }, 3);
 }
 ```
 
@@ -458,25 +479,25 @@ Minecraft target selection uses selector literals or `select`.
 - Selector literals are exactly `@a`, `@e`, `@p`, `@r`, and `@s`. They do not accept selector arguments such as `@a[tag=x]`; use `select` for filtering.
 - `select(base, binder => predicate)` filters a base selector. `base` must be `@a`, `@e`, `@p`, `@r`, `@s`, or `self`. The binder is an ordinary identifier, commonly `p`.
 - A predicate is a conjunction (`&&`) of one or more of these forms:
-  - `p.type == "minecraft:zombie"` or `p.type != "minecraft:zombie"`
-  - `p.tag == "name"` or `p.tag != "name"`
-  - `p.gamemode == "survival"|"creative"|"adventure"|"spectator"` or the same with `!=`
-  - `p.nbt == "{...}"`
-  - `p.distance <= N` or `p.distance >= N`
-  - `p.scores.<objective> <op> N` or `p.entity_score.<key> <op> N`
+    - `p.type == "minecraft:zombie"` or `p.type != "minecraft:zombie"`
+    - `p.tag == "name"` or `p.tag != "name"`
+    - `p.gamemode == "survival"|"creative"|"adventure"|"spectator"` or the same with `!=`
+    - `p.nbt == "{...}"`
+    - `p.distance <= N` or `p.distance >= N`
+    - `p.scores.<objective> <op> N` or `p.entity_score.<key> <op> N`
 - Selector rules:
-  - There is no `||` and no general negation of a predicate. Use `&&` and the supported `!=` forms.
-  - `distance` supports only `<=` and `>=`. Score comparisons support `<`, `<=`, `>`, `>=`, and `==`; `!=` on a score predicate is rejected.
-  - Values in predicates must be compile-time expressions. Runtime locals and runtime queries cannot be used in selector predicates.
-  - A selector may contain only one `gamemode` predicate. `p.nbt` supports only `==`. Type, tag, and gamemode string values must be valid.
-  - `p.scores.<objective>` reads an existing vanilla scoreboard objective. `p.entity_score.<key>` reads a key managed by `entity_score` and `set_entity_score`.
-  - `p.distance` is measured from the current execution position, so set the execution position with `execute` when needed.
+    - There is no `||` and no general negation of a predicate. Use `&&` and the supported `!=` forms.
+    - `distance` supports only `<=` and `>=`. Score comparisons support `<`, `<=`, `>`, `>=`, and `==`; `!=` on a score predicate is rejected.
+    - Values in predicates must be compile-time expressions. Runtime locals and runtime queries cannot be used in selector predicates.
+    - A selector may contain only one `gamemode` predicate. `p.nbt` supports only `==`. Type, tag, and gamemode string values must be valid.
+    - `p.scores.<objective>` reads an existing vanilla scoreboard objective. `p.entity_score.<key>` reads a key managed by `entity_score` and `set_entity_score`.
+    - `p.distance` is measured from the current execution position, so set the execution position with `execute` when needed.
 - Selectors may be stored in `const`. Both the bare selector and `select` forms are allowed:
 
-  ```text
-  const ALL = @a;
-  const ACTIVE = select(@a, p => p.gamemode != "spectator");
-  ```
+    ```text
+    const ALL = @a;
+    const ACTIVE = select(@a, p => p.gamemode != "spectator");
+    ```
 
 - A selector constant can be used in `execute as`/`at`, as the first argument of `tellraw`, `actionbar`, or `play_sound`, in `entity_count`, and in `mc_*` wrapper arguments. It cannot be used as the base of another `select`.
 - `entity_count(selector)` returns the number of matched entities as an `Int`.
@@ -515,16 +536,17 @@ Commands and runtime queries act on an execution context: a primary entity (`@s`
 - `self` is the current primary entity. It is available in event hooks and inside `execute` blocks, but not in a tick hook outside `execute`. `@s` is the same target as a selector.
 - Tick hooks have no primary entity. Event hooks provide the primary player, but position-dependent work should set position explicitly, for example `execute at self { ... };`. Stat hooks run from the tick dispatcher, so set position explicitly as well.
 - An `execute` body has its own runtime scope. It cannot read runtime locals, function parameters, hook state, or anchor handles declared outside it. Compile-time constants, selector constants, and compile-time text locals remain visible. Recompute runtime values inside the body or use selectors and queries.
-- An `execute` block cannot appear in a pure `Int` function, and it cannot contain `await`.
+- An `execute` block can appear in any function body, and it cannot contain `await`. `return` cannot leave an `execute` block.
 - Runtime anchors provide positions that are created during execution:
 
-  ```text
-  let place = anchor.spawn(x, y, z);
-  execute at place { ... };
-  anchor.destroy(place);
-  ```
+    ```text
+    let place = anchor.spawn(x, y, z);
+    execute at place { ... };
+    anchor.destroy(place);
+    ```
 
-  The three coordinates are compile-time `Int` expressions. An anchor handle is only for `execute at` and `anchor.destroy`; it is not an `Int`, cannot be assigned, and cannot be passed to functions. `use std.anchor;` provides `anchor.spawn` and `anchor.destroy`.
+    The three coordinates are compile-time `Int` expressions. An anchor handle is only for `execute at` and `anchor.destroy`; it is not an `Int`, cannot be assigned, and cannot be passed to functions. `use std.anchor;` provides `anchor.spawn` and `anchor.destroy`.
+
 - A primary-entity query such as `entity_nbt_int("...")` or `entity_score("...")` operates on `@s`. Use it inside an event hook or `execute as` block. A position query such as `block_matches(...)`, `position_int(...)`, or `block_nbt_int(...)` uses the current execution position; use `execute at` or a block search to set it.
 
 This complete program sets entity and position context in `main`:
@@ -549,39 +571,39 @@ Commands are statements. The `std.exe` command functions require `use std.exe;` 
 
 ### Queries
 
-| Expression | Result | Meaning |
-| --- | --- | --- |
-| `entity_count(selector)` | `Int` | Number of entities matched by the selector. |
-| `entity_score("key")` | `Int` | Managed score for the current entity (`@s`). |
-| `location_score("key")` | `Int` | Managed score for the current execution position. |
-| `global_score("key")` | `Int` | Managed global score. |
-| `entity_nbt_int("path")` | `Int` | Integer NBT at `path` on the current entity; missing paths read 0. |
-| `entity_nbt_text("path")` | text | Text NBT at `path` on the current entity; usable in message expressions. |
-| `block_nbt_int("path")` | `Int` | Integer NBT in the block at the current position. |
-| `block_nbt_matches(compound)` | `Int` | 1 if the block at the current position matches the NBT compound, otherwise 0. |
-| `block_matches("block[state]")` | `Int` | 1 if the block at the current position matches, otherwise 0. |
-| `position_int("x")`, `position_int("y")`, `position_int("z")` | `Int` | Floor of the current execution position on that axis. |
-| `predicate_matches(predicate)` | `Int` | 1 if the compile-time Minecraft predicate JSON matches, otherwise 0. |
-| `game_time()` | `Int` | Current game time in ticks. |
-| `gamerule_int("rule")` | `Int` | Current value of a numeric game rule. |
-| `player.health` | `Int` | Current primary player's health snapshot. Only in event hooks or `execute` blocks. |
-| `player.y` | `Int` | Current primary player's Y-coordinate snapshot. Only in event hooks or `execute` blocks. |
+| Expression                                                    | Result | Meaning                                                                                  |
+| ------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------------------- |
+| `entity_count(selector)`                                      | `Int`  | Number of entities matched by the selector.                                              |
+| `entity_score("key")`                                         | `Int`  | Managed score for the current entity (`@s`).                                             |
+| `location_score("key")`                                       | `Int`  | Managed score for the current execution position.                                        |
+| `global_score("key")`                                         | `Int`  | Managed global score.                                                                    |
+| `entity_nbt_int("path")`                                      | `Int`  | Integer NBT at `path` on the current entity; missing paths read 0.                       |
+| `entity_nbt_text("path")`                                     | text   | Text NBT at `path` on the current entity; usable in message expressions.                 |
+| `block_nbt_int("path")`                                       | `Int`  | Integer NBT in the block at the current position.                                        |
+| `block_nbt_matches(compound)`                                 | `Int`  | 1 if the block at the current position matches the NBT compound, otherwise 0.            |
+| `block_matches("block[state]")`                               | `Int`  | 1 if the block at the current position matches, otherwise 0.                             |
+| `position_int("x")`, `position_int("y")`, `position_int("z")` | `Int`  | Floor of the current execution position on that axis.                                    |
+| `predicate_matches(predicate)`                                | `Int`  | 1 if the compile-time Minecraft predicate JSON matches, otherwise 0.                     |
+| `game_time()`                                                 | `Int`  | Current game time in ticks.                                                              |
+| `gamerule_int("rule")`                                        | `Int`  | Current value of a numeric game rule.                                                    |
+| `player.health`                                               | `Int`  | Current primary player's health snapshot. Only in event hooks or `execute` blocks.       |
+| `player.y`                                                    | `Int`  | Current primary player's Y-coordinate snapshot. Only in event hooks or `execute` blocks. |
 
 `player.health` and `player.y` require a primary player. They are integer snapshots, so do not rely on fractional precision; use NBT predicates when exact fractional health matters. `predicate_matches` takes a compile-time predicate JSON object or array, including one written as a `json` literal or held in a text constant. Its conditions are evaluated by Minecraft, so valid predicate JSON for the selected backend is required (1.20.1 by default). The query returns 0 or 1.
 
 ### Runtime commands
 
-| Statement | Effect |
-| --- | --- |
-| `tellraw(selector, text)` | Sends a chat message to the selector. `text` may be a string literal, a JSON literal, a compile-time text binding, or a runtime message expression. |
-| `actionbar(selector, text)` | Shows action-bar text to the selector, with the same text rules. |
-| `play_sound(selector, sound_id, source, volume, pitch)` | Plays a sound for the selector. `sound_id` and `source` are string literals; `volume` and `pitch` are compile-time `Int`s. |
-| `fill_relative(x1, y1, z1, x2, y2, z2, block)` | Fills a cuboid relative to the current position. All coordinates are compile-time `Int`s; `block` is a block ID or block-state string. |
-| `translate(dx, dy, dz)` | Teleports the primary entity by a relative offset. The offsets are compile-time `Int`s. |
-| `set_entity_score("key", value)` | Sets the managed score for the current entity. |
-| `set_location_score("key", value)` | Sets the managed score for the current position. |
-| `set_global_score("key", value)` | Sets the managed global score. |
-| `await wait(ticks)` or `await std.time.wait(ticks)` | Suspends `main` for 1 through 1,000,000 ticks. The unqualified form requires `std.time`; only valid in `main`. |
+| Statement                                               | Effect                                                                                                                                              |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tellraw(selector, text)`                               | Sends a chat message to the selector. `text` may be a string literal, a JSON literal, a compile-time text binding, or a runtime message expression. |
+| `actionbar(selector, text)`                             | Shows action-bar text to the selector, with the same text rules.                                                                                    |
+| `play_sound(selector, sound_id, source, volume, pitch)` | Plays a sound for the selector. `sound_id` and `source` are string literals; `volume` and `pitch` are compile-time `Int`s.                          |
+| `fill_relative(x1, y1, z1, x2, y2, z2, block)`          | Fills a cuboid relative to the current position. All coordinates are compile-time `Int`s; `block` is a block ID or block-state string.              |
+| `translate(dx, dy, dz)`                                 | Teleports the primary entity by a relative offset. The offsets are compile-time `Int`s.                                                             |
+| `set_entity_score("key", value)`                        | Sets the managed score for the current entity.                                                                                                      |
+| `set_location_score("key", value)`                      | Sets the managed score for the current position.                                                                                                    |
+| `set_global_score("key", value)`                        | Sets the managed global score.                                                                                                                      |
+| `await wait(ticks)` or `await std.time.wait(ticks)`     | Suspends `main` for 1 through 1,000,000 ticks. The unqualified form requires `std.time`; only valid in `main`.                                      |
 
 The valid sound source names are `master`, `music`, `record`, `weather`, `block`, `hostile`, `neutral`, `player`, `ambient`, and `voice`.
 
@@ -596,10 +618,10 @@ Hooks are top-level event declarations, not functions you can call. They are reg
 - `hook tick { ... }` runs every tick. `hook tick(period = <compile-time Int>) { ... }` runs every N ticks; N must be from 1 through 1,000,000. Tick hooks begin firing on the first tick after the pack loads; later firings are separated by the period. Tick hooks have no primary entity.
 - `hook stat("<namespace:path>", reaches = <compile-time Int>, player) { ... }` watches a per-player statistic and triggers when it reaches the threshold. Add `rearm = true` before the binding to re-arm after the statistic drops below the threshold: `hook stat("minecraft:time_since_rest", reaches = 72000, rearm = true, player) { ... }`. The default is one-shot. The last parameter is the only binding and is the primary player; use a name or `_`.
 - Other hooks have the form `hook <event>(<primary>, <payload>) { ... }` with exactly two bindings. The first binding is the event's primary player and can be named. The second binding must be `_` because only one event currently exposes a second payload:
-  - `hook player.target_hit(player, power)` exposes `power` as a second `Int` binding (the signal strength, 1 through 15).
+    - `hook player.target_hit(player, power)` exposes `power` as a second `Int` binding (the signal strength, 1 through 15).
 - Two event types accept filters before their bindings:
-  - `hook block.interact("minecraft:chest", player, _)` accepts an optional compile-time block-ID string as its first argument. The filter accepts an ID only, not tags or block states.
-  - `hook player.changed_dimension(from = "minecraft:overworld", to = "minecraft:the_nether", player, _)` accepts optional `from` and `to` dimension IDs.
+    - `hook block.interact("minecraft:chest", player, _)` accepts an optional compile-time block-ID string as its first argument. The filter accepts an ID only, not tags or block states.
+    - `hook player.changed_dimension(from = "minecraft:overworld", to = "minecraft:the_nether", player, _)` accepts optional `from` and `to` dimension IDs.
 - The supported event hooks are:
 
 ```text
@@ -702,11 +724,11 @@ Every supported Minecraft command root has a function named `mc_<command>`. Thes
 - The `mc_` prefix is reserved for function names.
 - For example, these are valid statements inside a function or hook:
 
-  ```text
-  mc_time("set", "day");
-  mc_weather("clear");
-  mc_give(@a, "minecraft:stone", 64);
-  ```
+    ```text
+    mc_time("set", "day");
+    mc_weather("clear");
+    mc_give(@a, "minecraft:stone", 64);
+    ```
 
 The available roots are:
 
@@ -723,7 +745,7 @@ Commands that require operator permissions beyond data-pack execution are not av
 
 ## Raw blocks and proc
 
-`raw` and `proc` are statement keywords, need no import, and cannot be used as names. They are effectful statements and are rejected in pure `Int` functions.
+`raw` and `proc` are statement keywords, need no import, and cannot be used as names. They are effectful statements and may appear in any function body.
 
 ### Raw blocks
 
@@ -809,7 +831,7 @@ To run the pack, load it into a world (or use `--level`), run `/reload`, and sta
 - An included module in another namespace is not found: modules may declare any namespace, but `use` and fully qualified names must name the module's actual `<namespace>.<file stem>` identity rather than the root namespace. Its public functions are emitted in its own namespace.
 - An included file declaring `namespace std` is rejected with BSL3001 unless `--no-std` is set; that namespace is reserved for embedded standard modules. The root source cannot use `namespace std` in either mode. Replacement std modules must be included explicitly with `--no-std --include`.
 - A template declaration marked `pub`, a recursive template call, or `await` inside a template fails the check: templates cannot be `pub`, recurse, or suspend.
-- A template's compile-time parameter cannot receive a runtime local or query result. A template call returning `Int` is a runtime value and cannot be used in a compile-time position such as a `const` initializer, selector predicate, `wait`, or command-wrapper argument.
+- A template's compile-time parameter cannot receive a runtime local or query result. A template call returning a runtime value cannot be used in a compile-time position such as a `const` initializer, selector predicate, `wait`, or command-wrapper argument.
 - `.bslir` target mismatch: version 3 and version 2 `.bslir` record the exact backend target selected for their compile. Check, build, or directly compile it with that target (`--backend <version>`, or `backslash.json` for `bsc build`), or recompile the source for the target you want; legacy v1 IR is accepted without target checks or a warning.
 - `tellraw`, `actionbar`, `play_sound`, `fill_relative`, `translate`, and the `set_*_score` functions are unavailable: add `use std.exe;` or use the fully qualified `std.exe.<name>` spelling.
 - `wait` is unavailable: add `use std.time;` or use `await std.time.wait(...)`. Under `--no-std`, `wait` remains unavailable even with a replacement `std.time` module.
@@ -821,8 +843,8 @@ To run the pack, load it into a world (or use `--level`), run `/reload`, and sta
 - Duplicate enum variants or duplicate discriminants fail, and `Int as Enum` fails at compile time when the literal value is not a discriminant of that enum.
 - A struct literal must list every declared field exactly once with matching value types: missing fields, unknown fields, duplicate fields, and wrong field types fail. A duplicate struct or field name also fails.
 - Ordered comparisons, arithmetic, and mixed comparisons on structs fail: structs support only `==` and `!=` between two values of the same struct type.
-- A struct constant such as `const P = Point { x: 1 };` is evaluated at compile time, but a whole struct value cannot be a function parameter or return type, be assigned to a runtime local, or be used as a scalar; read a scalar field such as `P.x` instead. A struct that directly or indirectly contains itself through plain struct fields is rejected; recursion requires an `Array<T>` field, as in `struct Tree { children: Array<Tree>, value: Int }`. Recursive values compare with `==` and `!=` recursively.
-- `const A = [1, 2];` without a type annotation is an NBT list constant, not a language array; write `const A: Array<Int> = [1, 2];` for a compile-time array constant. Array types are not allowed as function parameters or return types, and an array constant cannot be assigned to a runtime local or indexed at runtime; fold the element into a scalar constant instead. In an ordinary function-call argument, `[...]` is still NBT; in array method arguments such as `concat([6, 7])` it is an array literal. Empty array literals need an expected `Array<T>` context, and mixed element types fail.
+- Struct values can be passed as parameters and returned by value; mutating a parameter does not change the caller's copy. A whole struct constant such as `const P = Point { x: 1 };` is compile-time only: it cannot be assigned to a runtime local, passed to a function, returned, or used as a scalar; read a scalar field such as `P.x` instead. A struct that directly or indirectly contains itself through plain struct fields is rejected; recursion requires an `Array<T>` field, as in `struct Tree { children: Array<Tree>, value: Int }`. Recursive values compare with `==` and `!=` recursively.
+- `const A = [1, 2];` without a type annotation is an NBT list constant, not a language array; write `const A: Array<Int> = [1, 2];` for a compile-time array constant. Array values can be function parameters and return values and are copied on pass and return; a whole array constant still cannot be assigned to a runtime local or indexed at runtime, so fold the element into a scalar constant instead. In an ordinary function-call argument, `[...]` is still NBT; bind an annotated local first when passing an array literal. In array method arguments such as `concat([6, 7])` it is an array literal. Empty array literals need an expected `Array<T>` context, and mixed element types fail.
 - Indexing a non-array value, using a non-`Int` index, calling an unknown array method, or passing the wrong type to `push`/`concat`/`remove` fails at compile time.
 - Out-of-bounds indexing or `remove` on a runtime array is a runtime failure; in a constant initializer, out-of-bounds indexes and `remove` are compile errors. Indexed assignment does not extend arrays, and `<`, `<=`, `>`, or `>=` on arrays is a compile error.
 - `let x = "text" + runtimeValue;` fails: compile-time text bindings cannot contain runtime values. Write the message expression directly in `tellraw` or `actionbar`.
@@ -841,7 +863,7 @@ To run the pack, load it into a world (or use `--level`), run `/reload`, and sta
 - A runtime value in raw interpolation fails (BSL3102): `{{ ... }}` accepts only compile-time `Selector`, `Text`, and `Int` values. Use a typed primitive for runtime values.
 - `return` or `function` as a raw command root fails (BSL3104). Use a typed function call or `proc { ... };` when you deliberately need that backend line.
 - `let` with the same name as a visible variable fails: Backslash does not allow shadowing. Use assignment for runtime variables, or choose another name.
-- `return` inside `if` or `while` fails. Use one top-level return in a pure `Int` function.
+- `return;` in a value-returning function or `return value;` in a `Void` function fails; a value-returning function must return a matching value on every path. `return` inside `if` or `while` is allowed, but recursion between functions is rejected.
 - A `while` loop may stop after 1000 iterations. Use a tick hook for long-running behavior instead of a long loop.
 - `state` is rejected outside the start of a hook body. It is also not per-player and resets on load/reload; use `entity_score` for persistent per-player data.
 - `main` does nothing after loading a pack until it is called. Hooks in the same pack do run automatically.

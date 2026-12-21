@@ -149,6 +149,84 @@ fn tree_probe_value() -> Int {
     return result;
 }
 
+fn side_effect_probe_value(n: Int) -> Int {
+    set_global_score("side_effect_marker", n);
+    let acc = 0;
+    let i = 0;
+    while i < n {
+        i = i + 1;
+        if i == 3 {
+            return acc + 10;
+        };
+        acc = acc + i;
+    };
+    return acc;
+}
+
+fn void_probe(mode: Int) {
+    if mode == 1 {
+        set_global_score("void_branch_marker", 1);
+        return;
+    };
+    set_global_score("void_branch_marker", 2);
+}
+
+fn point_shift_probe(p: ProbePoint, dx: Int, dy: Int) -> ProbePoint {
+    p.x = p.x + dx;
+    p.y = p.y + dy;
+    return p;
+}
+
+fn point_shift_template_probe(p: ProbePoint, dx: const Int) -> ProbePoint {
+    return ProbePoint { x: p.x + dx, y: p.y };
+}
+
+fn sum_array_probe(values: Array<Int>) -> Int {
+    let total = 0;
+    let i = 0;
+    while i < values.len() {
+        total = total + values[i];
+        i = i + 1;
+    };
+    return total;
+}
+
+fn append_array_probe(values: Array<Int>, extra: Int) -> Array<Int> {
+    return values.push(extra);
+}
+
+fn bool_probe(flag: Bool, threshold: Int) -> Bool {
+    return !flag && threshold > 2;
+}
+
+fn tree_bump_probe(node: ProbeTree) -> ProbeTree {
+    node.value = node.value + 1;
+    return node;
+}
+
+fn unified_probe_value() -> Int {
+    let early = side_effect_probe_value(5);
+    void_probe(1);
+    let point = ProbePoint { x: 2, y: 3 };
+    let shifted = point_shift_probe(point, 4, 5);
+    let shifted_more = point_shift_template_probe(shifted, 1);
+    let struct_ok = point.x == 2 && point.y == 3 && shifted.x == 6 && shifted.y == 8 && shifted_more.x == 7 && shifted_more.y == 8;
+    let base: Array<Int> = [1, 2, 3];
+    let extended = append_array_probe(base, 4);
+    let total = sum_array_probe(extended);
+    let array_ok = base.len() == 3 && base[2] == 3 && extended.len() == 4 && extended[3] == 4 && total == 10;
+    let leaf = ProbeTree { children: [], value: 2 };
+    let root = ProbeTree { children: [leaf, leaf], value: 5 };
+    let bumped = tree_bump_probe(root);
+    let tree_ok = root.value == 5 && root.children[0].value == 2 && bumped.value == 6 && bumped.children.len() == 2;
+    let bool_ok = bool_probe(false, 3) && !bool_probe(true, 5);
+    let result = 0;
+    if early == 13 && struct_ok && array_ok && tree_ok && bool_ok {
+        result = early * 10 + shifted_more.x + total * 10 + bumped.value;
+    };
+    return result;
+}
+
 fn main() {
     raw {
         scoreboard objectives add bsc.probe dummy;
@@ -207,5 +285,12 @@ fn main() {
     };
     raw {
         execute store result score #compile_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.compile_probe_result;
+    };
+    let unified_computed = unified_probe_value();
+    set_global_score("unified_probe_result", unified_computed);
+    raw {
+        execute store result score #unified_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.unified_probe_result;
+        execute store result score #side_marker bsc.probe run scoreboard players get #__bs_global bs.probe.g.side_effect_marker;
+        execute store result score #void_marker bsc.probe run scoreboard players get #__bs_global bs.probe.g.void_branch_marker;
     };
 }

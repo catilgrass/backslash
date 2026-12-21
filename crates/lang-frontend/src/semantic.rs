@@ -154,10 +154,12 @@ pub struct AnalyzedFunction {
     pub local_count: u32,
     /// Number of leading local slots that are function parameters.
     pub parameter_count: u32,
+    /// Runtime types of the leading parameter local slots in source order.
+    pub parameter_types: Vec<CheckedType>,
     /// Number of runtime anchor slots allocated for this function.
     pub anchor_count: u32,
-    /// Whether the function returns an Int through the result slot.
-    pub returns_int: bool,
+    /// Runtime return type, or `None` for a function without a return value.
+    pub return_type: Option<CheckedType>,
     /// Span of the declaration.
     pub span: Span,
 }
@@ -280,7 +282,7 @@ pub enum AnalyzedStmt {
         /// Source span.
         span: Span,
     },
-    /// Call another runtime function.
+    /// Call another function with runtime value arguments.
     Call {
         /// Callee function name.
         function: String,
@@ -288,8 +290,8 @@ pub enum AnalyzedStmt {
         namespace: String,
         /// Public output name of the callee when the callee is public.
         public_name: Option<String>,
-        /// Checked integer arguments in source order.
-        arguments: Vec<AnalyzedIntExpr>,
+        /// Checked arguments in source order.
+        arguments: Vec<AnalyzedValueExpr>,
         /// Source span.
         span: Span,
     },
@@ -373,10 +375,10 @@ pub enum AnalyzedStmt {
         /// Source span.
         span: Span,
     },
-    /// Return a value from a pure Int function.
+    /// Return from the current function, optionally with a value.
     Return {
-        /// Checked return expression.
-        value: AnalyzedIntExpr,
+        /// Checked return expression, absent for `return;`.
+        value: Option<AnalyzedValueExpr>,
         /// Source span.
         span: Span,
     },
@@ -500,6 +502,19 @@ pub enum AnalyzedStructExpr {
         /// Runtime integer index.
         index: Box<AnalyzedIntExpr>,
     },
+    /// A function call returning a struct value.
+    Call {
+        /// Callee function name.
+        function: String,
+        /// Namespace that owns the callee's static frame and function file.
+        namespace: String,
+        /// Public output name of the callee when the callee is public.
+        public_name: Option<String>,
+        /// Checked arguments in source order.
+        arguments: Vec<AnalyzedValueExpr>,
+        /// Source span of the call.
+        span: Span,
+    },
     /// A struct literal with fields in declaration order.
     Construct {
         /// Canonical struct type name.
@@ -527,6 +542,19 @@ pub enum AnalyzedArrayExpr {
         base: Box<Self>,
         /// Runtime integer index.
         index: Box<AnalyzedIntExpr>,
+    },
+    /// A function call returning an array value.
+    Call {
+        /// Callee function name.
+        function: String,
+        /// Namespace that owns the callee's static frame and function file.
+        namespace: String,
+        /// Public output name of the callee when the callee is public.
+        public_name: Option<String>,
+        /// Checked arguments in source order.
+        arguments: Vec<AnalyzedValueExpr>,
+        /// Source span of the call.
+        span: Span,
     },
     /// An array literal with elements in source order.
     Literal(Vec<AnalyzedValueExpr>),
@@ -736,7 +764,7 @@ pub enum AnalyzedIntExpr {
         /// Right operand.
         right: Box<Self>,
     },
-    /// Call a pure user function through the static result-slot ABI.
+    /// Call another function returning a scalar value.
     Call {
         /// Callee function name.
         function: String,
@@ -744,8 +772,8 @@ pub enum AnalyzedIntExpr {
         namespace: String,
         /// Public output name of the callee when the callee is public.
         public_name: Option<String>,
-        /// Checked integer arguments in source order.
-        arguments: Vec<Self>,
+        /// Checked runtime arguments in source order.
+        arguments: Vec<AnalyzedValueExpr>,
         /// Source span.
         span: Span,
     },
@@ -999,7 +1027,7 @@ struct Analyzer {
     variables: BTreeMap<String, LocalVariable>,
     next_local: u32,
     current_function: String,
-    returns_int: bool,
+    return_type: Option<CheckedType>,
     control_depth: usize,
     signatures: BTreeMap<String, FunctionSignature>,
     declared_functions: BTreeMap<String, bool>,
@@ -1025,17 +1053,25 @@ struct Analyzer {
     predicate_indices: BTreeMap<String, usize>,
 }
 
+/// A checked runtime value type.
 #[derive(Clone, Debug, Eq, PartialEq)]
-enum CheckedType {
+pub enum CheckedType {
+    /// Runtime 32-bit integer.
     Int,
+    /// Runtime boolean.
     Bool,
+    /// A declared unit enum type identified by its canonical name.
     Enum(String),
+    /// A declared struct type identified by its canonical name.
     Struct(String),
+    /// A runtime array with the given element type.
     Array(Box<Self>),
 }
 
 impl CheckedType {
-    fn display(&self) -> String {
+    /// Returns the source spelling of this type.
+    #[must_use]
+    pub fn display(&self) -> String {
         match self {
             Self::Int => "Int".to_owned(),
             Self::Bool => "Bool".to_owned(),
@@ -1055,6 +1091,12 @@ impl CheckedType {
             Self::Struct(name) => Some(name.as_str()),
             _ => None,
         }
+    }
+
+    /// Returns whether this type is represented by one scalar scoreboard value.
+    #[must_use]
+    pub const fn is_scalar(&self) -> bool {
+        matches!(self, Self::Int | Self::Bool | Self::Enum(_))
     }
 }
 
@@ -1132,15 +1174,26 @@ enum StructAccess {
 
 #[derive(Clone, Debug)]
 struct FunctionSignature {
-    parameter_types: Vec<ParamType>,
-    returns_int: bool,
+    parameter_types: Vec<SignatureParameter>,
+    return_type: Option<CheckedType>,
     template: bool,
     namespace: String,
     public_name: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+enum SignatureParameter {
+    Runtime(CheckedType),
+    Selector,
+    Text,
+    ConstInt,
+}
+
 enum TemplateArgument {
-    RuntimeInt(AnalyzedIntExpr),
+    RuntimeValue {
+        value: AnalyzedValueExpr,
+        ty: CheckedType,
+    },
     ConstInt(i32),
     Selector(String),
     Text(String),
@@ -1156,7 +1209,62 @@ struct TemplateCall {
     function: String,
     namespace: String,
     public_name: Option<String>,
-    arguments: Vec<AnalyzedIntExpr>,
+    arguments: Vec<AnalyzedValueExpr>,
+}
+
+fn statements_always_return(statements: &[AnalyzedStmt]) -> bool {
+    for statement in statements {
+        match statement {
+            AnalyzedStmt::Return { .. } => return true,
+            AnalyzedStmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } if !else_branch.is_empty()
+                && statements_always_return(then_branch)
+                && statements_always_return(else_branch) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+const fn call_value_expression(
+    function: String,
+    namespace: String,
+    public_name: Option<String>,
+    arguments: Vec<AnalyzedValueExpr>,
+    return_type: &CheckedType,
+    span: Span,
+) -> AnalyzedValueExpr {
+    match return_type {
+        CheckedType::Int | CheckedType::Bool | CheckedType::Enum(_) => {
+            AnalyzedValueExpr::Scalar(AnalyzedIntExpr::Call {
+                function,
+                namespace,
+                public_name,
+                arguments,
+                span,
+            })
+        }
+        CheckedType::Struct(_) => AnalyzedValueExpr::Struct(AnalyzedStructExpr::Call {
+            function,
+            namespace,
+            public_name,
+            arguments,
+            span,
+        }),
+        CheckedType::Array(_) => AnalyzedValueExpr::Array(AnalyzedArrayExpr::Call {
+            function,
+            namespace,
+            public_name,
+            arguments,
+            span,
+        }),
+    }
 }
 
 fn function_is_template(function: &FnDecl) -> bool {
@@ -1241,7 +1349,7 @@ impl<'a> TemplateBodyScan<'a> {
             }
             Stmt::Return(statement) => {
                 if let Some(value) = &statement.value {
-                    self.scan_int_expr(value);
+                    self.scan_value_expr(value);
                 }
             }
             Stmt::State(declaration) => self.scan_int_expr(&declaration.value),
@@ -1315,6 +1423,7 @@ impl<'a> TemplateBodyScan<'a> {
     fn scan_call_arg(&mut self, argument: &CallArg) {
         match &argument.value {
             CallArgValue::Int(expression) => self.scan_int_expr(expression),
+            CallArgValue::Bool(condition) => self.scan_condition(condition),
             CallArgValue::TextExpr(expression) => self.scan_text_expr(expression),
             CallArgValue::Selector(_)
             | CallArgValue::Text(_)
@@ -1633,7 +1742,7 @@ impl Analyzer {
             variables: BTreeMap::new(),
             next_local: 0,
             current_function: String::new(),
-            returns_int: false,
+            return_type: None,
             control_depth: 0,
             signatures: BTreeMap::new(),
             declared_functions: BTreeMap::new(),
@@ -1685,27 +1794,11 @@ impl Analyzer {
         }
         let declared = self.collect_functions(&program.functions, program.namespace.as_ref());
         self.declared_functions = declared.clone();
-        self.signatures = program
-            .functions
-            .iter()
-            .filter(|function| declared.contains_key(&function.name.text))
-            .map(|function| {
-                (
-                    function.name.text.clone(),
-                    FunctionSignature {
-                        parameter_types: function.params.iter().map(|param| param.ty).collect(),
-                        returns_int: function.return_type == ValueType::Int,
-                        template: function_is_template(function),
-                        namespace: canonical_namespace(&function.name.text, &root_namespace),
-                        public_name: public_output_name(&function.name.text, function.public),
-                    },
-                )
-            })
-            .collect();
         self.register_top_constants(&program.constants, &declared);
         self.collect_enums(&program.enums);
         self.collect_structs(&program.structs);
         self.resolve_top_constants();
+        self.signatures = self.build_signatures(&program.functions, &declared, &root_namespace);
         self.collect_templates(&program.functions, &declared);
         let mut functions = Vec::new();
         for function in &program.functions {
@@ -1733,9 +1826,14 @@ impl Analyzer {
             if let Some(function_imports) = function_imports {
                 self.imports = function_imports;
             }
-            self.returns_int = function.return_type == ValueType::Int;
+            let Some(signature) = self.signatures.get(&function.name.text).cloned() else {
+                continue;
+            };
+            self.return_type.clone_from(&signature.return_type);
             self.control_depth = 0;
-            if function.name.text == "main" && (!function.params.is_empty() || self.returns_int) {
+            if function.name.text == "main"
+                && (!function.params.is_empty() || self.return_type.is_some())
+            {
                 self.error(
                     codes::INVALID_RETURN,
                     "type",
@@ -1743,23 +1841,29 @@ impl Analyzer {
                     "`main` must be `fn main()` returning Void with no parameters",
                 );
             }
-            self.bind_parameters(function, &declared);
+            self.bind_parameters(function, &signature, &declared);
             let statements = self.check_statements(&function.body.statements, &declared);
-            if self.returns_int
-                && !statements
-                    .iter()
-                    .any(|statement| matches!(statement, AnalyzedStmt::Return { .. }))
-            {
+            if self.return_type.is_some() && !statements_always_return(&statements) {
                 self.error(
                     codes::MISSING_RETURN,
                     "type",
                     function.name.span,
                     format!(
-                        "pure Int function `{}` needs a top-level return",
+                        "function `{}` must return a value on every path",
                         function.name.text
                     ),
                 );
             }
+            let parameter_types = signature
+                .parameter_types
+                .iter()
+                .filter_map(|parameter| match parameter {
+                    SignatureParameter::Runtime(ty) => Some(ty.clone()),
+                    SignatureParameter::Selector
+                    | SignatureParameter::Text
+                    | SignatureParameter::ConstInt => None,
+                })
+                .collect::<Vec<_>>();
             functions.push(AnalyzedFunction {
                 name: function.name.text.clone(),
                 namespace: self.namespace.clone(),
@@ -1767,9 +1871,10 @@ impl Analyzer {
                 public: function.public,
                 statements,
                 local_count: self.next_local,
-                parameter_count: u32::try_from(function.params.len()).unwrap_or(u32::MAX),
+                parameter_count: u32::try_from(parameter_types.len()).unwrap_or(u32::MAX),
+                parameter_types,
                 anchor_count: self.next_anchor,
-                returns_int: self.returns_int,
+                return_type: self.return_type.clone(),
                 span: function.span,
             });
         }
@@ -1805,6 +1910,51 @@ impl Analyzer {
             analyzed,
             diagnostics: std::mem::take(&mut self.diagnostics),
         }
+    }
+
+    fn build_signatures(
+        &mut self,
+        functions: &[FnDecl],
+        declared: &BTreeMap<String, bool>,
+        root_namespace: &str,
+    ) -> BTreeMap<String, FunctionSignature> {
+        let mut signatures = BTreeMap::new();
+        for function in functions {
+            if !declared.contains_key(&function.name.text) {
+                continue;
+            }
+            let mut parameter_types = Vec::with_capacity(function.params.len());
+            for parameter in &function.params {
+                let parameter_type = match &parameter.ty {
+                    ParamType::Selector => SignatureParameter::Selector,
+                    ParamType::Text => SignatureParameter::Text,
+                    ParamType::ConstInt => SignatureParameter::ConstInt,
+                    ParamType::Value(ty) => {
+                        SignatureParameter::Runtime(self.resolve_type_ref_or_placeholder(ty))
+                    }
+                };
+                parameter_types.push(parameter_type);
+            }
+            let return_type = match &function.return_type {
+                ValueType::Void => None,
+                ValueType::Value(ty) => Some(self.resolve_type_ref_or_placeholder(ty)),
+            };
+            signatures.insert(
+                function.name.text.clone(),
+                FunctionSignature {
+                    parameter_types,
+                    return_type,
+                    template: function_is_template(function),
+                    namespace: canonical_namespace(&function.name.text, root_namespace),
+                    public_name: public_output_name(&function.name.text, function.public),
+                },
+            );
+        }
+        signatures
+    }
+
+    fn resolve_type_ref_or_placeholder(&mut self, ty: &TypeRef) -> CheckedType {
+        self.resolve_type_ref(ty).unwrap_or(CheckedType::Int)
     }
 
     fn collect_templates(&mut self, functions: &[FnDecl], declared: &BTreeMap<String, bool>) {
@@ -2447,16 +2597,26 @@ impl Analyzer {
         }
     }
 
-    fn bind_parameters(&mut self, function: &FnDecl, declared: &BTreeMap<String, bool>) {
-        for parameter in &function.params {
-            if parameter.ty != ParamType::Int {
+    fn bind_parameters(
+        &mut self,
+        function: &FnDecl,
+        signature: &FunctionSignature,
+        declared: &BTreeMap<String, bool>,
+    ) {
+        for (index, parameter) in function.params.iter().enumerate() {
+            let parameter_type = if let Some(SignatureParameter::Runtime(ty)) =
+                signature.parameter_types.get(index)
+            {
+                ty.clone()
+            } else {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
                     parameter.span,
-                    "only `Int` parameters are supported",
+                    "compile-time parameter types require a template function",
                 );
-            }
+                CheckedType::Int
+            };
             let name = parameter.name.text.as_str();
             if !self.validate_variable_name(&parameter.name) {
                 continue;
@@ -2486,7 +2646,7 @@ impl Analyzer {
                 name.to_owned(),
                 LocalVariable {
                     slot,
-                    ty: CheckedType::Int,
+                    ty: parameter_type,
                 },
             );
         }
@@ -2554,28 +2714,10 @@ impl Analyzer {
                     }
                 }
                 Stmt::Raw(block) => {
-                    if self.returns_int {
-                        self.error(
-                            codes::PURITY_VIOLATION,
-                            "type",
-                            block.span,
-                            "pure Int functions cannot contain raw blocks",
-                        );
-                    } else {
-                        checked.extend(self.check_raw_block(block));
-                    }
+                    checked.extend(self.check_raw_block(block));
                 }
                 Stmt::Proc(statement) => {
-                    if self.returns_int {
-                        self.error(
-                            codes::PURITY_VIOLATION,
-                            "type",
-                            statement.span,
-                            "pure Int functions cannot contain proc blocks",
-                        );
-                    } else {
-                        checked.push(Self::check_proc(statement));
-                    }
+                    checked.push(Self::check_proc(statement));
                 }
                 Stmt::State(declaration) => {
                     self.error(
@@ -2614,7 +2756,7 @@ impl Analyzer {
         let saved_next_local = self.next_local;
         let saved_next_anchor = self.next_anchor;
         let saved_current_function = self.current_function.clone();
-        let saved_returns_int = self.returns_int;
+        let saved_return_type = self.return_type.clone();
         let saved_control_depth = self.control_depth;
         let saved_in_execute_block = self.in_execute_block;
         let saved_hook_self_available = self.hook_self_available;
@@ -2628,7 +2770,7 @@ impl Analyzer {
         self.next_local = 0;
         self.next_anchor = 0;
         self.current_function.clone_from(&function_name);
-        self.returns_int = false;
+        self.return_type = None;
         self.control_depth = 0;
         self.in_execute_block = false;
         self.hook_self_available = event != "tick";
@@ -2671,7 +2813,7 @@ impl Analyzer {
         self.next_local = saved_next_local;
         self.next_anchor = saved_next_anchor;
         self.current_function = saved_current_function;
-        self.returns_int = saved_returns_int;
+        self.return_type = saved_return_type;
         self.control_depth = saved_control_depth;
         self.in_execute_block = saved_in_execute_block;
         self.hook_self_available = saved_hook_self_available;
@@ -3090,38 +3232,60 @@ impl Analyzer {
     }
 
     fn check_return(&mut self, statement: &ReturnStmt) -> Option<AnalyzedStmt> {
-        if !self.returns_int {
+        if self.in_execute_block {
             self.error(
                 codes::INVALID_RETURN,
                 "type",
                 statement.span,
-                "`return` is only supported in pure Int functions; Void procedures fall through",
+                "`return` cannot leave an execute block",
             );
             return None;
         }
-        if self.control_depth > 0 {
-            self.error(
-                codes::UNSUPPORTED,
-                "semantic",
-                statement.span,
-                "`return` inside if or while is not supported yet",
-            );
-            return None;
+        match (&statement.value, self.return_type.clone()) {
+            (None, None) => Some(AnalyzedStmt::Return {
+                value: None,
+                span: statement.span,
+            }),
+            (Some(_), None) => {
+                self.error(
+                    codes::INVALID_RETURN,
+                    "type",
+                    statement.span,
+                    "a `Void` function cannot return a value",
+                );
+                None
+            }
+            (None, Some(ty)) => {
+                self.error(
+                    codes::INVALID_RETURN,
+                    "type",
+                    statement.span,
+                    format!("function must return a value of type `{}`", ty.display()),
+                );
+                None
+            }
+            (Some(expression), Some(expected)) => {
+                let (value, actual) =
+                    self.analyze_value_expr_with_expected(expression, Some(&expected))?;
+                if actual != expected {
+                    self.error(
+                        codes::INVALID_RETURN,
+                        "type",
+                        statement.span,
+                        format!(
+                            "function returns `{}`, found `{}`",
+                            expected.display(),
+                            actual.display()
+                        ),
+                    );
+                    return None;
+                }
+                Some(AnalyzedStmt::Return {
+                    value: Some(value),
+                    span: statement.span,
+                })
+            }
         }
-        let Some(expression) = &statement.value else {
-            self.error(
-                codes::INVALID_RETURN,
-                "type",
-                statement.span,
-                "a pure Int function must return an Int value",
-            );
-            return None;
-        };
-        let value = self.analyze_int_runtime_expr(expression)?;
-        Some(AnalyzedStmt::Return {
-            value,
-            span: statement.span,
-        })
     }
 
     #[allow(clippy::too_many_lines)]
@@ -3130,15 +3294,6 @@ impl Analyzer {
         statement: &ExecuteStmt,
         declared: &BTreeMap<String, bool>,
     ) -> Option<AnalyzedStmt> {
-        if self.returns_int {
-            self.error(
-                codes::PURITY_VIOLATION,
-                "type",
-                statement.span,
-                "pure Int functions cannot contain execute blocks",
-            );
-            return None;
-        }
         let selector = match &statement.selector {
             Some(value) => Some(self.resolve_selector(value)?),
             None => None,
@@ -3300,7 +3455,7 @@ impl Analyzer {
         let saved_next_local = self.next_local;
         let saved_next_anchor = self.next_anchor;
         let saved_current_function = self.current_function.clone();
-        let saved_returns_int = self.returns_int;
+        let saved_return_type = self.return_type.clone();
         let saved_control_depth = self.control_depth;
         let saved_in_execute_block = self.in_execute_block;
         self.variables.clear();
@@ -3308,7 +3463,7 @@ impl Analyzer {
         self.next_local = 0;
         self.next_anchor = 0;
         self.current_function.clone_from(&function);
-        self.returns_int = false;
+        self.return_type = None;
         self.control_depth = 0;
         self.in_execute_block = true;
         let body = self.check_statements(&statement.body.statements, declared);
@@ -3322,8 +3477,9 @@ impl Analyzer {
             statements: body,
             local_count,
             parameter_count: 0,
+            parameter_types: Vec::new(),
             anchor_count,
-            returns_int: false,
+            return_type: None,
             span: statement.span,
         });
         self.variables = saved_variables;
@@ -3335,7 +3491,7 @@ impl Analyzer {
         self.next_local = saved_next_local;
         self.next_anchor = saved_next_anchor;
         self.current_function = saved_current_function;
-        self.returns_int = saved_returns_int;
+        self.return_type = saved_return_type;
         self.control_depth = saved_control_depth;
         self.in_execute_block = saved_in_execute_block;
         Some(AnalyzedStmt::Execute {
@@ -4414,9 +4570,10 @@ impl Analyzer {
                     CheckedType::Int,
                 ))
             }
-            IntExpr::Call { callee, args, span } => self
-                .analyze_int_call(callee, args, *span)
-                .map(|value| (value, CheckedType::Int)),
+            IntExpr::Call { callee, args, span } => {
+                let (value, ty) = self.analyze_call_expression(callee, args, *span)?;
+                self.expect_scalar_value(value, ty, *span)
+            }
         }
     }
 
@@ -5364,6 +5521,9 @@ impl Analyzer {
                 args,
                 ..
             } => self.analyze_method_value(receiver, method, args),
+            IntExpr::Call { callee, args, span } => {
+                self.analyze_call_expression(callee, args, *span)
+            }
             IntExpr::Constant(path) if path.segments.len() >= 2 => {
                 if let Some(access) = self.resolve_struct_field_path(path) {
                     return match access {
@@ -5618,15 +5778,6 @@ impl Analyzer {
         statement: &LetStmt,
         args: &[CallArg],
     ) -> Option<AnalyzedStmt> {
-        if self.returns_int {
-            self.error(
-                codes::PURITY_VIOLATION,
-                "type",
-                statement.span,
-                "pure Int functions cannot spawn runtime anchors",
-            );
-            return None;
-        }
         if args.len() != 3 {
             self.error(
                 codes::INVALID_CALL,
@@ -5879,12 +6030,12 @@ impl Analyzer {
         Some(value)
     }
 
-    fn analyze_int_call(
+    fn analyze_call_expression(
         &mut self,
         callee: &Path,
         args: &[CallArg],
         span: Span,
-    ) -> Option<AnalyzedIntExpr> {
+    ) -> Option<(AnalyzedValueExpr, CheckedType)> {
         if callee.segments.len() != 1 {
             self.report_unresolved_call(callee);
             return None;
@@ -5903,27 +6054,46 @@ impl Analyzer {
             );
             return None;
         }
-        if !signature.returns_int {
+        let Some(return_type) = signature.return_type.clone() else {
             self.error(
                 codes::INVALID_CALL,
                 "type",
                 callee.span,
-                format!(
-                    "function `{name}` returns Void and cannot be used in an integer expression"
-                ),
+                format!("function `{name}` returns Void and cannot be used as a value"),
             );
             return None;
-        }
+        };
         if signature.template {
             let call = self.instantiate_template(name, &signature, args, span)?;
-            return Some(AnalyzedIntExpr::Call {
-                function: call.function,
-                namespace: call.namespace,
-                public_name: call.public_name,
-                arguments: call.arguments,
+            let value = call_value_expression(
+                call.function,
+                call.namespace,
+                call.public_name,
+                call.arguments,
+                &return_type,
                 span,
-            });
+            );
+            return Some((value, return_type));
         }
+        let arguments = self.analyze_runtime_call_arguments(name, args, &signature, span)?;
+        let value = call_value_expression(
+            name.to_owned(),
+            signature.namespace,
+            signature.public_name,
+            arguments,
+            &return_type,
+            span,
+        );
+        Some((value, return_type))
+    }
+
+    fn analyze_runtime_call_arguments(
+        &mut self,
+        name: &str,
+        args: &[CallArg],
+        signature: &FunctionSignature,
+        span: Span,
+    ) -> Option<Vec<AnalyzedValueExpr>> {
         if args.len() != signature.parameter_types.len() {
             self.error(
                 codes::INVALID_CALL,
@@ -5938,25 +6108,70 @@ impl Analyzer {
             return None;
         }
         let mut arguments = Vec::with_capacity(args.len());
-        for argument in args {
-            let CallArgValue::Int(expression) = &argument.value else {
+        for (index, (argument, parameter)) in
+            args.iter().zip(&signature.parameter_types).enumerate()
+        {
+            let SignatureParameter::Runtime(expected) = parameter else {
                 self.error(
                     codes::INVALID_ARGUMENT,
                     "type",
                     argument.span,
-                    "user function arguments must be integer expressions",
+                    format!(
+                        "function `{name}` parameter {} is compile-time and requires a template call",
+                        index + 1
+                    ),
                 );
                 return None;
             };
-            arguments.push(self.analyze_int_runtime_expr(expression)?);
+            arguments.push(self.analyze_call_argument(argument, expected, name, index)?);
         }
-        Some(AnalyzedIntExpr::Call {
-            function: name.to_owned(),
-            namespace: signature.namespace,
-            public_name: signature.public_name,
-            arguments,
-            span,
-        })
+        Some(arguments)
+    }
+
+    fn analyze_call_argument(
+        &mut self,
+        argument: &CallArg,
+        expected: &CheckedType,
+        callee: &str,
+        index: usize,
+    ) -> Option<AnalyzedValueExpr> {
+        let (value, actual) = match &argument.value {
+            CallArgValue::Int(expression) => {
+                self.analyze_value_int_expr(expression, Some(expected))?
+            }
+            CallArgValue::Bool(condition) => (
+                AnalyzedValueExpr::Scalar(self.analyze_bool_value(condition)?),
+                CheckedType::Bool,
+            ),
+            _ => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    format!(
+                        "argument {} to `{callee}` expects a runtime `{}` value",
+                        index + 1,
+                        expected.display()
+                    ),
+                );
+                return None;
+            }
+        };
+        if actual != *expected {
+            self.error(
+                codes::INVALID_ARGUMENT,
+                "type",
+                argument.span,
+                format!(
+                    "argument {} to `{callee}` expects `{}`, found `{}`",
+                    index + 1,
+                    expected.display(),
+                    actual.display()
+                ),
+            );
+            return None;
+        }
+        Some(value)
     }
 
     fn apply_binary(&mut self, op: IntOp, left: i32, right: i32, span: Span) -> Option<i32> {
@@ -6322,15 +6537,6 @@ impl Analyzer {
         caller: &str,
         declared: &BTreeMap<String, bool>,
     ) -> Option<AnalyzedStmt> {
-        if self.returns_int {
-            self.error(
-                codes::PURITY_VIOLATION,
-                "type",
-                statement.span,
-                "pure Int functions cannot contain command, procedure, or builtin calls",
-            );
-            return None;
-        }
         if let Some(builtin) = self.private_intrinsic(&statement.callee) {
             return self.check_builtin_call(statement, builtin);
         }
@@ -6372,18 +6578,6 @@ impl Analyzer {
                     self.report_unresolved_call(&statement.callee);
                     return None;
                 };
-                if signature.returns_int {
-                    self.error(
-                        codes::INVALID_CALL,
-                        "type",
-                        statement.span,
-                        format!(
-                            "pure Int function `{}` cannot be called as a statement",
-                            target.text
-                        ),
-                    );
-                    return None;
-                }
                 if signature.template {
                     let call = self.instantiate_template(
                         &target.text,
@@ -6399,33 +6593,12 @@ impl Analyzer {
                         span: statement.span,
                     });
                 }
-                if statement.args.len() != signature.parameter_types.len() {
-                    self.error(
-                        codes::INVALID_CALL,
-                        "type",
-                        statement.span,
-                        format!(
-                            "function `{}` expects {} argument(s), found {}",
-                            target.text,
-                            signature.parameter_types.len(),
-                            statement.args.len()
-                        ),
-                    );
-                    return None;
-                }
-                let mut arguments = Vec::with_capacity(statement.args.len());
-                for argument in &statement.args {
-                    let CallArgValue::Int(expression) = &argument.value else {
-                        self.error(
-                            codes::INVALID_ARGUMENT,
-                            "type",
-                            argument.span,
-                            "user function arguments must be integer expressions",
-                        );
-                        return None;
-                    };
-                    arguments.push(self.analyze_int_runtime_expr(expression)?);
-                }
+                let arguments = self.analyze_runtime_call_arguments(
+                    &target.text,
+                    &statement.args,
+                    &signature,
+                    statement.span,
+                )?;
                 return Some(AnalyzedStmt::Call {
                     function: target.text.clone(),
                     namespace: signature.namespace,
@@ -6483,21 +6656,14 @@ impl Analyzer {
                 .get(index)
                 .map_or("?", |parameter| parameter.name.text.as_str());
             let value = match parameter_type {
-                ParamType::Int => {
-                    let CallArgValue::Int(expression) = &argument.value else {
-                        self.error(
-                            codes::INVALID_ARGUMENT,
-                            "type",
-                            argument.span,
-                            format!(
-                                "template `{name}` parameter `{parameter_name}` expects a runtime Int argument"
-                            ),
-                        );
-                        return None;
-                    };
-                    TemplateArgument::RuntimeInt(self.analyze_int_runtime_expr(expression)?)
+                SignatureParameter::Runtime(ty) => {
+                    let value = self.analyze_call_argument(argument, ty, name, index)?;
+                    TemplateArgument::RuntimeValue {
+                        value,
+                        ty: ty.clone(),
+                    }
                 }
-                ParamType::ConstInt => {
+                SignatureParameter::ConstInt => {
                     let CallArgValue::Int(expression) = &argument.value else {
                         self.error(
                             codes::INVALID_ARGUMENT,
@@ -6511,12 +6677,10 @@ impl Analyzer {
                     };
                     TemplateArgument::ConstInt(self.evaluate(expression)?)
                 }
-                ParamType::Selector => TemplateArgument::Selector(self.resolve_template_selector(
-                    name,
-                    parameter_name,
-                    argument,
-                )?),
-                ParamType::Text => TemplateArgument::Text(self.resolve_template_text(
+                SignatureParameter::Selector => TemplateArgument::Selector(
+                    self.resolve_template_selector(name, parameter_name, argument)?,
+                ),
+                SignatureParameter::Text => TemplateArgument::Text(self.resolve_template_text(
                     name,
                     parameter_name,
                     argument,
@@ -6567,7 +6731,7 @@ impl Analyzer {
         let saved_current_function = std::mem::take(&mut self.current_function);
         let saved_definition_namespace = std::mem::take(&mut self.definition_namespace);
         let specialization_namespace = self.namespace.clone();
-        let saved_returns_int = self.returns_int;
+        let saved_return_type = self.return_type.clone();
         let saved_control_depth = self.control_depth;
         let saved_in_execute_block = self.in_execute_block;
         let saved_hook_self_available = self.hook_self_available;
@@ -6577,13 +6741,14 @@ impl Analyzer {
         self.next_anchor = 0;
         self.current_function.clone_from(&specialization);
         self.definition_namespace.clone_from(&signature.namespace);
-        self.returns_int = signature.returns_int;
+        self.return_type.clone_from(&signature.return_type);
         self.control_depth = 0;
         self.in_execute_block = false;
         self.hook_self_available = false;
         self.template_stack.push(name.to_owned());
 
         let mut runtime_arguments = Vec::new();
+        let mut runtime_argument_types = Vec::new();
         let mut binding_failed = false;
         for (parameter, (value, binding)) in
             template.params.iter().zip(values.into_iter().zip(bindings))
@@ -6617,17 +6782,21 @@ impl Analyzer {
                 continue;
             }
             match value {
-                TemplateArgument::RuntimeInt(argument) => {
+                TemplateArgument::RuntimeValue {
+                    value: argument,
+                    ty,
+                } => {
                     let slot = self.next_local;
                     self.next_local += 1;
                     self.variables.insert(
                         parameter_name.to_owned(),
                         LocalVariable {
                             slot,
-                            ty: CheckedType::Int,
+                            ty: ty.clone(),
                         },
                     );
                     runtime_arguments.push(argument);
+                    runtime_argument_types.push(ty);
                 }
                 TemplateArgument::ConstInt(value) => {
                     self.local_constants.insert(
@@ -6647,16 +6816,12 @@ impl Analyzer {
                 .insert(parameter_name.to_owned(), binding);
         }
         let statements = self.check_statements(&template.body.statements, &declared);
-        if signature.returns_int
-            && !statements
-                .iter()
-                .any(|statement| matches!(statement, AnalyzedStmt::Return { .. }))
-        {
+        if signature.return_type.is_some() && !statements_always_return(&statements) {
             self.error(
                 codes::MISSING_RETURN,
                 "type",
                 template.name.span,
-                format!("pure Int function `{name}` needs a top-level return"),
+                format!("function `{name}` must return a value on every path"),
             );
         }
         let local_count = self.next_local;
@@ -6673,8 +6838,9 @@ impl Analyzer {
                 statements,
                 local_count,
                 parameter_count: u32::try_from(runtime_arguments.len()).unwrap_or(u32::MAX),
+                parameter_types: runtime_argument_types,
                 anchor_count,
-                returns_int: signature.returns_int,
+                return_type: signature.return_type.clone(),
                 span: template.span,
             })
         };
@@ -6690,7 +6856,7 @@ impl Analyzer {
         self.next_anchor = saved_next_anchor;
         self.current_function = saved_current_function;
         self.definition_namespace = saved_definition_namespace;
-        self.returns_int = saved_returns_int;
+        self.return_type = saved_return_type;
         self.control_depth = saved_control_depth;
         self.in_execute_block = saved_in_execute_block;
         self.hook_self_available = saved_hook_self_available;
@@ -6914,6 +7080,15 @@ impl Analyzer {
                 let value = self.evaluate(expression)?;
                 Some(value.to_string())
             }
+            CallArgValue::Bool(_) => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    "Boolean expressions cannot be embedded in a Minecraft command argument",
+                );
+                None
+            }
         }
     }
 
@@ -7061,6 +7236,7 @@ impl Analyzer {
             CallArgValue::Text(_)
             | CallArgValue::TextExpr(_)
             | CallArgValue::Int(_)
+            | CallArgValue::Bool(_)
             | CallArgValue::Nbt(_) => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -7092,6 +7268,7 @@ impl Analyzer {
             CallArgValue::Selector(_)
             | CallArgValue::Select(_)
             | CallArgValue::Int(_)
+            | CallArgValue::Bool(_)
             | CallArgValue::Nbt(_)
             | CallArgValue::SelfValue => {
                 self.error(
@@ -7150,6 +7327,7 @@ impl Analyzer {
             CallArgValue::Text(_)
             | CallArgValue::TextExpr(_)
             | CallArgValue::Int(_)
+            | CallArgValue::Bool(_)
             | CallArgValue::Nbt(_) => {
                 self.error(
                     codes::INVALID_ARGUMENT,
@@ -7190,6 +7368,7 @@ impl Analyzer {
             CallArgValue::Selector(_)
             | CallArgValue::Select(_)
             | CallArgValue::Int(_)
+            | CallArgValue::Bool(_)
             | CallArgValue::Nbt(_)
             | CallArgValue::SelfValue => {
                 self.error(
@@ -7803,6 +7982,15 @@ impl Analyzer {
                     "type",
                     argument.span,
                     "NBT values cannot be interpolated into raw commands",
+                );
+                None
+            }
+            CallArgValue::Bool(_) => {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    "Boolean expressions cannot be interpolated into raw commands",
                 );
                 None
             }
@@ -8885,15 +9073,19 @@ fn collect_statement_calls(caller: &str, statements: &[AnalyzedStmt], calls: &mu
                     callee: function.clone(),
                     span: *span,
                 });
-                collect_expression_calls(caller, arguments, calls);
+                collect_value_calls(caller, arguments, calls);
             }
             AnalyzedStmt::Let { value, .. }
             | AnalyzedStmt::Assign { value, .. }
-            | AnalyzedStmt::Return { value, .. }
             | AnalyzedStmt::SetLocationScore { value, .. }
             | AnalyzedStmt::SetEntityScore { value, .. }
             | AnalyzedStmt::SetGlobalScore { value, .. } => {
                 collect_expression_call(caller, value, calls);
+            }
+            AnalyzedStmt::Return { value, .. } => {
+                if let Some(value) = value {
+                    collect_value_call(caller, value, calls);
+                }
             }
             AnalyzedStmt::LetValue { value, .. }
             | AnalyzedStmt::AssignValue { value, .. }
@@ -8955,13 +9147,9 @@ fn collect_condition_calls(caller: &str, condition: &AnalyzedCondition, calls: &
     }
 }
 
-fn collect_expression_calls(
-    caller: &str,
-    expressions: &[AnalyzedIntExpr],
-    calls: &mut Vec<CallEdge>,
-) {
-    for expression in expressions {
-        collect_expression_call(caller, expression, calls);
+fn collect_value_calls(caller: &str, values: &[AnalyzedValueExpr], calls: &mut Vec<CallEdge>) {
+    for value in values {
+        collect_value_call(caller, value, calls);
     }
 }
 
@@ -9022,7 +9210,7 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
                 callee: function.clone(),
                 span: *span,
             });
-            collect_expression_calls(caller, arguments, calls);
+            collect_value_calls(caller, arguments, calls);
         }
     }
 }
@@ -9042,6 +9230,19 @@ fn collect_struct_call(caller: &str, expression: &AnalyzedStructExpr, calls: &mu
         AnalyzedStructExpr::ArrayElement { base, index } => {
             collect_array_call(caller, base, calls);
             collect_expression_call(caller, index, calls);
+        }
+        AnalyzedStructExpr::Call {
+            function,
+            arguments,
+            span,
+            ..
+        } => {
+            calls.push(CallEdge {
+                caller: caller.to_owned(),
+                callee: function.clone(),
+                span: *span,
+            });
+            collect_value_calls(caller, arguments, calls);
         }
         AnalyzedStructExpr::Construct { fields, .. } => {
             for field in fields {
@@ -9071,6 +9272,19 @@ fn collect_array_call(caller: &str, expression: &AnalyzedArrayExpr, calls: &mut 
         AnalyzedArrayExpr::Concat { left, right } => {
             collect_array_call(caller, left, calls);
             collect_array_call(caller, right, calls);
+        }
+        AnalyzedArrayExpr::Call {
+            function,
+            arguments,
+            span,
+            ..
+        } => {
+            calls.push(CallEdge {
+                caller: caller.to_owned(),
+                callee: function.clone(),
+                span: *span,
+            });
+            collect_value_calls(caller, arguments, calls);
         }
     }
 }

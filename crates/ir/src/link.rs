@@ -103,6 +103,7 @@ fn validate_bundle_calls(programs: &[Program]) -> Result<(), ValidationError> {
                     if let Operation::Call {
                         function: callee,
                         namespace,
+                        arguments,
                         ..
                     } = operation
                     {
@@ -113,8 +114,16 @@ fn validate_bundle_calls(programs: &[Program]) -> Result<(), ValidationError> {
                             &targets,
                             &function.name,
                         )?;
+                        for argument in arguments {
+                            validate_value_call_targets(
+                                argument,
+                                program.namespace.as_str(),
+                                &targets,
+                                &function.name,
+                            )?;
+                        }
                     }
-                    for expression in operation_expressions(operation) {
+                    for expression in operation_scalar_expressions(operation) {
                         validate_expression_call_targets(
                             expression,
                             program.namespace.as_str(),
@@ -122,10 +131,26 @@ fn validate_bundle_calls(programs: &[Program]) -> Result<(), ValidationError> {
                             &function.name,
                         )?;
                     }
+                    for value in operation_value_expressions(operation) {
+                        validate_value_call_targets(
+                            value,
+                            program.namespace.as_str(),
+                            &targets,
+                            &function.name,
+                        )?;
+                    }
                 }
-                for expression in block_expressions(&block.terminator) {
+                for expression in block_scalar_expressions(&block.terminator) {
                     validate_expression_call_targets(
                         expression,
+                        program.namespace.as_str(),
+                        &targets,
+                        &function.name,
+                    )?;
+                }
+                if let Terminator::ReturnValue { value } = &block.terminator {
+                    validate_value_call_targets(
+                        value,
                         program.namespace.as_str(),
                         &targets,
                         &function.name,
@@ -152,7 +177,7 @@ fn validate_expression_call_targets(
         } => {
             validate_call_target(namespace, function, current_namespace, targets, caller)?;
             for argument in arguments {
-                validate_expression_call_targets(argument, current_namespace, targets, caller)?;
+                validate_value_call_targets(argument, current_namespace, targets, caller)?;
             }
         }
         AnalyzedIntExpr::Neg(inner)
@@ -211,6 +236,18 @@ fn validate_struct_call_targets(
             }
             Ok(())
         }
+        AnalyzedStructExpr::Call {
+            function,
+            namespace,
+            arguments,
+            ..
+        } => {
+            validate_call_target(namespace, function, current_namespace, targets, caller)?;
+            for argument in arguments {
+                validate_value_call_targets(argument, current_namespace, targets, caller)?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -242,6 +279,18 @@ fn validate_array_call_targets(
         AnalyzedArrayExpr::Concat { left, right } => {
             validate_array_call_targets(left, current_namespace, targets, caller)?;
             validate_array_call_targets(right, current_namespace, targets, caller)
+        }
+        AnalyzedArrayExpr::Call {
+            function,
+            namespace,
+            arguments,
+            ..
+        } => {
+            validate_call_target(namespace, function, current_namespace, targets, caller)?;
+            for argument in arguments {
+                validate_value_call_targets(argument, current_namespace, targets, caller)?;
+            }
+            Ok(())
         }
     }
 }
@@ -455,7 +504,7 @@ fn rewrite_calls(function: &mut Function, names: &BTreeMap<String, String>) {
                         *public_name = None;
                     }
                     for argument in arguments {
-                        rewrite_expression_calls(argument, names);
+                        rewrite_value_calls(argument, names);
                     }
                 }
                 Operation::ExecuteBlock { function, .. }
@@ -507,7 +556,7 @@ fn rewrite_expression_calls(expression: &mut AnalyzedIntExpr, names: &BTreeMap<S
                 *public_name = None;
             }
             for argument in arguments {
-                rewrite_expression_calls(argument, names);
+                rewrite_value_calls(argument, names);
             }
         }
         AnalyzedIntExpr::Neg(inner)
@@ -561,6 +610,22 @@ fn rewrite_struct_calls(expression: &mut AnalyzedStructExpr, names: &BTreeMap<St
                 rewrite_value_calls(&mut field.value, names);
             }
         }
+        AnalyzedStructExpr::Call {
+            function,
+            namespace,
+            public_name,
+            arguments,
+            ..
+        } => {
+            if let Some(replacement) = names.get(function) {
+                *function = replacement.clone();
+                namespace.clear();
+                *public_name = None;
+            }
+            for argument in arguments {
+                rewrite_value_calls(argument, names);
+            }
+        }
     }
 }
 
@@ -585,6 +650,22 @@ fn rewrite_array_calls(expression: &mut AnalyzedArrayExpr, names: &BTreeMap<Stri
             rewrite_array_calls(left, names);
             rewrite_array_calls(right, names);
         }
+        AnalyzedArrayExpr::Call {
+            function,
+            namespace,
+            public_name,
+            arguments,
+            ..
+        } => {
+            if let Some(replacement) = names.get(function) {
+                *function = replacement.clone();
+                namespace.clear();
+                *public_name = None;
+            }
+            for argument in arguments {
+                rewrite_value_calls(argument, names);
+            }
+        }
     }
 }
 
@@ -593,7 +674,7 @@ fn rewrite_terminator_calls(terminator: &mut Terminator, names: &BTreeMap<String
         Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
             rewrite_condition_calls(condition, names);
         }
-        Terminator::ReturnValue { value } => rewrite_expression_calls(value, names),
+        Terminator::ReturnValue { value } => rewrite_value_calls(value, names),
         Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => {}
     }
 }
@@ -700,21 +781,57 @@ fn collect_calls(function: &Function) -> BTreeSet<String> {
     for block in &function.blocks {
         for operation in &block.operations {
             match operation {
-                Operation::Call { function, .. }
-                | Operation::ExecuteBlock { function, .. }
+                Operation::Call {
+                    function,
+                    arguments,
+                    ..
+                } => {
+                    calls.insert(function.clone());
+                    for argument in arguments {
+                        collect_value_calls(argument, &mut calls);
+                    }
+                }
+                Operation::ExecuteBlock { function, .. }
                 | Operation::ExecuteAtNearestBlock { function, .. }
                 | Operation::ExecuteAtEachBlock { function, .. }
                 | Operation::ExecuteAtTargetBlock { function, .. } => {
                     calls.insert(function.clone());
                 }
+                Operation::TellrawParts { parts, .. } | Operation::Actionbar { parts, .. } => {
+                    for part in parts {
+                        if let AnalyzedTextPart::Score(expression) = part {
+                            collect_expression_calls(expression, &mut calls);
+                        }
+                    }
+                }
+                Operation::SetLocationScore { value, .. }
+                | Operation::SetEntityScore { value, .. }
+                | Operation::SetGlobalScore { value, .. }
+                | Operation::Let { value, .. }
+                | Operation::Assign { value, .. } => {
+                    collect_expression_calls(value, &mut calls);
+                }
+                Operation::LetValue { value, .. }
+                | Operation::AssignValue { value, .. }
+                | Operation::SetField { value, .. } => {
+                    collect_value_calls(value, &mut calls);
+                }
+                Operation::SetIndex { index, value, .. } => {
+                    collect_expression_calls(index, &mut calls);
+                    collect_value_calls(value, &mut calls);
+                }
                 _ => {}
             }
-            for expression in operation_expressions(operation) {
-                collect_expression_calls(expression, &mut calls);
-            }
         }
-        for expression in block_expressions(&block.terminator) {
-            collect_expression_calls(expression, &mut calls);
+        match &block.terminator {
+            Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
+                if let AnalyzedCondition::Compare { left, right, .. } = condition {
+                    collect_expression_calls(left, &mut calls);
+                    collect_expression_calls(right, &mut calls);
+                }
+            }
+            Terminator::ReturnValue { value } => collect_value_calls(value, &mut calls),
+            Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => {}
         }
     }
     calls
@@ -729,7 +846,7 @@ fn collect_expression_calls(expression: &AnalyzedIntExpr, calls: &mut BTreeSet<S
         } => {
             calls.insert(function.clone());
             for argument in arguments {
-                collect_expression_calls(argument, calls);
+                collect_value_calls(argument, calls);
             }
         }
         AnalyzedIntExpr::Neg(inner)
@@ -783,6 +900,16 @@ fn collect_struct_calls(expression: &AnalyzedStructExpr, calls: &mut BTreeSet<St
                 collect_value_calls(&field.value, calls);
             }
         }
+        AnalyzedStructExpr::Call {
+            function,
+            arguments,
+            ..
+        } => {
+            calls.insert(function.clone());
+            for argument in arguments {
+                collect_value_calls(argument, calls);
+            }
+        }
     }
 }
 
@@ -807,6 +934,16 @@ fn collect_array_calls(expression: &AnalyzedArrayExpr, calls: &mut BTreeSet<Stri
             collect_array_calls(left, calls);
             collect_array_calls(right, calls);
         }
+        AnalyzedArrayExpr::Call {
+            function,
+            arguments,
+            ..
+        } => {
+            calls.insert(function.clone());
+            for argument in arguments {
+                collect_value_calls(argument, calls);
+            }
+        }
     }
 }
 
@@ -824,6 +961,11 @@ fn struct_expression_refs<'a>(
         AnalyzedStructExpr::Construct { fields, .. } => {
             for field in fields {
                 value_expression_refs(&field.value, expressions);
+            }
+        }
+        AnalyzedStructExpr::Call { arguments, .. } => {
+            for argument in arguments {
+                value_expression_refs(argument, expressions);
             }
         }
     }
@@ -864,10 +1006,15 @@ fn array_expression_refs<'a>(
             array_expression_refs(left, expressions);
             array_expression_refs(right, expressions);
         }
+        AnalyzedArrayExpr::Call { arguments, .. } => {
+            for argument in arguments {
+                value_expression_refs(argument, expressions);
+            }
+        }
     }
 }
 
-fn operation_expressions(operation: &Operation) -> Vec<&AnalyzedIntExpr> {
+fn operation_scalar_expressions(operation: &Operation) -> Vec<&AnalyzedIntExpr> {
     match operation {
         Operation::TellrawParts { parts, .. } | Operation::Actionbar { parts, .. } => parts
             .iter()
@@ -881,24 +1028,31 @@ fn operation_expressions(operation: &Operation) -> Vec<&AnalyzedIntExpr> {
         | Operation::SetGlobalScore { value, .. }
         | Operation::Let { value, .. }
         | Operation::Assign { value, .. } => vec![value],
-        Operation::Call { arguments, .. } => arguments.iter().collect(),
-        Operation::LetValue { value, .. }
-        | Operation::AssignValue { value, .. }
-        | Operation::SetField { value, .. } => {
-            let mut expressions = Vec::new();
-            value_expression_refs(value, &mut expressions);
-            expressions
-        }
-        Operation::SetIndex { index, value, .. } => {
-            let mut expressions = vec![index];
-            value_expression_refs(value, &mut expressions);
-            expressions
-        }
+        Operation::SetIndex { index, .. } => vec![index],
         _ => Vec::new(),
     }
 }
 
-fn block_expressions(terminator: &Terminator) -> Vec<&AnalyzedIntExpr> {
+fn operation_value_expressions(operation: &Operation) -> Vec<&AnalyzedValueExpr> {
+    match operation {
+        Operation::Call { arguments, .. } => arguments.iter().collect(),
+        Operation::LetValue { value, .. }
+        | Operation::AssignValue { value, .. }
+        | Operation::SetField { value, .. }
+        | Operation::SetIndex { value, .. } => vec![value],
+        _ => Vec::new(),
+    }
+}
+
+fn operation_expressions(operation: &Operation) -> Vec<&AnalyzedIntExpr> {
+    let mut expressions = operation_scalar_expressions(operation);
+    for value in operation_value_expressions(operation) {
+        value_expression_refs(value, &mut expressions);
+    }
+    expressions
+}
+
+fn block_scalar_expressions(terminator: &Terminator) -> Vec<&AnalyzedIntExpr> {
     match terminator {
         Terminator::Branch {
             condition: AnalyzedCondition::Compare { left, right, .. },
@@ -908,9 +1062,16 @@ fn block_expressions(terminator: &Terminator) -> Vec<&AnalyzedIntExpr> {
             condition: AnalyzedCondition::Compare { left, right, .. },
             ..
         } => vec![left, right],
-        Terminator::ReturnValue { value } => vec![value],
         _ => Vec::new(),
     }
+}
+
+fn block_expressions(terminator: &Terminator) -> Vec<&AnalyzedIntExpr> {
+    let mut expressions = block_scalar_expressions(terminator);
+    if let Terminator::ReturnValue { value } = terminator {
+        value_expression_refs(value, &mut expressions);
+    }
+    expressions
 }
 
 #[derive(Default)]
@@ -992,7 +1153,7 @@ fn collect_expression_resources(expression: &AnalyzedIntExpr, used: &mut UsedRes
         }
         AnalyzedIntExpr::Call { arguments, .. } => {
             for argument in arguments {
-                collect_expression_resources(argument, used);
+                collect_value_resources(argument, used);
             }
         }
         _ => {}
@@ -1020,6 +1181,11 @@ fn collect_struct_resources(expression: &AnalyzedStructExpr, used: &mut UsedReso
                 collect_value_resources(&field.value, used);
             }
         }
+        AnalyzedStructExpr::Call { arguments, .. } => {
+            for argument in arguments {
+                collect_value_resources(argument, used);
+            }
+        }
     }
 }
 
@@ -1043,6 +1209,11 @@ fn collect_array_resources(expression: &AnalyzedArrayExpr, used: &mut UsedResour
         AnalyzedArrayExpr::Concat { left, right } => {
             collect_array_resources(left, used);
             collect_array_resources(right, used);
+        }
+        AnalyzedArrayExpr::Call { arguments, .. } => {
+            for argument in arguments {
+                collect_value_resources(argument, used);
+            }
         }
     }
 }
@@ -1138,7 +1309,7 @@ fn remap_operation_predicates(operation: &mut Operation, remap: &BTreeMap<usize,
         }
         Operation::Call { arguments, .. } => {
             for argument in arguments {
-                remap_expression(argument, remap);
+                remap_value(argument, remap);
             }
         }
         _ => {}
@@ -1178,7 +1349,7 @@ fn remap_expression(expression: &mut AnalyzedIntExpr, remap: &BTreeMap<usize, us
         }
         AnalyzedIntExpr::Call { arguments, .. } => {
             for argument in arguments {
-                remap_expression(argument, remap);
+                remap_value(argument, remap);
             }
         }
         _ => {}
@@ -1206,6 +1377,11 @@ fn remap_struct(expression: &mut AnalyzedStructExpr, remap: &BTreeMap<usize, usi
                 remap_value(&mut field.value, remap);
             }
         }
+        AnalyzedStructExpr::Call { arguments, .. } => {
+            for argument in arguments {
+                remap_value(argument, remap);
+            }
+        }
     }
 }
 
@@ -1230,6 +1406,11 @@ fn remap_array(expression: &mut AnalyzedArrayExpr, remap: &BTreeMap<usize, usize
             remap_array(left, remap);
             remap_array(right, remap);
         }
+        AnalyzedArrayExpr::Call { arguments, .. } => {
+            for argument in arguments {
+                remap_value(argument, remap);
+            }
+        }
     }
 }
 
@@ -1241,7 +1422,7 @@ fn remap_terminator_predicates(terminator: &mut Terminator, remap: &BTreeMap<usi
                 remap_expression(right, remap);
             }
         }
-        Terminator::ReturnValue { value } => remap_expression(value, remap),
+        Terminator::ReturnValue { value } => remap_value(value, remap),
         Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => {}
     }
 }

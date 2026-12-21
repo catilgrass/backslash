@@ -35,20 +35,12 @@ struct SignatureContext<'a> {
     current_module: Option<&'a ResolvedModule>,
 }
 
-const fn type_name(ty: ValueType) -> &'static str {
-    match ty {
-        ValueType::Int => "Int",
-        ValueType::Void => "Void",
-    }
+fn type_name(ty: &ValueType) -> String {
+    ty.name()
 }
 
-const fn param_type_name(ty: ParamType) -> &'static str {
-    match ty {
-        ParamType::Int => "Int",
-        ParamType::Selector => "Selector",
-        ParamType::Text => "Text",
-        ParamType::ConstInt => "const Int",
-    }
+fn param_type_name(ty: &ParamType) -> String {
+    ty.name()
 }
 
 /// Finds the innermost callable signature containing `offset` for the default target.
@@ -202,7 +194,7 @@ fn collect_statement(
         }
         Stmt::Return(statement) => {
             if let Some(value) = &statement.value {
-                collect_expression(value, context, candidates);
+                collect_value_expression(value, context, candidates);
             }
         }
         Stmt::Execute(statement) => {
@@ -227,6 +219,9 @@ fn collect_statement(
                             match &argument.value {
                                 CallArgValue::Int(expression) => {
                                     collect_expression(expression, context, candidates);
+                                }
+                                CallArgValue::Bool(condition) => {
+                                    collect_condition(condition, context, candidates);
                                 }
                                 CallArgValue::Select(select) => {
                                     collect_select(select, context, candidates);
@@ -261,6 +256,7 @@ fn collect_call(call: &CallStmt, context: &SignatureContext<'_>, candidates: &mu
     for argument in &call.args {
         match &argument.value {
             CallArgValue::Int(expression) => collect_expression(expression, context, candidates),
+            CallArgValue::Bool(condition) => collect_condition(condition, context, candidates),
             CallArgValue::Select(select) => collect_select(select, context, candidates),
             CallArgValue::TextExpr(expression) => {
                 collect_text_expression(expression, context, candidates);
@@ -356,6 +352,9 @@ fn collect_expression(
                 match &argument.value {
                     CallArgValue::Int(expression) => {
                         collect_expression(expression, context, candidates);
+                    }
+                    CallArgValue::Bool(condition) => {
+                        collect_condition(condition, context, candidates);
                     }
                     CallArgValue::Select(select) => collect_select(select, context, candidates),
                     CallArgValue::TextExpr(expression) => {
@@ -551,13 +550,19 @@ fn function_signature(function: &FnDecl) -> (String, Vec<String>) {
     let parameters = function
         .params
         .iter()
-        .map(|parameter| format!("{}: {}", parameter.name.text, param_type_name(parameter.ty)))
+        .map(|parameter| {
+            format!(
+                "{}: {}",
+                parameter.name.text,
+                param_type_name(&parameter.ty)
+            )
+        })
         .collect::<Vec<_>>();
     let label = format!(
         "fn {}({}) -> {}",
         function.name.text,
         parameters.join(", "),
-        type_name(function.return_type)
+        type_name(&function.return_type)
     );
     (label, parameters)
 }

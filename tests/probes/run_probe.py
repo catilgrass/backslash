@@ -49,6 +49,9 @@ EXPECTED_SCORES = {
     "array_result": 804,
     "tree_result": 104,
     "compile_result": 13,
+    "unified_result": 243,
+    "side_marker": 5,
+    "void_marker": 1,
 }
 ERROR_MARKERS = (
     "Failed to load",

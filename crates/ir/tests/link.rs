@@ -10,8 +10,9 @@ fn function(name: &str, public: bool) -> Function {
         public,
         local_count: 0,
         parameter_count: 0,
+        parameter_types: Vec::new(),
         anchor_count: 0,
-        returns_int: false,
+        return_type: None,
         blocks: vec![Block {
             operations: Vec::new(),
             terminator: Terminator::Return,

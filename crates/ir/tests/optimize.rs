@@ -1,7 +1,10 @@
 //! Optimizer behavior tests.
 
 use ir::{Operation, Program, Terminator, optimize};
-use lang_frontend::{AnalyzedCondition, AnalyzedIntExpr, AnalyzedTextPart, analyze_source};
+use lang_frontend::{
+    AnalyzedCondition, AnalyzedIntExpr, AnalyzedStructExpr, AnalyzedTextPart, AnalyzedValueExpr,
+    analyze_source,
+};
 
 fn lower(source: &str) -> Program {
     let analysis = analyze_source(source);
@@ -90,7 +93,7 @@ fn operation_expression_call_exists(operation: &Operation, target: &str) -> bool
         | Operation::Assign { value, .. } => expression_call(value, target),
         Operation::Call { arguments, .. } => arguments
             .iter()
-            .any(|argument| expression_call(argument, target)),
+            .any(|argument| value_call(argument, target)),
         _ => false,
     }
 }
@@ -100,7 +103,7 @@ fn terminator_expression_call_exists(terminator: &Terminator, target: &str) -> b
         Terminator::Branch { condition, .. } | Terminator::LoopBranch { condition, .. } => {
             condition_call(condition, target)
         }
-        Terminator::ReturnValue { value } => expression_call(value, target),
+        Terminator::ReturnValue { value } => value_call(value, target),
         Terminator::Return | Terminator::Suspend { .. } | Terminator::Jump { .. } => false,
     }
 }
@@ -123,13 +126,21 @@ fn expression_call(expression: &AnalyzedIntExpr, target: &str) -> bool {
             function == target
                 || arguments
                     .iter()
-                    .any(|argument| expression_call(argument, target))
+                    .any(|argument| value_call(argument, target))
         }
         AnalyzedIntExpr::Neg(inner) => expression_call(inner, target),
         AnalyzedIntExpr::Binary { left, right, .. } => {
             expression_call(left, target) || expression_call(right, target)
         }
         _ => false,
+    }
+}
+
+fn value_call(value: &AnalyzedValueExpr, target: &str) -> bool {
+    match value {
+        AnalyzedValueExpr::Scalar(expression) => expression_call(expression, target),
+        AnalyzedValueExpr::Struct(AnalyzedStructExpr::Call { function, .. }) => function == target,
+        AnalyzedValueExpr::Struct(_) | AnalyzedValueExpr::Array(_) => false,
     }
 }
 
@@ -347,8 +358,17 @@ fn main() {
 fn contains_binary_or_neg(expression: &AnalyzedIntExpr) -> bool {
     match expression {
         AnalyzedIntExpr::Neg(_) | AnalyzedIntExpr::Binary { .. } => true,
-        AnalyzedIntExpr::Call { arguments, .. } => arguments.iter().any(contains_binary_or_neg),
+        AnalyzedIntExpr::Call { arguments, .. } => {
+            arguments.iter().any(value_contains_binary_or_neg)
+        }
         _ => false,
+    }
+}
+
+fn value_contains_binary_or_neg(value: &AnalyzedValueExpr) -> bool {
+    match value {
+        AnalyzedValueExpr::Scalar(expression) => contains_binary_or_neg(expression),
+        AnalyzedValueExpr::Struct(_) | AnalyzedValueExpr::Array(_) => false,
     }
 }
 

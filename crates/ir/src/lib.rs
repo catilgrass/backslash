@@ -12,7 +12,7 @@
 use lang_frontend::{
     AnalyzedCondition, AnalyzedDimensionFilter, AnalyzedFunction, AnalyzedHook,
     AnalyzedHookPayloadSlot, AnalyzedIntExpr, AnalyzedProgram, AnalyzedStatHook, AnalyzedStmt,
-    AnalyzedTextPart, AnalyzedValueExpr,
+    AnalyzedTextPart, AnalyzedValueExpr, CheckedType,
 };
 use std::collections::BTreeSet;
 
@@ -221,6 +221,18 @@ impl Program {
                 message: format!("function `{}` has no entry block", function.name),
             });
         }
+        let parameter_types = u32::try_from(function.parameter_types.len()).unwrap_or(u32::MAX);
+        if parameter_types != function.parameter_count {
+            return Err(ValidationError {
+                block: 0,
+                message: format!(
+                    "function `{}` declares {} parameter type(s) for {} parameter slot(s)",
+                    function.name,
+                    function.parameter_types.len(),
+                    function.parameter_count
+                ),
+            });
+        }
         for (block_index, block) in function.blocks.iter().enumerate() {
             Self::validate_terminator(function, block_index, &block.terminator)?;
             for operation in &block.operations {
@@ -250,6 +262,23 @@ impl Program {
             } => vec![*body_block, *exit_block],
             Terminator::Return | Terminator::ReturnValue { .. } => Vec::new(),
         };
+        if let Terminator::ReturnValue { value } = terminator {
+            let matches_type = match (&function.return_type, value) {
+                (Some(ty), AnalyzedValueExpr::Scalar(_)) if ty.is_scalar() => true,
+                (Some(CheckedType::Struct(_)), AnalyzedValueExpr::Struct(_))
+                | (Some(CheckedType::Array(_)), AnalyzedValueExpr::Array(_)) => true,
+                _ => false,
+            };
+            if !matches_type {
+                return Err(ValidationError {
+                    block: block_index,
+                    message: format!(
+                        "return value in `{}` does not match its declared return type",
+                        function.name
+                    ),
+                });
+            }
+        }
         for target in targets {
             if target >= function.blocks.len() {
                 return Err(ValidationError {
@@ -403,15 +432,38 @@ pub struct Function {
     pub local_count: u32,
     /// Number of leading local slots that hold parameters.
     pub parameter_count: u32,
+    /// Runtime parameter types in slot order.
+    pub parameter_types: Vec<CheckedType>,
     /// Number of runtime anchor slots allocated for this function.
     pub anchor_count: u32,
-    /// Whether this is a pure Int function with a result slot.
-    pub returns_int: bool,
+    /// Declared runtime return type, or `None` for a `Void` function.
+    pub return_type: Option<CheckedType>,
     /// Basic blocks in allocation order. Block zero is the entry block.
     pub blocks: Vec<Block>,
 }
 
 impl Function {
+    /// Returns whether the function returns a value.
+    #[must_use]
+    pub const fn returns_value(&self) -> bool {
+        self.return_type.is_some()
+    }
+
+    /// Returns whether the function returns a scalar scoreboard value.
+    #[must_use]
+    pub fn has_scalar_return(&self) -> bool {
+        self.return_type
+            .as_ref()
+            .is_some_and(CheckedType::is_scalar)
+    }
+
+    /// Returns whether the function has an aggregate parameter or return type.
+    #[must_use]
+    pub fn has_aggregate_values(&self) -> bool {
+        self.return_type.as_ref().is_some_and(|ty| !ty.is_scalar())
+            || self.parameter_types.iter().any(|ty| !ty.is_scalar())
+    }
+
     /// Returns whether any block suspends at an `await`.
     #[must_use]
     pub fn is_coroutine(&self) -> bool {
@@ -562,7 +614,7 @@ pub enum Operation {
         /// Public output name of the callee when the callee is public.
         public_name: Option<String>,
         /// Checked arguments in source order.
-        arguments: Vec<AnalyzedIntExpr>,
+        arguments: Vec<AnalyzedValueExpr>,
     },
     /// Invoke a separately generated execute block function.
     ExecuteBlock {
@@ -690,10 +742,10 @@ pub enum Terminator {
         /// Hidden slot recording that the loop exit block has already run.
         exit_slot: u32,
     },
-    /// Return an Int value from a pure function.
+    /// Return a runtime value from a function.
     ReturnValue {
-        /// Value written to the function result slot.
-        value: AnalyzedIntExpr,
+        /// Value written to the function result location.
+        value: AnalyzedValueExpr,
     },
     /// Finish the program.
     #[default]
@@ -737,8 +789,8 @@ pub fn lower(analyzed: &AnalyzedProgram) -> Program {
 
 fn lower_hook(analyzed: &AnalyzedHook, namespace: &str) -> Hook {
     let mut builder = BlockBuilder::new(analyzed.local_count, namespace.to_owned());
-    let current = builder.lower_statements(&analyzed.body, 0);
-    if !builder.returned {
+    let (current, terminated) = builder.lower_statements(&analyzed.body, 0);
+    if !terminated {
         builder.blocks[current].terminator = Terminator::Return;
     }
     let local_count = builder.next_slot;
@@ -763,8 +815,9 @@ fn lower_hook(analyzed: &AnalyzedHook, namespace: &str) -> Hook {
             public: false,
             local_count,
             parameter_count: 0,
+            parameter_types: Vec::new(),
             anchor_count: analyzed.anchor_count,
-            returns_int: false,
+            return_type: None,
             blocks: builder.blocks,
         },
     }
@@ -772,8 +825,8 @@ fn lower_hook(analyzed: &AnalyzedHook, namespace: &str) -> Hook {
 
 fn lower_function(analyzed: &AnalyzedFunction) -> Function {
     let mut builder = BlockBuilder::new(analyzed.local_count, analyzed.namespace.clone());
-    let current = builder.lower_statements(&analyzed.statements, 0);
-    if !builder.returned {
+    let (current, terminated) = builder.lower_statements(&analyzed.statements, 0);
+    if !terminated {
         builder.blocks[current].terminator = Terminator::Return;
     }
     let local_count = builder.next_slot;
@@ -783,8 +836,9 @@ fn lower_function(analyzed: &AnalyzedFunction) -> Function {
         public: analyzed.public,
         local_count,
         parameter_count: analyzed.parameter_count,
+        parameter_types: analyzed.parameter_types.clone(),
         anchor_count: analyzed.anchor_count,
-        returns_int: analyzed.returns_int,
+        return_type: analyzed.return_type.clone(),
         blocks: builder.blocks,
     }
 }
@@ -792,7 +846,6 @@ fn lower_function(analyzed: &AnalyzedFunction) -> Function {
 struct BlockBuilder {
     blocks: Vec<Block>,
     next_slot: u32,
-    returned: bool,
     namespace: String,
 }
 
@@ -801,7 +854,6 @@ impl BlockBuilder {
         Self {
             blocks: vec![Block::default()],
             next_slot,
-            returned: false,
             namespace,
         }
     }
@@ -813,7 +865,12 @@ impl BlockBuilder {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn lower_statements(&mut self, statements: &[AnalyzedStmt], mut current: usize) -> usize {
+    fn lower_statements(
+        &mut self,
+        statements: &[AnalyzedStmt],
+        mut current: usize,
+    ) -> (usize, bool) {
+        let mut terminated = false;
         for statement in statements {
             match statement {
                 AnalyzedStmt::Tellraw { selector, text, .. } => {
@@ -1050,20 +1107,31 @@ impl BlockBuilder {
                     then_branch,
                     else_branch,
                     ..
-                } => current = self.lower_if(condition, then_branch, else_branch, current),
+                } => {
+                    let (next, branch_terminated) =
+                        self.lower_if(condition, then_branch, else_branch, current);
+                    current = next;
+                    if branch_terminated {
+                        terminated = true;
+                        break;
+                    }
+                }
                 AnalyzedStmt::While {
                     condition, body, ..
                 } => current = self.lower_while(condition, body, current),
                 AnalyzedStmt::Return { value, .. } => {
-                    self.blocks[current].terminator = Terminator::ReturnValue {
-                        value: value.clone(),
-                    };
-                    self.returned = true;
+                    self.blocks[current].terminator =
+                        value.as_ref().map_or(Terminator::Return, |value| {
+                            Terminator::ReturnValue {
+                                value: value.clone(),
+                            }
+                        });
+                    terminated = true;
                     break;
                 }
             }
         }
-        current
+        (current, terminated)
     }
 
     fn lower_if(
@@ -1072,7 +1140,7 @@ impl BlockBuilder {
         then_branch: &[AnalyzedStmt],
         else_branch: &[AnalyzedStmt],
         current: usize,
-    ) -> usize {
+    ) -> (usize, bool) {
         let then_block = self.new_block();
         let else_block = self.new_block();
         let merge_block = self.new_block();
@@ -1081,15 +1149,19 @@ impl BlockBuilder {
             then_block,
             else_block,
         };
-        let then_end = self.lower_statements(then_branch, then_block);
-        self.blocks[then_end].terminator = Terminator::Jump {
-            target: merge_block,
-        };
-        let else_end = self.lower_statements(else_branch, else_block);
-        self.blocks[else_end].terminator = Terminator::Jump {
-            target: merge_block,
-        };
-        merge_block
+        let (then_end, then_terminated) = self.lower_statements(then_branch, then_block);
+        if !then_terminated {
+            self.blocks[then_end].terminator = Terminator::Jump {
+                target: merge_block,
+            };
+        }
+        let (else_end, else_terminated) = self.lower_statements(else_branch, else_block);
+        if !else_terminated {
+            self.blocks[else_end].terminator = Terminator::Jump {
+                target: merge_block,
+            };
+        }
+        (merge_block, then_terminated && else_terminated)
     }
 
     fn lower_while(
@@ -1125,13 +1197,15 @@ impl BlockBuilder {
             remaining_slot: slot,
             exit_slot,
         };
-        let body_end = self.lower_statements(body, body_block);
-        self.blocks[body_end]
-            .operations
-            .push(Operation::DecrementLoopCounter { slot });
-        self.blocks[body_end].terminator = Terminator::Jump {
-            target: condition_block,
-        };
+        let (body_end, body_terminated) = self.lower_statements(body, body_block);
+        if !body_terminated {
+            self.blocks[body_end]
+                .operations
+                .push(Operation::DecrementLoopCounter { slot });
+            self.blocks[body_end].terminator = Terminator::Jump {
+                target: condition_block,
+            };
+        }
         exit_block
     }
 }

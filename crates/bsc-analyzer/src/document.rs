@@ -595,11 +595,8 @@ fn constant_symbol(declaration: &ConstDecl) -> DocumentSymbol {
     }
 }
 
-const fn type_name(ty: ValueType) -> &'static str {
-    match ty {
-        ValueType::Int => "Int",
-        ValueType::Void => "Void",
-    }
+fn type_name(ty: &ValueType) -> String {
+    ty.name()
 }
 
 fn enum_symbol(declaration: &EnumDecl) -> DocumentSymbol {
@@ -649,28 +646,24 @@ fn struct_symbol(declaration: &StructDecl) -> DocumentSymbol {
 }
 
 fn type_ref_name(ty: &TypeRef) -> String {
-    match ty {
-        TypeRef::Int => "Int".to_owned(),
-        TypeRef::Bool => "Bool".to_owned(),
-        TypeRef::Named(path) => path.joined(),
-        TypeRef::Array(inner) => format!("Array<{}>", type_ref_name(inner)),
-    }
+    ty.name()
 }
 
-const fn param_type_name(ty: ParamType) -> &'static str {
-    match ty {
-        ParamType::Int => "Int",
-        ParamType::Selector => "Selector",
-        ParamType::Text => "Text",
-        ParamType::ConstInt => "const Int",
-    }
+fn param_type_name(ty: &ParamType) -> String {
+    ty.name()
 }
 
 fn function_symbol(declaration: &FnDecl) -> DocumentSymbol {
     let parameters = declaration
         .params
         .iter()
-        .map(|parameter| format!("{}: {}", parameter.name.text, param_type_name(parameter.ty)))
+        .map(|parameter| {
+            format!(
+                "{}: {}",
+                parameter.name.text,
+                param_type_name(&parameter.ty)
+            )
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let mut children = declaration
@@ -678,7 +671,7 @@ fn function_symbol(declaration: &FnDecl) -> DocumentSymbol {
         .iter()
         .map(|parameter| DocumentSymbol {
             name: parameter.name.text.clone(),
-            detail: Some(param_type_name(parameter.ty).to_owned()),
+            detail: Some(param_type_name(&parameter.ty)),
             kind: DocumentSymbolKind::Parameter,
             range: parameter.span,
             selection_range: parameter.name.span,
@@ -690,7 +683,7 @@ fn function_symbol(declaration: &FnDecl) -> DocumentSymbol {
         name: declaration.name.text.clone(),
         detail: Some(format!(
             "({parameters}) -> {}",
-            type_name(declaration.return_type)
+            type_name(&declaration.return_type)
         )),
         kind: DocumentSymbolKind::Function,
         range: declaration.span,
@@ -1070,7 +1063,13 @@ impl<'a> Resolver<'a> {
         self.hook_primary = None;
         self.execute_depth = 0;
         self.scopes.push(Scope::default());
+        if let ValueType::Value(ty) = &function.return_type {
+            self.reference_type_ref(ty);
+        }
         for parameter in &function.params {
+            if let ParamType::Value(ty) = &parameter.ty {
+                self.reference_type_ref(ty);
+            }
             let range = parameter.name.span;
             self.definitions.push(DocumentDefinition {
                 name: parameter.name.text.clone(),
@@ -1082,7 +1081,7 @@ impl<'a> Resolver<'a> {
                 detail: format!(
                     "param {}: {}",
                     parameter.name.text,
-                    param_type_name(parameter.ty)
+                    param_type_name(&parameter.ty)
                 ),
             });
             if let Some(scope) = self.scopes.last_mut() {
@@ -1263,7 +1262,7 @@ impl<'a> Resolver<'a> {
                 Stmt::While(statement) => self.walk_while(statement),
                 Stmt::Return(statement) => {
                     if let Some(value) = &statement.value {
-                        self.walk_int_expr(value);
+                        self.walk_value_expr(value);
                     }
                 }
                 Stmt::Execute(statement) => self.walk_execute(statement),
@@ -2204,6 +2203,7 @@ impl<'a> Resolver<'a> {
     fn walk_call_arg(&mut self, argument: &CallArg, selector_position: bool) {
         match &argument.value {
             CallArgValue::Selector(_) | CallArgValue::Text(_) => {}
+            CallArgValue::Bool(condition) => self.walk_condition(condition),
             CallArgValue::Nbt(expression) => self.walk_nbt_expr(expression),
             CallArgValue::TextExpr(expression) => self.walk_text_expr(expression),
             CallArgValue::SelfValue => {
@@ -2385,13 +2385,19 @@ fn function_detail(function: &FnDecl) -> String {
     let parameters = function
         .params
         .iter()
-        .map(|parameter| format!("{}: {}", parameter.name.text, param_type_name(parameter.ty)))
+        .map(|parameter| {
+            format!(
+                "{}: {}",
+                parameter.name.text,
+                param_type_name(&parameter.ty)
+            )
+        })
         .collect::<Vec<_>>()
         .join(", ");
     format!(
         "fn {}({parameters}) -> {}",
         function.name.text,
-        type_name(function.return_type)
+        type_name(&function.return_type)
     )
 }
 

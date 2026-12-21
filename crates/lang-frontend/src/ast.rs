@@ -431,19 +431,30 @@ pub struct StructFieldDecl {
 }
 
 /// A function return type.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ValueType {
-    /// Runtime `Int` return value.
-    Int,
+    /// Runtime value return type.
+    Value(TypeRef),
     /// No return value.
     Void,
 }
 
+impl ValueType {
+    /// Returns the source spelling of this return type.
+    #[must_use]
+    pub fn name(&self) -> String {
+        match self {
+            Self::Value(ty) => ty.name(),
+            Self::Void => "Void".to_owned(),
+        }
+    }
+}
+
 /// Parameter types supported in function signatures.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ParamType {
-    /// Runtime 32-bit integer.
-    Int,
+    /// Runtime value parameter with the given type.
+    Value(TypeRef),
     /// Compile-time selector value.
     Selector,
     /// Compile-time text value.
@@ -455,18 +466,18 @@ pub enum ParamType {
 impl ParamType {
     /// Returns whether this parameter is resolved at compile time.
     #[must_use]
-    pub const fn is_compile_time(self) -> bool {
+    pub const fn is_compile_time(&self) -> bool {
         matches!(self, Self::Selector | Self::Text | Self::ConstInt)
     }
 
     /// Returns the source spelling of this parameter type.
     #[must_use]
-    pub const fn name(self) -> &'static str {
+    pub fn name(&self) -> String {
         match self {
-            Self::Int => "Int",
-            Self::Selector => "Selector",
-            Self::Text => "Text",
-            Self::ConstInt => "const Int",
+            Self::Value(ty) => ty.name(),
+            Self::Selector => "Selector".to_owned(),
+            Self::Text => "Text".to_owned(),
+            Self::ConstInt => "const Int".to_owned(),
         }
     }
 }
@@ -787,10 +798,8 @@ pub enum PredicateExpr {
 /// A function return statement.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReturnStmt {
-    /// Returned integer expression, absent for `return;`.
-    pub value: Option<IntExpr>,
-    /// Returned boolean literal for future interception hooks.
-    pub bool_value: Option<bool>,
+    /// Returned value expression, absent for `return;`.
+    pub value: Option<ValueExpr>,
     /// Span of the statement.
     pub span: Span,
 }
@@ -919,7 +928,7 @@ pub struct LetStmt {
     pub span: Span,
 }
 
-/// Surface type annotation for runtime locals, fields, and casts.
+/// Surface type annotation for runtime locals, fields, parameters, returns, and casts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypeRef {
     /// Runtime 32-bit integer.
@@ -930,6 +939,19 @@ pub enum TypeRef {
     Named(Path),
     /// A runtime array of the given element type.
     Array(Box<Self>),
+}
+
+impl TypeRef {
+    /// Returns the source spelling of this type.
+    #[must_use]
+    pub fn name(&self) -> String {
+        match self {
+            Self::Int => "Int".to_owned(),
+            Self::Bool => "Bool".to_owned(),
+            Self::Named(path) => path.joined(),
+            Self::Array(inner) => format!("Array<{}>", inner.name()),
+        }
+    }
 }
 
 /// A runtime value expression.
@@ -1019,8 +1041,10 @@ pub enum CallArgValue {
     Text(String),
     /// A compile-time text expression with literal/integer concatenation.
     TextExpr(TextExpr),
-    /// A runtime integer expression.
+    /// A runtime integer or aggregate expression.
     Int(IntExpr),
+    /// A runtime boolean expression.
+    Bool(Condition),
     /// The `self` selector value, valid only inside an execute block.
     SelfValue,
     /// A restricted compile-time selector refinement.

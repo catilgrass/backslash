@@ -46,7 +46,7 @@ Textual `.bslir` version 2 now includes a `target="<version>"` header field nami
 
 `proc { ... };` injects literal backend text at the generated function position without parsing, interpolation, or target validation. Its content ends at the first unescaped `}`, with `\}` and `\\` for a literal brace or backslash. Raw blocks and standalone proc statements end with `};`; a raw block may contain nested proc items without an extra separator. Proc content is an optimization barrier, and functions referenced only from proc text can be pruned by module pruning or optimization.
 
-Raw and proc statements are effectful and are rejected in pure `Int` functions. The old `raw("...")` and `std.exe.raw` forms are removed and now fail to parse. Version 2 textual IR records proc content as `proc text="..."` operations.
+Raw and proc statements are effectful and may appear in any function body. The old `raw("...")` and `std.exe.raw` forms are removed and now fail to parse. Version 2 textual IR records proc content as `proc text="..."` operations.
 
 ### 6. **\[BREAKING!\]** [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc`] Support cross-namespace calls, linked standard-library sources, and --no-std
 
@@ -60,7 +60,7 @@ Module runtime functions are now pruned at link time. A module function is emitt
 
 Top-level structs are now supported. Declare records with `struct Point { x: Int, y: Int }`, construct them with `Point { x: 1, y: 2 }`, read and assign fields with `p.x` and `p.x = 3;`, and compare equal struct types with `==` and `!=`. Fields may be `Int`, `Bool`, a unit enum, another struct, or an `Array<T>`; struct values copy on assignment. Structs use the type namespace for module export and import and qualified type names such as `ns.file.Point`, and `struct` is now a reserved keyword.
 
-Struct values are runtime locals and compile-time `const` values: they cannot be function parameters or return types. Struct equality is structural over scalar fields and supports only `==` and `!=`; arithmetic and ordered comparisons are compile errors. Textual IR version 3 records struct operations and round-trips through `.bslir` and optimization. `bsc-lsp` reports struct declarations and fields with struct and field symbol kinds, completes the `struct` keyword, and rejects it in rename.
+Struct values are runtime locals, compile-time `const` values, and function parameters and return values copied by value. Struct equality is structural over scalar fields and supports only `==` and `!=`; arithmetic and ordered comparisons are compile errors. Textual IR version 3 records struct operations and round-trips through `.bslir` and optimization. `bsc-lsp` reports struct declarations and fields with struct and field symbol kinds, completes the `struct` keyword, and rejects it in rename.
 
 ### 8. **\[BREAKING!\]** [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc-lsp`] Add unit enums, explicit as casts, and dual-namespace module types
 
@@ -100,39 +100,43 @@ Source files can select lines with `#if`, `#elif`, `#else`, and `#endif` using e
 
 The compiler reports unknown condition names and malformed directives, and the selected branch is resolved before textual `.bslir` emission and is not re-evaluated from IR. Programs without conditional directives keep their existing output.
 
-### 15. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions
+### 15. [`crates`] [`lang-frontend`] [`bsc-analyzer`] Evaluate struct and array constants at compile time
 
-Functions can now declare compile-time parameters with the `Selector`, `Text`, and `const Int` types, optionally mixed with runtime `Int` parameters. A function with at least one compile-time parameter is a template: calls specialize its compile-time arguments and inline the body at the call site instead of creating a separate Minecraft function. Templates return `Int` or `Void` and can be called from ordinary functions, hooks, and execute blocks.
+Constant declarations now accept an optional type annotation, as in `const ORIGIN: Point = Point { x: 0, y: 0 };` and `const SIZES: Array<Int> = [2, 3];`. Annotated constants and constants built from value expressions evaluate struct literals, array literals, field and index reads, `Bool` conditions and comparisons, `as` casts, and the `len()`, `push()`, `concat()`, and `remove()` array methods at compile time. Scalar results of a compile-time aggregate can be read from later constants, such as `ORIGIN.x` and `SIZES[0]`, and scalar fields of struct constants can be read in runtime expressions, such as `ORIGIN.x`, while a whole aggregate constant cannot be used as a runtime value or in raw interpolation. Unannotated `const` initializers starting with `[` or `{` keep their existing NBT literal meaning, and aggregate constants generate no runtime storage or array helpers. Unknown fields, out-of-bounds indexes, type mismatches, and constant cycles are compile errors. Document queries resolve constant annotations and compile-time field and array element types.
 
-Compile-time arguments accept selector values, compile-time text values, and compile-time integer expressions; runtime locals and query results are rejected. Templates cannot be `pub`, recursive, or contain `await`, and template calls returning `Int` are runtime values rather than compile-time constants.
+### 16. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions
 
-### 16. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime arrays with indexing and non-mutating methods
+Functions can now declare compile-time parameters with the `Selector`, `Text`, and `const Int` types, optionally mixed with runtime parameters of any value type. A function with at least one compile-time parameter is a template: calls specialize its compile-time arguments and inline the body at the call site instead of creating a separate Minecraft function. Templates return any runtime value type or `Void` and can be called from ordinary functions, hooks, and execute blocks.
+
+Compile-time arguments accept selector values, compile-time text values, and compile-time integer expressions; runtime locals and query results are rejected. Templates cannot be `pub`, recursive, or contain `await`, and template calls returning a runtime value are runtime values rather than compile-time constants.
+
+### 17. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime arrays with indexing and non-mutating methods
 
 `Array<T>` is now a built-in runtime type with elements of `Int`, `Bool`, a unit enum, a struct, or another array. Array literals use `[value, ...]`, empty literals require an `Array<T>` annotation, index reads use `values[index]`, and indexed assignment writes an existing element with `values[index] = value;` or `bag.items[index] = value;` for a struct array field. `len()` returns the length, while `push(value)`, `concat(other)`, and `remove(index)` return new arrays and never mutate the receiver. Arrays and structs containing arrays compare with structural `==` and `!=`; ordered comparisons are rejected. Structs may declare array fields, array values copy on assignment, and out-of-bounds reads, writes, and removals report a provisional runtime failure.
 
-Arrays are runtime locals or compile-time `const` values with an `Array<T>` annotation; ordinary function-call arguments and unannotated `const` initializers keep the existing NBT list meaning for `[...]`. Function parameters, return types, nested indexed assignments, and field assignment through array elements are not available yet. Textual IR version 3 records arrays as `array(...)`, `array_read`, `array_len`, `value_compare`, `set_index`, and comparison shapes, round-trips through `.bslir`, and generates per-namespace helpers under `__bs/array/` backed by NBT list storage. Document queries resolve `Array<T>` annotations, array element field accesses, and array method occurrences.
+Arrays are runtime locals, compile-time `const` values, and function parameters and return values with an `Array<T>` annotation copied by value; ordinary function-call arguments and unannotated `const` initializers keep the existing NBT list meaning for `[...]`. Nested indexed assignments and field assignment through array elements are not available yet. Textual IR version 3 records arrays as `array(...)`, `array_read`, `array_len`, `value_compare`, `set_index`, and comparison shapes, round-trips through `.bslir`, and generates per-namespace helpers under `__bs/array/` backed by NBT list storage. Document queries resolve `Array<T>` annotations, array element field accesses, and array method occurrences.
 
-### 17. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime Bool locals and compound Bool conditions
+### 18. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Add runtime Bool locals and compound Bool conditions
 
 Programs can now declare runtime `Bool` locals with `let flag = expression;` or `let flag: Bool = expression;`; `Int` locals also accept `let name: Int = ...;`. Conditions for `if` and `while` accept `Bool` expressions built from `true`, `false`, comparisons (`<`, `<=`, `>`, `>=`, `==`, `!=`), `!`, `&&`, `||`, and parentheses. Comparisons and boolean locals use the existing scoreboard slots as 0/1 values, and existing comparison conditions remain valid.
 
-There is no implicit conversion between `Int` and `Bool`, so using an `Int` as a condition, a `Bool` in an integer position, or assigning a value of the wrong scalar type is a compile error. `Bool` function parameters and return types, structs, arrays, and traits are not part of this change.
+There is no implicit conversion between `Int` and `Bool`, so using an `Int` as a condition, a `Bool` in an integer position, or assigning a value of the wrong scalar type is a compile error. Structs, arrays, and traits are not part of this change.
 
-### 18. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Support recursive structs through array fields
+### 19. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Support recursive structs through array fields
 
 A struct can now recurse through an `Array<T>` field, as in `struct Tree { children: Array<Tree>, value: Int }`. Direct or indirect containment through plain struct fields is still rejected. Recursive values are finite trees that copy by value and support `==` and `!=` recursively. Textual IR version 3 records recursive comparison shapes as `shape_named_struct` and `shape_struct_ref`, and generated `__bs/array/` comparison helpers save recursive frames so nested array and struct comparisons remain correct. Document queries resolve fields of recursive struct types.
 
-### 19. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
+### 20. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Unify functions and pass structs and arrays by value
+
+Functions now use one model: every function can issue commands and side effects, return any runtime value type or no value, and take parameters of any value type (`Int`, `Bool`, a unit enum, a struct, or `Array<T>`). `return` may appear at any depth inside `if` and `while`, and `return;` ends a `Void` function early. Struct and array parameters and results are copied by value across calls, including recursive structs carried through arrays and template runtime parameters; calls pass scalar values through the existing scoreboard slots and aggregate values through typed NBT storage slots, copying results back to the caller. Textual `.bslir` version 3 records parameter types and return types and reads older records with `Int` defaults, and functions still cannot recurse.
+
+### 21. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
 
 The Backslash grammars now parse JSON objects, NBT compounds, lists, and single-quoted NBT strings. Keys in JSON and NBT objects use the property scope, while string, numeric, and identifier values keep their value scopes. The `json` literal prefix is highlighted as a keyword in both editors.
 
-### 20. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
+### 22. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
 
 VS Code and Zed recognize `#if`, `#elif`, `#else`, and `#endif` directives and highlight them as control keywords. The rest of a condition line is highlighted by each editor's existing rules; Zed's tree-sitter grammar also recognizes `!` as an operator.
-
-### 21. [`crates`] [`lang-frontend`] [`bsc-analyzer`] Evaluate struct and array constants at compile time
-
-Constant declarations now accept an optional type annotation, as in `const ORIGIN: Point = Point { x: 0, y: 0 };` and `const SIZES: Array<Int> = [2, 3];`. Annotated constants and constants built from value expressions evaluate struct literals, array literals, field and index reads, `Bool` conditions and comparisons, `as` casts, and the `len()`, `push()`, `concat()`, and `remove()` array methods at compile time. Scalar results of a compile-time aggregate can be read from later constants, such as `ORIGIN.x` and `SIZES[0]`, and scalar fields of struct constants can be read in runtime expressions, such as `ORIGIN.x`, while a whole aggregate constant cannot be used as a runtime value or in raw interpolation. Unannotated `const` initializers starting with `[` or `{` keep their existing NBT literal meaning, and aggregate constants generate no runtime storage or array helpers. Unknown fields, out-of-bounds indexes, type mismatches, and constant cycles are compile errors. Document queries resolve constant annotations and compile-time field and array element types.
 
 # 0.1.0 (2026-12-20)
 

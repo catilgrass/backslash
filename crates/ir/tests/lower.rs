@@ -5,6 +5,7 @@
 #![allow(clippy::assert_is_empty)]
 
 use ir::{Operation, Terminator, lower};
+use lang_frontend::CheckedType;
 
 fn analyze(source: &str) -> lang_frontend::AnalyzedProgram {
     let result = lang_frontend::analyze_source(source);
@@ -246,7 +247,7 @@ fn main() {
         .unwrap_or_else(|| unreachable!());
     assert_eq!(add.parameter_count, 2);
     assert_eq!(add.local_count, 2);
-    assert!(add.returns_int);
+    assert_eq!(add.return_type, Some(CheckedType::Int));
     assert!(matches!(
         &add.entry().terminator,
         Terminator::ReturnValue { .. }
@@ -294,7 +295,7 @@ fn main() {
         .find(|function| function.name == "__bs_block_0")
         .unwrap_or_else(|| unreachable!());
     assert_eq!(block.parameter_count, 0);
-    assert!(!block.returns_int);
+    assert!(block.return_type.is_none());
     assert_eq!(
         block.entry().operations,
         vec![Operation::Tellraw {
@@ -421,7 +422,7 @@ hook tick(period = 20) {
     assert_eq!(hook.function.name, "__bs_hook_0");
     assert_eq!(hook.function.local_count, 1);
     assert_eq!(hook.function.parameter_count, 0);
-    assert!(!hook.function.returns_int);
+    assert!(hook.function.return_type.is_none());
     assert!(matches!(
         &hook.function.entry().operations[0],
         Operation::Assign { slot: 0, .. }

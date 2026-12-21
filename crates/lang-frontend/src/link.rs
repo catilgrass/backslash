@@ -7,8 +7,8 @@
 
 use crate::ast::{
     Block, CallArg, CallArgValue, CallStmt, Condition, ConstExpr, ExecuteStmt, FnDecl, HookDecl,
-    IntExpr, Name, NbtExpr, Path, PredicateExpr, Program, RawBlockItem, RawCommandPart, SelectExpr,
-    SelectorValue, Stmt, TextExpr, TypeRef, ValueExpr,
+    IntExpr, Name, NbtExpr, ParamType, Path, PredicateExpr, Program, RawBlockItem, RawCommandPart,
+    SelectExpr, SelectorValue, Stmt, TextExpr, TypeRef, ValueExpr, ValueType,
 };
 use crate::commands;
 use crate::conditional;
@@ -735,7 +735,7 @@ impl RewriteContext<'_> {
         let template = is_template(function);
         let canonical = canonical_function_name(self.module_id, function, self.preserve_names);
         function.name.text = canonical;
-        for parameter in &function.params {
+        for parameter in &mut function.params {
             self.check_local_conflict(
                 &parameter.name,
                 if template {
@@ -744,6 +744,12 @@ impl RewriteContext<'_> {
                     LocalKind::Parameter
                 },
             );
+            if let ParamType::Value(ty) = &mut parameter.ty {
+                self.rewrite_type_ref(ty);
+            }
+        }
+        if let ValueType::Value(ty) = &mut function.return_type {
+            self.rewrite_type_ref(ty);
         }
         self.rewrite_block(&mut function.body);
     }
@@ -811,7 +817,7 @@ impl RewriteContext<'_> {
             }
             Stmt::Return(return_stmt) => {
                 if let Some(value) = &mut return_stmt.value {
-                    self.rewrite_int_expr(value, false);
+                    self.rewrite_value_expr(value, false);
                 }
             }
             Stmt::State(state) => {
@@ -1123,6 +1129,7 @@ impl RewriteContext<'_> {
             CallArgValue::Selector(_) | CallArgValue::Text(_) | CallArgValue::SelfValue => {}
             CallArgValue::TextExpr(expression) => self.rewrite_text_expr(expression, false),
             CallArgValue::Int(expression) => self.rewrite_int_expr(expression, false),
+            CallArgValue::Bool(condition) => self.rewrite_condition(condition, false),
             CallArgValue::Select(select) => self.rewrite_select_expr(select, false),
             CallArgValue::Nbt(nbt) => self.rewrite_nbt_expr(nbt),
         }
