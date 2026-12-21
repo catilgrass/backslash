@@ -1,5 +1,6 @@
 //! Generated array runtime helpers and comparison-shape planning.
 
+use crate::runtime::{self, EmitContext};
 use crate::{Artifact, aggregate_storage_id, function_file_path};
 use ir::{Function, Operation, Program, Terminator};
 use lang_frontend::{
@@ -24,12 +25,6 @@ pub const BUILT_PATH: &str = "arr.built";
 pub const TEMP_PATH: &str = "arr.temp";
 pub const RESULT_PATH: &str = "arr.result";
 pub const VALUE_PATH: &str = "arr.value";
-
-// WORKAROUND: Phase 2 freezes the shared runtime-failure channel and wording.
-// Until then an invalid array index reports one provisional chat line and
-// keeps evaluating with a deterministic fallback value.
-pub const PROVISIONAL_ARRAY_INDEX_FAILURE: &str =
-    "tellraw @a {\"text\":\"[bsc] runtime failure: array-index\"}";
 
 pub fn compare_shape_id(shape: &AnalyzedCompareShape) -> String {
     match shape {
@@ -112,6 +107,7 @@ pub fn helper_files(
     namespace: &str,
     vars_objective: &str,
     profile: &'static BackendProfile,
+    context: &EmitContext<'_>,
 ) -> Vec<Artifact> {
     let mut uses = false;
     let mut shapes = BTreeMap::new();
@@ -127,6 +123,8 @@ pub fn helper_files(
     }
     let storage = aggregate_storage_id(namespace);
     let prefix = format!("{namespace}:__bs/array/");
+    let fail_index =
+        context.failure_helper(runtime::failure_helper_name(runtime::FAILURE_ARRAY_INDEX));
     let mut files = Vec::new();
     let mut push = |name: &str, lines: Vec<String>| {
         files.push(Artifact {
@@ -161,7 +159,7 @@ pub fn helper_files(
                 "execute if score {HOLDER_OK} {vars_objective} matches 0 run data modify storage {storage} {RESULT_PATH} set value 0"
             ),
             format!(
-                "execute if score {HOLDER_OK} {vars_objective} matches 0 run {PROVISIONAL_ARRAY_INDEX_FAILURE}"
+                "execute if score {HOLDER_OK} {vars_objective} matches 0 run function {fail_index}"
             ),
         ],
     );
@@ -189,7 +187,7 @@ pub fn helper_files(
             "execute if score {HOLDER_INDEX} {vars_objective} matches 0.. if score {HOLDER_INDEX} {vars_objective} < {HOLDER_LENGTH} {vars_objective} run scoreboard players set {HOLDER_OK} {vars_objective} 1"
         ));
         lines.push(format!(
-            "execute if score {HOLDER_OK} {vars_objective} matches 0 run {PROVISIONAL_ARRAY_INDEX_FAILURE}"
+            "execute if score {HOLDER_OK} {vars_objective} matches 0 run function {fail_index}"
         ));
     };
     let mut write = Vec::new();
@@ -291,12 +289,21 @@ pub fn helper_files(
         let Some(shape) = shapes.get(&id) else {
             continue;
         };
-        emit_compare_helper(&mut push, shape, &id, &storage, vars_objective, &prefix);
+        emit_compare_helper(
+            &mut push,
+            shape,
+            &id,
+            &storage,
+            vars_objective,
+            &prefix,
+            context,
+        );
     }
     files
 }
 
 #[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 fn emit_compare_helper(
     push: &mut impl FnMut(&str, Vec<String>),
     shape: &AnalyzedCompareShape,
@@ -304,11 +311,15 @@ fn emit_compare_helper(
     storage: &str,
     vars_objective: &str,
     prefix: &str,
+    context: &EmitContext<'_>,
 ) {
     let left = compare_scratch_left(id);
     let right = compare_scratch_right(id);
     let result = compare_result_holder(id);
     let mut lines = Vec::new();
+    runtime::append_failure_guard(&mut lines);
+    runtime::append_depth_guard(&mut lines, context);
+    runtime::append_depth_increment(&mut lines);
     match shape {
         AnalyzedCompareShape::Scalar => {
             lines.push(format!(
@@ -389,6 +400,7 @@ fn emit_compare_helper(
                 "execute if score {result} {vars_objective} matches 1 if data storage {storage} {left}[0] run function {prefix}cmp_{id}_loop"
             ));
             let mut loop_lines = Vec::new();
+            runtime::append_failure_guard(&mut loop_lines);
             let child_left = compare_scratch_left(&child_id);
             let child_right = compare_scratch_right(&child_id);
             let child_result = compare_result_holder(&child_id);
@@ -412,6 +424,8 @@ fn emit_compare_helper(
             push(&format!("cmp_{id}_loop"), loop_lines);
         }
     }
+    runtime::append_failure_guard(&mut lines);
+    runtime::append_depth_decrement(&mut lines);
     push(&format!("cmp_{id}"), lines);
 }
 

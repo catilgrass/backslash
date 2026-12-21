@@ -27,6 +27,8 @@ pub struct BackslashConfig {
     pub level: Option<String>,
     /// Backend version string, or `None` for the client default.
     pub backend: Option<String>,
+    /// Positive maximum active call-frame depth, or `None` for the default.
+    pub max_recursion_depth: Option<u32>,
 }
 
 /// Reads the optional `backslash.json` in `current_dir`.
@@ -46,8 +48,22 @@ pub fn load(current_dir: &Path) -> Result<BackslashConfig, String> {
         fs::read(&path).map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
     let text = String::from_utf8(bytes)
         .map_err(|error| format!("`{}` is not valid UTF-8: {error}", path.display()))?;
-    serde_json::from_str(&text)
-        .map_err(|error| format!("cannot parse `{}`: {error}", path.display()))
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| format!("cannot parse `{}`: {error}", path.display()))?;
+    if let Some(depth) = value.get("max_recursion_depth") {
+        let valid = depth
+            .as_u64()
+            .is_some_and(|depth| depth > 0 && u32::try_from(depth).is_ok());
+        if !valid {
+            return Err(format!(
+                "`{}` field `max_recursion_depth` must be a positive integer",
+                path.display()
+            ));
+        }
+    }
+    let config: BackslashConfig = serde_json::from_value(value)
+        .map_err(|error| format!("cannot parse `{}`: {error}", path.display()))?;
+    Ok(config)
 }
 
 #[cfg(test)]
@@ -81,7 +97,8 @@ mod tests {
                 "include": ["src/helpers.bsl"],
                 "out": "dist",
                 "level": "worlds/demo",
-                "backend": "1.20.4"
+                "backend": "1.20.4",
+                "max_recursion_depth": 12
             }"#,
         )
         .unwrap();
@@ -91,6 +108,29 @@ mod tests {
         assert_eq!(config.output.as_deref(), Some("dist"));
         assert_eq!(config.level.as_deref(), Some("worlds/demo"));
         assert_eq!(config.backend.as_deref(), Some("1.20.4"));
+        assert_eq!(config.max_recursion_depth, Some(12));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn non_positive_recursion_depth_is_rejected() {
+        let directory = temporary_directory("depth");
+        let path = directory.join("backslash.json");
+        fs::write(&path, r#"{"max_recursion_depth": 0}"#).unwrap();
+        assert!(
+            load(&directory)
+                .unwrap_err()
+                .contains("`max_recursion_depth` must be a positive integer")
+        );
+        for depth in ["-1", "null", r#""12""#, "1.5", "true"] {
+            fs::write(&path, format!(r#"{{"max_recursion_depth": {depth}}}"#)).unwrap();
+            assert!(
+                load(&directory)
+                    .unwrap_err()
+                    .contains("`max_recursion_depth` must be a positive integer"),
+                "{depth}"
+            );
+        }
         fs::remove_dir_all(directory).unwrap();
     }
 

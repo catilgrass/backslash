@@ -73,13 +73,13 @@ fn unused() {}
     assert!(main.contains("function lib:show\n"), "{main}");
     assert!(
         main.contains(
-            "scoreboard players operation #__bs_m_lib.util.compute.__local.0 bs.lib.vars = #main.__local.0 bs.app.vars"
+            "scoreboard players operation #__bs_m_lib.util.compute.__local.0 bs.lib.vars = #main.__tmp.0 bs.app.vars"
         ),
         "{main}"
     );
     assert!(
         main.contains(
-            "scoreboard players operation #__bs_m_lib.util.show.__local.0 bs.lib.vars = #main.__local.1 bs.app.vars"
+            "scoreboard players operation #__bs_m_lib.util.show.__local.0 bs.lib.vars = #main.__tmp.3 bs.app.vars"
         ),
         "{main}"
     );
@@ -730,7 +730,7 @@ fn add(value: Int, extra: const Int) -> Int {
 }
 
 #[test]
-fn cross_namespace_function_recursion_is_rejected() {
+fn cross_namespace_function_recursion_compiles() {
     let root = source(
         "main.bsl",
         r#"
@@ -751,15 +751,28 @@ fn lib_fn() { root_fn(); }
 "#,
     );
     let output = compile_source_modules(&root, std::slice::from_ref(&util));
-    assert!(output.pack.is_none());
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let pack = output
+        .pack
+        .expect("recursive cross-namespace calls should compile");
+    let main =
+        artifact(&pack, "data/app/functions/main.mcfunction").expect("root main should be emitted");
     assert!(
-        output
-            .diagnostics
-            .iter()
-            .any(|item| item.diagnostic.code == "BSL3010"
-                && item.diagnostic.message.contains("recursive function calls")),
-        "{:?}",
-        output.diagnostics
+        main.contains("execute if score #__bs_depth bs.__runtime matches 64.."),
+        "{main}"
+    );
+    assert!(
+        main.contains("function app:__bs/fail/recursion_limit"),
+        "{main}"
+    );
+    let util_function = artifact(
+        &pack,
+        "data/lib/functions/__bs/internal/__bs_m_lib.util.lib_fn.mcfunction",
+    )
+    .expect("lib function should be emitted");
+    assert!(
+        util_function.contains("function app:__bs/internal/root_fn"),
+        "{util_function}"
     );
 }
 

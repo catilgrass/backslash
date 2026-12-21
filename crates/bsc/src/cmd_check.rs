@@ -16,7 +16,9 @@ use crate::args::{
     protect_stdin_marker, take_include_options,
 };
 use crate::runner::{CheckOptions, run_check, usage_error};
-use crate::setups::{ResEmitIrEnabled, ResNoStdEnabled, ResOptimizeEnabled, ResSelectedBackend};
+use crate::setups::{
+    ResEmitIrEnabled, ResMaxRecursionDepth, ResNoStdEnabled, ResOptimizeEnabled, ResSelectedBackend,
+};
 use crate::usage;
 
 /// Raw arguments passed after `bsc check`.
@@ -100,6 +102,7 @@ pub fn handle_check(
     optimize: &ResOptimizeEnabled,
     emit_ir: &ResEmitIrEnabled,
     backend: &ResSelectedBackend,
+    max_recursion_depth: &ResMaxRecursionDepth,
     no_std: &ResNoStdEnabled,
 ) -> Next {
     let StateCheck {
@@ -115,6 +118,7 @@ pub fn handle_check(
         CheckOptions {
             json_output,
             backend: backend.explicit(),
+            max_recursion_depth: max_recursion_depth.explicit(),
             optimize: optimize.enabled(),
             emit_ir: emit_ir.enabled(),
             includes: &includes,

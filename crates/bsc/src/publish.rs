@@ -1,6 +1,6 @@
 //! Safe publication of an in-memory pack into an owned output directory.
 
-use bsc_analyzer::Artifact;
+use bsc_analyzer::Pack;
 use serde_json::Value;
 use std::fs;
 use std::fs::OpenOptions;
@@ -16,11 +16,8 @@ const MANIFEST_SCHEMA: u32 = 1;
 /// it as a bsc pack for the same namespace. The new file set is written in a
 /// sibling staging directory first; the previous directory is kept as a backup
 /// until the swap succeeds.
-pub fn publish_pack(
-    target: &Path,
-    namespace: &str,
-    artifacts: &[Artifact],
-) -> Result<PathBuf, String> {
+pub fn publish_pack(target: &Path, pack: &Pack) -> Result<PathBuf, String> {
+    let namespace = &pack.namespace;
     if target.as_os_str().is_empty() {
         return Err("output directory must not be empty".to_owned());
     }
@@ -42,7 +39,7 @@ pub fn publish_pack(
     ensure_replaceable(&target, namespace)?;
 
     let staging = create_unique_dir(parent, "bsc-staging")?;
-    if let Err(error) = write_staging(&staging, namespace, artifacts) {
+    if let Err(error) = write_staging(&staging, pack) {
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
     }
@@ -199,8 +196,9 @@ fn ensure_replaceable(target: &Path, namespace: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn write_staging(staging: &Path, namespace: &str, artifacts: &[Artifact]) -> Result<(), String> {
-    for artifact in artifacts {
+fn write_staging(staging: &Path, pack: &Pack) -> Result<(), String> {
+    let namespace = &pack.namespace;
+    for artifact in &pack.files {
         if !safe_relative_path(&artifact.path) {
             return Err(format!(
                 "generated artifact path `{}` is not safe",
@@ -221,7 +219,10 @@ fn write_staging(staging: &Path, namespace: &str, artifacts: &[Artifact]) -> Res
         })?;
     }
     let manifest = format!(
-        "{{\"schema\":{MANIFEST_SCHEMA},\"generator\":\"bsc\",\"namespace\":\"{namespace}\"}}\n"
+        "{{\"schema\":{MANIFEST_SCHEMA},\"generator\":\"bsc\",\"namespace\":\"{namespace}\",\"limits\":{{\"max_recursion_depth\":{},\"max_concurrent_tasks\":{},\"max_matrix_expansion\":{}}}}}\n",
+        pack.limits.max_recursion_depth,
+        pack.limits.max_concurrent_tasks,
+        pack.limits.max_matrix_expansion
     );
     fs::write(staging.join(MANIFEST_NAME), manifest)
         .map_err(|error| format!("cannot write the pack ownership manifest: {error}"))?;

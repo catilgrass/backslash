@@ -72,9 +72,21 @@ fn enum_cast_and_enum_values_roundtrip_through_textual_ir_and_optimization() {
     assert!(main.contents.contains("matches 5"), "{}", main.contents);
     assert!(main.contents.contains("matches 6"), "{}", main.contents);
     assert!(
-        main.contents.contains("runtime failure: enum-cast"),
+        main.contents
+            .contains("function enumpack:__bs/fail/enum_cast"),
         "{}",
         main.contents
+    );
+    let fail = pack
+        .files
+        .iter()
+        .find(|artifact| artifact.path == "data/enumpack/functions/__bs/fail/enum_cast.mcfunction")
+        .unwrap_or_else(|| unreachable!("missing enum cast failure helper"));
+    assert!(
+        fail.contents
+            .contains("say [bsc] runtime failure: enum-cast"),
+        "{}",
+        fail.contents
     );
 
     let ir = compile_files_to_ir_with_options(&files, CompileOptions::default())

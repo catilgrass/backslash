@@ -457,9 +457,11 @@ fn invalid_generic_expressions_are_rejected() {
         codes_for("namespace generics; fn loop<T>() -> Int { return loop::<Array<T>>(); } fn main() { let x = loop::<Int>(); }\n")
             .contains(&codes::RECURSION)
     );
-    assert!(
-        codes_for("namespace generics; fn bad<T>(value: T) -> T { return bad(value); } fn main() { let x = bad(1); }\n")
-            .contains(&codes::RECURSION)
+    assert_eq!(
+        codes_for(
+            "namespace generics; fn bad<T>(value: T) -> T { return bad(value); } fn main() { let x = bad(1); }\n"
+        ),
+        [] as [&str; 0]
     );
     assert!(
         codes_for(

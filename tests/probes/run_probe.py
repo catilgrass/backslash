@@ -1,8 +1,9 @@
-"""Run the Phase 1 runtime-value carrier probe on an unmodified server.
+"""Run the runtime probes on an unmodified server.
 
-The probe builds `probe_values.bsl` for a selected backend version, boots the
-matching vanilla server jar from the local cache, runs the probe function, and
-checks the scoreboard observations plus the absence of pack or command errors.
+Each suite builds its probe source for a selected backend version, boots the
+matching vanilla server jar from the local cache, runs the probe commands, and
+checks scoreboard observations, runtime failure feedback, cleanup state, and
+the absence of pack or command errors.
 """
 
 from __future__ import annotations
@@ -58,6 +59,21 @@ EXPECTED_SCORES = {
     "generic_result": 1,
     "trait_result": 149,
 }
+RECURSION_EXPECTED_SCORES = {
+    "recursion_direct": 120,
+    "recursion_mutual": 3,
+    "recursion_method": 10,
+    "recursion_associated": 15,
+    "recursion_trait": 120,
+    "recursion_generic": 3,
+    "recursion_depth": 62,
+    "recursion_array": 15,
+    "recursion_struct": 5,
+    "recursion_execute": 10,
+}
+FAILURE_LIMIT = 8
+RUNTIME_FAILURE_PREFIX = "[bsc] runtime failure: "
+FRAMES_EMPTY_TEXT = "Storage bs:__frames has the following contents: {}"
 ERROR_MARKERS = (
     "Failed to load",
     "Failed to parse",
@@ -228,20 +244,141 @@ def read_scores(lines: list[str], objective: str) -> dict[str, int]:
     return scores
 
 
-def validate(lines: list[str]) -> tuple[dict[str, int], list[str]]:
+def runtime_failure_payloads(lines: list[str]) -> list[str]:
+    payloads: list[str] = []
+    for line in lines:
+        index = line.find(RUNTIME_FAILURE_PREFIX)
+        if index != -1:
+            payloads.append(line[index + len(RUNTIME_FAILURE_PREFIX) :].strip())
+    return payloads
+
+
+SUITES: dict[str, dict[str, object]] = {
+    "values": {
+        "source": "probe_values.bsl",
+        "build_args": [],
+        "objective": "bsc.probe",
+        "steps": [
+            {
+                "name": "values",
+                "commands": ["function probe:main"],
+                "settle": 0.8,
+                "expected_scores": EXPECTED_SCORES,
+                "expected_failures": [],
+            }
+        ],
+    },
+    "recursion": {
+        "source": "probe_recursion.bsl",
+        "build_args": [],
+        "objective": "bsc.probe",
+        "steps": [
+            {
+                "name": "recursion",
+                "commands": ["function probe:main"],
+                "settle": 0.8,
+                "expected_scores": RECURSION_EXPECTED_SCORES,
+                "expected_failures": [],
+            }
+        ],
+    },
+    "failure": {
+        "source": "probe_runtime_failure.bsl",
+        "build_args": ["--max-recursion-depth", str(FAILURE_LIMIT)],
+        "objective": "bsc.probe",
+        "steps": [
+            {
+                "name": "depth-boundary-ok",
+                "commands": ["function probe:depth_ok"],
+                "expected_scores": {"depth_ok": 1, "depth_fail_after": 0},
+                "expected_failures": [],
+            },
+            {
+                "name": "depth-limit-overflow",
+                "commands": ["function probe:depth_fail"],
+                "expected_scores": {"depth_fail_ran": 1, "depth_fail_after": 0},
+                "expected_failed": 1,
+                "expect_frames_empty": True,
+                "expected_failures": [
+                    f"recursion-limit (max_recursion_depth={FAILURE_LIMIT})"
+                ],
+            },
+            {
+                "name": "infinite-recursion-overflow",
+                "commands": ["function probe:fail_recursion"],
+                "expected_scores": {
+                    "fail_recursion_ran": 1,
+                    "fail_recursion_after": 0,
+                },
+                "expected_failed": 1,
+                "expect_frames_empty": True,
+                "expected_failures": [
+                    f"recursion-limit (max_recursion_depth={FAILURE_LIMIT})"
+                ],
+            },
+            {
+                "name": "array-index-out-of-bounds",
+                "commands": ["function probe:fail_array"],
+                "expected_scores": {"fail_array_ran": 1, "fail_array_after": 0},
+                "expected_failed": 1,
+                "expect_frames_empty": True,
+                "expected_failures": ["array-index"],
+            },
+            {
+                "name": "invalid-enum-cast",
+                "commands": ["function probe:fail_enum"],
+                "expected_scores": {"fail_enum_ran": 1, "fail_enum_after": 0},
+                "expected_failed": 1,
+                "expect_frames_empty": True,
+                "expected_failures": ["enum-cast"],
+            },
+            {
+                "name": "public-entry-recovery",
+                "commands": ["function probe:recovery"],
+                "expected_scores": {"recovery": 1},
+                "expected_failed": 0,
+                "expected_failures": [],
+            },
+        ],
+    },
+}
+
+
+def validate_segment(
+    step: dict[str, object], lines: list[str], objective: str
+) -> tuple[dict[str, int], list[str], list[str]]:
     failures: list[str] = []
     for line in lines:
         if any(marker in line for marker in ERROR_MARKERS):
             failures.append(f"server reported an error: {line.rstrip()}")
-    scores = read_scores(lines, "bsc.probe")
-    for name, expected in EXPECTED_SCORES.items():
+    scores = read_scores(lines, objective)
+    expected_scores = step.get("expected_scores", {})
+    assert isinstance(expected_scores, dict)
+    for name, expected in expected_scores.items():
         actual = scores.get(name)
         if actual != expected:
             failures.append(f"#{name}: expected {expected}, got {actual!r}")
-    return scores, failures
+    if "expected_failed" in step:
+        runtime_scores = read_scores(lines, "bs.__runtime")
+        actual_failed = runtime_scores.get("__bs_failed")
+        if actual_failed != step["expected_failed"]:
+            failures.append(
+                f"#__bs_failed: expected {step['expected_failed']}, got {actual_failed!r}"
+            )
+    payloads = runtime_failure_payloads(lines)
+    expected_failures = step.get("expected_failures", [])
+    if payloads != expected_failures:
+        failures.append(
+            f"runtime failures: expected {expected_failures!r}, got {payloads!r}"
+        )
+    if step.get("expect_frames_empty"):
+        if not any(FRAMES_EMPTY_TEXT in line for line in lines):
+            failures.append("frames storage was not reported as {}")
+    return scores, payloads, failures
 
 
-def run_one(args: argparse.Namespace, version: str) -> dict[str, object]:
+def run_one(args: argparse.Namespace, version: str, suite_name: str) -> dict[str, object]:
+    suite = SUITES[suite_name]
     work = pathlib.Path(args.work_dir).resolve()
     assert work.is_relative_to((REPO / ".cache").resolve()), (
         f"work dir must be under {REPO / '.cache'}"
@@ -262,7 +399,11 @@ def run_one(args: argparse.Namespace, version: str) -> dict[str, object]:
     if not server_jar.is_file():
         raise RuntimeError(f"missing server jar `{server_jar}`")
 
-    source = pathlib.Path(args.source).resolve()
+    if args.source and suite_name == "values":
+        source = pathlib.Path(args.source).resolve()
+    else:
+        source = (REPO / "tests" / "probes" / str(suite["source"])).resolve()
+    build_args = [str(argument) for argument in suite["build_args"]]
     build = subprocess.run(
         [
             args.bsc,
@@ -270,6 +411,7 @@ def run_one(args: argparse.Namespace, version: str) -> dict[str, object]:
             str(source),
             "--backend",
             version,
+            *build_args,
             "-o",
             str(pack_dir),
             "--no-log",
@@ -320,28 +462,75 @@ def run_one(args: argparse.Namespace, version: str) -> dict[str, object]:
         server_dir,
         log_path,
     )
+    objective = str(suite["objective"])
+    steps = suite["steps"]
+    assert isinstance(steps, list)
+    step_results: list[dict[str, object]] = []
+    failures: list[str] = []
+    scores: dict[str, int] = {}
     try:
         server.wait_for("Done (", 180)
         time.sleep(0.5)
-        server.command("function probe:main", 0.5)
-        for name in EXPECTED_SCORES:
-            server.command(f"scoreboard players get #{name} bsc.probe", 0.2)
-        time.sleep(0.2)
+        for step in steps:
+            start = len(server.lines)
+            for command in step["commands"]:
+                server.command(str(command), float(step.get("settle", 0.5)))
+            expected_scores = step.get("expected_scores", {})
+            assert isinstance(expected_scores, dict)
+            for name in expected_scores:
+                server.command(f"scoreboard players get #{name} {objective}", 0.2)
+            if "expected_failed" in step:
+                server.command(
+                    "scoreboard players get #__bs_failed bs.__runtime", 0.2
+                )
+            if step.get("expect_frames_empty"):
+                server.command("data get storage bs:__frames frames", 0.2)
+            time.sleep(0.3)
+            segment = server.lines[start:]
+            step_scores, payloads, step_failures = validate_segment(
+                step, segment, objective
+            )
+            scores.update(step_scores)
+            step_results.append(
+                {
+                    "name": step["name"],
+                    "scores": step_scores,
+                    "runtime_failures": payloads,
+                    "ok": not step_failures,
+                }
+            )
+            for failure in step_failures:
+                failures.append(f"{step['name']}: {failure}")
         exit_code = server.close()
     except Exception:
         server.close()
         raise
 
-    scores, failures = validate(server.lines)
+    for line in server.lines:
+        if any(marker in line for marker in ERROR_MARKERS):
+            message = f"server reported an error: {line.rstrip()}"
+            if message not in failures:
+                failures.append(message)
+    expected_total: list[str] = []
+    for step in steps:
+        expected_total.extend(str(item) for item in step.get("expected_failures", []))
+    actual_total = runtime_failure_payloads(server.lines)
+    if actual_total != expected_total:
+        failures.append(
+            f"total runtime failures: expected {expected_total!r}, got {actual_total!r}"
+        )
     if exit_code != 0:
         failures.append(f"server exited with code {exit_code}")
     result: dict[str, object] = {
         "version": version,
+        "suite": suite_name,
         "java": java,
         "server_jar": str(server_jar),
         "pack_digest": digest,
         "pack_files": file_count,
         "scores": scores,
+        "steps": step_results,
+        "runtime_failures": actual_total,
         "log": str(log_path),
         "exit_code": exit_code,
         "ok": not failures,
@@ -362,7 +551,13 @@ def main() -> int:
         "--server-jar", help="Server jar; defaults to the cached jar for the version"
     )
     parser.add_argument(
-        "--source", default=str(REPO / "tests" / "probes" / "probe_values.bsl")
+        "--suite",
+        default="values",
+        choices=[*SUITES, "all"],
+        help="Probe suite to run or `all`",
+    )
+    parser.add_argument(
+        "--source", help="Override the values suite source"
     )
     parser.add_argument("--bsc", default=str(REPO / "target" / "debug" / "bsc"))
     parser.add_argument("--work-dir", help="Run directory under .cache/backslash")
@@ -373,24 +568,38 @@ def main() -> int:
         parser.error(f"unsupported version; choose one of {', '.join(VERSIONS)}")
     if len(versions) > 1 and args.server_jar:
         parser.error("--server-jar can only be used with one version")
+    suites = list(SUITES) if args.suite == "all" else [args.suite]
+    if args.source and suites != ["values"]:
+        parser.error("--source can only be used with the values suite")
 
     failed = False
     for version in versions:
-        if args.work_dir:
-            work_dir = str(pathlib.Path(args.work_dir) / version)
-        else:
-            work_dir = str(
-                REPO / ".cache" / "backslash" / "probe" / f"{version}-values"
-            )
-        run_args = argparse.Namespace(**vars(args))
-        run_args.work_dir = work_dir
-        try:
-            result = run_one(run_args, version)
-        except Exception as error:
-            result = {"version": version, "ok": False, "error": str(error)}
-        if not result.get("ok"):
-            failed = True
-        print(json.dumps(result, ensure_ascii=False))
+        for suite in suites:
+            if args.work_dir:
+                if suites == ["values"]:
+                    work_dir = str(pathlib.Path(args.work_dir) / version)
+                else:
+                    work_dir = str(
+                        pathlib.Path(args.work_dir) / f"{version}-{suite}"
+                    )
+            else:
+                work_dir = str(
+                    REPO / ".cache" / "backslash" / "probe" / f"{version}-{suite}"
+                )
+            run_args = argparse.Namespace(**vars(args))
+            run_args.work_dir = work_dir
+            try:
+                result = run_one(run_args, version, suite)
+            except Exception as error:
+                result = {
+                    "version": version,
+                    "suite": suite,
+                    "ok": False,
+                    "error": str(error),
+                }
+            if not result.get("ok"):
+                failed = True
+            print(json.dumps(result, ensure_ascii=False))
     return 1 if failed else 0
 
 

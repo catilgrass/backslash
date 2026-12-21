@@ -389,3 +389,24 @@ fn main() {
     assert!(function_names(&program).contains(&"unused"));
     assert_eq!(statement_call_count(&program, "helper"), 1);
 }
+
+#[test]
+fn optimization_keeps_recursive_and_mutually_recursive_functions() {
+    let direct = optimized(
+        "namespace rec; use std.exe; fn count(n: Int) -> Int { if n <= 0 { return 0; }; return 1 + count(n - 1); } fn main() { let x = count(3); set_global_score(\"out\", x); }",
+    );
+    assert!(
+        function_names(&direct).contains(&"count"),
+        "{:?}",
+        function_names(&direct)
+    );
+    assert!(expression_call_exists(&direct, "count"));
+    let mutual = optimized(
+        "namespace rec; use std.exe; fn even(n: Int) -> Int { if n <= 0 { return 1; }; return odd(n - 1); } fn odd(n: Int) -> Int { if n <= 0 { return 0; }; return even(n - 1); } fn main() { let x = even(3); set_global_score(\"out\", x); }",
+    );
+    let names = function_names(&mutual);
+    assert!(names.contains(&"even"), "{names:?}");
+    assert!(names.contains(&"odd"), "{names:?}");
+    assert!(expression_call_exists(&mutual, "even"));
+    assert!(expression_call_exists(&mutual, "odd"));
+}

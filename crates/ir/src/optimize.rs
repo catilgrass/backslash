@@ -1433,6 +1433,43 @@ fn prune_unreachable_functions(program: &mut Program) -> bool {
     program.functions.len() != before
 }
 
+fn cyclic_functions(program: &Program, references: &[FunctionReference]) -> BTreeSet<String> {
+    let mut edges: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for reference in references {
+        let Scope::Function(index) = reference.scope else {
+            continue;
+        };
+        let Some(caller) = program.functions.get(index) else {
+            continue;
+        };
+        edges
+            .entry(caller.name.clone())
+            .or_default()
+            .insert(reference.callee.clone());
+    }
+    let mut cyclic = BTreeSet::new();
+    for function in &program.functions {
+        let mut visited = BTreeSet::new();
+        let mut queue = VecDeque::new();
+        if let Some(callees) = edges.get(&function.name) {
+            queue.extend(callees.iter().cloned());
+        }
+        while let Some(callee) = queue.pop_front() {
+            if callee == function.name {
+                cyclic.insert(function.name.clone());
+                break;
+            }
+            if !visited.insert(callee.clone()) {
+                continue;
+            }
+            if let Some(callees) = edges.get(&callee) {
+                queue.extend(callees.iter().cloned());
+            }
+        }
+    }
+    cyclic
+}
+
 fn find_inline_candidate(program: &Program, refused: &BTreeSet<String>) -> Option<InlineCandidate> {
     find_inline_candidate_with(program, refused, false, |_| true)
 }
@@ -1447,10 +1484,12 @@ where
     F: Fn(&Function) -> bool,
 {
     let references = collect_references(program);
+    let cyclic = cyclic_functions(program, &references);
     for (target_index, target) in program.functions.iter().enumerate() {
         if target.public
             || target.name == "main"
             || target.is_coroutine()
+            || cyclic.contains(&target.name)
             || (!allow_raw && function_has_raw(target))
             || refused.contains(&target.name)
             || !eligible(target)

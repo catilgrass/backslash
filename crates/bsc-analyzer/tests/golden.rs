@@ -211,13 +211,29 @@ fn main() { greet(); }
         .iter()
         .find(|file| file.path == "data/app/functions/main.mcfunction")
         .map_or_else(|| unreachable!(), |file| file.contents.as_str());
-    assert_eq!(main_text, "function app:exported\n");
+    assert_eq!(
+        main_text,
+        "scoreboard players set #__bs_depth bs.__runtime 1\n\
+scoreboard players set #__bs_failed bs.__runtime 0\n\
+data modify storage bs:__frames frames set value {}\n\
+execute if score #__bs_failed bs.__runtime matches 1 run return 0\n\
+execute if score #__bs_failed bs.__runtime matches 1 run return 0\n\
+execute if score #__bs_depth bs.__runtime matches 64.. run function app:__bs/fail/recursion_limit\n\
+execute if score #__bs_depth bs.__runtime matches 64.. run return 0\n\
+scoreboard players add #__bs_depth bs.__runtime 1\n\
+function app:exported\n\
+scoreboard players remove #__bs_depth bs.__runtime 1\n\
+execute if score #__bs_failed bs.__runtime matches 1 run return 0\n"
+    );
     let helper_text = pack
         .files
         .iter()
         .find(|file| file.path == "data/app/functions/__bs/internal/helper.mcfunction")
         .map_or_else(|| unreachable!(), |file| file.contents.as_str());
-    assert_eq!(helper_text, "say internal\n");
+    assert_eq!(
+        helper_text,
+        "execute if score #__bs_failed bs.__runtime matches 1 run return 0\nsay internal\n"
+    );
 }
 
 #[test]
@@ -443,21 +459,39 @@ fn main() {
     };
     assert_eq!(
         contents("data/abi/functions/__bs/internal/add.mcfunction"),
-        "scoreboard players operation #add.__tmp.0 bs.abi.vars = #add.__local.0 bs.abi.vars\n\
+        "execute if score #__bs_failed bs.__runtime matches 1 run return 0\n\
+scoreboard players operation #add.__tmp.0 bs.abi.vars = #add.__local.0 bs.abi.vars\n\
 scoreboard players operation #add.__tmp.0 bs.abi.vars += #add.__local.1 bs.abi.vars\n\
 scoreboard players operation #add.__result bs.abi.vars = #add.__tmp.0 bs.abi.vars\n"
     );
     assert_eq!(
         contents("data/abi/functions/main.mcfunction"),
-        "scoreboard players set #add.__local.0 bs.abi.vars 1\n\
-scoreboard players set #add.__local.1 bs.abi.vars 2\n\
+        "scoreboard players set #__bs_depth bs.__runtime 1\n\
+scoreboard players set #__bs_failed bs.__runtime 0\n\
+data modify storage bs:__frames frames set value {}\n\
+execute if score #__bs_failed bs.__runtime matches 1 run return 0\n\
+scoreboard players set #main.__tmp.0 bs.abi.vars 1\n\
+scoreboard players set #main.__tmp.1 bs.abi.vars 2\n\
+execute if score #__bs_failed bs.__runtime matches 1 run return 0\n\
+execute if score #__bs_depth bs.__runtime matches 64.. run function abi:__bs/fail/recursion_limit\n\
+execute if score #__bs_depth bs.__runtime matches 64.. run return 0\n\
+scoreboard players add #__bs_depth bs.__runtime 1\n\
+scoreboard players operation #add.__local.0 bs.abi.vars = #main.__tmp.0 bs.abi.vars\n\
+scoreboard players operation #add.__local.1 bs.abi.vars = #main.__tmp.1 bs.abi.vars\n\
 function abi:__bs/internal/add\n\
-scoreboard players operation #main.__tmp.0 bs.abi.vars = #add.__result bs.abi.vars\n\
-scoreboard players operation #main.__local.0 bs.abi.vars = #main.__tmp.0 bs.abi.vars\n"
+scoreboard players remove #__bs_depth bs.__runtime 1\n\
+scoreboard players operation #__bs_ret bs.__runtime = #add.__result bs.abi.vars\n\
+execute if score #__bs_failed bs.__runtime matches 1 run return 0\n\
+scoreboard players operation #main.__tmp.2 bs.abi.vars = #__bs_ret bs.__runtime\n\
+scoreboard players operation #main.__tmp.3 bs.abi.vars = #main.__tmp.2 bs.abi.vars\n\
+scoreboard players operation #main.__local.0 bs.abi.vars = #main.__tmp.3 bs.abi.vars\n"
     );
     assert_eq!(
         contents("data/abi/functions/__bs/init.mcfunction"),
-        "scoreboard objectives add bs.abi.vars dummy\n"
+        "scoreboard objectives add bs.abi.vars dummy\n\
+scoreboard objectives add bs.__runtime dummy\n\
+scoreboard players set #__bs_depth bs.__runtime 0\n\
+scoreboard players set #__bs_failed bs.__runtime 0\n"
     );
 }
 
@@ -481,14 +515,14 @@ fn main() {
         .find(|file| file.path == "data/abi2/functions/main.mcfunction")
         .map_or_else(|| unreachable!(), |file| file.contents.as_str());
     let first_copy = main
-        .find("scoreboard players operation #main.__tmp.0 bs.abi2.vars = #twice.__result bs.abi2.vars\n")
+        .find("scoreboard players operation #main.__tmp.2 bs.abi2.vars = #main.__tmp.1 bs.abi2.vars\n")
         .unwrap_or_else(|| unreachable!());
     let second_call = main
         .rfind("function abi2:__bs/internal/twice\n")
         .unwrap_or_else(|| unreachable!());
     assert!(first_copy < second_call, "{main}");
     assert!(main.contains(
-        "scoreboard players operation #main.__tmp.1 bs.abi2.vars = #twice.__result bs.abi2.vars\n"
+        "scoreboard players operation #main.__tmp.4 bs.abi2.vars = #__bs_ret bs.__runtime\n"
     ));
 }
 
@@ -3922,7 +3956,7 @@ fn enchanting_setup_check_counts_only_valid_bookshelf_ring_positions() {
         "minecraft:enchanting_table run summon minecraft:marker",
         "positioned ~2 ~1 ~2 if block ~ ~ ~ minecraft:bookshelf positioned ~0.5 ~0.5 ~0.5 run function enchantcheck:__bs/internal/__bs_block_1",
         "scoreboard players set @s bs.enchantcheck.u.shelf_count 0",
-        "scoreboard players operation @s bs.enchantcheck.u.shelf_count = #count_bookshelf.__tmp.14 bs.enchantcheck.vars",
+        "scoreboard players operation @s bs.enchantcheck.u.shelf_count = #count_bookshelf.__tmp.18 bs.enchantcheck.vars",
         "{\"text\":\"Enchanting setup: power \"}",
         "{\"text\":\"/15 | counted bookshelves: \"}",
     ] {

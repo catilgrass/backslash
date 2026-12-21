@@ -2608,9 +2608,6 @@ impl Analyzer {
         self.pending_generic_functions.clear();
         self.generic_analysis_stack.clear();
         functions.extend(std::mem::take(&mut self.generated_functions));
-        // Rebuild call edges after statements hold their resolved targets.
-        let calls = collect_call_edges(&functions, &hooks);
-        self.check_recursion(&calls);
         let analyzed = if self.diagnostics.is_empty() {
             namespace.map(|namespace| AnalyzedProgram {
                 namespace,
@@ -9991,15 +9988,6 @@ impl Analyzer {
         span: Span,
     ) -> Option<(String, FunctionSignature)> {
         let origin = Self::generic_method_origin(template);
-        if self.generic_analysis_stack.contains(&origin) {
-            self.error(
-                codes::RECURSION,
-                "type",
-                span,
-                "recursive function calls are not allowed",
-            );
-            return None;
-        }
         let method_params: Vec<String> = template
             .method
             .type_params
@@ -10032,6 +10020,15 @@ impl Analyzer {
         );
         if let Some(existing) = self.generic_specializations.get(&cache_key).cloned() {
             return Some(existing);
+        }
+        if self.generic_analysis_stack.contains(&origin) {
+            self.error(
+                codes::RECURSION,
+                "type",
+                span,
+                "recursive generic specialization requires fixed type arguments",
+            );
+            return None;
         }
         if !self.check_type_param_bounds(&template.impl_type_params, bindings, span) {
             return None;
@@ -10984,15 +10981,6 @@ impl Analyzer {
     ) -> Option<ResolvedCall> {
         let function = template.function.clone();
         let origin = format!("fn:{}", template.canonical_name);
-        if self.generic_analysis_stack.contains(&origin) {
-            self.error(
-                codes::RECURSION,
-                "type",
-                span,
-                "recursive function calls are not allowed",
-            );
-            return None;
-        }
         let label = format!(
             "generic function `{}`",
             display_type_name(&template.canonical_name)
@@ -11073,6 +11061,15 @@ impl Analyzer {
             if let Some(existing) = self.generic_specializations.get(&cache_key).cloned() {
                 existing
             } else {
+                if self.generic_analysis_stack.contains(&origin) {
+                    self.error(
+                        codes::RECURSION,
+                        "type",
+                        span,
+                        "recursive generic specialization requires fixed type arguments",
+                    );
+                    return None;
+                }
                 let name = generic_specialization_name(&template.canonical_name, &type_args, None);
                 self.signatures.insert(name.clone(), signature.clone());
                 self.generic_specializations
@@ -14518,247 +14515,6 @@ fn const_values_equal(left: &ConstValue, right: &ConstValue) -> bool {
                     .all(|(left, right)| const_values_equal(left, right))
         }
         _ => false,
-    }
-}
-
-fn collect_call_edges(functions: &[AnalyzedFunction], hooks: &[AnalyzedHook]) -> Vec<CallEdge> {
-    let mut calls = Vec::new();
-    for function in functions {
-        collect_statement_calls(&function.name, &function.statements, &mut calls);
-    }
-    for hook in hooks {
-        collect_statement_calls(&hook.function_name, &hook.body, &mut calls);
-    }
-    calls
-}
-
-fn collect_statement_calls(caller: &str, statements: &[AnalyzedStmt], calls: &mut Vec<CallEdge>) {
-    for statement in statements {
-        match statement {
-            AnalyzedStmt::Call {
-                function,
-                arguments,
-                span,
-                ..
-            } => {
-                calls.push(CallEdge {
-                    caller: caller.to_owned(),
-                    callee: function.clone(),
-                    span: *span,
-                });
-                collect_value_calls(caller, arguments, calls);
-            }
-            AnalyzedStmt::Let { value, .. }
-            | AnalyzedStmt::Assign { value, .. }
-            | AnalyzedStmt::SetLocationScore { value, .. }
-            | AnalyzedStmt::SetEntityScore { value, .. }
-            | AnalyzedStmt::SetGlobalScore { value, .. } => {
-                collect_expression_call(caller, value, calls);
-            }
-            AnalyzedStmt::Return { value, .. } => {
-                if let Some(value) = value {
-                    collect_value_call(caller, value, calls);
-                }
-            }
-            AnalyzedStmt::LetValue { value, .. }
-            | AnalyzedStmt::AssignValue { value, .. }
-            | AnalyzedStmt::SetField { value, .. } => {
-                collect_value_call(caller, value, calls);
-            }
-            AnalyzedStmt::SetIndex { index, value, .. } => {
-                collect_expression_call(caller, index, calls);
-                collect_value_call(caller, value, calls);
-            }
-            AnalyzedStmt::If {
-                condition,
-                then_branch,
-                else_branch,
-                ..
-            } => {
-                collect_condition_calls(caller, condition, calls);
-                collect_statement_calls(caller, then_branch, calls);
-                collect_statement_calls(caller, else_branch, calls);
-            }
-            AnalyzedStmt::While {
-                condition, body, ..
-            } => {
-                collect_condition_calls(caller, condition, calls);
-                collect_statement_calls(caller, body, calls);
-            }
-            AnalyzedStmt::Execute { function, span, .. } => {
-                calls.push(CallEdge {
-                    caller: caller.to_owned(),
-                    callee: function.clone(),
-                    span: *span,
-                });
-            }
-            AnalyzedStmt::TellrawParts { parts, .. } | AnalyzedStmt::Actionbar { parts, .. } => {
-                for part in parts {
-                    if let AnalyzedTextPart::Score(expression) = part {
-                        collect_expression_call(caller, expression, calls);
-                    }
-                }
-            }
-            AnalyzedStmt::Tellraw { .. }
-            | AnalyzedStmt::Raw { .. }
-            | AnalyzedStmt::Proc { .. }
-            | AnalyzedStmt::VanillaCommand { .. }
-            | AnalyzedStmt::FillRelative { .. }
-            | AnalyzedStmt::Translate { .. }
-            | AnalyzedStmt::PlaySound { .. }
-            | AnalyzedStmt::Wait { .. }
-            | AnalyzedStmt::AnchorSpawn { .. }
-            | AnalyzedStmt::AnchorDestroy { .. } => {}
-        }
-    }
-}
-
-fn collect_condition_calls(caller: &str, condition: &AnalyzedCondition, calls: &mut Vec<CallEdge>) {
-    if let AnalyzedCondition::Compare { left, right, .. } = condition {
-        collect_expression_call(caller, left, calls);
-        collect_expression_call(caller, right, calls);
-    }
-}
-
-fn collect_value_calls(caller: &str, values: &[AnalyzedValueExpr], calls: &mut Vec<CallEdge>) {
-    for value in values {
-        collect_value_call(caller, value, calls);
-    }
-}
-
-fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &mut Vec<CallEdge>) {
-    match expression {
-        AnalyzedIntExpr::Literal(_)
-        | AnalyzedIntExpr::Local(_)
-        | AnalyzedIntExpr::PlayerHealth
-        | AnalyzedIntExpr::PlayerY
-        | AnalyzedIntExpr::EntityNbtInt { .. }
-        | AnalyzedIntExpr::BlockNbtInt { .. }
-        | AnalyzedIntExpr::EntityScore { .. }
-        | AnalyzedIntExpr::EntityCount { .. }
-        | AnalyzedIntExpr::BlockMatches { .. }
-        | AnalyzedIntExpr::PositionInt { .. }
-        | AnalyzedIntExpr::LocationScore { .. }
-        | AnalyzedIntExpr::GlobalScore { .. }
-        | AnalyzedIntExpr::PredicateMatches { .. }
-        | AnalyzedIntExpr::GameTime
-        | AnalyzedIntExpr::GameRule { .. } => {}
-        AnalyzedIntExpr::Neg(inner) | AnalyzedIntExpr::Not(inner) => {
-            collect_expression_call(caller, inner, calls);
-        }
-        AnalyzedIntExpr::EnumCast { value, .. } => {
-            collect_expression_call(caller, value, calls);
-        }
-        AnalyzedIntExpr::Binary { left, right, .. }
-        | AnalyzedIntExpr::Compare { left, right, .. }
-        | AnalyzedIntExpr::And(left, right)
-        | AnalyzedIntExpr::Or(left, right) => {
-            collect_expression_call(caller, left, calls);
-            collect_expression_call(caller, right, calls);
-        }
-        AnalyzedIntExpr::StructField { base, .. } => {
-            collect_struct_call(caller, base, calls);
-        }
-        AnalyzedIntExpr::StructCompare { left, right, .. } => {
-            collect_struct_call(caller, left, calls);
-            collect_struct_call(caller, right, calls);
-        }
-        AnalyzedIntExpr::ArrayIndex { base, index } => {
-            collect_array_call(caller, base, calls);
-            collect_expression_call(caller, index, calls);
-        }
-        AnalyzedIntExpr::ArrayLen { base } => collect_array_call(caller, base, calls),
-        AnalyzedIntExpr::ValueCompare { left, right, .. } => {
-            collect_value_call(caller, left, calls);
-            collect_value_call(caller, right, calls);
-        }
-        AnalyzedIntExpr::Call {
-            function,
-            arguments,
-            span,
-            ..
-        } => {
-            calls.push(CallEdge {
-                caller: caller.to_owned(),
-                callee: function.clone(),
-                span: *span,
-            });
-            collect_value_calls(caller, arguments, calls);
-        }
-    }
-}
-
-fn collect_value_call(caller: &str, value: &AnalyzedValueExpr, calls: &mut Vec<CallEdge>) {
-    match value {
-        AnalyzedValueExpr::Scalar(expression) => collect_expression_call(caller, expression, calls),
-        AnalyzedValueExpr::Struct(expression) => collect_struct_call(caller, expression, calls),
-        AnalyzedValueExpr::Array(expression) => collect_array_call(caller, expression, calls),
-    }
-}
-
-fn collect_struct_call(caller: &str, expression: &AnalyzedStructExpr, calls: &mut Vec<CallEdge>) {
-    match expression {
-        AnalyzedStructExpr::Local(_) => {}
-        AnalyzedStructExpr::Field { base, .. } => collect_struct_call(caller, base, calls),
-        AnalyzedStructExpr::ArrayElement { base, index } => {
-            collect_array_call(caller, base, calls);
-            collect_expression_call(caller, index, calls);
-        }
-        AnalyzedStructExpr::Call {
-            function,
-            arguments,
-            span,
-            ..
-        } => {
-            calls.push(CallEdge {
-                caller: caller.to_owned(),
-                callee: function.clone(),
-                span: *span,
-            });
-            collect_value_calls(caller, arguments, calls);
-        }
-        AnalyzedStructExpr::Construct { fields, .. } => {
-            for field in fields {
-                collect_value_call(caller, &field.value, calls);
-            }
-        }
-    }
-}
-
-fn collect_array_call(caller: &str, expression: &AnalyzedArrayExpr, calls: &mut Vec<CallEdge>) {
-    match expression {
-        AnalyzedArrayExpr::Local(_) => {}
-        AnalyzedArrayExpr::Field { base, .. } => collect_struct_call(caller, base, calls),
-        AnalyzedArrayExpr::Index { base, index } | AnalyzedArrayExpr::Remove { base, index } => {
-            collect_array_call(caller, base, calls);
-            collect_expression_call(caller, index, calls);
-        }
-        AnalyzedArrayExpr::Literal(elements) => {
-            for element in elements {
-                collect_value_call(caller, element, calls);
-            }
-        }
-        AnalyzedArrayExpr::Push { base, value } => {
-            collect_array_call(caller, base, calls);
-            collect_value_call(caller, value, calls);
-        }
-        AnalyzedArrayExpr::Concat { left, right } => {
-            collect_array_call(caller, left, calls);
-            collect_array_call(caller, right, calls);
-        }
-        AnalyzedArrayExpr::Call {
-            function,
-            arguments,
-            span,
-            ..
-        } => {
-            calls.push(CallEdge {
-                caller: caller.to_owned(),
-                callee: function.clone(),
-                span: *span,
-            });
-            collect_value_calls(caller, arguments, calls);
-        }
     }
 }
 

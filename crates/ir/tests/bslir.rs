@@ -357,3 +357,38 @@ fn empty_or_targetless_documents_are_rejected() {
         "missing `bslir` header"
     );
 }
+
+#[test]
+fn bslir_roundtrips_recursive_call_cycles() {
+    let program = lower_source(
+        "\
+namespace rec;
+fn even(n: Int) -> Int {
+    if n <= 0 { return 1; };
+    return odd(n - 1);
+}
+fn odd(n: Int) -> Int {
+    if n <= 0 { return 0; };
+    return even(n - 1);
+}
+fn main() {
+    let x = even(4);
+    let y = even(3);
+}",
+    );
+    let encoded = canonical_ir(&program);
+    let document = bslir::decode(&encoded).unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(document.limits(), Some(Limits::default()));
+    assert_eq!(document.encode(), encoded);
+    let decoded = document
+        .into_programs_for_target(TARGET)
+        .unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(decoded.len(), 1);
+    let names: Vec<&str> = decoded[0]
+        .functions
+        .iter()
+        .map(|function| function.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["even", "odd", "main"]);
+    assert_eq!(bslir::encode(&decoded, TARGET), encoded);
+}

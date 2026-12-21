@@ -550,9 +550,9 @@ fn typed_function_type_errors_are_reported() {
         )
         .contains(&codes::INVALID_RETURN)
     );
-    assert_eq!(
-        diagnostic_codes("namespace ns; fn f(x: Int) -> Int { return f(x); } fn main() {}"),
-        vec![codes::RECURSION]
+    assert!(
+        diagnostic_codes("namespace ns; fn f(x: Int) -> Int { return f(x); } fn main() {}")
+            .is_empty()
     );
 }
 
@@ -747,9 +747,9 @@ fn invalid_namespaces_and_function_shapes_are_rejected() {
         diagnostic_codes("namespace ns; fn helper() {} fn helper() {} fn main() {}"),
         vec![codes::DUPLICATE_FUNCTION]
     );
-    assert_eq!(
-        diagnostic_codes("namespace ns; fn a() { b(); } fn b() { a(); } fn main() { a(); }"),
-        vec![codes::RECURSION]
+    assert!(
+        diagnostic_codes("namespace ns; fn a() { b(); } fn b() { a(); } fn main() { a(); }")
+            .is_empty()
     );
 }
 

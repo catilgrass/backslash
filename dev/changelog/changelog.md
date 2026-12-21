@@ -38,6 +38,8 @@ User-visible changes to the bsc compiler and its editor clients.
 24. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Unify functions and pass structs and arrays by value. [See details](dev/changelog/details.md#24-crates-lang-frontend-ir-lang-backend-bsc-analyzer-unify-functions-and-pass-structs-and-arrays-by-value)
 25. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting. [See details](dev/changelog/details.md#25-vscode-zed-distinguish-json-and-nbt-keys-from-values-in-editor-highlighting)
 26. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed. [See details](dev/changelog/details.md#26-vscode-zed-highlight-target-conditional-directives-in-vs-code-and-zed)
+27. [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc-config`] [`bsc`] Allow runtime recursion with a configurable call-depth limit. [See details](dev/changelog/details.md#27-crates-lang-frontend-ir-lang-backend-bsc-analyzer-bsc-config-bsc-allow-runtime-recursion-with-a-configurable-call-depth-limit)
+28. [`crates`] [`lang-backend`] [`bsc-analyzer`] [`bsc`] Report runtime failures with fixed feedback and cleanup. [See details](dev/changelog/details.md#28-crates-lang-backend-bsc-analyzer-bsc-report-runtime-failures-with-fixed-feedback-and-cleanup)
 
 # 0.1.0 (2026-12-20)
 

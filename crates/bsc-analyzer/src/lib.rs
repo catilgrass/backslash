@@ -127,6 +127,25 @@ pub struct CompileOptions {
     pub target_version: Option<&'static str>,
     /// Disable embedded and compiler-built-in standard-library APIs for source compilation.
     pub no_std: bool,
+    /// Explicit positive maximum active call-frame depth, or `None` to use
+    /// the recorded `.bslir` limit or the default of 64.
+    pub max_recursion_depth: Option<u32>,
+}
+
+fn effective_source_limits(options: CompileOptions) -> ir::Limits {
+    let mut limits = ir::Limits::default();
+    if let Some(depth) = options.max_recursion_depth.filter(|depth| *depth > 0) {
+        limits.max_recursion_depth = depth;
+    }
+    limits
+}
+
+fn effective_recorded_limits(recorded: Option<ir::Limits>, options: CompileOptions) -> ir::Limits {
+    let mut limits = recorded.unwrap_or_default();
+    if let Some(depth) = options.max_recursion_depth.filter(|depth| *depth > 0) {
+        limits.max_recursion_depth = depth;
+    }
+    limits
 }
 
 /// One named source snapshot.
@@ -254,6 +273,7 @@ pub fn compile_files_with_options(
             lang_backend::EmitOptions {
                 optimize: optimize_emit,
                 profile: options.profile,
+                limits: effective_source_limits(options),
             },
         ))
     } else {
@@ -295,7 +315,8 @@ pub fn compile_files_to_ir_with_options(
         };
     }
     let namespace = programs.first().map(|program| program.namespace.clone());
-    let ir_text = ir::bslir::encode(&programs, target_version);
+    let ir_text =
+        ir::bslir::encode_with_limits(&programs, target_version, effective_source_limits(options));
     CompileIrOutput {
         diagnostics,
         ir: Some(ir_text),
@@ -345,6 +366,7 @@ pub fn compile_source_modules_with_options(
             lang_backend::EmitOptions {
                 optimize: options.optimize && !programs.iter().any(ir::has_opaque_function_calls),
                 profile: options.profile,
+                limits: effective_source_limits(options),
             },
         ))
     };
@@ -385,7 +407,11 @@ pub fn compile_source_modules_to_ir_with_options(
     let ir = if has_source_errors(&diagnostics) {
         None
     } else {
-        Some(ir::bslir::encode(&programs, target_version))
+        Some(ir::bslir::encode_with_limits(
+            &programs,
+            target_version,
+            effective_source_limits(options),
+        ))
     };
     let namespace = if ir.is_some() {
         programs.first().map(|program| program.namespace.clone())
@@ -435,9 +461,13 @@ pub fn compile_ir_files_with_options(
     let mut diagnostics = Vec::new();
     let mut programs: Vec<(String, ir::Program)> = Vec::new();
     let mut namespaces: BTreeMap<String, String> = BTreeMap::new();
+    let mut recorded_limits: Option<ir::Limits> = None;
     for file in files {
         match ir::bslir::decode(&file.source) {
             Ok(document) => {
+                if recorded_limits.is_none() {
+                    recorded_limits = document.limits();
+                }
                 let programs_for_target = match document.into_programs_for_target(selected_target) {
                     Ok(programs) => programs,
                     Err(mismatch) => {
@@ -499,6 +529,7 @@ pub fn compile_ir_files_with_options(
             lang_backend::EmitOptions {
                 optimize: optimize_emit,
                 profile: options.profile,
+                limits: effective_recorded_limits(recorded_limits, options),
             },
         ))
     } else {

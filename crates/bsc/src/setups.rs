@@ -12,6 +12,9 @@ pub const DEFAULT_BACKEND: &str = mc_profile::DEFAULT_PROFILE.canonical();
 
 /// Global argument selecting the Minecraft backend version.
 const ARG_BACKEND: PickerArg<'static, String> = PickerArg::new(&["backend"], None, false);
+/// Global option selecting the maximum runtime call-frame depth.
+const ARG_MAX_RECURSION_DEPTH: PickerArg<'static, String> =
+    PickerArg::new(&["max-recursion-depth"], None, false);
 /// Global flag that silences the runtime logger.
 const ARG_NO_LOG: PickerArg<'static, Flag> = PickerArg::new(&["no-log"], None, false);
 /// Global flag that raises logging to debug and trace records.
@@ -38,6 +41,18 @@ pub struct ResSelectedBackend(Option<String>);
 
 impl ResSelectedBackend {
     /// Returns the backend version explicitly selected on the command line.
+    #[must_use]
+    pub fn explicit(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+}
+
+/// Explicit maximum runtime recursion depth captured from the command line.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Grouped, Wrap)]
+pub struct ResMaxRecursionDepth(Option<String>);
+
+impl ResMaxRecursionDepth {
+    /// Returns the raw depth value explicitly selected on the command line.
     #[must_use]
     pub fn explicit(&self) -> Option<&str> {
         self.0.as_deref()
@@ -93,6 +108,19 @@ where
     fn setup(self, program: &mut mingling::Program<ThisProgram>) {
         let backend = program.pick_argument(&ARG_BACKEND);
         program.with_resource(ResSelectedBackend(backend));
+    }
+}
+
+/// Selects `--max-recursion-depth` before command dispatch.
+pub struct MaxRecursionDepthSetup;
+
+impl<ThisProgram> ProgramSetup<ThisProgram> for MaxRecursionDepthSetup
+where
+    ThisProgram: ProgramCollect<Enum = ThisProgram>,
+{
+    fn setup(self, program: &mut mingling::Program<ThisProgram>) {
+        let depth = program.pick_argument(&ARG_MAX_RECURSION_DEPTH);
+        program.with_resource(ResMaxRecursionDepth(depth));
     }
 }
 

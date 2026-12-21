@@ -16,7 +16,9 @@ use crate::args::{
     parse_message_format, protect_stdin_marker, take_include_options,
 };
 use crate::runner::{BuildOptions, run_compile, usage_error};
-use crate::setups::{ResEmitIrEnabled, ResNoStdEnabled, ResOptimizeEnabled, ResSelectedBackend};
+use crate::setups::{
+    ResEmitIrEnabled, ResMaxRecursionDepth, ResNoStdEnabled, ResOptimizeEnabled, ResSelectedBackend,
+};
 use crate::usage;
 
 /// Raw arguments passed after the hidden `__compile` word.
@@ -111,6 +113,7 @@ pub fn handle_compile(
     optimize: &ResOptimizeEnabled,
     emit_ir: &ResEmitIrEnabled,
     backend: &ResSelectedBackend,
+    max_recursion_depth: &ResMaxRecursionDepth,
     no_std: &ResNoStdEnabled,
 ) -> Next {
     let StateCompile {
@@ -129,6 +132,7 @@ pub fn handle_compile(
         no_std: no_std.enabled(),
         level: None,
         backend: backend.explicit(),
+        max_recursion_depth: max_recursion_depth.explicit(),
         optimize: optimize.enabled(),
         emit_ir: emit_ir.enabled(),
         json_output,

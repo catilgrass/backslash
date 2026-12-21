@@ -7,6 +7,7 @@
 (-i|--include <file>) "Add a BSL module file to the same build"
 (--no-std) "Disable embedded and built-in standard-library APIs; supply std replacements with --include"
 (--level <path>) "Install the built pack into a save directory or level.dat"
+(--max-recursion-depth <n>) "Maximum active call-frame depth per call chain (default: 64)"
 (--backend <version>) "Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview), 1.21/1.21.1 (preview)"
 (--optimize|-O) "Enable the aggressive optimizer"
 (--emit-ir) "Write `<output>/<source-stem>.bslir`"
@@ -15,7 +16,8 @@
 (-V|--version) "Print the bsc version"
 :
 "Without a source, build reads `backslash.json`, `src/main.bsl`, or `src/lib.bsl`."
-"`backslash.json` accepts `source`, `includes`, `output`, `level`, and `backend`."
+"`backslash.json` accepts `source`, `includes`, `output`, `level`, `backend`, and `max_recursion_depth`."
+"CLI options override `backslash.json`; limit values must be positive integers."
 "Use `-` as <source> to read from standard input."
 "JSON mode writes JSON Lines to standard output."
 "Version 3 `.bslir` records its target version and compile limits; select the same backend when compiling it."

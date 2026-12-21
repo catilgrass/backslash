@@ -1822,3 +1822,210 @@ fn no_std_uses_embedded_sources_or_explicit_replacements() {
     assert_eq!(qualified.status.code(), Some(1));
     assert!(!qualified.status.success());
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn max_recursion_depth_flows_through_config_cli_ir_and_manifest() {
+    let temp = TempDir::new("recursion-depth");
+    let source = "namespace depthpack;\nuse std.exe;\nfn down(n: Int) -> Int { if n <= 0 { return 0; }; return 1 + down(n - 1); }\nfn main() { let x = down(4); set_global_score(\"depth\", x); }\n";
+    fs::write(temp.path().join("depth.bsl"), source).unwrap();
+
+    let emitted = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "depth.bsl",
+            "--max-recursion-depth",
+            "11",
+            "--emit-ir",
+            "--output",
+            "ir",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(emitted.status.success(), "{}", text(&emitted.stderr));
+    let ir = fs::read_to_string(temp.path().join("ir/depth.bslir")).unwrap();
+    assert!(
+        ir.contains(
+            "limits max_recursion_depth=11 max_concurrent_tasks=64 max_matrix_expansion=4096\n"
+        ),
+        "{ir}"
+    );
+
+    let built = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "depth.bsl",
+            "--max-recursion-depth",
+            "9",
+            "--output",
+            "pack",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(temp.path().join("pack/.bsc-pack.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["limits"]["max_recursion_depth"], 9);
+    assert_eq!(manifest["limits"]["max_concurrent_tasks"], 64);
+    assert_eq!(manifest["limits"]["max_matrix_expansion"], 4096);
+    let helper = fs::read_to_string(
+        temp.path()
+            .join("pack/data/depthpack/functions/__bs/fail/recursion_limit.mcfunction"),
+    )
+    .unwrap();
+    assert!(helper.contains("max_recursion_depth=9"), "{helper}");
+    let main = fs::read_to_string(
+        temp.path()
+            .join("pack/data/depthpack/functions/main.mcfunction"),
+    )
+    .unwrap();
+    assert!(main.contains("matches 9.."), "{main}");
+
+    fs::write(
+        temp.path().join("backslash.json"),
+        "{\n  \"source\": \"depth.bsl\",\n  \"output\": \"configured\",\n  \"max_recursion_depth\": 13\n}\n",
+    )
+    .unwrap();
+    let configured = run_bsc(Some(temp.path()), &["build", "--no-log"], None);
+    assert!(configured.status.success(), "{}", text(&configured.stderr));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(temp.path().join("configured/.bsc-pack.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["limits"]["max_recursion_depth"], 13);
+    let helper = fs::read_to_string(
+        temp.path()
+            .join("configured/data/depthpack/functions/__bs/fail/recursion_limit.mcfunction"),
+    )
+    .unwrap();
+    assert!(helper.contains("max_recursion_depth=13"), "{helper}");
+
+    let overridden = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "depth.bsl",
+            "--output",
+            "override",
+            "--max-recursion-depth",
+            "7",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(overridden.status.success(), "{}", text(&overridden.stderr));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(temp.path().join("override/.bsc-pack.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["limits"]["max_recursion_depth"], 7);
+    let main = fs::read_to_string(
+        temp.path()
+            .join("override/data/depthpack/functions/main.mcfunction"),
+    )
+    .unwrap();
+    assert!(main.contains("matches 7.."), "{main}");
+
+    fs::remove_file(temp.path().join("backslash.json")).unwrap();
+    let from_ir = run_bsc(
+        Some(temp.path()),
+        &["build", "ir/depth.bslir", "--output", "from-ir", "--no-log"],
+        None,
+    );
+    assert!(from_ir.status.success(), "{}", text(&from_ir.stderr));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(temp.path().join("from-ir/.bsc-pack.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["limits"]["max_recursion_depth"], 11);
+    let overridden_ir = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "ir/depth.bslir",
+            "--max-recursion-depth",
+            "4",
+            "--output",
+            "from-ir-override",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(
+        overridden_ir.status.success(),
+        "{}",
+        text(&overridden_ir.stderr)
+    );
+    let manifest: Value = serde_json::from_slice(
+        &fs::read(temp.path().join("from-ir-override/.bsc-pack.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(manifest["limits"]["max_recursion_depth"], 4);
+    let main = fs::read_to_string(
+        temp.path()
+            .join("from-ir-override/data/depthpack/functions/main.mcfunction"),
+    )
+    .unwrap();
+    assert!(main.contains("matches 4.."), "{main}");
+}
+
+#[test]
+fn invalid_max_recursion_depth_values_are_rejected() {
+    let temp = TempDir::new("recursion-depth-invalid");
+    fs::write(
+        temp.path().join("depth.bsl"),
+        "namespace depthbad;\nfn main() {}\n",
+    )
+    .unwrap();
+    for value in ["0", "abc", "1.5"] {
+        let build = run_bsc(
+            Some(temp.path()),
+            &[
+                "build",
+                "depth.bsl",
+                "--max-recursion-depth",
+                value,
+                "--no-log",
+            ],
+            None,
+        );
+        assert_eq!(build.status.code(), Some(2), "{value}");
+        let stderr = text(&build.stderr);
+        assert!(
+            stderr.contains("`--max-recursion-depth` expects a positive integer"),
+            "{stderr}"
+        );
+        let check = run_bsc(
+            Some(temp.path()),
+            &[
+                "check",
+                "depth.bsl",
+                "--max-recursion-depth",
+                value,
+                "--no-log",
+            ],
+            None,
+        );
+        assert_eq!(check.status.code(), Some(2), "{value}");
+        let direct = run_bsc(
+            Some(temp.path()),
+            &["depth.bsl", "--max-recursion-depth", value, "--no-log"],
+            None,
+        );
+        assert_eq!(direct.status.code(), Some(2), "{value}");
+    }
+    fs::write(
+        temp.path().join("backslash.json"),
+        "{\n  \"source\": \"depth.bsl\",\n  \"max_recursion_depth\": 0\n}\n",
+    )
+    .unwrap();
+    let configured = run_bsc(Some(temp.path()), &["build", "--no-log"], None);
+    assert_eq!(configured.status.code(), Some(2));
+    assert!(
+        text(&configured.stderr).contains("`max_recursion_depth` must be a positive integer"),
+        "{}",
+        text(&configured.stderr)
+    );
+}

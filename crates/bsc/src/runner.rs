@@ -39,6 +39,8 @@ pub struct BuildOptions<'a> {
     pub level: Option<&'a str>,
     /// Explicit backend version selected on the command line, if any.
     pub backend: Option<&'a str>,
+    /// Explicit maximum call-frame depth selected on the command line, if any.
+    pub max_recursion_depth: Option<&'a str>,
     /// Whether to run the optional aggressive optimization pipeline.
     pub optimize: bool,
     /// Whether to emit textual IR instead of a data pack.
@@ -57,6 +59,8 @@ pub struct CheckOptions<'a> {
     pub json_output: bool,
     /// Explicit backend version selected on the command line, if any.
     pub backend: Option<&'a str>,
+    /// Explicit maximum call-frame depth selected on the command line, if any.
+    pub max_recursion_depth: Option<&'a str>,
     /// Whether to run the optional aggressive optimization pipeline.
     pub optimize: bool,
     /// Whether to request textual IR output, which check rejects.
@@ -86,12 +90,18 @@ pub fn run_check(
     let CheckOptions {
         json_output,
         backend,
+        max_recursion_depth,
         optimize,
         emit_ir,
         includes,
         no_std,
         current_dir,
     } = options;
+    let max_recursion_depth =
+        match parse_positive_limit("--max-recursion-depth", max_recursion_depth) {
+            Ok(depth) => depth,
+            Err(message) => return usage_error("check", &message),
+        };
     let selected_backend = backend.unwrap_or(setups::DEFAULT_BACKEND);
     let selection = match setups::validate_backend_value(selected_backend) {
         Ok(selection) => selection,
@@ -141,6 +151,7 @@ pub fn run_check(
         profile,
         target_version: Some(selection.version),
         no_std,
+        max_recursion_depth,
     };
     log::debug!("optimization enabled: {}", compile_options.optimize);
     let output = if ir_input {
@@ -191,6 +202,12 @@ fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) 
     } else {
         BackslashConfig::default()
     };
+    let cli_depth = match parse_positive_limit("--max-recursion-depth", options.max_recursion_depth)
+    {
+        Ok(depth) => depth,
+        Err(message) => return usage_error(command, &message),
+    };
+    let max_recursion_depth = cli_depth.or(config.max_recursion_depth);
     let selected_backend = selected_backend_value(&config, options.backend);
     let selection = match validate_backend(&config, options.backend) {
         Ok(selection) => selection,
@@ -259,6 +276,7 @@ fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) 
         profile,
         target_version: Some(selection.version),
         no_std: options.no_std,
+        max_recursion_depth,
     };
     log::debug!("optimization enabled: {}", compile_options.optimize);
     if options.emit_ir {
@@ -376,7 +394,7 @@ fn finish_build(
         || options.current_dir.join("dist").join(&pack.namespace),
         |output| resolve_path(options.current_dir, output),
     );
-    let output_root = match publish_pack(&target, &pack.namespace, &pack.files) {
+    let output_root = match publish_pack(&target, pack) {
         Ok(path) => path,
         Err(message) => return RunReport::host_error(message),
     };
@@ -617,10 +635,25 @@ fn install_into_level(
         return Err(format!("world path `{}` does not exist", path.display()));
     };
     let target = save.join("datapacks").join(&pack.namespace);
-    let installed = publish_pack(&target, &pack.namespace, &pack.files)
+    let installed = publish_pack(&target, pack)
         .map_err(|error| format!("cannot install into the level: {error}"))?;
     log::info!("installed data pack into {}", installed.display());
     Ok(installed)
+}
+
+fn parse_positive_limit(option: &str, value: Option<&str>) -> Result<Option<u32>, String> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let parsed = raw.parse::<u32>().ok().filter(|value| *value > 0);
+    parsed.map_or_else(
+        || {
+            Err(format!(
+                "`{option}` expects a positive integer, found `{raw}`"
+            ))
+        },
+        |value| Ok(Some(value)),
+    )
 }
 
 fn any_error(diagnostics: &[SourceDiagnostic]) -> bool {

@@ -10,7 +10,7 @@
 //! and function names; generated files never contain timestamps or
 //! environment-dependent text.
 
-use ir::{Block, Function, Operation, Program, Terminator};
+use ir::{Block, Function, Limits, Operation, Program, Terminator};
 use lang_frontend::{
     AnalyzedArrayExpr, AnalyzedCompareShape, AnalyzedCondition, AnalyzedIntExpr,
     AnalyzedStructExpr, AnalyzedTextPart, AnalyzedValueExpr, CompareOp, IntOp,
@@ -21,8 +21,10 @@ use std::fmt::Write as _;
 
 mod array;
 mod optimize;
+mod runtime;
 mod text;
 
+use runtime::{CallResultSource, EmitContext, ResultKind};
 use text::TextComponent;
 
 const PACK_DESCRIPTION: &str = "backslash data pack";
@@ -56,6 +58,8 @@ pub struct Pack {
     pub files: Vec<Artifact>,
     /// Pack-relative path of the root main function file.
     pub entry: String,
+    /// Effective compile-time limits used for this pack.
+    pub limits: Limits,
 }
 
 /// Options controlling backend emission.
@@ -69,6 +73,8 @@ pub struct EmitOptions {
     /// The default profile is Java Edition 1.20.1. A profile must be
     /// selectable; its text-component encoding is selected from the profile.
     pub profile: ProfileId,
+    /// Effective compile-time limits that affect generated runtime behavior.
+    pub limits: Limits,
 }
 
 /// Lowers and renders one validated IR program.
@@ -121,8 +127,15 @@ pub fn emit_many_with_options(programs: &[Program], options: EmitOptions) -> Pac
             profile: options.profile,
             files: Vec::new(),
             entry: String::new(),
+            limits: options.limits,
         };
     };
+    let layouts = compute_layouts(programs, options.optimize, options.limits, profile);
+    let runtime_flags: Vec<bool> = programs
+        .iter()
+        .map(runtime::program_needs_runtime)
+        .collect();
+    let bundle_runtime = runtime_flags.iter().any(|enabled| *enabled);
     let mut files = vec![Artifact {
         path: "pack.mcmeta".to_owned(),
         contents: pack_meta(&first.namespace, profile),
@@ -131,11 +144,17 @@ pub fn emit_many_with_options(programs: &[Program], options: EmitOptions) -> Pac
     let mut load = Vec::new();
     let mut tick = Vec::new();
     let mut entry = String::new();
-    for program in programs {
+    for (program_index, program) in programs.iter().enumerate() {
         namespaces.push(program.namespace.clone());
         if program.namespace == first.namespace {
             entry = function_path(&program.namespace, program.main_function(), profile);
         }
+        let context = EmitContext {
+            layouts: &layouts,
+            namespace: &program.namespace,
+            max_recursion_depth: options.limits.max_recursion_depth,
+            runtime_enabled: runtime_flags[program_index],
+        };
         emit_namespace(
             program,
             &mut files,
@@ -143,6 +162,9 @@ pub fn emit_many_with_options(programs: &[Program], options: EmitOptions) -> Pac
             &mut tick,
             options.optimize,
             profile,
+            context,
+            bundle_runtime,
+            program_index == 0,
         );
     }
     if !load.is_empty() {
@@ -163,6 +185,7 @@ pub fn emit_many_with_options(programs: &[Program], options: EmitOptions) -> Pac
         profile: options.profile,
         files,
         entry,
+        limits: options.limits,
     };
     if options.optimize {
         let raw_functions = raw_function_names(programs);
@@ -207,13 +230,17 @@ fn function_has_raw(function: &Function) -> bool {
     })
 }
 
-fn emit_namespace(
-    program: &Program,
-    files: &mut Vec<Artifact>,
-    load: &mut Vec<String>,
-    tick: &mut Vec<String>,
+#[allow(clippy::too_many_arguments)]
+fn emit_namespace<'a>(
+    program: &'a Program,
+    files: &'a mut Vec<Artifact>,
+    load: &'a mut Vec<String>,
+    tick: &'a mut Vec<String>,
     optimize: bool,
     profile: &'static BackendProfile,
+    context: EmitContext<'_>,
+    bundle_runtime: bool,
+    creates_shared_runtime: bool,
 ) {
     NamespaceEmitter {
         program,
@@ -223,11 +250,121 @@ fn emit_namespace(
         tick,
         optimize,
         profile,
+        context,
+        bundle_runtime,
+        creates_shared_runtime,
     }
     .emit();
 }
 
-struct NamespaceEmitter<'a> {
+fn compute_layouts(
+    programs: &[Program],
+    optimize: bool,
+    limits: Limits,
+    profile: &'static BackendProfile,
+) -> runtime::LayoutMap {
+    let mut layouts = runtime::analyze_bundle(programs);
+    let runtime_flags: Vec<bool> = programs
+        .iter()
+        .map(runtime::program_needs_runtime)
+        .collect();
+    let mut updates = Vec::new();
+    for (program_index, program) in programs.iter().enumerate() {
+        let vars_objective = format!("bs.{}.vars", program.namespace);
+        let context = EmitContext {
+            layouts: &layouts,
+            namespace: &program.namespace,
+            max_recursion_depth: limits.max_recursion_depth,
+            runtime_enabled: runtime_flags[program_index],
+        };
+        for function in &program.functions {
+            let function_optimize = optimize && !function_has_raw(function);
+            let count = count_function_temps(
+                program,
+                function,
+                &vars_objective,
+                function_optimize,
+                profile,
+                &context,
+            );
+            updates.push(((program.namespace.clone(), function.name.clone()), count));
+        }
+    }
+    for (key, count) in updates {
+        if let Some(layout) = layouts.get_mut(&key) {
+            layout.temp_count = count;
+        }
+    }
+    layouts
+}
+
+fn count_function_temps(
+    program: &Program,
+    function: &Function,
+    vars_objective: &str,
+    optimize: bool,
+    profile: &BackendProfile,
+    context: &EmitContext<'_>,
+) -> u32 {
+    let coroutine_main = function.name == "main" && function.is_coroutine();
+    let objective = format!("bs.{}.state", program.namespace);
+    let objective = coroutine_main.then_some(objective.as_str());
+    let block_context = BlockContext {
+        program,
+        function,
+        namespace: &program.namespace,
+        vars_objective,
+        coroutine_main,
+        optimize,
+        context: *context,
+    };
+    let mut lines = Vec::new();
+    let mut next_temp = 0_u32;
+    append_operations(
+        &mut lines,
+        program,
+        function,
+        vars_objective,
+        &mut next_temp,
+        &function.entry().operations,
+        optimize,
+        profile,
+        context,
+    );
+    append_terminator(
+        &mut lines,
+        function.entry(),
+        objective,
+        &block_context,
+        &mut next_temp,
+    );
+    for (index, block) in function.blocks.iter().enumerate().skip(1) {
+        append_loop_exit_guard(&mut lines, function, index, vars_objective);
+        append_operations(
+            &mut lines,
+            program,
+            function,
+            vars_objective,
+            &mut next_temp,
+            &block.operations,
+            optimize,
+            profile,
+            context,
+        );
+        append_terminator(&mut lines, block, objective, &block_context, &mut next_temp);
+    }
+    next_temp
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EntryKind {
+    Main,
+    Hook,
+    Public,
+    Normal,
+}
+
+struct NamespaceEmitter<'a, 'b> {
     program: &'a Program,
     namespace: &'a str,
     files: &'a mut Vec<Artifact>,
@@ -235,9 +372,12 @@ struct NamespaceEmitter<'a> {
     tick: &'a mut Vec<String>,
     optimize: bool,
     profile: &'static BackendProfile,
+    context: EmitContext<'b>,
+    bundle_runtime: bool,
+    creates_shared_runtime: bool,
 }
 
-impl NamespaceEmitter<'_> {
+impl NamespaceEmitter<'_, '_> {
     #[allow(clippy::too_many_lines)]
     fn emit(&mut self) {
         let namespace = self.namespace;
@@ -264,11 +404,12 @@ impl NamespaceEmitter<'_> {
                 || hook.function.returns_value()
         });
         let uses_arrays = array::program_uses_arrays(self.program);
-        let has_locals = self
-            .program
-            .functions
-            .iter()
-            .any(|function| function.local_count > 0 || function.returns_value())
+        let has_locals = self.context.runtime_enabled
+            || self
+                .program
+                .functions
+                .iter()
+                .any(|function| function.local_count > 0 || function.returns_value())
             || has_hook_vars
             || program_uses_player_health(self.program)
             || uses_arrays
@@ -297,12 +438,19 @@ impl NamespaceEmitter<'_> {
                     has_anchors,
                 );
             } else {
-                self.emit_sync_function(function, &vars_objective);
+                let entry_kind = if is_main {
+                    EntryKind::Main
+                } else if function.public {
+                    EntryKind::Public
+                } else {
+                    EntryKind::Normal
+                };
+                self.emit_sync_function(function, &vars_objective, entry_kind);
             }
         }
         let hooks = self.program.hooks.clone();
         for (index, hook) in hooks.iter().enumerate() {
-            self.emit_sync_function(&hook.function, &vars_objective);
+            self.emit_sync_function(&hook.function, &vars_objective, EntryKind::Hook);
             self.emit_event_hook(index, hook);
         }
         if uses_arrays {
@@ -311,7 +459,30 @@ impl NamespaceEmitter<'_> {
                 namespace,
                 &vars_objective,
                 self.profile,
+                &self.context,
             ));
+        }
+        if self.context.runtime_enabled {
+            let mut helper_categories = Vec::new();
+            if runtime::program_has_calls(self.program) || uses_arrays {
+                helper_categories.push(runtime::FAILURE_RECURSION_LIMIT);
+            }
+            if uses_arrays {
+                helper_categories.push(runtime::FAILURE_ARRAY_INDEX);
+            }
+            if runtime::program_has_enum_cast(self.program) {
+                helper_categories.push(runtime::FAILURE_ENUM_CAST);
+            }
+            for category in helper_categories {
+                let name = runtime::failure_helper_name(category);
+                let path =
+                    function_file_path(namespace, self.profile, &format!("__bs/fail/{name}"));
+                let text = lines_to_text(&runtime::failure_helper_lines(
+                    category,
+                    self.context.max_recursion_depth,
+                ));
+                self.files.push(file(&path, text));
+            }
         }
         if has_tick_dispatch {
             let mut lines = Vec::new();
@@ -344,10 +515,14 @@ impl NamespaceEmitter<'_> {
         } else if coroutine {
             self.tick.push(format!("{namespace}:__bs/runtime"));
         }
-        if (has_locals || has_anchors) && !coroutine {
+        let creates_runtime_init = self.creates_shared_runtime && self.bundle_runtime;
+        if (has_locals || has_anchors || creates_runtime_init) && !coroutine {
             let mut init_lines = Vec::new();
             if has_locals {
                 init_lines.push(format!("scoreboard objectives add {vars_objective} dummy"));
+            }
+            if creates_runtime_init {
+                init_lines.extend(runtime::init_lines());
             }
             init_lines.extend(anchor_cleanup_lines(self.program, namespace));
             init_lines.extend(hook_init_lines(
@@ -457,11 +632,16 @@ impl NamespaceEmitter<'_> {
             vars_objective,
             coroutine_main: true,
             optimize,
+            context: self.context,
         };
-        let mut main_lines = vec![
-            format!("execute unless score #main.state {objective} matches 0 run return 0"),
-            format!("scoreboard players set #main.state {objective} -1"),
-        ];
+        let mut main_lines = Vec::new();
+        if self.context.runtime_enabled {
+            runtime::append_entry_reset(&mut main_lines);
+        }
+        main_lines.push(format!(
+            "execute unless score #main.state {objective} matches 0 run return 0"
+        ));
+        main_lines.push(format!("scoreboard players set #main.state {objective} -1"));
         append_operations(
             &mut main_lines,
             self.program,
@@ -471,6 +651,7 @@ impl NamespaceEmitter<'_> {
             &function.entry().operations,
             optimize,
             self.profile,
+            &self.context,
         );
         append_terminator(
             &mut main_lines,
@@ -484,6 +665,9 @@ impl NamespaceEmitter<'_> {
             lines_to_text(&main_lines),
         ));
         let mut init = init_lines(objective, has_locals.then_some(vars_objective));
+        if self.creates_shared_runtime && self.bundle_runtime {
+            init.extend(runtime::init_lines());
+        }
         if has_anchors {
             init.extend(anchor_cleanup_lines(self.program, namespace));
         }
@@ -503,6 +687,9 @@ impl NamespaceEmitter<'_> {
         ));
         for (index, block) in function.blocks.iter().enumerate().skip(1) {
             let mut lines = Vec::new();
+            if self.context.runtime_enabled {
+                runtime::append_entry_reset(&mut lines);
+            }
             append_loop_exit_guard(&mut lines, function, index, vars_objective);
             append_operations(
                 &mut lines,
@@ -513,6 +700,7 @@ impl NamespaceEmitter<'_> {
                 &block.operations,
                 optimize,
                 self.profile,
+                &self.context,
             );
             append_terminator(&mut lines, block, Some(objective), &context, &mut next_temp);
             self.files.push(file(
@@ -523,7 +711,12 @@ impl NamespaceEmitter<'_> {
         self.load.push(format!("{namespace}:__bs/init"));
     }
 
-    fn emit_sync_function(&mut self, function: &Function, vars_objective: &str) {
+    fn emit_sync_function(
+        &mut self,
+        function: &Function,
+        vars_objective: &str,
+        entry_kind: EntryKind,
+    ) {
         let namespace = self.namespace;
         let mut next_temp = 0_u32;
         let optimize = self.optimize && !function_has_raw(function);
@@ -534,8 +727,17 @@ impl NamespaceEmitter<'_> {
             vars_objective,
             coroutine_main: false,
             optimize,
+            context: self.context,
         };
         let mut lines = Vec::new();
+        if self.context.runtime_enabled {
+            match entry_kind {
+                EntryKind::Main | EntryKind::Hook => runtime::append_entry_reset(&mut lines),
+                EntryKind::Public => runtime::append_public_entry_prologue(&mut lines),
+                EntryKind::Normal => {}
+            }
+            runtime::append_failure_guard(&mut lines);
+        }
         append_operations(
             &mut lines,
             self.program,
@@ -545,6 +747,7 @@ impl NamespaceEmitter<'_> {
             &function.entry().operations,
             optimize,
             self.profile,
+            &self.context,
         );
         append_terminator(&mut lines, function.entry(), None, &context, &mut next_temp);
         self.files.push(file(
@@ -563,6 +766,7 @@ impl NamespaceEmitter<'_> {
                 &block.operations,
                 optimize,
                 self.profile,
+                &self.context,
             );
             append_terminator(&mut lines, block, None, &context, &mut next_temp);
             self.files.push(file(
@@ -1033,6 +1237,7 @@ fn append_operations(
     operations: &[Operation],
     optimize: bool,
     profile: &BackendProfile,
+    context: &EmitContext<'_>,
 ) {
     let mut index = 0_usize;
     while index < operations.len() {
@@ -1071,6 +1276,7 @@ fn append_operations(
                     parts,
                     optimize,
                     profile,
+                    context,
                 );
             }
             Operation::Actionbar { selector, parts } => {
@@ -1084,6 +1290,7 @@ fn append_operations(
                     parts,
                     optimize,
                     profile,
+                    context,
                 );
             }
             Operation::Raw { command } => lines.push(command.clone()),
@@ -1121,6 +1328,7 @@ fn append_operations(
                         next_temp,
                         ScoreTarget::Location(key),
                         value,
+                        context,
                     )
                 {
                     index += 1;
@@ -1134,6 +1342,7 @@ fn append_operations(
                     vars_objective,
                     next_temp,
                     optimize,
+                    context,
                 );
                 append_set_location_score(lines, &program.namespace, key, operand, vars_objective);
             }
@@ -1147,6 +1356,7 @@ fn append_operations(
                         next_temp,
                         ScoreTarget::Entity(key),
                         value,
+                        context,
                     )
                 {
                     index += 1;
@@ -1160,6 +1370,7 @@ fn append_operations(
                     vars_objective,
                     next_temp,
                     optimize,
+                    context,
                 );
                 append_set_entity_score(lines, &program.namespace, key, operand, vars_objective);
             }
@@ -1173,6 +1384,7 @@ fn append_operations(
                         next_temp,
                         ScoreTarget::Global(key),
                         value,
+                        context,
                     )
                 {
                     index += 1;
@@ -1186,6 +1398,7 @@ fn append_operations(
                     vars_objective,
                     next_temp,
                     optimize,
+                    context,
                 );
                 append_set_global_score(lines, &program.namespace, key, operand, vars_objective);
             }
@@ -1217,6 +1430,7 @@ fn append_operations(
                     public_name.as_deref(),
                     arguments,
                     optimize,
+                    context,
                 );
             }
             Operation::ExecuteBlock {
@@ -1236,21 +1450,22 @@ fn append_operations(
                 *at_anchor,
                 at_selector.as_deref(),
                 callee,
+                context,
             ),
             Operation::ExecuteAtNearestBlock {
                 block,
                 radius,
                 function: callee,
-            } => append_execute_at_nearest_block(lines, program, block, *radius, callee),
+            } => append_execute_at_nearest_block(lines, program, block, *radius, callee, context),
             Operation::ExecuteAtEachBlock {
                 block,
                 radius,
                 function: callee,
-            } => append_execute_at_each_block(lines, program, block, *radius, callee),
+            } => append_execute_at_each_block(lines, program, block, *radius, callee, context),
             Operation::ExecuteAtTargetBlock {
                 block,
                 function: callee,
-            } => append_execute_at_target_block(lines, program, block, callee),
+            } => append_execute_at_target_block(lines, program, block, callee, context),
             Operation::LetValue { slot, value } | Operation::AssignValue { slot, value } => {
                 let storage = aggregate_storage_id(&program.namespace);
                 let destination = aggregate_slot_path(&function.name, *slot);
@@ -1263,6 +1478,7 @@ fn append_operations(
                     next_temp,
                     &storage,
                     &destination,
+                    context,
                 );
             }
             Operation::SetField {
@@ -1285,6 +1501,7 @@ fn append_operations(
                     next_temp,
                     &storage,
                     &destination,
+                    context,
                 );
             }
             Operation::SetIndex {
@@ -1303,6 +1520,7 @@ fn append_operations(
                     fields,
                     index,
                     value,
+                    context,
                 );
             }
             Operation::Let { slot, value } | Operation::Assign { slot, value } => {
@@ -1315,6 +1533,7 @@ fn append_operations(
                         next_temp,
                         *slot,
                         value,
+                        context,
                     )
                 {
                     index += 1;
@@ -1328,6 +1547,7 @@ fn append_operations(
                     vars_objective,
                     next_temp,
                     optimize,
+                    context,
                 );
                 assign_local(lines, &function.name, *slot, operand, vars_objective);
             }
@@ -1470,7 +1690,12 @@ fn append_position_run(
     lines.push(format!("kill @e[type=minecraft:marker,tag={tag}]"));
 }
 
-#[allow(clippy::too_many_arguments)]
+enum EvaluatedArgument {
+    Scalar(String),
+    Aggregate(String),
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn emit_runtime_call(
     lines: &mut Vec<String>,
     program: &Program,
@@ -1482,7 +1707,8 @@ fn emit_runtime_call(
     public_name: Option<&str>,
     arguments: &[AnalyzedValueExpr],
     optimize: bool,
-) -> String {
+    context: &EmitContext<'_>,
+) -> CallResultSource {
     let target_namespace = if namespace.is_empty() {
         program.namespace.as_str()
     } else {
@@ -1491,8 +1717,8 @@ fn emit_runtime_call(
     let target_objective = format!("bs.{target_namespace}.vars");
     let target_storage = aggregate_storage_id(target_namespace);
     let caller_storage = aggregate_storage_id(&program.namespace);
-    for (index, argument) in arguments.iter().enumerate() {
-        let slot = u32::try_from(index).unwrap_or(u32::MAX);
+    let mut evaluated = Vec::with_capacity(arguments.len());
+    for argument in arguments {
         match argument {
             AnalyzedValueExpr::Scalar(expression) => {
                 let operand = emit_int_expression(
@@ -1503,14 +1729,11 @@ fn emit_runtime_call(
                     caller_objective,
                     next_temp,
                     optimize,
+                    context,
                 );
-                assign_holder_from(
-                    lines,
-                    &local_holder(callee, slot),
-                    operand,
-                    &target_objective,
-                    caller_objective,
-                );
+                let temp = allocate_temp(next_temp, caller_function);
+                copy_operand(lines, &temp, caller_objective, operand, caller_objective);
+                evaluated.push(EvaluatedArgument::Scalar(temp));
             }
             AnalyzedValueExpr::Struct(_) | AnalyzedValueExpr::Array(_) => {
                 let temp = allocate_aggregate_temp(next_temp, caller_function);
@@ -1523,14 +1746,48 @@ fn emit_runtime_call(
                     next_temp,
                     &caller_storage,
                     &temp,
+                    context,
                 );
+                evaluated.push(EvaluatedArgument::Aggregate(temp));
+            }
+        }
+    }
+    let layout = context.layout(target_namespace, callee);
+    let cyclic = layout.is_some_and(|layout| layout.cyclic);
+    let result_kind = layout.map_or(ResultKind::Scalar, |layout| layout.result_kind);
+    let runtime_enabled = context.runtime_enabled;
+    if runtime_enabled {
+        runtime::append_failure_guard(lines);
+        runtime::append_depth_guard(lines, context);
+        runtime::append_depth_increment(lines);
+        if cyclic && let Some(layout) = layout {
+            runtime::append_frame_push(
+                lines,
+                layout,
+                callee,
+                target_namespace,
+                &target_objective,
+                &target_storage,
+            );
+        }
+    }
+    for (index, argument) in evaluated.iter().enumerate() {
+        let slot = u32::try_from(index).unwrap_or(u32::MAX);
+        match argument {
+            EvaluatedArgument::Scalar(holder) => {
+                lines.push(format!(
+                    "scoreboard players operation {} {target_objective} = {holder} {caller_objective}",
+                    local_holder(callee, slot)
+                ));
+            }
+            EvaluatedArgument::Aggregate(path) => {
                 let destination = aggregate_slot_path(callee, slot);
                 copy_storage_value_between(
                     lines,
                     &target_storage,
                     &destination,
                     &caller_storage,
-                    &temp,
+                    path,
                 );
             }
         }
@@ -1539,7 +1796,77 @@ fn emit_runtime_call(
         "function {}",
         call_id(program, namespace, callee, public_name)
     ));
-    target_storage
+    if runtime_enabled {
+        runtime::append_depth_decrement(lines);
+        match result_kind {
+            ResultKind::Scalar => {
+                lines.push(format!(
+                    "scoreboard players operation {ret} {runtime_obj} = {holder} {target_objective}",
+                    ret = runtime::RETURN_HOLDER,
+                    runtime_obj = runtime::RUNTIME_OBJECTIVE,
+                    holder = result_holder(callee),
+                ));
+            }
+            ResultKind::Aggregate => {
+                let source = aggregate_result_path(callee);
+                lines.push(format!(
+                    "execute unless score {failed} {runtime_obj} matches 1 if data storage {target_storage} {source} run data modify storage {frames} ret set from storage {target_storage} {source}",
+                    failed = runtime::FAILED_HOLDER,
+                    runtime_obj = runtime::RUNTIME_OBJECTIVE,
+                    frames = runtime::FRAMES_STORAGE,
+                ));
+            }
+            ResultKind::Void => {}
+        }
+        if cyclic && let Some(layout) = layout {
+            runtime::append_frame_pop(
+                lines,
+                layout,
+                callee,
+                target_namespace,
+                &target_objective,
+                &target_storage,
+            );
+        }
+        runtime::append_failure_guard(lines);
+        match result_kind {
+            ResultKind::Scalar => {
+                let destination = allocate_temp(next_temp, caller_function);
+                lines.push(format!(
+                    "scoreboard players operation {destination} {caller_objective} = {ret} {runtime_obj}",
+                    ret = runtime::RETURN_HOLDER,
+                    runtime_obj = runtime::RUNTIME_OBJECTIVE,
+                ));
+                return CallResultSource::Scalar {
+                    holder: destination,
+                    objective: caller_objective.to_owned(),
+                };
+            }
+            ResultKind::Aggregate => {
+                let destination = allocate_aggregate_temp(next_temp, caller_function);
+                lines.push(format!(
+                    "execute if data storage {frames} ret run data modify storage {caller_storage} {destination} set from storage {frames} ret",
+                    frames = runtime::FRAMES_STORAGE,
+                ));
+                return CallResultSource::Aggregate {
+                    storage: caller_storage,
+                    path: destination,
+                };
+            }
+            ResultKind::Void => return CallResultSource::Void,
+        }
+    }
+    match result_kind {
+        ResultKind::Scalar => CallResultSource::Scalar {
+            holder: result_holder(callee),
+            objective: target_objective,
+        },
+        ResultKind::Aggregate => CallResultSource::Aggregate {
+            storage: target_storage,
+            path: aggregate_result_path(callee),
+        },
+        ResultKind::Void => CallResultSource::Void,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1554,6 +1881,7 @@ fn append_call_operation(
     public_name: Option<&str>,
     arguments: &[AnalyzedValueExpr],
     optimize: bool,
+    context: &EmitContext<'_>,
 ) {
     let _ = emit_runtime_call(
         lines,
@@ -1566,7 +1894,50 @@ fn append_call_operation(
         public_name,
         arguments,
         optimize,
+        context,
     );
+}
+
+fn append_execute_invocation(
+    lines: &mut Vec<String>,
+    program: &Program,
+    target: &Function,
+    body: Vec<String>,
+    context: &EmitContext<'_>,
+) {
+    if !context.runtime_enabled {
+        lines.extend(body);
+        return;
+    }
+    let target_objective = format!("bs.{}.vars", program.namespace);
+    let target_storage = aggregate_storage_id(&program.namespace);
+    let layout = context.layout(&program.namespace, &target.name);
+    let cyclic = layout.is_some_and(|layout| layout.cyclic);
+    runtime::append_depth_guard(lines, context);
+    runtime::append_depth_increment(lines);
+    if cyclic && let Some(layout) = layout {
+        runtime::append_frame_push(
+            lines,
+            layout,
+            &target.name,
+            &program.namespace,
+            &target_objective,
+            &target_storage,
+        );
+    }
+    lines.extend(body);
+    runtime::append_depth_decrement(lines);
+    if cyclic && let Some(layout) = layout {
+        runtime::append_frame_pop(
+            lines,
+            layout,
+            &target.name,
+            &program.namespace,
+            &target_objective,
+            &target_storage,
+        );
+    }
+    runtime::append_failure_guard(lines);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1580,6 +1951,7 @@ fn append_execute_block(
     at_anchor: Option<u32>,
     at_selector: Option<&str>,
     callee: &str,
+    context: &EmitContext<'_>,
 ) {
     let Some(target) = program
         .functions
@@ -1589,33 +1961,35 @@ fn append_execute_block(
         return;
     };
     let target_id = function_id(&program.namespace, target);
+    let mut body = Vec::new();
     if selector.is_none()
         && position.is_none()
         && dimension.is_none()
         && at_anchor.is_none()
         && at_selector.is_none()
     {
-        lines.push(format!("function {target_id}"));
-        return;
+        body.push(format!("function {target_id}"));
+    } else {
+        let mut prefix = String::from("execute");
+        if let Some(dimension) = dimension {
+            let _ = write!(prefix, " in {dimension}");
+        }
+        if let Some(selector) = selector {
+            let _ = write!(prefix, " as {selector}");
+        }
+        if let Some([x, y, z]) = position {
+            let _ = write!(prefix, " positioned {x} {y} {z}");
+        }
+        if let Some(slot) = at_anchor {
+            let tag = anchor_tag(&program.namespace, &function.name, slot);
+            let _ = write!(prefix, " at {}", anchor_selector(&tag));
+        }
+        if let Some(at_selector) = at_selector {
+            let _ = write!(prefix, " at {at_selector}");
+        }
+        body.push(format!("{prefix} run function {target_id}"));
     }
-    let mut prefix = String::from("execute");
-    if let Some(dimension) = dimension {
-        let _ = write!(prefix, " in {dimension}");
-    }
-    if let Some(selector) = selector {
-        let _ = write!(prefix, " as {selector}");
-    }
-    if let Some([x, y, z]) = position {
-        let _ = write!(prefix, " positioned {x} {y} {z}");
-    }
-    if let Some(slot) = at_anchor {
-        let tag = anchor_tag(&program.namespace, &function.name, slot);
-        let _ = write!(prefix, " at {}", anchor_selector(&tag));
-    }
-    if let Some(at_selector) = at_selector {
-        let _ = write!(prefix, " at {at_selector}");
-    }
-    lines.push(format!("{prefix} run function {target_id}"));
+    append_execute_invocation(lines, program, target, body, context);
 }
 
 fn relative_coordinate(value: i32) -> String {
@@ -1794,6 +2168,7 @@ fn append_execute_at_nearest_block(
     block: &str,
     radius: i32,
     callee: &str,
+    context: &EmitContext<'_>,
 ) {
     let Some(target) = program
         .functions
@@ -1803,20 +2178,21 @@ fn append_execute_at_nearest_block(
         return;
     };
     let tag = nearest_block_tag(&program.namespace, &target.name);
-    lines.push(format!("kill @e[type=minecraft:marker,tag={tag}]"));
+    let mut body = vec![format!("kill @e[type=minecraft:marker,tag={tag}]")];
     for (x, y, z) in nearest_block_offsets(radius) {
-        lines.push(format!(
+        body.push(format!(
             "execute align xyz positioned {} {} {} if block ~ ~ ~ {block} run summon minecraft:marker ~0.5 ~0.5 ~0.5 {{Tags:[\"{tag}\"]}}",
             relative_coordinate(x),
             relative_coordinate(y),
             relative_coordinate(z),
         ));
     }
-    lines.push(format!(
+    body.push(format!(
         "execute at @e[type=minecraft:marker,tag={tag},limit=1,sort=nearest,distance=..{radius}] run function {}",
         function_id(&program.namespace, target)
     ));
-    lines.push(format!("kill @e[type=minecraft:marker,tag={tag}]"));
+    body.push(format!("kill @e[type=minecraft:marker,tag={tag}]"));
+    append_execute_invocation(lines, program, target, body, context);
 }
 
 fn append_execute_at_each_block(
@@ -1825,6 +2201,7 @@ fn append_execute_at_each_block(
     block: &str,
     radius: i32,
     callee: &str,
+    context: &EmitContext<'_>,
 ) {
     let Some(target) = program
         .functions
@@ -1834,14 +2211,16 @@ fn append_execute_at_each_block(
         return;
     };
     let target_id = function_id(&program.namespace, target);
+    let mut body = Vec::new();
     for (x, y, z) in nearest_block_offsets(radius) {
-        lines.push(format!(
+        body.push(format!(
             "execute align xyz positioned {} {} {} if block ~ ~ ~ {block} positioned ~0.5 ~0.5 ~0.5 run function {target_id}",
             relative_coordinate(x),
             relative_coordinate(y),
             relative_coordinate(z),
         ));
     }
+    append_execute_invocation(lines, program, target, body, context);
 }
 
 fn append_execute_at_target_block(
@@ -1849,6 +2228,7 @@ fn append_execute_at_target_block(
     program: &Program,
     block: &str,
     callee: &str,
+    context: &EmitContext<'_>,
 ) {
     let Some(target) = program
         .functions
@@ -1858,21 +2238,22 @@ fn append_execute_at_target_block(
         return;
     };
     let tag = target_block_tag(&program.namespace, &target.name);
+    let mut body = vec![format!("kill @e[type=minecraft:marker,tag={tag}]")];
     // Markers sit on the eye ray, so sorting from the eye selects the first
     // matching sample; the final align restores the block-center position.
-    lines.push(format!("kill @e[type=minecraft:marker,tag={tag}]"));
     for step in 1..=TARGET_BLOCK_STEPS {
         let hundredths = step * TARGET_BLOCK_STEP_HUNDREDTHS;
         let distance = format!("{}.{:02}", hundredths / 100, hundredths % 100);
-        lines.push(format!(
+        body.push(format!(
             "execute anchored eyes positioned ^ ^ ^{distance} if block ~ ~ ~ {block} run summon minecraft:marker ~ ~ ~ {{Tags:[\"{tag}\"]}}"
         ));
     }
-    lines.push(format!(
+    body.push(format!(
         "execute anchored eyes positioned ^ ^ ^0 at @e[type=minecraft:marker,tag={tag},limit=1,sort=nearest,distance=..{TARGET_BLOCK_DISTANCE}] align xyz positioned ~0.5 ~0.5 ~0.5 anchored feet run function {}",
         function_id(&program.namespace, target)
     ));
-    lines.push(format!("kill @e[type=minecraft:marker,tag={tag}]"));
+    body.push(format!("kill @e[type=minecraft:marker,tag={tag}]"));
+    append_execute_invocation(lines, program, target, body, context);
 }
 
 const TARGET_BLOCK_STEP_HUNDREDTHS: u32 = 5;
@@ -1896,6 +2277,7 @@ fn append_tellraw_parts(
     parts: &[AnalyzedTextPart],
     optimize: bool,
     profile: &BackendProfile,
+    context: &EmitContext<'_>,
 ) {
     let components = render_text_components(
         lines,
@@ -1906,6 +2288,7 @@ fn append_tellraw_parts(
         parts,
         optimize,
         profile,
+        context,
     );
     lines.push(format!("tellraw {selector} [{}]", components.join(",")));
 }
@@ -1921,6 +2304,7 @@ fn append_actionbar_parts(
     parts: &[AnalyzedTextPart],
     optimize: bool,
     profile: &BackendProfile,
+    context: &EmitContext<'_>,
 ) {
     let components = render_text_components(
         lines,
@@ -1931,6 +2315,7 @@ fn append_actionbar_parts(
         parts,
         optimize,
         profile,
+        context,
     );
     lines.push(format!(
         "title {selector} actionbar [{}]",
@@ -1948,6 +2333,7 @@ fn render_text_components(
     parts: &[AnalyzedTextPart],
     optimize: bool,
     profile: &BackendProfile,
+    context: &EmitContext<'_>,
 ) -> Vec<String> {
     let mut components = Vec::new();
     for part in parts {
@@ -1962,6 +2348,7 @@ fn render_text_components(
                     vars_objective,
                     next_temp,
                     optimize,
+                    context,
                 );
                 match operand {
                     Operand::Holder(holder) | Operand::Temp(holder) => TextComponent::Score {
@@ -1986,13 +2373,16 @@ fn emit_boolean_expression(
     function: &str,
     objective: &str,
     next_temp: &mut u32,
+    context: &EmitContext<'_>,
 ) -> Operand {
     match expression {
         AnalyzedIntExpr::Compare { op, left, right } => {
-            let left =
-                emit_int_expression(lines, program, left, function, objective, next_temp, false);
-            let right =
-                emit_int_expression(lines, program, right, function, objective, next_temp, false);
+            let left = emit_int_expression(
+                lines, program, left, function, objective, next_temp, false, context,
+            );
+            let right = emit_int_expression(
+                lines, program, right, function, objective, next_temp, false, context,
+            );
             if let (Operand::Literal(left), Operand::Literal(right)) = (&left, &right) {
                 return Operand::Literal(i32::from(compare_literal_ints(*op, *left, *right)));
             }
@@ -2016,8 +2406,9 @@ fn emit_boolean_expression(
             Operand::Temp(destination)
         }
         AnalyzedIntExpr::Not(inner) => {
-            let inner =
-                emit_int_expression(lines, program, inner, function, objective, next_temp, false);
+            let inner = emit_int_expression(
+                lines, program, inner, function, objective, next_temp, false, context,
+            );
             if let Operand::Literal(value) = inner {
                 return Operand::Literal(i32::from(value == 0));
             }
@@ -2033,10 +2424,12 @@ fn emit_boolean_expression(
         }
         AnalyzedIntExpr::And(left, right) | AnalyzedIntExpr::Or(left, right) => {
             let is_and = matches!(expression, AnalyzedIntExpr::And(..));
-            let left =
-                emit_int_expression(lines, program, left, function, objective, next_temp, false);
-            let right =
-                emit_int_expression(lines, program, right, function, objective, next_temp, false);
+            let left = emit_int_expression(
+                lines, program, left, function, objective, next_temp, false, context,
+            );
+            let right = emit_int_expression(
+                lines, program, right, function, objective, next_temp, false, context,
+            );
             if let (Operand::Literal(left), Operand::Literal(right)) = (&left, &right) {
                 let value = if is_and {
                     *left != 0 && *right != 0
@@ -2076,10 +2469,13 @@ fn emit_enum_cast_operand(
     function: &str,
     objective: &str,
     next_temp: &mut u32,
+    context: &EmitContext<'_>,
 ) -> Operand {
+    let fail = context.failure_helper(runtime::failure_helper_name(runtime::FAILURE_ENUM_CAST));
     if let Operand::Literal(value) = inner {
         if !discriminants.contains(&value) {
-            lines.push(PROVISIONAL_ENUM_CAST_FAILURE.to_owned());
+            lines.push(format!("function {fail}"));
+            runtime::append_failure_guard(lines);
         }
         return Operand::Literal(value);
     }
@@ -2092,8 +2488,9 @@ fn emit_enum_cast_operand(
         ));
     }
     lines.push(format!(
-        "execute if score {valid} {objective} matches 0 run {PROVISIONAL_ENUM_CAST_FAILURE}"
+        "execute if score {valid} {objective} matches 0 run function {fail}"
     ));
+    runtime::append_failure_guard(lines);
     let destination = allocate_temp(next_temp, function);
     lines.push(format!(
         "scoreboard players operation {destination} {objective} = {source} {objective}"
@@ -2202,6 +2599,7 @@ fn emit_struct_source_path(
     next_temp: &mut u32,
     storage: &str,
     expression: &AnalyzedStructExpr,
+    context: &EmitContext<'_>,
 ) -> String {
     if let Some(path) = direct_struct_path(expression, function) {
         return path;
@@ -2216,6 +2614,7 @@ fn emit_struct_source_path(
         next_temp,
         storage,
         &destination,
+        context,
     );
     destination
 }
@@ -2230,6 +2629,7 @@ fn emit_struct_into(
     next_temp: &mut u32,
     storage: &str,
     destination: &str,
+    context: &EmitContext<'_>,
 ) {
     match expression {
         AnalyzedStructExpr::Construct { fields, .. } => {
@@ -2242,7 +2642,7 @@ fn emit_struct_into(
                 match &field.value {
                     AnalyzedValueExpr::Scalar(value) => {
                         let operand = emit_int_expression(
-                            lines, program, value, function, objective, next_temp, false,
+                            lines, program, value, function, objective, next_temp, false, context,
                         );
                         store_operand_to_storage(lines, storage, &field_path, operand, objective);
                     }
@@ -2255,6 +2655,7 @@ fn emit_struct_into(
                         next_temp,
                         storage,
                         &field_path,
+                        context,
                     ),
                     AnalyzedValueExpr::Array(value) => emit_array_into(
                         lines,
@@ -2265,6 +2666,7 @@ fn emit_struct_into(
                         next_temp,
                         storage,
                         &field_path,
+                        context,
                     ),
                 }
             }
@@ -2276,21 +2678,23 @@ fn emit_struct_into(
         }
         AnalyzedStructExpr::Field { base, field } => {
             let base_path = emit_struct_source_path(
-                lines, program, function, objective, next_temp, storage, base,
+                lines, program, function, objective, next_temp, storage, base, context,
             );
             let source = format!("{base_path}.{field}");
             copy_storage_value(lines, storage, destination, &source);
         }
         AnalyzedStructExpr::ArrayElement { base, index } => {
-            let index_operand =
-                emit_int_expression(lines, program, index, function, objective, next_temp, false);
+            let index_operand = emit_int_expression(
+                lines, program, index, function, objective, next_temp, false, context,
+            );
             let base_path = allocate_aggregate_temp(next_temp, function);
             emit_array_into(
-                lines, program, base, function, objective, next_temp, storage, &base_path,
+                lines, program, base, function, objective, next_temp, storage, &base_path, context,
             );
             copy_storage_value(lines, storage, array::WORK_PATH, &base_path);
             assign_holder(lines, array::HOLDER_INDEX, index_operand, objective);
             lines.push(format!("function {}:__bs/array/select", program.namespace));
+            runtime::append_failure_guard(lines);
             copy_storage_value(lines, storage, destination, array::RESULT_PATH);
         }
         AnalyzedStructExpr::Call {
@@ -2300,7 +2704,7 @@ fn emit_struct_into(
             arguments,
             ..
         } => {
-            let target_storage = emit_runtime_call(
+            let source = emit_runtime_call(
                 lines,
                 program,
                 function,
@@ -2311,14 +2715,15 @@ fn emit_struct_into(
                 public_name.as_deref(),
                 arguments,
                 false,
+                context,
             );
-            copy_storage_value_between(
-                lines,
-                storage,
-                destination,
-                &target_storage,
-                &aggregate_result_path(callee),
-            );
+            if let CallResultSource::Aggregate {
+                storage: source_storage,
+                path,
+            } = source
+            {
+                copy_storage_value_between(lines, storage, destination, &source_storage, &path);
+            }
         }
     }
 }
@@ -2333,11 +2738,12 @@ fn emit_value_into_storage(
     next_temp: &mut u32,
     storage: &str,
     destination: &str,
+    context: &EmitContext<'_>,
 ) {
     match value {
         AnalyzedValueExpr::Scalar(expression) => {
             let operand = emit_int_expression(
-                lines, program, expression, function, objective, next_temp, false,
+                lines, program, expression, function, objective, next_temp, false, context,
             );
             store_operand_to_storage(lines, storage, destination, operand, objective);
         }
@@ -2350,6 +2756,7 @@ fn emit_value_into_storage(
             next_temp,
             storage,
             destination,
+            context,
         ),
         AnalyzedValueExpr::Array(expression) => emit_array_into(
             lines,
@@ -2360,6 +2767,7 @@ fn emit_value_into_storage(
             next_temp,
             storage,
             destination,
+            context,
         ),
     }
 }
@@ -2374,6 +2782,7 @@ fn emit_array_into(
     next_temp: &mut u32,
     storage: &str,
     destination: &str,
+    context: &EmitContext<'_>,
 ) {
     match expression {
         AnalyzedArrayExpr::Local(slot) => {
@@ -2382,21 +2791,23 @@ fn emit_array_into(
         }
         AnalyzedArrayExpr::Field { base, field } => {
             let base_path = emit_struct_source_path(
-                lines, program, function, objective, next_temp, storage, base,
+                lines, program, function, objective, next_temp, storage, base, context,
             );
             let source = format!("{base_path}.{field}");
             copy_storage_value(lines, storage, destination, &source);
         }
         AnalyzedArrayExpr::Index { base, index } => {
-            let index_operand =
-                emit_int_expression(lines, program, index, function, objective, next_temp, false);
+            let index_operand = emit_int_expression(
+                lines, program, index, function, objective, next_temp, false, context,
+            );
             let base_path = allocate_aggregate_temp(next_temp, function);
             emit_array_into(
-                lines, program, base, function, objective, next_temp, storage, &base_path,
+                lines, program, base, function, objective, next_temp, storage, &base_path, context,
             );
             copy_storage_value(lines, storage, array::WORK_PATH, &base_path);
             assign_holder(lines, array::HOLDER_INDEX, index_operand, objective);
             lines.push(format!("function {}:__bs/array/select", program.namespace));
+            runtime::append_failure_guard(lines);
             copy_storage_value(lines, storage, destination, array::RESULT_PATH);
         }
         AnalyzedArrayExpr::Literal(elements) => {
@@ -2415,6 +2826,7 @@ fn emit_array_into(
                     next_temp,
                     storage,
                     &element_path,
+                    context,
                 );
                 lines.push(format!(
                     "data modify storage {storage} {built} append from storage {storage} {element_path}"
@@ -2425,7 +2837,7 @@ fn emit_array_into(
         AnalyzedArrayExpr::Push { base, value } => {
             let built = allocate_aggregate_temp(next_temp, function);
             emit_array_into(
-                lines, program, base, function, objective, next_temp, storage, &built,
+                lines, program, base, function, objective, next_temp, storage, &built, context,
             );
             let value_path = allocate_aggregate_temp(next_temp, function);
             emit_value_into_storage(
@@ -2437,6 +2849,7 @@ fn emit_array_into(
                 next_temp,
                 storage,
                 &value_path,
+                context,
             );
             lines.push(format!(
                 "data modify storage {storage} {built} append from storage {storage} {value_path}"
@@ -2446,7 +2859,7 @@ fn emit_array_into(
         AnalyzedArrayExpr::Concat { left, right } => {
             let left_path = allocate_aggregate_temp(next_temp, function);
             emit_array_into(
-                lines, program, left, function, objective, next_temp, storage, &left_path,
+                lines, program, left, function, objective, next_temp, storage, &left_path, context,
             );
             let right_path = allocate_aggregate_temp(next_temp, function);
             emit_array_into(
@@ -2458,22 +2871,26 @@ fn emit_array_into(
                 next_temp,
                 storage,
                 &right_path,
+                context,
             );
             copy_storage_value(lines, storage, array::WORK_PATH, &left_path);
             copy_storage_value(lines, storage, array::OTHER_PATH, &right_path);
             lines.push(format!("function {}:__bs/array/concat", program.namespace));
+            runtime::append_failure_guard(lines);
             copy_storage_value(lines, storage, destination, array::BUILT_PATH);
         }
         AnalyzedArrayExpr::Remove { base, index } => {
-            let index_operand =
-                emit_int_expression(lines, program, index, function, objective, next_temp, false);
+            let index_operand = emit_int_expression(
+                lines, program, index, function, objective, next_temp, false, context,
+            );
             let base_path = allocate_aggregate_temp(next_temp, function);
             emit_array_into(
-                lines, program, base, function, objective, next_temp, storage, &base_path,
+                lines, program, base, function, objective, next_temp, storage, &base_path, context,
             );
             copy_storage_value(lines, storage, array::WORK_PATH, &base_path);
             assign_holder(lines, array::HOLDER_INDEX, index_operand, objective);
             lines.push(format!("function {}:__bs/array/remove", program.namespace));
+            runtime::append_failure_guard(lines);
             copy_storage_value(lines, storage, destination, array::BUILT_PATH);
         }
         AnalyzedArrayExpr::Call {
@@ -2483,7 +2900,7 @@ fn emit_array_into(
             arguments,
             ..
         } => {
-            let target_storage = emit_runtime_call(
+            let source = emit_runtime_call(
                 lines,
                 program,
                 function,
@@ -2494,14 +2911,15 @@ fn emit_array_into(
                 public_name.as_deref(),
                 arguments,
                 false,
+                context,
             );
-            copy_storage_value_between(
-                lines,
-                storage,
-                destination,
-                &target_storage,
-                &aggregate_result_path(callee),
-            );
+            if let CallResultSource::Aggregate {
+                storage: source_storage,
+                path,
+            } = source
+            {
+                copy_storage_value_between(lines, storage, destination, &source_storage, &path);
+            }
         }
     }
 }
@@ -2515,17 +2933,20 @@ fn emit_array_index_operand(
     function: &str,
     objective: &str,
     next_temp: &mut u32,
+    context: &EmitContext<'_>,
 ) -> Operand {
     let storage = aggregate_storage_id(&program.namespace);
-    let index_operand =
-        emit_int_expression(lines, program, index, function, objective, next_temp, false);
+    let index_operand = emit_int_expression(
+        lines, program, index, function, objective, next_temp, false, context,
+    );
     let base_path = allocate_aggregate_temp(next_temp, function);
     emit_array_into(
-        lines, program, base, function, objective, next_temp, &storage, &base_path,
+        lines, program, base, function, objective, next_temp, &storage, &base_path, context,
     );
     copy_storage_value(lines, &storage, array::WORK_PATH, &base_path);
     assign_holder(lines, array::HOLDER_INDEX, index_operand, objective);
     lines.push(format!("function {}:__bs/array/select", program.namespace));
+    runtime::append_failure_guard(lines);
     let destination = allocate_temp(next_temp, function);
     lines.push(format!(
         "scoreboard players set {destination} {objective} 0"
@@ -2544,12 +2965,13 @@ fn emit_array_len_operand(
     function: &str,
     objective: &str,
     next_temp: &mut u32,
+    context: &EmitContext<'_>,
 ) -> Operand {
     let storage = aggregate_storage_id(&program.namespace);
     let path = direct_array_path(base, function).unwrap_or_else(|| {
         let temp = allocate_aggregate_temp(next_temp, function);
         emit_array_into(
-            lines, program, base, function, objective, next_temp, &storage, &temp,
+            lines, program, base, function, objective, next_temp, &storage, &temp, context,
         );
         temp
     });
@@ -2574,11 +2996,12 @@ fn emit_value_compare_operand(
     function: &str,
     objective: &str,
     next_temp: &mut u32,
+    context: &EmitContext<'_>,
 ) -> Operand {
     let storage = aggregate_storage_id(&program.namespace);
     let left_path = allocate_aggregate_temp(next_temp, function);
     emit_value_into_storage(
-        lines, program, left, function, objective, next_temp, &storage, &left_path,
+        lines, program, left, function, objective, next_temp, &storage, &left_path, context,
     );
     let right_path = allocate_aggregate_temp(next_temp, function);
     emit_value_into_storage(
@@ -2590,6 +3013,7 @@ fn emit_value_compare_operand(
         next_temp,
         &storage,
         &right_path,
+        context,
     );
     let shape_id = array::compare_shape_id(shape);
     let left_scratch = array::compare_scratch_left(&shape_id);
@@ -2604,6 +3028,7 @@ fn emit_value_compare_operand(
         "function {}:__bs/array/cmp_{shape_id}",
         program.namespace
     ));
+    runtime::append_failure_guard(lines);
     let helper_result = array::compare_result_holder(&shape_id);
     let destination = allocate_temp(next_temp, function);
     if negated {
@@ -2632,6 +3057,7 @@ fn emit_set_index(
     fields: &[String],
     index: &AnalyzedIntExpr,
     value: &AnalyzedValueExpr,
+    context: &EmitContext<'_>,
 ) {
     let storage = aggregate_storage_id(&program.namespace);
     let mut target = aggregate_slot_path(&function.name, slot);
@@ -2647,6 +3073,7 @@ fn emit_set_index(
         objective,
         next_temp,
         false,
+        context,
     );
     let value_path = allocate_aggregate_temp(next_temp, &function.name);
     emit_value_into_storage(
@@ -2658,6 +3085,7 @@ fn emit_set_index(
         next_temp,
         &storage,
         &value_path,
+        context,
     );
     lines.push(format!(
         "data modify storage {storage} {} set from storage {storage} {target}",
@@ -2669,12 +3097,14 @@ fn emit_set_index(
         array::VALUE_PATH
     ));
     lines.push(format!("function {}:__bs/array/write", program.namespace));
+    runtime::append_failure_guard(lines);
     lines.push(format!(
         "data modify storage {storage} {target} set from storage {storage} {}",
         array::BUILT_PATH
     ));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_struct_field_operand(
     lines: &mut Vec<String>,
     program: &Program,
@@ -2683,10 +3113,11 @@ fn emit_struct_field_operand(
     function: &str,
     objective: &str,
     next_temp: &mut u32,
+    context: &EmitContext<'_>,
 ) -> Operand {
     let storage = aggregate_storage_id(&program.namespace);
     let base_path = emit_struct_source_path(
-        lines, program, function, objective, next_temp, &storage, base,
+        lines, program, function, objective, next_temp, &storage, base, context,
     );
     let path = format!("{base_path}.{field}");
     let destination = allocate_temp(next_temp, function);
@@ -2710,13 +3141,14 @@ fn emit_struct_compare_operand(
     function: &str,
     objective: &str,
     next_temp: &mut u32,
+    context: &EmitContext<'_>,
 ) -> Operand {
     let storage = aggregate_storage_id(&program.namespace);
     let left_path = emit_struct_source_path(
-        lines, program, function, objective, next_temp, &storage, left,
+        lines, program, function, objective, next_temp, &storage, left, context,
     );
     let right_path = emit_struct_source_path(
-        lines, program, function, objective, next_temp, &storage, right,
+        lines, program, function, objective, next_temp, &storage, right, context,
     );
     let result = allocate_temp(next_temp, function);
     lines.push(format!("scoreboard players set {result} {objective} 1"));
@@ -2747,13 +3179,7 @@ fn emit_struct_compare_operand(
     }
 }
 
-// WORKAROUND: Phase 2 freezes the shared runtime-failure channel and wording.
-// Until then an invalid enum cast reports one provisional chat line and keeps
-// evaluating; all selectable profiles encode text as JSON.
-const PROVISIONAL_ENUM_CAST_FAILURE: &str =
-    "tellraw @a {\"text\":\"[bsc] runtime failure: enum-cast\"}";
-
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn emit_int_expression(
     lines: &mut Vec<String>,
     program: &Program,
@@ -2762,10 +3188,11 @@ fn emit_int_expression(
     objective: &str,
     next_temp: &mut u32,
     optimize: bool,
+    context: &EmitContext<'_>,
 ) -> Operand {
     if optimize {
         return emit_int_expression_optimized(
-            lines, program, expression, function, objective, next_temp,
+            lines, program, expression, function, objective, next_temp, context,
         );
     }
     match expression {
@@ -2848,8 +3275,9 @@ fn emit_int_expression(
             emit_gamerule_int(lines, rule, function, objective, next_temp)
         }
         AnalyzedIntExpr::Neg(inner) => {
-            let inner =
-                emit_int_expression(lines, program, inner, function, objective, next_temp, false);
+            let inner = emit_int_expression(
+                lines, program, inner, function, objective, next_temp, false, context,
+            );
             let source = materialize(lines, inner, function, objective, next_temp);
             let destination = allocate_temp(next_temp, function);
             lines.push(format!(
@@ -2861,10 +3289,12 @@ fn emit_int_expression(
             Operand::Holder(destination)
         }
         AnalyzedIntExpr::Binary { op, left, right } => {
-            let left =
-                emit_int_expression(lines, program, left, function, objective, next_temp, false);
-            let right =
-                emit_int_expression(lines, program, right, function, objective, next_temp, false);
+            let left = emit_int_expression(
+                lines, program, left, function, objective, next_temp, false, context,
+            );
+            let right = emit_int_expression(
+                lines, program, right, function, objective, next_temp, false, context,
+            );
             let left = materialize(lines, left, function, objective, next_temp);
             let right = materialize(lines, right, function, objective, next_temp);
             let destination = allocate_temp(next_temp, function);
@@ -2900,13 +3330,7 @@ fn emit_int_expression(
             arguments,
             ..
         } => {
-            let target_namespace = if namespace.is_empty() {
-                program.namespace.as_str()
-            } else {
-                namespace
-            };
-            let target_objective = format!("bs.{target_namespace}.vars");
-            let _ = emit_runtime_call(
+            let source = emit_runtime_call(
                 lines,
                 program,
                 function,
@@ -2917,53 +3341,68 @@ fn emit_int_expression(
                 public_name.as_deref(),
                 arguments,
                 false,
+                context,
             );
-            let result = result_holder(callee);
             let destination = allocate_temp(next_temp, function);
-            lines.push(format!(
-                "scoreboard players operation {destination} {objective} = {result} {target_objective}"
-            ));
+            if let CallResultSource::Scalar {
+                holder: source,
+                objective: source_objective,
+            } = source
+            {
+                lines.push(format!(
+                    "scoreboard players operation {destination} {objective} = {source} {source_objective}"
+                ));
+            }
             Operand::Holder(destination)
         }
         AnalyzedIntExpr::EnumCast {
             value,
             discriminants,
         } => {
-            let inner =
-                emit_int_expression(lines, program, value, function, objective, next_temp, false);
-            emit_enum_cast_operand(lines, inner, discriminants, function, objective, next_temp)
+            let inner = emit_int_expression(
+                lines, program, value, function, objective, next_temp, false, context,
+            );
+            emit_enum_cast_operand(
+                lines,
+                inner,
+                discriminants,
+                function,
+                objective,
+                next_temp,
+                context,
+            )
         }
-        AnalyzedIntExpr::StructField { base, field } => {
-            emit_struct_field_operand(lines, program, base, field, function, objective, next_temp)
-        }
+        AnalyzedIntExpr::StructField { base, field } => emit_struct_field_operand(
+            lines, program, base, field, function, objective, next_temp, context,
+        ),
         AnalyzedIntExpr::StructCompare {
             left,
             right,
             leaves,
             negated,
         } => emit_struct_compare_operand(
-            lines, program, left, right, leaves, *negated, function, objective, next_temp,
+            lines, program, left, right, leaves, *negated, function, objective, next_temp, context,
         ),
-        AnalyzedIntExpr::ArrayIndex { base, index } => {
-            emit_array_index_operand(lines, program, base, index, function, objective, next_temp)
-        }
-        AnalyzedIntExpr::ArrayLen { base } => {
-            emit_array_len_operand(lines, program, base, function, objective, next_temp)
-        }
+        AnalyzedIntExpr::ArrayIndex { base, index } => emit_array_index_operand(
+            lines, program, base, index, function, objective, next_temp, context,
+        ),
+        AnalyzedIntExpr::ArrayLen { base } => emit_array_len_operand(
+            lines, program, base, function, objective, next_temp, context,
+        ),
         AnalyzedIntExpr::ValueCompare {
             left,
             right,
             shape,
             negated,
         } => emit_value_compare_operand(
-            lines, program, left, right, shape, *negated, function, objective, next_temp,
+            lines, program, left, right, shape, *negated, function, objective, next_temp, context,
         ),
         AnalyzedIntExpr::Compare { .. }
         | AnalyzedIntExpr::Not(_)
         | AnalyzedIntExpr::And(_, _)
-        | AnalyzedIntExpr::Or(_, _) => {
-            emit_boolean_expression(lines, program, expression, function, objective, next_temp)
-        }
+        | AnalyzedIntExpr::Or(_, _) => emit_boolean_expression(
+            lines, program, expression, function, objective, next_temp, context,
+        ),
     }
 }
 
@@ -3171,6 +3610,7 @@ fn emit_int_expression_optimized(
     function: &str,
     objective: &str,
     next_temp: &mut u32,
+    context: &EmitContext<'_>,
 ) -> Operand {
     match expression {
         AnalyzedIntExpr::Literal(value) => Operand::Literal(*value),
@@ -3255,7 +3695,7 @@ fn emit_int_expression_optimized(
         )),
         AnalyzedIntExpr::Neg(inner) => {
             let inner = emit_int_expression_optimized(
-                lines, program, inner, function, objective, next_temp,
+                lines, program, inner, function, objective, next_temp, context,
             );
             match inner {
                 Operand::Literal(value) => Operand::Literal(value.wrapping_neg()),
@@ -3272,10 +3712,11 @@ fn emit_int_expression_optimized(
             }
         }
         AnalyzedIntExpr::Binary { op, left, right } => {
-            let left =
-                emit_int_expression_optimized(lines, program, left, function, objective, next_temp);
+            let left = emit_int_expression_optimized(
+                lines, program, left, function, objective, next_temp, context,
+            );
             let right = emit_int_expression_optimized(
-                lines, program, right, function, objective, next_temp,
+                lines, program, right, function, objective, next_temp, context,
             );
             if let (Operand::Literal(left_value), Operand::Literal(right_value)) = (&left, &right) {
                 return Operand::Literal(fold_literal_binary(*op, *left_value, *right_value));
@@ -3327,13 +3768,7 @@ fn emit_int_expression_optimized(
             arguments,
             ..
         } => {
-            let target_namespace = if namespace.is_empty() {
-                program.namespace.as_str()
-            } else {
-                namespace
-            };
-            let target_objective = format!("bs.{target_namespace}.vars");
-            let _ = emit_runtime_call(
+            let source = emit_runtime_call(
                 lines,
                 program,
                 function,
@@ -3344,12 +3779,18 @@ fn emit_int_expression_optimized(
                 public_name.as_deref(),
                 arguments,
                 true,
+                context,
             );
-            let result = result_holder(callee);
             let destination = allocate_temp(next_temp, function);
-            lines.push(format!(
-                "scoreboard players operation {destination} {objective} = {result} {target_objective}"
-            ));
+            if let CallResultSource::Scalar {
+                holder: source,
+                objective: source_objective,
+            } = source
+            {
+                lines.push(format!(
+                    "scoreboard players operation {destination} {objective} = {source} {source_objective}"
+                ));
+            }
             Operand::Temp(destination)
         }
         AnalyzedIntExpr::EnumCast {
@@ -3357,7 +3798,7 @@ fn emit_int_expression_optimized(
             discriminants,
         } => {
             let inner = emit_int_expression_optimized(
-                lines, program, value, function, objective, next_temp,
+                lines, program, value, function, objective, next_temp, context,
             );
             own_operand(emit_enum_cast_operand(
                 lines,
@@ -3366,24 +3807,25 @@ fn emit_int_expression_optimized(
                 function,
                 objective,
                 next_temp,
+                context,
             ))
         }
-        AnalyzedIntExpr::StructField { base, field } => {
-            emit_struct_field_operand(lines, program, base, field, function, objective, next_temp)
-        }
+        AnalyzedIntExpr::StructField { base, field } => emit_struct_field_operand(
+            lines, program, base, field, function, objective, next_temp, context,
+        ),
         AnalyzedIntExpr::StructCompare {
             left,
             right,
             leaves,
             negated,
         } => emit_struct_compare_operand(
-            lines, program, left, right, leaves, *negated, function, objective, next_temp,
+            lines, program, left, right, leaves, *negated, function, objective, next_temp, context,
         ),
         AnalyzedIntExpr::ArrayIndex { base, index } => own_operand(emit_array_index_operand(
-            lines, program, base, index, function, objective, next_temp,
+            lines, program, base, index, function, objective, next_temp, context,
         )),
         AnalyzedIntExpr::ArrayLen { base } => own_operand(emit_array_len_operand(
-            lines, program, base, function, objective, next_temp,
+            lines, program, base, function, objective, next_temp, context,
         )),
         AnalyzedIntExpr::ValueCompare {
             left,
@@ -3391,13 +3833,13 @@ fn emit_int_expression_optimized(
             shape,
             negated,
         } => own_operand(emit_value_compare_operand(
-            lines, program, left, right, shape, *negated, function, objective, next_temp,
+            lines, program, left, right, shape, *negated, function, objective, next_temp, context,
         )),
         AnalyzedIntExpr::Compare { .. }
         | AnalyzedIntExpr::Not(_)
         | AnalyzedIntExpr::And(_, _)
         | AnalyzedIntExpr::Or(_, _) => own_operand(emit_boolean_expression(
-            lines, program, expression, function, objective, next_temp,
+            lines, program, expression, function, objective, next_temp, context,
         )),
     }
 }
@@ -3623,6 +4065,7 @@ fn emit_expression_into_holder(
     next_temp: &mut u32,
     destination: &str,
     destination_objective: &str,
+    context: &EmitContext<'_>,
 ) {
     if emit_query_into_holder(
         lines,
@@ -3654,6 +4097,7 @@ fn emit_expression_into_holder(
                 function,
                 vars_objective,
                 next_temp,
+                context,
             );
             match inner {
                 Operand::Literal(value) => {
@@ -3682,6 +4126,7 @@ fn emit_expression_into_holder(
                 next_temp,
                 destination,
                 destination_objective,
+                context,
             );
             let right = emit_int_expression_optimized(
                 lines,
@@ -3690,6 +4135,7 @@ fn emit_expression_into_holder(
                 function,
                 vars_objective,
                 next_temp,
+                context,
             );
             apply_binary_operator(
                 lines,
@@ -3709,13 +4155,7 @@ fn emit_expression_into_holder(
             arguments,
             ..
         } => {
-            let target_namespace = if namespace.is_empty() {
-                program.namespace.as_str()
-            } else {
-                namespace
-            };
-            let target_objective = format!("bs.{target_namespace}.vars");
-            let _ = emit_runtime_call(
+            let source = emit_runtime_call(
                 lines,
                 program,
                 function,
@@ -3726,11 +4166,13 @@ fn emit_expression_into_holder(
                 public_name.as_deref(),
                 arguments,
                 true,
+                context,
             );
-            lines.push(format!(
-                "scoreboard players operation {destination} {destination_objective} = {} {target_objective}",
-                result_holder(callee)
-            ));
+            if let CallResultSource::Scalar { holder, objective } = source {
+                lines.push(format!(
+                    "scoreboard players operation {destination} {destination_objective} = {holder} {objective}"
+                ));
+            }
         }
         _ => {
             let operand = emit_int_expression_optimized(
@@ -3740,6 +4182,7 @@ fn emit_expression_into_holder(
                 function,
                 vars_objective,
                 next_temp,
+                context,
             );
             copy_operand(
                 lines,
@@ -3862,7 +4305,7 @@ fn emit_query_into_holder(
     true
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn emit_local_store_optimized(
     lines: &mut Vec<String>,
     program: &Program,
@@ -3871,6 +4314,7 @@ fn emit_local_store_optimized(
     next_temp: &mut u32,
     slot: u32,
     value: &AnalyzedIntExpr,
+    context: &EmitContext<'_>,
 ) -> bool {
     let destination = local_holder(&function.name, slot);
     if !expression_reads_local(value, slot) {
@@ -3883,6 +4327,7 @@ fn emit_local_store_optimized(
             next_temp,
             &destination,
             vars_objective,
+            context,
         );
         return true;
     }
@@ -3895,6 +4340,7 @@ fn emit_local_store_optimized(
                 &function.name,
                 vars_objective,
                 next_temp,
+                context,
             );
             apply_binary_operator(
                 lines,
@@ -3916,6 +4362,7 @@ fn emit_local_store_optimized(
                 &function.name,
                 vars_objective,
                 next_temp,
+                context,
             );
             match op {
                 IntOp::Add | IntOp::Mul => {
@@ -3966,6 +4413,7 @@ fn emit_local_store_optimized(
         &function.name,
         vars_objective,
         next_temp,
+        context,
     );
     assign_holder(lines, &destination, operand, vars_objective);
     true
@@ -4100,6 +4548,7 @@ fn emit_score_store_optimized(
     next_temp: &mut u32,
     target: ScoreTarget<'_>,
     value: &AnalyzedIntExpr,
+    context: &EmitContext<'_>,
 ) -> bool {
     let (destination, destination_objective, location_tag) = target.parts(&program.namespace);
     if let Some(tag) = &location_tag {
@@ -4121,6 +4570,7 @@ fn emit_score_store_optimized(
                 &function.name,
                 vars_objective,
                 next_temp,
+                context,
             );
             apply_binary_operator(
                 lines,
@@ -4142,6 +4592,7 @@ fn emit_score_store_optimized(
                 &function.name,
                 vars_objective,
                 next_temp,
+                context,
             );
             let temp = allocate_temp(next_temp, &function.name);
             copy_operand(lines, &temp, vars_objective, left, vars_objective);
@@ -4171,6 +4622,7 @@ fn emit_score_store_optimized(
             next_temp,
             &destination,
             &destination_objective,
+            context,
         );
         return true;
     }
@@ -4181,6 +4633,7 @@ fn emit_score_store_optimized(
         &function.name,
         vars_objective,
         next_temp,
+        context,
     );
     copy_operand(
         lines,
@@ -4205,14 +4658,16 @@ fn build_condition_tests(
     function: &str,
     objective: &str,
     next_temp: &mut u32,
+    context: &EmitContext<'_>,
 ) -> ConditionTests {
     match condition {
         AnalyzedCondition::Bool(value) => ConditionTests::Always(*value),
         AnalyzedCondition::Compare { op, left, right } => {
-            let left =
-                emit_int_expression_optimized(lines, program, left, function, objective, next_temp);
+            let left = emit_int_expression_optimized(
+                lines, program, left, function, objective, next_temp, context,
+            );
             let right = emit_int_expression_optimized(
-                lines, program, right, function, objective, next_temp,
+                lines, program, right, function, objective, next_temp, context,
             );
             match (&left, &right) {
                 (Operand::Literal(left_value), Operand::Literal(right_value)) => {
@@ -4368,7 +4823,7 @@ fn append_branch_optimized(
     lines: &mut Vec<String>,
     condition: &AnalyzedCondition,
     targets: (usize, usize),
-    context: &BlockContext<'_>,
+    context: &BlockContext<'_, '_>,
     next_temp: &mut u32,
 ) {
     let (then_block, else_block) = targets;
@@ -4398,6 +4853,7 @@ fn append_branch_optimized(
         &function.name,
         objective,
         next_temp,
+        &context.context,
     );
     if then_noop || else_noop {
         let (call, run_when_true) = if then_noop {
@@ -4442,7 +4898,7 @@ fn append_loop_branch_optimized(
     condition: &AnalyzedCondition,
     targets: (usize, usize),
     remaining_slot: u32,
-    context: &BlockContext<'_>,
+    context: &BlockContext<'_, '_>,
     next_temp: &mut u32,
 ) {
     let function = context.function;
@@ -4482,6 +4938,7 @@ fn append_loop_branch_optimized(
                 &function.name,
                 objective,
                 next_temp,
+                &context.context,
             );
             match tests {
                 ConditionTests::Always(false) => lines.push(format!(
@@ -4766,7 +5223,7 @@ fn append_terminator(
     lines: &mut Vec<String>,
     block: &Block,
     objective: Option<&str>,
-    context: &BlockContext<'_>,
+    context: &BlockContext<'_, '_>,
     next_temp: &mut u32,
 ) {
     let function = context.function;
@@ -4823,6 +5280,7 @@ fn append_terminator(
                     context.vars_objective,
                     next_temp,
                     context.optimize,
+                    &context.context,
                 );
                 assign_holder(
                     lines,
@@ -4843,6 +5301,7 @@ fn append_terminator(
                     next_temp,
                     &storage,
                     &destination,
+                    &context.context,
                 );
             }
             _ => {}
@@ -4850,20 +5309,21 @@ fn append_terminator(
     }
 }
 
-struct BlockContext<'a> {
+struct BlockContext<'a, 'b> {
     program: &'a Program,
     function: &'a Function,
     namespace: &'a str,
     vars_objective: &'a str,
     coroutine_main: bool,
     optimize: bool,
+    context: EmitContext<'b>,
 }
 
 fn append_branch(
     lines: &mut Vec<String>,
     condition: &AnalyzedCondition,
     targets: (usize, usize),
-    context: &BlockContext<'_>,
+    context: &BlockContext<'_, '_>,
     next_temp: &mut u32,
 ) {
     let (then_block, else_block) = targets;
@@ -4897,6 +5357,7 @@ fn append_branch(
                 objective,
                 next_temp,
                 false,
+                &context.context,
             );
             let right = emit_int_expression(
                 lines,
@@ -4906,6 +5367,7 @@ fn append_branch(
                 objective,
                 next_temp,
                 false,
+                &context.context,
             );
             let left = materialize(lines, left, &function.name, objective, next_temp);
             let right = materialize(lines, right, &function.name, objective, next_temp);
@@ -4942,7 +5404,7 @@ fn append_loop_branch(
     condition: &AnalyzedCondition,
     targets: (usize, usize),
     remaining_slot: u32,
-    context: &BlockContext<'_>,
+    context: &BlockContext<'_, '_>,
     next_temp: &mut u32,
 ) {
     if context.optimize {
@@ -4994,6 +5456,7 @@ fn append_loop_branch(
                 objective,
                 next_temp,
                 false,
+                &context.context,
             );
             let right = emit_int_expression(
                 lines,
@@ -5003,6 +5466,7 @@ fn append_loop_branch(
                 objective,
                 next_temp,
                 false,
+                &context.context,
             );
             let left = materialize(lines, left, &function.name, objective, next_temp);
             let right = materialize(lines, right, &function.name, objective, next_temp);
@@ -5131,8 +5595,9 @@ fn json_string(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        EmitOptions, advancement_file_path, append_actionbar_parts, append_tellraw_parts,
-        block_path, emit_many_with_options, function_file_path, pack_meta, predicate_file_path,
+        EmitContext, EmitOptions, advancement_file_path, append_actionbar_parts,
+        append_tellraw_parts, block_path, emit_many_with_options, function_file_path, pack_meta,
+        predicate_file_path,
     };
     use ir::Program;
     use lang_frontend::AnalyzedTextPart;
@@ -5221,6 +5686,13 @@ mod tests {
             },
         ];
         let mut next_temp = 0;
+        let layouts = super::runtime::LayoutMap::new();
+        let context = EmitContext {
+            layouts: &layouts,
+            namespace: "demo",
+            max_recursion_depth: 64,
+            runtime_enabled: false,
+        };
 
         let mut json_lines = Vec::new();
         append_tellraw_parts(
@@ -5233,6 +5705,7 @@ mod tests {
             &parts,
             false,
             mc_profile::profile(ProfileId::V1_20_1),
+            &context,
         );
         assert_eq!(
             json_lines,
@@ -5253,6 +5726,7 @@ mod tests {
             &parts,
             false,
             mc_profile::profile(ProfileId::V1_21_5),
+            &context,
         );
         assert_eq!(
             snbt_lines,
@@ -5290,6 +5764,7 @@ fn main() {}
             EmitOptions {
                 optimize: false,
                 profile: ProfileId::V1_21,
+                limits: ir::Limits::default(),
             },
         );
         assert_eq!(pack.profile, ProfileId::V1_21);
@@ -5333,6 +5808,7 @@ fn main() {}
             EmitOptions {
                 optimize: false,
                 profile: ProfileId::V1_21_5,
+                limits: ir::Limits::default(),
             },
         );
     }

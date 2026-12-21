@@ -5,6 +5,7 @@
 (-i|--include <file>) "Add a BSL module file to the same build"
 (--no-std) "Disable embedded and built-in standard-library APIs; supply std replacements with --include"
 (--message-format <format>) "Output format: `human` or `json`"
+(--max-recursion-depth <n>) "Maximum active call-frame depth per call chain (default: 64)"
 (--backend <version>) "Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview), 1.21/1.21.1 (preview)"
 (--optimize|-O) "Enable the aggressive optimizer"
 (--emit-ir) "Write `<output>/<source-stem>.bslir`"
