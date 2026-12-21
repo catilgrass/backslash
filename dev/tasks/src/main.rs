@@ -391,49 +391,80 @@ fn golden_task(session: &mut Session, update: bool) -> i32 {
     if code != 0 {
         return code;
     }
-    let source = session.root.join("examples").join("hello.bsl");
-    let expected = session
+    let golden_root = session
         .root
         .join("crates")
         .join("bsc-analyzer")
         .join("tests")
-        .join("golden")
-        .join("hello");
+        .join("golden");
+    let cases = [
+        (
+            "hello",
+            session.root.join("examples").join("hello.bsl"),
+            golden_root.join("hello"),
+        ),
+        (
+            "stdlib",
+            session
+                .root
+                .join("crates")
+                .join("bsc-analyzer")
+                .join("tests")
+                .join("fixtures")
+                .join("stdlib_source.bsl"),
+            golden_root.join("stdlib"),
+        ),
+    ];
     if update {
-        let pack = session.tmp_dir().join("pack");
-        let code = build_pack(session, &source, &pack);
+        for (name, source, expected) in &cases {
+            let pack = session.tmp_dir().join(format!("pack-{name}"));
+            let code = build_pack(session, source, &pack);
+            if code != 0 {
+                return code;
+            }
+            match update_golden(expected, &pack, &session.run_id) {
+                Ok(write) => {
+                    session.writes.push(write.display().to_string());
+                    println!("updated golden directory: {}", write.display());
+                }
+                Err(error) => {
+                    eprintln!("error: could not update golden `{name}`: {error}");
+                    return 2;
+                }
+            }
+        }
+        return 0;
+    }
+    let mut files = 0;
+    for (name, source, expected) in &cases {
+        let first = session.tmp_dir().join(format!("{name}-a"));
+        let second = session.tmp_dir().join(format!("{name}-b"));
+        let code = build_pack(session, source, &first);
         if code != 0 {
             return code;
         }
-        return match update_golden(&expected, &pack, &session.root, &session.run_id) {
-            Ok(write) => {
-                session.writes.push(write.display().to_string());
-                println!("updated golden directory: {}", write.display());
-                0
+        let code = build_pack(session, source, &second);
+        if code != 0 {
+            return code;
+        }
+        for (label, actual) in [("golden", &first), ("determinism", &second)] {
+            if let Err(error) = compare_directories(expected, actual) {
+                eprintln!("error: {name} {label} mismatch: {error}");
+                return 1;
             }
+        }
+        files += match files_under(expected, false) {
+            Ok(files) => files.len(),
             Err(error) => {
-                eprintln!("error: could not update golden: {error}");
-                2
+                eprintln!("error: {name} golden cannot be listed: {error}");
+                return 2;
             }
         };
     }
-    let first = session.tmp_dir().join("golden-a");
-    let second = session.tmp_dir().join("golden-b");
-    let code = build_pack(session, &source, &first);
-    if code != 0 {
-        return code;
-    }
-    let code = build_pack(session, &source, &second);
-    if code != 0 {
-        return code;
-    }
-    for (label, actual) in [("golden", &first), ("determinism", &second)] {
-        if let Err(error) = compare_directories(&expected, actual) {
-            eprintln!("error: {label} mismatch: {error}");
-            return 1;
-        }
-    }
-    println!("golden-check: 7 files match and two builds are byte-identical");
+    println!(
+        "golden-check: {files} files match across {} fixtures and builds are byte-identical",
+        cases.len()
+    );
     0
 }
 
@@ -452,17 +483,16 @@ fn build_pack(session: &mut Session, source: &Path, output: &Path) -> i32 {
     )
 }
 
-fn update_golden(
-    expected: &Path,
-    pack: &Path,
-    root: &Path,
-    run_id: &str,
-) -> Result<PathBuf, String> {
+fn update_golden(expected: &Path, pack: &Path, run_id: &str) -> Result<PathBuf, String> {
+    let name = expected
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "golden directory has no name".to_owned())?;
     let parent = expected
         .parent()
         .ok_or_else(|| "golden directory has no parent".to_owned())?;
-    let staging = parent.join(format!(".hello-staging-{run_id}"));
-    let backup = parent.join(format!(".hello-backup-{run_id}"));
+    let staging = parent.join(format!(".{name}-staging-{run_id}"));
+    let backup = parent.join(format!(".{name}-backup-{run_id}"));
     if staging.exists() || backup.exists() {
         return Err("golden staging or backup path already exists".to_owned());
     }
@@ -487,7 +517,7 @@ fn update_golden(
     if backup.exists() {
         let _ = fs::remove_dir_all(&backup);
     }
-    Ok(root.join("crates/bsc-analyzer/tests/golden/hello"))
+    Ok(expected.to_path_buf())
 }
 
 fn copy_pack_files(pack: &Path, target: &Path) -> Result<(), String> {

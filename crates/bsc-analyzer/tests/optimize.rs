@@ -3,7 +3,7 @@
 use bsc_analyzer::{
     CompileOptions, Pack, ProfileId, SourceFile, compile, compile_files_to_ir_with_options,
     compile_files_with_options, compile_ir_files, compile_ir_files_with_options,
-    compile_with_options,
+    compile_source_modules_with_options, compile_with_options,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -238,6 +238,63 @@ fn every_example_compiles_to_a_deterministic_optimized_pack() {
             .as_ref()
             .unwrap_or_else(|| unreachable!("missing optimized pack"));
         validate_optimized_pack(pack, false);
+        count += 1;
+    }
+    assert!(count >= 20, "expected repository examples, found {count}");
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn every_example_compiles_deterministically_through_source_modules() {
+    let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("examples");
+    let mut count = 0_usize;
+    for entry in fs::read_dir(&examples).unwrap_or_else(|error| panic!("read examples: {error}")) {
+        let path = entry
+            .unwrap_or_else(|error| panic!("read example entry: {error}"))
+            .path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("bsl") {
+            continue;
+        }
+        let source = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        let file = SourceFile {
+            path: path.to_string_lossy().into_owned(),
+            source,
+        };
+        for optimize in [false, true] {
+            let options = CompileOptions {
+                optimize,
+                ..CompileOptions::default()
+            };
+            let first = compile_source_modules_with_options(&file, &[], options);
+            assert!(
+                first.diagnostics.is_empty(),
+                "{} optimize={optimize}: {:?}",
+                path.display(),
+                first.diagnostics
+            );
+            let second = compile_source_modules_with_options(&file, &[], options);
+            assert!(
+                second.diagnostics.is_empty(),
+                "{} optimize={optimize}: {:?}",
+                path.display(),
+                second.diagnostics
+            );
+            assert_eq!(
+                first.pack,
+                second.pack,
+                "{} optimize={optimize}: source compilation must be deterministic",
+                path.display()
+            );
+            let pack = first
+                .pack
+                .as_ref()
+                .unwrap_or_else(|| unreachable!("missing source pack"));
+            validate_optimized_pack(pack, false);
+        }
         count += 1;
     }
     assert!(count >= 20, "expected repository examples, found {count}");

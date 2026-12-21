@@ -4,7 +4,10 @@
 // lists; `is_empty` is clearer in these test assertions.
 #![allow(clippy::assert_is_empty)]
 
-use bsc_analyzer::{SourceFile, compile, compile_files, compile_files_to_ir, compile_ir_files};
+use bsc_analyzer::{
+    SourceFile, compile, compile_files, compile_files_to_ir, compile_ir_files,
+    compile_source_modules,
+};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
@@ -19,6 +22,29 @@ const HELLO_PATHS: [&str; 7] = [
     "data/say-some/functions/__bs/state/main/1.mcfunction",
     "data/minecraft/tags/functions/load.json",
     "data/minecraft/tags/functions/tick.json",
+];
+
+const STDLIB_SOURCE: &str = include_str!("fixtures/stdlib_source.bsl");
+
+const STDLIB_PATHS: [&str; 18] = [
+    "pack.mcmeta",
+    "data/stdgolden/functions/main.mcfunction",
+    "data/stdgolden/functions/__bs/blocks/main/1.mcfunction",
+    "data/stdgolden/functions/__bs/blocks/main/2.mcfunction",
+    "data/stdgolden/functions/__bs/blocks/main/3.mcfunction",
+    "data/stdgolden/functions/__bs/blocks/main/4.mcfunction",
+    "data/stdgolden/functions/__bs/blocks/main/5.mcfunction",
+    "data/stdgolden/functions/__bs/blocks/main/6.mcfunction",
+    "data/stdgolden/functions/__bs/blocks/main/7.mcfunction",
+    "data/stdgolden/functions/__bs/blocks/main/8.mcfunction",
+    "data/stdgolden/functions/__bs/blocks/main/9.mcfunction",
+    "data/stdgolden/functions/__bs/blocks/main/10.mcfunction",
+    "data/stdgolden/functions/__bs/blocks/main/11.mcfunction",
+    "data/stdgolden/functions/__bs/blocks/main/12.mcfunction",
+    "data/stdgolden/functions/__bs/blocks/main/13.mcfunction",
+    "data/stdgolden/functions/__bs/blocks/main/14.mcfunction",
+    "data/stdgolden/functions/__bs/init.mcfunction",
+    "data/minecraft/tags/functions/load.json",
 ];
 
 const STORAGE_TARGET_BLOCKS: [&str; 20] = [
@@ -69,6 +95,39 @@ fn hello_pack_matches_golden_files_in_deterministic_order() {
         let expected = fs::read_to_string(&expected_path)
             .unwrap_or_else(|error| panic!("cannot read {}: {error}", expected_path.display()));
         // A Windows checkout without LF attributes must compare as LF text.
+        let expected = expected.replace("\r\n", "\n");
+        assert_eq!(artifact.contents, expected, "{}", artifact.path);
+    }
+}
+
+#[test]
+fn source_stdlib_pack_matches_golden_files() {
+    let root = SourceFile {
+        path: "stdlib_source.bsl".to_owned(),
+        source: STDLIB_SOURCE.to_owned(),
+    };
+    let first = compile_source_modules(&root, &[]);
+    let second = compile_source_modules(&root, &[]);
+    assert!(first.diagnostics.is_empty(), "{:?}", first.diagnostics);
+    assert!(second.diagnostics.is_empty(), "{:?}", second.diagnostics);
+    assert_eq!(first.pack, second.pack);
+    let pack = first
+        .pack
+        .unwrap_or_else(|| unreachable!("source compilation should emit a pack"));
+    let actual_paths: Vec<&str> = pack
+        .files
+        .iter()
+        .map(|artifact| artifact.path.as_str())
+        .collect();
+    assert_eq!(actual_paths, STDLIB_PATHS);
+    let golden_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("golden")
+        .join("stdlib");
+    for artifact in &pack.files {
+        let expected_path = golden_root.join(&artifact.path);
+        let expected = fs::read_to_string(&expected_path)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", expected_path.display()));
         let expected = expected.replace("\r\n", "\n");
         assert_eq!(artifact.contents, expected, "{}", artifact.path);
     }
