@@ -19,15 +19,11 @@ use std::path::Path;
 pub(crate) const BUILTIN_STANDARD_MODULES: [&str; 1] = ["std.anchor"];
 
 /// Embedded standard source modules, keyed by module identity.
-pub(crate) const EMBEDDED_STANDARD_SOURCES: &[(&str, &str)] = &[
-    ("std.exe", include_str!("../stdlib/exe.bsl")),
-    ("std.time", include_str!("../stdlib/time.bsl")),
-    ("std.compat1201", include_str!("../stdlib/compat1201.bsl")),
-    (
-        "std.compat_preview",
-        include_str!("../stdlib/compat_preview.bsl"),
-    ),
-];
+///
+/// The build script discovers every `.bsl` file under `stdlib/`, so generated
+/// vanilla constant modules are embedded automatically once present.
+pub(crate) const EMBEDDED_STANDARD_SOURCES: &[(&str, &str)] =
+    include!(concat!(env!("OUT_DIR"), "/embedded_standard_sources.rs"));
 
 /// One source file supplied to the module resolver.
 #[derive(Clone, Debug, Eq, PartialEq)]

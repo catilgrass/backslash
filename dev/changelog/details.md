@@ -56,27 +56,31 @@ Module runtime functions are now pruned at link time. A module function is emitt
 
 `bsc --backend 1.20.2`, `--backend 1.20.3`, `--backend 1.20.4`, `--backend 1.20.5`, `--backend 1.20.6`, `--backend 1.21`, and `--backend 1.21.1` now select preview backends. 1.20.2 emits pack format 18; 1.20.3 and 1.20.4 emit pack format 26; 1.20.5 and 1.20.6 emit pack format 41; 1.21 and 1.21.1 emit pack format 48 and use singular `function`, `tags/function`, `advancement`, and `predicate` resource directories. The default remains 1.20.1, and its generated output is unchanged. Preview backends use the current command, hook, and text surface; explicit NBT paths and values, predicate JSON, and command text are sent as written and are not translated between versions. The 1.20.5, 1.20.6, 1.21, and 1.21.1 previews do not convert item stacks or item arguments to data components. Selecting a preview logs a warning unless logging is disabled. Additional version profiles are registered in the compiler but are not selectable yet.
 
-### 7. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
+### 7. [`crates`] [`lang-frontend`] Add generated vanilla registry constant modules to the standard library
+
+The standard library now provides generated `std.minecraft_items`, `std.minecraft_blocks`, `std.minecraft_entities`, `std.minecraft_sounds`, `std.minecraft_particles`, `std.minecraft_effects`, and other `std.minecraft_*` modules. Each module exports uppercase constants holding the selected backend version's numeric vanilla registry protocol ID for a resource location, such as `std.minecraft_items.DIAMOND_SWORD`; names that do not exist in the selected backend are omitted through target conditionals and fail with BSL3005 when referenced. The modules embed automatically when present under `crates/lang-frontend/stdlib/` and are disabled with `--no-std`.
+
+### 8. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
 
 `const NAME = <compile-time text>;` now binds compile-time strings and JSON text at file or local scope. JSON object and array literals use the explicit `json { ... }` and `json [ ... ]` syntax; their bodies are strict JSON, preserve source formatting, and remain separate from bare NBT literals. Text constants can be supplied as the JSON argument to `predicate_matches`, as complete message or command arguments, and after a string or JSON literal in concatenations. They emit no runtime string storage and reject runtime values. Initializers follow the existing text expression grammar, so concatenations must start with a string or JSON literal.
 
-### 8. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version
+### 9. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version
 
 Source files can select lines with `#if`, `#elif`, `#else`, and `#endif` using exact backend version symbols such as `BACKEND_1_20_1`. Conditions support `!`, `&&`, `||`, parentheses, and `true` or `false`. The selected `--backend` or `backslash.json` version chooses the active branch; inactive branches are skipped before lexing, while directive syntax and condition names are still validated.
 
 The compiler reports unknown condition names and malformed directives, and the selected branch is resolved before textual `.bslir` emission and is not re-evaluated from IR. Programs without conditional directives keep their existing output.
 
-### 9. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions
+### 10. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions
 
 Functions can now declare compile-time parameters with the `Selector`, `Text`, and `const Int` types, optionally mixed with runtime `Int` parameters. A function with at least one compile-time parameter is a template: calls specialize its compile-time arguments and inline the body at the call site instead of creating a separate Minecraft function. Templates return `Int` or `Void` and can be called from ordinary functions, hooks, and execute blocks.
 
 Compile-time arguments accept selector values, compile-time text values, and compile-time integer expressions; runtime locals and query results are rejected. Templates cannot be `pub`, recursive, or contain `await`, and template calls returning `Int` are runtime values rather than compile-time constants.
 
-### 10. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
+### 11. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
 
 The Backslash grammars now parse JSON objects, NBT compounds, lists, and single-quoted NBT strings. Keys in JSON and NBT objects use the property scope, while string, numeric, and identifier values keep their value scopes. The `json` literal prefix is highlighted as a keyword in both editors.
 
-### 11. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
+### 12. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
 
 VS Code and Zed recognize `#if`, `#elif`, `#else`, and `#endif` directives and highlight them as control keywords. The rest of a condition line is highlighted by each editor's existing rules; Zed's tree-sitter grammar also recognizes `!` as an operator.
 

@@ -18,11 +18,12 @@ User-visible changes to the bsc compiler and its editor clients.
 4. **\[BREAKING!\]** [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] Replace raw calls with raw blocks and proc injection. [See details](dev/changelog/details.md#4-breaking-crates-lang-frontend-ir-lang-backend-bsc-analyzer-replace-raw-calls-with-raw-blocks-and-proc-injection)
 5. **\[BREAKING!\]** [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc`] Support cross-namespace calls, linked standard-library sources, and --no-std. [See details](dev/changelog/details.md#5-breaking-crates-lang-frontend-ir-lang-backend-bsc-analyzer-bsc-support-cross-namespace-calls-linked-standard-library-sources-and---no-std)
 6. [`crates`] [`bsc`] Select preview Minecraft 1.20.2 through 1.21.1 backends. [See details](dev/changelog/details.md#6-crates-bsc-select-preview-minecraft-1202-through-1211-backends)
-7. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants. [See details](dev/changelog/details.md#7-crates-lang-frontend-allow-strings-and-json-as-compile-time-constants)
-8. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version. [See details](dev/changelog/details.md#8-crates-lang-frontend-conditionally-compile-source-for-the-selected-backend-version)
-9. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions. [See details](dev/changelog/details.md#9-crates-lang-frontend-ir-bsc-analyzer-add-compile-time-template-functions)
-10. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting. [See details](dev/changelog/details.md#10-vscode-zed-distinguish-json-and-nbt-keys-from-values-in-editor-highlighting)
-11. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed. [See details](dev/changelog/details.md#11-vscode-zed-highlight-target-conditional-directives-in-vs-code-and-zed)
+7. [`crates`] [`lang-frontend`] Add generated vanilla registry constant modules to the standard library. [See details](dev/changelog/details.md#7-crates-lang-frontend-add-generated-vanilla-registry-constant-modules-to-the-standard-library)
+8. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants. [See details](dev/changelog/details.md#8-crates-lang-frontend-allow-strings-and-json-as-compile-time-constants)
+9. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version. [See details](dev/changelog/details.md#9-crates-lang-frontend-conditionally-compile-source-for-the-selected-backend-version)
+10. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions. [See details](dev/changelog/details.md#10-crates-lang-frontend-ir-bsc-analyzer-add-compile-time-template-functions)
+11. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting. [See details](dev/changelog/details.md#11-vscode-zed-distinguish-json-and-nbt-keys-from-values-in-editor-highlighting)
+12. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed. [See details](dev/changelog/details.md#12-vscode-zed-highlight-target-conditional-directives-in-vs-code-and-zed)
 
 # 0.1.0 (2026-12-20)
 

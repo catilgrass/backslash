@@ -16,7 +16,9 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const TASKS: [&str; 11] = [
+mod vanilla;
+
+const TASKS: [&str; 12] = [
     "fmt",
     "fmt-check",
     "check",
@@ -28,6 +30,7 @@ const TASKS: [&str; 11] = [
     "export",
     "changelog",
     "ci-agent",
+    "vanilla-consts",
 ];
 
 struct Step {
@@ -315,6 +318,7 @@ fn dispatch(session: &mut Session, args: &[String]) -> i32 {
         "export" => no_args(session, args, export_task),
         "changelog" => changelog_task(session, args),
         "ci-agent" => no_args(session, args, ci_agent),
+        "vanilla-consts" => vanilla::vanilla_consts_task(session, args),
         _ => 2,
     }
 }
@@ -964,7 +968,7 @@ fn format_command(program: &OsStr, args: &[String]) -> String {
 
 fn print_help() {
     println!(
-        "Usage: cargo dev <task> [arguments]\n\nTasks:\n  fmt              Format Rust sources\n  fmt-check        Check Rust formatting\n  check            Run Clippy for the workspace with warnings denied\n  test             Run Rust workspace tests\n  compile          Build bsc and compile a source to an isolated pack\n  golden-check     Compare inputs with the committed goldens\n  golden-update    Regenerate the committed goldens\n  extension-check  Run VS Code tests: --unit or --host\n  export           Build the hand-off tree under build/\n  changelog        Run the changelog editor\n  ci-agent         Run the read-only gate"
+        "Usage: cargo dev <task> [arguments]\n\nTasks:\n  fmt              Format Rust sources\n  fmt-check        Check Rust formatting\n  check            Run Clippy for the workspace with warnings denied\n  test             Run Rust workspace tests\n  compile          Build bsc and compile a source to an isolated pack\n  golden-check     Compare inputs with the committed goldens\n  golden-update    Regenerate the committed goldens\n  extension-check  Run VS Code tests: --unit or --host\n  export           Build the hand-off tree under build/\n  changelog        Run the changelog editor\n  ci-agent         Run the read-only gate\n  vanilla-consts   Generate vanilla Minecraft constant modules"
     );
 }
 
@@ -982,6 +986,9 @@ fn print_task_help(task: &str) {
         "changelog" => {
             println!("Usage: cargo dev changelog <arguments>\nRuns the changelog editor.");
         }
+        "vanilla-consts" => println!(
+            "Usage: cargo dev vanilla-consts [--java <path>] [--offline] [--force]\nDeploys the root eula.txt with eula=false when missing and stops until it is signed with eula=true. Then extracts vanilla registry protocol IDs for all selectable backend versions through the Minecraft data generator and writes crates/lang-frontend/stdlib/minecraft_*.bsl."
+        ),
         _ => println!("Usage: cargo dev {task}\nThis task takes no arguments."),
     }
 }

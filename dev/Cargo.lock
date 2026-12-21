@@ -5,3 +5,10 @@ version = 4
 [[package]]
 name = "bsc-dev"
 version = "0.1.0"
+dependencies = [
+ "mc-profile",
+]
+
+[[package]]
+name = "mc-profile"
+version = "0.2.0"
