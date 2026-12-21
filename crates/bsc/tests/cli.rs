@@ -1288,7 +1288,7 @@ fn direct_compile_emit_ir_roundtrips_through_bslir_input() {
     let ir_dir = temp.path().join("irout");
     let ir_path = ir_dir.join("fine.bslir");
     let ir = fs::read_to_string(&ir_path).unwrap();
-    assert!(ir.starts_with("bslir 2\ntarget=\"1.20.1\"\n"));
+    assert!(ir.starts_with("bslir 3\ntarget=\"1.20.1\"\n"));
     assert!(ir.contains("program \"fine\" {"));
     assert!(ir.contains("tellraw selector=\"@a\" text=\"hi\""));
     assert_eq!(directory_snapshot(&ir_dir).len(), 1);
@@ -1383,7 +1383,7 @@ fn target_bound_bslir_requires_the_matching_backend() {
     );
     assert!(emitted.status.success(), "{}", text(&emitted.stderr));
     let ir = fs::read_to_string(temp.path().join("ir/versioned.bslir")).unwrap();
-    assert!(ir.starts_with("bslir 2\ntarget=\"1.20.4\"\n"), "{ir}");
+    assert!(ir.starts_with("bslir 3\ntarget=\"1.20.4\"\n"), "{ir}");
 
     let mismatch = run_bsc(
         Some(temp.path()),
@@ -1462,7 +1462,7 @@ fn target_bound_bslir_requires_the_matching_backend() {
     assert!(configured.status.success(), "{}", text(&configured.stderr));
     let configured_ir = fs::read_to_string(temp.path().join("config-ir/versioned.bslir")).unwrap();
     assert!(
-        configured_ir.starts_with("bslir 2\ntarget=\"1.20.3\"\n"),
+        configured_ir.starts_with("bslir 3\ntarget=\"1.20.3\"\n"),
         "{configured_ir}"
     );
 }

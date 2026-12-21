@@ -1,17 +1,19 @@
 //! Textual `.bslir` encoding and decoding for lowered IR programs.
 //!
-//! The format is line-oriented and deterministic. Version 2 documents contain
-//! one `bslir 2` header, one required `target="<version>"` field naming the
-//! exact backend that selected target-dependent source, and one or more
-//! `program` blocks. Version 1 documents remain readable as legacy targetless
-//! IR. Strings use JSON-style escapes, call syntax encodes runtime expressions,
-//! and block terminators must be the final line of their block. Source spans
-//! are not represented because they would refer to the original `.bsl` snapshot
-//! rather than this file. A v2 document can contain legacy independent programs
+//! The format is line-oriented and deterministic. Version 3 documents contain
+//! one `bslir 3` header, one required `target="<version>"` field naming the
+//! exact backend that selected target-dependent source, one `limits` metadata
+//! line recording the effective compile limits, and one or more `program`
+//! blocks. Version 2 documents require a target field but have no limits line;
+//! version 1 documents remain readable as legacy targetless IR. Strings use
+//! JSON-style escapes, call syntax encodes runtime expressions, and block
+//! terminators must be the final line of their block. Source spans are not
+//! represented because they would refer to the original `.bsl` snapshot rather
+//! than this file. A targeted document can contain legacy independent programs
 //! or one module bundle: the first program then owns the only `main` and hooks,
 //! while the remaining namespace programs may omit `main`.
 
-use crate::{Block, Function, Hook, HookState, Operation, Program, Terminator};
+use crate::{Block, Function, Hook, HookState, Limits, Operation, Program, Terminator};
 use lang_frontend::{
     AnalyzedCondition, AnalyzedDimensionFilter, AnalyzedHookPayloadSlot, AnalyzedIntExpr,
     AnalyzedStatHook, AnalyzedTextPart, CompareOp, IntOp, Span,
@@ -20,9 +22,10 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// The `.bslir` format version emitted by [`encode`].
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 const LEGACY_VERSION: u32 = 1;
+const TARGETED_V2_VERSION: u32 = 2;
 
 /// A parse or structural error in a `.bslir` file.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -45,13 +48,18 @@ impl std::error::Error for Error {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Document {
     header: Header,
+    limits: Option<Limits>,
     programs: Vec<Program>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Header {
     Legacy,
-    Targeted { target: String, offset: usize },
+    Targeted {
+        version: u32,
+        target: String,
+        offset: usize,
+    },
 }
 
 /// A `.bslir` document whose recorded target differs from the selected target.
@@ -81,7 +89,7 @@ impl Document {
     pub const fn format_version(&self) -> u32 {
         match &self.header {
             Header::Legacy => LEGACY_VERSION,
-            Header::Targeted { .. } => VERSION,
+            Header::Targeted { version, .. } => *version,
         }
     }
 
@@ -103,6 +111,12 @@ impl Document {
         }
     }
 
+    /// Returns the recorded compile limits for version 3 documents.
+    #[must_use]
+    pub const fn limits(&self) -> Option<Limits> {
+        self.limits
+    }
+
     /// Returns the lowered programs in document order.
     #[must_use]
     pub fn programs(&self) -> &[Program] {
@@ -113,28 +127,37 @@ impl Document {
     #[must_use]
     pub fn encode(&self) -> String {
         match &self.header {
-            Header::Legacy => encode_programs(LEGACY_VERSION, None, &self.programs),
-            Header::Targeted { target, .. } => {
-                encode_programs(VERSION, Some(target.as_str()), &self.programs)
-            }
+            Header::Legacy => encode_programs(LEGACY_VERSION, None, None, &self.programs),
+            Header::Targeted {
+                version, target, ..
+            } => encode_programs(
+                *version,
+                Some(target.as_str()),
+                (*version == VERSION).then(|| self.limits.unwrap_or_default()),
+                &self.programs,
+            ),
         }
     }
 
     /// Consumes the document and returns its programs for one selected target.
     ///
     /// Legacy version 1 documents have no target and are accepted as
-    /// targetless input. Version 2 documents require `selected` to equal the
-    /// exact recorded target version.
+    /// targetless input. Version 2 and version 3 documents require `selected`
+    /// to equal the exact recorded target version.
     ///
     /// # Errors
     ///
-    /// Returns the recorded target and its byte offset when a version 2
+    /// Returns the recorded target and its byte offset when a targeted
     /// document was emitted for a different target.
     pub fn into_programs_for_target(self, selected: &str) -> Result<Vec<Program>, TargetMismatch> {
-        let Self { header, programs } = self;
+        let Self {
+            header,
+            limits: _,
+            programs,
+        } = self;
         match header {
             Header::Legacy => Ok(programs),
-            Header::Targeted { target, offset } => {
+            Header::Targeted { target, offset, .. } => {
                 if target == selected {
                     Ok(programs)
                 } else {
@@ -148,7 +171,8 @@ impl Document {
     }
 }
 
-/// Encodes lowered IR programs as one canonical v2 `.bslir` document.
+/// Encodes lowered IR programs as one canonical v3 `.bslir` document with
+/// default limits.
 ///
 /// `target_version` must be the exact, validated backend version selected for
 /// the source that produced `programs`. This crate does not consult profile
@@ -157,17 +181,36 @@ impl Document {
 /// even for an empty program list.
 #[must_use]
 pub fn encode(programs: &[Program], target_version: &str) -> String {
+    encode_with_limits(programs, target_version, Limits::default())
+}
+
+/// Encodes lowered IR programs as one canonical v3 `.bslir` document with
+/// explicit compile limits.
+#[must_use]
+pub fn encode_with_limits(programs: &[Program], target_version: &str, limits: Limits) -> String {
     debug_assert!(
         !target_version.is_empty(),
         "target version must not be empty"
     );
-    encode_programs(VERSION, Some(target_version), programs)
+    encode_programs(VERSION, Some(target_version), Some(limits), programs)
 }
 
-fn encode_programs(version: u32, target: Option<&str>, programs: &[Program]) -> String {
+fn encode_programs(
+    version: u32,
+    target: Option<&str>,
+    limits: Option<Limits>,
+    programs: &[Program],
+) -> String {
     let mut output = format!("bslir {version}\n");
     if let Some(target) = target {
         let _ = writeln!(output, "target={}", quote(target));
+    }
+    if let Some(limits) = limits {
+        let _ = writeln!(
+            output,
+            "limits max_recursion_depth={} max_concurrent_tasks={} max_matrix_expansion={}",
+            limits.max_recursion_depth, limits.max_concurrent_tasks, limits.max_matrix_expansion
+        );
     }
     for program in programs {
         let _ = writeln!(output);
@@ -651,37 +694,55 @@ fn quote(value: &str) -> String {
     quoted
 }
 
-/// Parses one textual `.bslir` document, including its target metadata.
+/// Parses one textual `.bslir` document, including its target and limit metadata.
 ///
 /// # Errors
 ///
 /// Returns the first malformed line, unsupported version, missing or misplaced
-/// target field, or structurally invalid IR program with its byte offset.
+/// target or limits field, or structurally invalid IR program with its byte
+/// offset.
 pub fn decode(source: &str) -> Result<Document, Error> {
     let mut parser = Parser::new(source);
-    let Some(header) = parser.next() else {
+    let Some(header_line) = parser.next() else {
         return Err(Error {
             offset: 0,
             message: "missing `bslir` header".to_owned(),
         });
     };
-    let version = parse_document_header(header)?;
-    let header = if version == VERSION {
+    let version = parse_document_header(header_line)?;
+    let (header, limits) = if version == LEGACY_VERSION {
+        (Header::Legacy, None)
+    } else {
         let Some(target_line) = parser.next() else {
             return Err(Error {
                 offset: parser.source_len,
                 message: format!(
-                    "missing `target` field for bslir version {VERSION}; expected `target=\"<backend version>\"` before program blocks"
+                    "missing `target` field for bslir version {version}; expected `target=\"<backend version>\"` before program blocks"
                 ),
             });
         };
         let target = parse_target_field(target_line)?;
-        Header::Targeted {
-            target,
-            offset: target_line.offset,
-        }
-    } else {
-        Header::Legacy
+        let limits = if version == VERSION {
+            let Some(limits_line) = parser.next() else {
+                return Err(Error {
+                    offset: parser.source_len,
+                    message: format!(
+                        "missing `limits` field for bslir version {VERSION}; expected `limits max_recursion_depth=<n> max_concurrent_tasks=<n> max_matrix_expansion=<n>` before program blocks"
+                    ),
+                });
+            };
+            Some(parse_limits_field(limits_line)?)
+        } else {
+            None
+        };
+        (
+            Header::Targeted {
+                version,
+                target,
+                offset: target_line.offset,
+            },
+            limits,
+        )
     };
     let mut programs = Vec::new();
     while let Some(line) = parser.next() {
@@ -694,6 +755,14 @@ pub fn decode(source: &str) -> Result<Document, Error> {
                 "`target` field is not supported in bslir version 1".to_owned()
             } else {
                 "`target` field must appear exactly once before program blocks".to_owned()
+            };
+            return Err(Parser::error(line.offset, message));
+        }
+        if keyword == "limits" {
+            let message = if version == VERSION {
+                "`limits` field must appear exactly once before program blocks".to_owned()
+            } else {
+                format!("`limits` field is not supported in bslir version {version}")
             };
             return Err(Parser::error(line.offset, message));
         }
@@ -724,7 +793,11 @@ pub fn decode(source: &str) -> Result<Document, Error> {
         offset: parser.source_len,
         message: format!("invalid IR: {error}"),
     })?;
-    Ok(Document { header, programs })
+    Ok(Document {
+        header,
+        limits,
+        programs,
+    })
 }
 
 #[derive(Debug)]
@@ -763,13 +836,73 @@ fn parse_document_header(line: Line<'_>) -> Result<u32, Error> {
     cursor.finish().map_err(&error)?;
     if version == i64::from(LEGACY_VERSION) {
         Ok(LEGACY_VERSION)
+    } else if version == i64::from(TARGETED_V2_VERSION) {
+        Ok(TARGETED_V2_VERSION)
     } else if version == i64::from(VERSION) {
         Ok(VERSION)
     } else {
         Err(error(format!(
-            "unsupported bslir version `{version}`; supported versions are {LEGACY_VERSION} and {VERSION}"
+            "unsupported bslir version `{version}`; supported versions are {LEGACY_VERSION}, {TARGETED_V2_VERSION}, and {VERSION}"
         )))
     }
+}
+
+fn parse_limits_field(line: Line<'_>) -> Result<Limits, Error> {
+    let error = |message: String| Error {
+        offset: line.offset,
+        message,
+    };
+    let mut cursor = LineCursor::new(line.text);
+    let keyword = cursor.parse_identifier().map_err(&error)?;
+    if keyword == "target" {
+        return Err(error(
+            "`target` field must appear exactly once before program blocks".to_owned(),
+        ));
+    }
+    if keyword != "limits" {
+        return Err(error(format!(
+            "expected `limits` field for bslir version {VERSION}, found `{keyword}`"
+        )));
+    }
+    let mut values = [0_u32; 3];
+    for (index, name) in [
+        "max_recursion_depth",
+        "max_concurrent_tasks",
+        "max_matrix_expansion",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let field = cursor.parse_identifier().map_err(|message| {
+            error(format!(
+                "expected `{name}` in bslir version {VERSION} limits metadata: {message}"
+            ))
+        })?;
+        if field != name {
+            return Err(error(format!(
+                "expected `{name}` in limits metadata, found `{field}`"
+            )));
+        }
+        cursor.expect_char('=').map_err(&error)?;
+        let value = cursor.parse_integer().map_err(|message| {
+            error(format!(
+                "invalid value for limits field `{name}`: {message}"
+            ))
+        })?;
+        values[index] = u32::try_from(value).map_err(|_| {
+            error(format!(
+                "limits field `{name}` must be in 1..=4294967295, found `{value}`"
+            ))
+        })?;
+    }
+    cursor.finish().map_err(&error)?;
+    let limits = Limits {
+        max_recursion_depth: values[0],
+        max_concurrent_tasks: values[1],
+        max_matrix_expansion: values[2],
+    };
+    limits.validate().map_err(&error)?;
+    Ok(limits)
 }
 
 fn parse_target_field(line: Line<'_>) -> Result<String, Error> {

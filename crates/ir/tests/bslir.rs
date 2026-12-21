@@ -1,10 +1,12 @@
 //! Textual `.bslir` format tests.
 
-use ir::{Operation, Program, bslir, lower};
+use ir::{Limits, Operation, Program, bslir, lower};
 use lang_frontend::analyze_source;
 
 const TARGET: &str = "1.20.1";
 const TARGET_LINE: &str = "target=\"1.20.1\"";
+const LIMITS_LINE: &str =
+    "limits max_recursion_depth=64 max_concurrent_tasks=64 max_matrix_expansion=4096";
 
 fn lower_source(source: &str) -> Program {
     let result = analyze_source(source);
@@ -58,11 +60,13 @@ fn bslir_roundtrips_strings_and_control_characters() {
         .unwrap_or_else(|error| unreachable!("invalid test IR: {error}"));
     let encoded = canonical_ir(&program);
     assert!(encoded.contains("\\u0000"));
-    assert!(encoded.starts_with("bslir 2\ntarget=\"1.20.1\"\n"));
+    assert!(encoded.starts_with("bslir 3\ntarget=\"1.20.1\"\n"));
+    assert!(encoded.contains(&format!("{LIMITS_LINE}\n")));
     let document = bslir::decode(&encoded).unwrap_or_else(|error| unreachable!("{error}"));
-    assert_eq!(document.format_version(), 2);
+    assert_eq!(document.format_version(), 3);
     assert_eq!(document.target(), Some(TARGET));
-    assert_eq!(document.target_offset(), Some("bslir 2\n".len()));
+    assert_eq!(document.target_offset(), Some("bslir 3\n".len()));
+    assert_eq!(document.limits(), Some(Limits::default()));
     assert_eq!(document.encode(), encoded);
     let decoded = document
         .into_programs_for_target(TARGET)
@@ -91,7 +95,7 @@ fn bslir_accepts_comments_bom_and_crlf() {
 #[test]
 fn bslir_reports_version_syntax_and_validation_errors() {
     let canonical = canonical_ir(&minimal_program());
-    let version_error = decode_error(&canonical.replacen("bslir 2", "bslir 3", 1));
+    let version_error = decode_error(&canonical.replacen("bslir 3", "bslir 4", 1));
     assert!(version_error.message.contains("unsupported bslir version"));
 
     let missing_target = canonical.replacen(&format!("{TARGET_LINE}\n"), "", 1);
@@ -100,10 +104,24 @@ fn bslir_reports_version_syntax_and_validation_errors() {
             .message
             .contains("expected `target` field")
     );
-    let header_only = decode_error("bslir 2\n");
+    let v2_header_only = decode_error("bslir 2\n");
+    assert!(v2_header_only.message.contains("missing `target` field"));
+    let header_only = decode_error("bslir 3\n");
     assert!(header_only.message.contains("missing `target` field"));
+    let missing_limits = canonical.replacen(&format!("{LIMITS_LINE}\n"), "", 1);
+    assert!(
+        decode_error(&missing_limits)
+            .message
+            .contains("expected `limits` field")
+    );
+    let header_target_only = decode_error("bslir 3\ntarget=\"1.20.1\"\n");
+    assert!(
+        header_target_only
+            .message
+            .contains("missing `limits` field")
+    );
 
-    let legacy_with_target = canonical.replacen("bslir 2", "bslir 1", 1);
+    let legacy_with_target = canonical.replacen("bslir 3", "bslir 1", 1);
     assert!(
         decode_error(&legacy_with_target)
             .message
@@ -173,20 +191,94 @@ fn bslir_reports_version_syntax_and_validation_errors() {
 fn bslir_accepts_legacy_v1_as_targetless_and_preserves_the_version() {
     let program = minimal_program();
     let canonical = canonical_ir(&program);
-    let legacy = canonical.replacen("bslir 2\n", "bslir 1\n", 1).replacen(
-        &format!("{TARGET_LINE}\n"),
-        "",
-        1,
-    );
+    let legacy = canonical
+        .replacen("bslir 3\n", "bslir 1\n", 1)
+        .replacen(&format!("{TARGET_LINE}\n"), "", 1)
+        .replacen(&format!("{LIMITS_LINE}\n"), "", 1);
     let document = bslir::decode(&legacy).unwrap_or_else(|error| unreachable!("{error}"));
     assert_eq!(document.format_version(), 1);
     assert_eq!(document.target(), None);
     assert_eq!(document.target_offset(), None);
+    assert_eq!(document.limits(), None);
     assert_eq!(document.encode(), legacy);
     let decoded = document
         .into_programs_for_target("1.20.4")
         .unwrap_or_else(|error| unreachable!("{error}"));
     assert_eq!(decoded, vec![program]);
+}
+
+#[test]
+fn bslir_accepts_v2_as_read_only_and_preserves_the_version() {
+    let program = minimal_program();
+    let canonical = canonical_ir(&program);
+    let v2 = canonical.replacen("bslir 3\n", "bslir 2\n", 1).replacen(
+        &format!("{LIMITS_LINE}\n"),
+        "",
+        1,
+    );
+    let document = bslir::decode(&v2).unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(document.format_version(), 2);
+    assert_eq!(document.target(), Some(TARGET));
+    assert_eq!(document.limits(), None);
+    assert_eq!(document.encode(), v2);
+    let decoded = document
+        .into_programs_for_target(TARGET)
+        .unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(decoded, vec![program]);
+}
+
+#[test]
+fn bslir_roundtrips_non_default_v3_limits() {
+    let program = minimal_program();
+    let limits = Limits {
+        max_recursion_depth: 12,
+        max_concurrent_tasks: 7,
+        max_matrix_expansion: 99,
+    };
+    let encoded = bslir::encode_with_limits(std::slice::from_ref(&program), TARGET, limits);
+    assert!(encoded.contains(
+        "limits max_recursion_depth=12 max_concurrent_tasks=7 max_matrix_expansion=99\n"
+    ));
+    let document = bslir::decode(&encoded).unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(document.limits(), Some(limits));
+    assert_eq!(document.encode(), encoded);
+}
+
+#[test]
+fn bslir_validates_v3_limits_metadata() {
+    let canonical = canonical_ir(&minimal_program());
+    let v2_with_limits = canonical.replacen("bslir 3\n", "bslir 2\n", 1);
+    assert!(
+        decode_error(&v2_with_limits)
+            .message
+            .contains("`limits` field is not supported in bslir version 2")
+    );
+    let duplicate_limits = canonical.replacen(
+        &format!("{LIMITS_LINE}\n"),
+        &format!("{LIMITS_LINE}\n{LIMITS_LINE}\n"),
+        1,
+    );
+    assert!(
+        decode_error(&duplicate_limits)
+            .message
+            .contains("must appear exactly once")
+    );
+    let zero_limit = canonical.replacen("max_recursion_depth=64", "max_recursion_depth=0", 1);
+    assert!(
+        decode_error(&zero_limit)
+            .message
+            .contains("must be a positive integer")
+    );
+    let reordered_limits = canonical.replacen(
+        LIMITS_LINE,
+        "limits max_concurrent_tasks=64 max_recursion_depth=64 max_matrix_expansion=4096",
+        1,
+    );
+    assert!(
+        decode_error(&reordered_limits)
+            .message
+            .contains("expected `max_recursion_depth`")
+    );
 }
 
 #[test]
@@ -197,7 +289,7 @@ fn bslir_reports_target_mismatch_with_the_recorded_target_offset() {
         .into_programs_for_target("1.20.4")
         .expect_err("a different target must be rejected");
     assert_eq!(mismatch.recorded, TARGET);
-    assert_eq!(mismatch.offset, "bslir 2\n".len());
+    assert_eq!(mismatch.offset, "bslir 3\n".len());
 }
 
 #[test]
@@ -248,6 +340,12 @@ fn empty_or_targetless_documents_are_rejected() {
     let v2_target_only = decode_error("bslir 2\ntarget=\"1.20.1\"\n");
     assert!(
         v2_target_only
+            .message
+            .contains("expected at least one `program` block")
+    );
+    let v3_limits_only = decode_error(&format!("bslir 3\ntarget=\"1.20.1\"\n{LIMITS_LINE}\n"));
+    assert!(
+        v3_limits_only
             .message
             .contains("expected at least one `program` block")
     );

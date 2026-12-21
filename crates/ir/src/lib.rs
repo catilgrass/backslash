@@ -30,6 +30,56 @@ pub use optimize::{
 /// Iterations allowed by a generated `while` loop before it exits silently.
 pub const DEFAULT_WHILE_LIMIT: u32 = 1_000;
 
+/// Default maximum active call-frame depth in one call chain.
+pub const DEFAULT_MAX_RECURSION_DEPTH: u32 = 64;
+
+/// Default maximum number of started, unfinished spawned tasks.
+pub const DEFAULT_MAX_CONCURRENT_TASKS: u32 = 64;
+
+/// Default maximum number of results produced by one `execute` matrix.
+pub const DEFAULT_MAX_MATRIX_EXPANSION: u32 = 4096;
+
+/// Compile-time limits carried through textual IR metadata.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Limits {
+    /// Maximum active call-frame depth in one call chain.
+    pub max_recursion_depth: u32,
+    /// Maximum number of started, unfinished spawned tasks.
+    pub max_concurrent_tasks: u32,
+    /// Maximum number of results produced by one `execute` matrix.
+    pub max_matrix_expansion: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_recursion_depth: DEFAULT_MAX_RECURSION_DEPTH,
+            max_concurrent_tasks: DEFAULT_MAX_CONCURRENT_TASKS,
+            max_matrix_expansion: DEFAULT_MAX_MATRIX_EXPANSION,
+        }
+    }
+}
+
+impl Limits {
+    /// Checks that every limit is a positive integer.
+    ///
+    /// # Errors
+    ///
+    /// Returns the name of the first zero-valued limit.
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, value) in [
+            ("max_recursion_depth", self.max_recursion_depth),
+            ("max_concurrent_tasks", self.max_concurrent_tasks),
+            ("max_matrix_expansion", self.max_matrix_expansion),
+        ] {
+            if value == 0 {
+                return Err(format!("`{name}` must be a positive integer"));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Target-independent namespace program ready for backend lowering.
 ///
 /// A multi-namespace module bundle contains one program per namespace. The

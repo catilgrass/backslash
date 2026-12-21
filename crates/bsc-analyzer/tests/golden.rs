@@ -2772,7 +2772,7 @@ fn textual_ir_roundtrips_reference_examples() {
             .ir
             .unwrap_or_else(|| unreachable!("missing IR for {name}"));
         assert!(
-            ir.starts_with("bslir 2\ntarget=\"1.20.1\"\n"),
+            ir.starts_with("bslir 3\ntarget=\"1.20.1\"\n"),
             "{name}: {ir}"
         );
         let bundle = SourceFile {
@@ -2833,7 +2833,7 @@ fn main() {
 fn malformed_textual_ir_reports_a_compile_diagnostic() {
     let broken = SourceFile {
         path: "broken.bslir".to_owned(),
-        source: "bslir 2\ntarget=\"1.20.1\"\n\nprogram \"broken\" {\n".to_owned(),
+        source: "bslir 3\ntarget=\"1.20.1\"\n\nprogram \"broken\" {\n".to_owned(),
     };
     let output = compile_ir_files(&[broken]);
     assert!(output.pack.is_none());

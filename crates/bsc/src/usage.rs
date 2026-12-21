@@ -415,7 +415,7 @@ mod tests {
                 continue;
             }
             assert!(
-                plain(prefix, source).contains("Version 2 `.bslir` records its target version"),
+                plain(prefix, source).contains("Version 3 `.bslir` records its target version"),
                 "{name}.help does not document target-bound .bslir"
             );
         }
@@ -488,7 +488,7 @@ Flags:
 
 Use `-` as <source> to read from standard input.
 JSON mode writes JSON Lines to standard output.
-Version 2 `.bslir` records its target version; select the same backend when checking it.
+Version 3 `.bslir` records its target version and compile limits; select the same backend when checking it.
 `--include` and `--no-std` are source-linking options and cannot be used with `.bslir` input."
         );
     }

@@ -174,7 +174,7 @@ fn preview_1202_compiles_with_pack_format_18() {
     )
     .ir
     .unwrap_or_else(|| unreachable!("IR output"));
-    assert!(ir.starts_with("bslir 2\ntarget=\"1.20.2\"\n"), "{ir}");
+    assert!(ir.starts_with("bslir 3\ntarget=\"1.20.2\"\n"), "{ir}");
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn preview_1205_compiles_with_pack_format_41_and_exact_targets() {
         .ir
         .unwrap_or_else(|| unreachable!("IR output for {version}"));
         assert!(
-            ir.starts_with(&format!("bslir 2\ntarget=\"{version}\"\n")),
+            ir.starts_with(&format!("bslir 3\ntarget=\"{version}\"\n")),
             "{ir}"
         );
     }
@@ -287,7 +287,7 @@ fn preview_121_compiles_with_pack_format_48_and_exact_targets() {
         .ir
         .unwrap_or_else(|| unreachable!("IR output for {version}"));
         assert!(
-            ir.starts_with(&format!("bslir 2\ntarget=\"{version}\"\n")),
+            ir.starts_with(&format!("bslir 3\ntarget=\"{version}\"\n")),
             "{ir}"
         );
     }
@@ -379,7 +379,7 @@ fn textual_ir_input_requires_the_recorded_exact_target() {
     )
     .ir
     .unwrap_or_else(|| unreachable!("IR output"));
-    assert!(ir.starts_with("bslir 2\ntarget=\"1.20.4\"\n"), "{ir}");
+    assert!(ir.starts_with("bslir 3\ntarget=\"1.20.4\"\n"), "{ir}");
 
     let matching = compile_ir_files_with_options(
         &[SourceFile {
@@ -464,11 +464,15 @@ fn legacy_targetless_ir_is_accepted_for_another_target() {
     let ir = compile_files_to_ir_with_options(&files, CompileOptions::default())
         .ir
         .unwrap_or_else(|| unreachable!("IR output"));
-    assert!(ir.starts_with("bslir 2\ntarget=\"1.20.1\"\n"), "{ir}");
+    assert!(ir.starts_with("bslir 3\ntarget=\"1.20.1\"\n"), "{ir}");
 
     let mut lines = ir.lines();
-    assert_eq!(lines.next(), Some("bslir 2"));
+    assert_eq!(lines.next(), Some("bslir 3"));
     assert_eq!(lines.next(), Some("target=\"1.20.1\""));
+    assert_eq!(
+        lines.next(),
+        Some("limits max_recursion_depth=64 max_concurrent_tasks=64 max_matrix_expansion=4096")
+    );
     let mut legacy = String::from("bslir 1\n");
     for line in lines {
         legacy.push_str(line);
@@ -495,6 +499,38 @@ fn legacy_targetless_ir_is_accepted_for_another_target() {
             .unwrap_or_else(|| unreachable!("legacy IR manifest"))
             .contains("\"pack_format\": 26")
     );
+}
+
+#[test]
+fn version_2_targeted_ir_remains_readable_without_limits() {
+    const SOURCE: &str =
+        "namespace v2ir;\nuse std.exe;\nfn main() {\n    tellraw(@a, \"v2\");\n}\n";
+    let files = [SourceFile {
+        path: "<memory>.bsl".to_owned(),
+        source: SOURCE.to_owned(),
+    }];
+    let direct = compile_files_with_options(&files, CompileOptions::default());
+    assert!(direct.diagnostics.is_empty(), "{:?}", direct.diagnostics);
+    let ir = compile_files_to_ir_with_options(&files, CompileOptions::default())
+        .ir
+        .unwrap_or_else(|| unreachable!("IR output"));
+    let v2 = ir
+        .replacen("bslir 3\n", "bslir 2\n", 1)
+        .lines()
+        .filter(|line| !line.starts_with("limits "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    assert!(v2.starts_with("bslir 2\ntarget=\"1.20.1\"\n"), "{v2}");
+    let rebuilt = compile_ir_files_with_options(
+        &[SourceFile {
+            path: "<memory>.bslir".to_owned(),
+            source: v2,
+        }],
+        CompileOptions::default(),
+    );
+    assert!(rebuilt.diagnostics.is_empty(), "{:?}", rebuilt.diagnostics);
+    assert_eq!(rebuilt.pack, direct.pack);
 }
 
 #[test]
@@ -642,7 +678,7 @@ fn textual_ir_resolves_conditionals_for_the_selected_target() {
     )
     .ir
     .unwrap_or_else(|| unreachable!("conditional IR output"));
-    assert!(ir.starts_with("bslir 2\ntarget=\"1.20.4\"\n"), "{ir}");
+    assert!(ir.starts_with("bslir 3\ntarget=\"1.20.4\"\n"), "{ir}");
     assert!(ir.contains("selected-four"), "{ir}");
     assert!(!ir.contains("selected-three"), "{ir}");
     assert!(!ir.contains("selected-one"), "{ir}");

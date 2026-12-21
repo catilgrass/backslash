@@ -269,7 +269,8 @@ pub fn compile_files_to_ir(files: &[SourceFile]) -> CompileIrOutput {
 }
 
 /// Compiles all source snapshots only as far as textual IR with explicit
-/// options. Version 2 IR records the selected exact backend target.
+/// options. Version 3 IR records the selected exact backend target and
+/// compile limits.
 #[must_use]
 pub fn compile_files_to_ir_with_options(
     files: &[SourceFile],
@@ -400,10 +401,11 @@ pub fn compile_source_modules_to_ir_with_options(
 
 /// Compiles textual IR bundles into one pack with default options.
 ///
-/// Version 2 bundles are compiled for the default 1.20.1 backend and reject a
-/// different recorded target; version 1 bundles remain legacy targetless
-/// input. Every input must contain a complete `.bslir` bundle. Namespace
-/// collisions across programs are rejected before optimization and emission.
+/// Version 2 and 3 bundles are compiled for the default 1.20.1 backend and
+/// reject a different recorded target; version 1 bundles remain legacy
+/// targetless input. Every input must contain a complete `.bslir` bundle.
+/// Namespace collisions across programs are rejected before optimization and
+/// emission.
 #[must_use]
 pub fn compile_ir_files(files: &[SourceFile]) -> CompileFilesOutput {
     compile_ir_files_with_options(files, CompileOptions::default())
@@ -412,10 +414,10 @@ pub fn compile_ir_files(files: &[SourceFile]) -> CompileFilesOutput {
 /// Compiles textual IR bundles into one pack with explicit options.
 ///
 /// A malformed bundle produces a `BSL2001` diagnostic with the byte offset in
-/// the `.bslir` snapshot. Version 2 bundles must record the selected exact
-/// backend version; a mismatch produces a `BSL2001` diagnostic at the recorded
-/// target and no pack. Version 1 bundles are accepted as legacy targetless
-/// input. Duplicate namespaces use `BSL3007`.
+/// the `.bslir` snapshot. Version 2 and 3 bundles must record the selected
+/// exact backend version; a mismatch produces a `BSL2001` diagnostic at the
+/// recorded target and no pack. Version 1 bundles are accepted as legacy
+/// targetless input. Duplicate namespaces use `BSL3007`.
 #[must_use]
 pub fn compile_ir_files_with_options(
     files: &[SourceFile],

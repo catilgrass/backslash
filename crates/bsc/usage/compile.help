@@ -12,5 +12,5 @@
 (-v|--verbose) "Log at debug and trace levels"
 :
 "`bsc file.bsl` and `bsc file.bslir` use this command."
-"Version 2 `.bslir` records its target version; select the same backend when compiling it."
+"Version 3 `.bslir` records its target version and compile limits; select the same backend when compiling it."
 "`--include` and `--no-std` are source-linking options and cannot be used with `.bslir` input."
