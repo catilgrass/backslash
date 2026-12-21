@@ -7,6 +7,7 @@
         { "include": "#conditional-directives" },
         { "include": "#json-prefix" },
         { "include": "#strings" },
+        { "include": "#builtin-types" },
         { "include": "#numbers" },
         { "include": "#keywords" },
         { "include": "#selectors" },
@@ -60,6 +61,14 @@
                             "match": "\\\\['\"\\\\]"
                         }
                     ]
+                }
+            ]
+        },
+        "builtin-types": {
+            "patterns": [
+                {
+                    "name": "support.type.builtin.backslash",
+                    "match": "\\b(?:Int|Bool|Void|Array|Selector|Text|NbtPath|Position|Self)\\b"
                 }
             ]
         },
@@ -120,6 +129,7 @@
                 { "include": "#property-keys" },
                 { "include": "#json-prefix" },
                 { "include": "#strings" },
+                { "include": "#builtin-types" },
                 { "include": "#numbers" },
                 { "include": "#keywords" },
                 { "include": "#selectors" },

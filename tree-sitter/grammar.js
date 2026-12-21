@@ -1,152 +1,169 @@
 module.exports = grammar({
-  name: 'backslash',
+    name: "backslash",
 
-  extras: $ => [/\s/, $.line_comment],
+    extras: ($) => [/\s/, $.line_comment],
 
-  rules: {
-    source_file: $ => repeat($._token),
+    rules: {
+        source_file: ($) => repeat($._token),
 
-    _token: $ => choice($.colon, $._block_token),
+        _token: ($) => choice($.colon, $._block_token),
 
-    // Braces also introduce JSON objects and NBT compounds. A `key: value`
-    // entry is parsed as a pair so highlighting can tell keys from values
-    // without treating function parameter annotations as keys.
-    _block_token: $ => choice(
-      $.conditional_keyword,
-      $.block,
-      $.bracket,
-      $.paren,
-      $.declaration_keyword,
-      $.control_keyword,
-      $.return_keyword,
-      $.await_keyword,
-      $.effect_keyword,
-      $.boolean,
-      $.self,
-      $.selector,
-      $.string,
-      $.nbt_string,
-      $.number,
-      $.identifier,
-      $.operator,
-      $.punctuation,
-    ),
+        // Braces also introduce JSON objects and NBT compounds. A `key: value`
+        // entry is parsed as a pair so highlighting can tell keys from values
+        // without treating function parameter annotations as keys.
+        _block_token: ($) =>
+            choice(
+                $.conditional_keyword,
+                $.block,
+                $.bracket,
+                $.paren,
+                $.declaration_keyword,
+                $.control_keyword,
+                $.return_keyword,
+                $.await_keyword,
+                $.effect_keyword,
+                $.builtin_type,
+                $.boolean,
+                $.self,
+                $.selector,
+                $.string,
+                $.nbt_string,
+                $.number,
+                $.identifier,
+                $.operator,
+                $.punctuation,
+            ),
 
-    block: $ => seq('{', repeat(choice($.pair, $._block_token)), '}'),
+        block: ($) => seq("{", repeat(choice($.pair, $._block_token)), "}"),
 
-    bracket: $ => seq('[', repeat($._token), ']'),
+        bracket: ($) => seq("[", repeat($._token), "]"),
 
-    paren: $ => seq('(', repeat($._token), ')'),
+        paren: ($) => seq("(", repeat($._token), ")"),
 
-    pair: $ => seq(
-      field('key', $._pair_key),
-      $.colon,
-      field('value', $._pair_value),
-    ),
+        pair: ($) =>
+            seq(
+                field("key", $._pair_key),
+                $.colon,
+                field("value", $._pair_value),
+            ),
 
-    _pair_key: $ => choice($.string, $.nbt_string, $.identifier),
+        _pair_key: ($) => choice($.string, $.nbt_string, $.identifier),
 
-    _pair_value: $ => choice(
-      $.block,
-      $.bracket,
-      $.paren,
-      $.string,
-      $.nbt_string,
-      $.number,
-      $.boolean,
-      $.self,
-      $.selector,
-      $.identifier,
-      $.operator,
-    ),
+        _pair_value: ($) =>
+            choice(
+                $.block,
+                $.bracket,
+                $.paren,
+                $.string,
+                $.nbt_string,
+                $.number,
+                $.builtin_type,
+                $.boolean,
+                $.self,
+                $.selector,
+                $.identifier,
+                $.operator,
+            ),
 
-    line_comment: _ => token(seq('//', /.*/)),
+        line_comment: (_) => token(seq("//", /.*/)),
 
-    conditional_keyword: _ => token(/#(?:if|elif|else|endif)/),
+        conditional_keyword: (_) => token(/#(?:if|elif|else|endif)/),
 
-    declaration_keyword: _ => token(choice(
-      'namespace',
-      'use',
-      'fn',
-      'enum',
-      'struct',
-      'trait',
-      'for',
-      'impl',
-      'hook',
-      'state',
-      'before',
-      'pub',
-      'const',
-      'let',
-      'raw',
-      'proc',
-    )),
+        declaration_keyword: (_) =>
+            token(
+                choice(
+                    "namespace",
+                    "use",
+                    "fn",
+                    "enum",
+                    "struct",
+                    "trait",
+                    "for",
+                    "impl",
+                    "hook",
+                    "state",
+                    "before",
+                    "pub",
+                    "const",
+                    "let",
+                    "raw",
+                    "proc",
+                ),
+            ),
 
-    control_keyword: _ => token(choice('if', 'else', 'while')),
+        control_keyword: (_) => token(choice("if", "else", "while")),
 
-    return_keyword: _ => token('return'),
+        return_keyword: (_) => token("return"),
 
-    await_keyword: _ => token('await'),
+        await_keyword: (_) => token("await"),
 
-    effect_keyword: _ => token(choice(
-      'execute',
-      'as',
-      'at',
-      'in',
-      'positioned',
-    )),
+        effect_keyword: (_) =>
+            token(choice("execute", "as", "at", "in", "positioned")),
 
-    boolean: _ => token(choice('true', 'false')),
+        builtin_type: (_) =>
+            token(
+                choice(
+                    "Int",
+                    "Bool",
+                    "Void",
+                    "Array",
+                    "Selector",
+                    "Text",
+                    "NbtPath",
+                    "Position",
+                    "Self",
+                ),
+            ),
 
-    self: _ => token('self'),
+        boolean: (_) => token(choice("true", "false")),
 
-    identifier: _ => /[A-Za-z_][A-Za-z0-9_-]*/,
+        self: (_) => token("self"),
 
-    number: _ => /[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?[bBsSlLfFdD]?/,
+        identifier: (_) => /[A-Za-z_][A-Za-z0-9_-]*/,
 
-    string: $ => seq(
-      '"',
-      repeat(choice($.string_content, $.escape_sequence)),
-      '"',
-    ),
+        number: (_) => /[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?[bBsSlLfFdD]?/,
 
-    string_content: _ => token.immediate(/[^"\\\n\r]+/),
+        string: ($) =>
+            seq('"', repeat(choice($.string_content, $.escape_sequence)), '"'),
 
-    nbt_string: $ => seq(
-      "'",
-      repeat(choice($.nbt_string_content, $.escape_sequence)),
-      "'",
-    ),
+        string_content: (_) => token.immediate(/[^"\\\n\r]+/),
 
-    nbt_string_content: _ => token.immediate(/[^'\\\n\r]+/),
+        nbt_string: ($) =>
+            seq(
+                "'",
+                repeat(choice($.nbt_string_content, $.escape_sequence)),
+                "'",
+            ),
 
-    escape_sequence: _ => token.immediate(/\\(["\\]|.)/),
+        nbt_string_content: (_) => token.immediate(/[^'\\\n\r]+/),
 
-    selector: _ => /@[aeprs]/,
+        escape_sequence: (_) => token.immediate(/\\(["\\]|.)/),
 
-    operator: _ => choice(
-      '->',
-      '<=',
-      '>=',
-      '==',
-      '!=',
-      '!',
-      '=>',
-      '&&',
-      '||',
-      '+',
-      '-',
-      '*',
-      '/',
-      '%',
-      '=',
-      '<',
-      '>',
-    ),
+        selector: (_) => /@[aeprs]/,
 
-    colon: _ => ':',
+        operator: (_) =>
+            choice(
+                "->",
+                "<=",
+                ">=",
+                "==",
+                "!=",
+                "!",
+                "=>",
+                "&&",
+                "||",
+                "+",
+                "-",
+                "*",
+                "/",
+                "%",
+                "=",
+                "<",
+                ">",
+            ),
 
-    punctuation: _ => choice(',', ';', '.', '::'),
-  },
+        colon: (_) => ":",
+
+        punctuation: (_) => choice(",", ";", ".", "::"),
+    },
 });

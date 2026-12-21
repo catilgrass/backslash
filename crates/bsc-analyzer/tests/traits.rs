@@ -3,7 +3,7 @@
 use bsc_analyzer::{
     CompileOptions, DocumentGraph, DocumentSymbolKind, ProfileId, SemanticTokenKind, SourceFile,
     analyze_document, analyze_document_in_graph, compile_files_to_ir_with_options,
-    compile_files_with_options, compile_ir_files_with_options, signature_help,
+    compile_files_with_options, compile_ir_files_with_options, format_indentation, signature_help,
     signature_help_in_graph,
 };
 
@@ -156,6 +156,16 @@ fn trait_values_roundtrip_through_ir_and_optimize() {
         optimized.diagnostics
     );
     assert!(optimized.pack.is_some());
+}
+
+#[test]
+fn formatting_reindents_trait_and_impl_braces() {
+    let source = "namespace fmt;\ntrait Show {\ntype Item;\nfn show(self) -> Self::Item;\n}\nstruct Point<T> {\nvalue: T,\n}\nimpl<T: Show> Show for Point<T> {\ntype Item = T::Item;\nfn show(self) -> Self::Item {\nreturn self.value.show();\n}\n}\nfn main() {\nlet ok = 1;\n}\n";
+    let formatted = format_indentation(source, 4, true);
+    assert_eq!(
+        formatted,
+        "namespace fmt;\ntrait Show {\n    type Item;\n    fn show(self) -> Self::Item;\n}\nstruct Point<T> {\n    value: T,\n}\nimpl<T: Show> Show for Point<T> {\n    type Item = T::Item;\n    fn show(self) -> Self::Item {\n        return self.value.show();\n    }\n}\nfn main() {\n    let ok = 1;\n}\n"
+    );
 }
 
 #[test]

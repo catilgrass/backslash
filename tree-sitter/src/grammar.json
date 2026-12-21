@@ -63,6 +63,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "builtin_type"
+        },
+        {
+          "type": "SYMBOL",
           "name": "boolean"
         },
         {
@@ -239,6 +243,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "builtin_type"
+        },
+        {
+          "type": "SYMBOL",
           "name": "boolean"
         },
         {
@@ -412,6 +420,50 @@
           {
             "type": "STRING",
             "value": "positioned"
+          }
+        ]
+      }
+    },
+    "builtin_type": {
+      "type": "TOKEN",
+      "content": {
+        "type": "CHOICE",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "Int"
+          },
+          {
+            "type": "STRING",
+            "value": "Bool"
+          },
+          {
+            "type": "STRING",
+            "value": "Void"
+          },
+          {
+            "type": "STRING",
+            "value": "Array"
+          },
+          {
+            "type": "STRING",
+            "value": "Selector"
+          },
+          {
+            "type": "STRING",
+            "value": "Text"
+          },
+          {
+            "type": "STRING",
+            "value": "NbtPath"
+          },
+          {
+            "type": "STRING",
+            "value": "Position"
+          },
+          {
+            "type": "STRING",
+            "value": "Self"
           }
         ]
       }

@@ -24,6 +24,10 @@
           "named": true
         },
         {
+          "type": "builtin_type",
+          "named": true
+        },
+        {
           "type": "conditional_keyword",
           "named": true
         },
@@ -108,6 +112,10 @@
         },
         {
           "type": "bracket",
+          "named": true
+        },
+        {
+          "type": "builtin_type",
           "named": true
         },
         {
@@ -236,6 +244,10 @@
             "named": true
           },
           {
+            "type": "builtin_type",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -303,6 +315,10 @@
         },
         {
           "type": "bracket",
+          "named": true
+        },
+        {
+          "type": "builtin_type",
           "named": true
         },
         {
@@ -396,6 +412,10 @@
         },
         {
           "type": "bracket",
+          "named": true
+        },
+        {
+          "type": "builtin_type",
           "named": true
         },
         {
@@ -590,6 +610,10 @@
   },
   {
     "type": "boolean",
+    "named": true
+  },
+  {
+    "type": "builtin_type",
     "named": true
   },
   {

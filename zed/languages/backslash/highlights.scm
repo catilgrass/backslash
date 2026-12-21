@@ -5,6 +5,7 @@
 (escape_sequence) @string.escape
 (selector) @string.special
 (number) @number
+(builtin_type) @type.builtin
 (boolean) @boolean
 (self) @variable.builtin
 
