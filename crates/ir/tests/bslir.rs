@@ -201,6 +201,23 @@ fn bslir_reports_target_mismatch_with_the_recorded_target_offset() {
 }
 
 #[test]
+fn bslir_keeps_legacy_independent_programs_with_shared_function_names() {
+    let first = minimal_program();
+    let mut second = minimal_program();
+    second.namespace = "other".to_owned();
+    let encoded = bslir::encode(&[first, second], TARGET);
+    let document = bslir::decode(&encoded).unwrap_or_else(|error| unreachable!("{error}"));
+    let decoded = document
+        .into_programs_for_target(TARGET)
+        .unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(decoded.len(), 2);
+    assert_eq!(decoded[0].namespace, "ns");
+    assert_eq!(decoded[1].namespace, "other");
+    assert_eq!(decoded[0].functions.len(), 1);
+    assert_eq!(decoded[1].functions.len(), 1);
+}
+
+#[test]
 fn program_validation_covers_hook_functions() {
     let mut program = lower_source(
         "\

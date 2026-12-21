@@ -26,11 +26,11 @@ The tree-sitter grammar no longer gives keyword tokens higher lexical precedence
 
 ### 2. **\[BREAKING!\]** [`crates`] [`bsc`] [`lang-frontend`] [`bsc-analyzer`] Compile source files as modules with exports and per-file imports
 
-Every `.bsl` source file is now a module. The root source given to `bsc`, `bsc check`, or `bsc build` must still contain one `fn main()` and all hooks; files loaded with `--include` (repeatable for check, build, and direct compilation) or `backslash.json` `includes` are modules in the same namespace and must not declare `main` or hooks. The old multi-file include model, where each included file was a complete program with its own namespace and `main`, is no longer accepted.
+Every `.bsl` source file is now a module. The root source given to `bsc`, `bsc check`, or `bsc build` must still contain one `fn main()` and all hooks; files loaded with `--include` (repeatable for check, build, and direct compilation) or `backslash.json` `includes` are modules that may declare their own namespaces and must not declare `main` or hooks. The old multi-file include model, where each included file was a complete program with its own namespace and `main`, is no longer accepted.
 
 Modules can expose top-level functions, templates, and constants with `export name;`. `use ns.file;` imports every exported name from an included file, and `ns.file.name` is a fully qualified reference for functions, templates, constants, and selector constants. Import names cannot conflict with local top-level declarations or with each other. `pub` still only controls the Minecraft function output, so a function used from another file must also be exported. Standard-library `use` declarations are file-local, and exported templates can be called from other modules.
 
-`bsc check` now accepts repeatable `--include <file>` options. `bsc build` and direct compilation use the same module loading for their existing include options, and `.bslir` input still rejects `--include`. Module file names must end in `.bsl` with a valid lowercase file stem; all modules currently must use the root namespace, so cross-namespace references fail with BSL2002. The new module diagnostics are BSL3024 through BSL3027. Files that only needed the previous include behavior must be rewritten as modules: remove their `main`/hooks, share the namespace, and export/import the names they use.
+`bsc check` now accepts repeatable `--include <file>` options. `bsc build` and direct compilation use the same module loading for their existing include options, and `.bslir` input still rejects `--include`. Module file names must end in `.bsl` with a valid lowercase file stem; modules may declare different namespaces, and cross-namespace imports and runtime calls are supported. The new module diagnostics are BSL3024 through BSL3027. Files that only needed the previous include behavior must be rewritten as modules: remove their `main`/hooks, keep their declared namespace, and export/import the names they use.
 
 ### 3. **\[BREAKING!\]** [`crates`] [`ir`] [`bsc-analyzer`] [`bsc`] Record the exact backend target in textual IR
 
@@ -40,35 +40,43 @@ Textual `.bslir` version 2 now includes a `target="<version>"` header field nami
 
 `raw` and `proc` are now reserved statement keywords and require no import. `raw { ... };` emits validated backend commands. Command items are separated by `;` outside quoted strings and bracketed structures, may start with an optional `/` that the compiler removes, may span lines, and support compile-time `{{ expression }}` interpolation of `Selector`, `Text`, and `Int` values. A text interpolation uses the selected target's text-component encoding; selectors and integers are rendered as command text. Raw command text keeps the existing empty-command, comment, control-character, `return`/`function` root, and preview macro-line restrictions, and literal `{{` or backslashes use `\{{` and `\\` escaping.
 
-`proc { ... };` injects literal backend text at the generated function position without parsing, interpolation, or target validation. Its content ends at the first unescaped `}`, with `\}` and `\\` for a literal brace or backslash. Raw blocks and standalone proc statements end with `};`; a raw block may contain nested proc items without an extra separator. Proc content is an optimization barrier, and functions referenced only from proc text can be pruned by optimization.
+`proc { ... };` injects literal backend text at the generated function position without parsing, interpolation, or target validation. Its content ends at the first unescaped `}`, with `\}` and `\\` for a literal brace or backslash. Raw blocks and standalone proc statements end with `};`; a raw block may contain nested proc items without an extra separator. Proc content is an optimization barrier, and functions referenced only from proc text can be pruned by module pruning or optimization.
 
 Raw and proc statements are effectful and are rejected in pure `Int` functions. The old `raw("...")` and `std.exe.raw` forms are removed and now fail to parse. Version 2 textual IR records proc content as `proc text="..."` operations.
 
-### 5. [`crates`] [`bsc`] Select preview Minecraft 1.20.2 through 1.21.1 backends
+### 5. **\[BREAKING!\]** [`crates`] [`lang-frontend`] [`ir`] [`lang-backend`] [`bsc-analyzer`] [`bsc`] Support cross-namespace calls, linked standard-library sources, and --no-std
+
+Modules may now declare different namespaces and call exported runtime functions across namespaces with `use` or qualified names. Argument and result slots use the target namespace; public functions in different namespaces may share a source name. The root namespace remains the pack entry, only the root may declare `main` and hooks, and recursion is forbidden across the whole linked call graph.
+
+Referenced embedded standard-library source modules are now loaded automatically for the selected target. `std.exe.translate`, `std.time.TICK`, and `std.time.SECOND` come from embedded BSL sources; the rest of the standard API remains compiler-owned for now. While embedded standard modules are enabled, the `std` namespace is reserved for them; the root source cannot use `namespace std`. `--no-std` disables embedded standard sources and built-in standard APIs for check, build, and direct compilation; explicit modules declaring `namespace std;` supplied with `--include` replace them. Even with replacement modules, the special forms `wait` and anchor construction remain unavailable under `--no-std`. `--no-std` is rejected for `.bslir` input and is not read from `backslash.json`.
+
+Module runtime functions are now pruned at link time. A module function is emitted only when reachable from the root `main`, hooks, `pub` functions, retained root-file functions, or their callees. `export` alone does not keep a function in the pack, and functions referenced only by `proc` content or opaque raw command text are not tracked. Functions called directly by external `/function` commands must be `pub` or otherwise reachable. Unreachable module functions no longer appear in data packs or emitted `.bslir`. Standard runtime functions used from a non-std namespace are instantiated privately once per caller namespace. Bundles now record target namespaces and public names for calls; existing v1 and v2 IR remain readable.
+
+### 6. [`crates`] [`bsc`] Select preview Minecraft 1.20.2 through 1.21.1 backends
 
 `bsc --backend 1.20.2`, `--backend 1.20.3`, `--backend 1.20.4`, `--backend 1.20.5`, `--backend 1.20.6`, `--backend 1.21`, and `--backend 1.21.1` now select preview backends. 1.20.2 emits pack format 18; 1.20.3 and 1.20.4 emit pack format 26; 1.20.5 and 1.20.6 emit pack format 41; 1.21 and 1.21.1 emit pack format 48 and use singular `function`, `tags/function`, `advancement`, and `predicate` resource directories. The default remains 1.20.1, and its generated output is unchanged. Preview backends use the current command, hook, and text surface; explicit NBT paths and values, predicate JSON, and command text are sent as written and are not translated between versions. The 1.20.5, 1.20.6, 1.21, and 1.21.1 previews do not convert item stacks or item arguments to data components. Selecting a preview logs a warning unless logging is disabled. Additional version profiles are registered in the compiler but are not selectable yet.
 
-### 6. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
+### 7. [`crates`] [`lang-frontend`] Allow strings and JSON as compile-time constants
 
 `const NAME = <compile-time text>;` now binds compile-time strings and JSON text at file or local scope. JSON object and array literals use the explicit `json { ... }` and `json [ ... ]` syntax; their bodies are strict JSON, preserve source formatting, and remain separate from bare NBT literals. Text constants can be supplied as the JSON argument to `predicate_matches`, as complete message or command arguments, and after a string or JSON literal in concatenations. They emit no runtime string storage and reject runtime values. Initializers follow the existing text expression grammar, so concatenations must start with a string or JSON literal.
 
-### 7. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version
+### 8. [`crates`] [`lang-frontend`] Conditionally compile source for the selected backend version
 
 Source files can select lines with `#if`, `#elif`, `#else`, and `#endif` using exact backend version symbols such as `BACKEND_1_20_1`. Conditions support `!`, `&&`, `||`, parentheses, and `true` or `false`. The selected `--backend` or `backslash.json` version chooses the active branch; inactive branches are skipped before lexing, while directive syntax and condition names are still validated.
 
 The compiler reports unknown condition names and malformed directives, and the selected branch is resolved before textual `.bslir` emission and is not re-evaluated from IR. Programs without conditional directives keep their existing output.
 
-### 8. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions
+### 9. [`crates`] [`lang-frontend`] [`ir`] [`bsc-analyzer`] Add compile-time template functions
 
 Functions can now declare compile-time parameters with the `Selector`, `Text`, and `const Int` types, optionally mixed with runtime `Int` parameters. A function with at least one compile-time parameter is a template: calls specialize its compile-time arguments and inline the body at the call site instead of creating a separate Minecraft function. Templates return `Int` or `Void` and can be called from ordinary functions, hooks, and execute blocks.
 
 Compile-time arguments accept selector values, compile-time text values, and compile-time integer expressions; runtime locals and query results are rejected. Templates cannot be `pub`, recursive, or contain `await`, and template calls returning `Int` are runtime values rather than compile-time constants.
 
-### 9. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
+### 10. [`vscode`] [`zed`] Distinguish JSON and NBT keys from values in editor highlighting
 
 The Backslash grammars now parse JSON objects, NBT compounds, lists, and single-quoted NBT strings. Keys in JSON and NBT objects use the property scope, while string, numeric, and identifier values keep their value scopes. The `json` literal prefix is highlighted as a keyword in both editors.
 
-### 10. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
+### 11. [`vscode`] [`zed`] Highlight target-conditional directives in VS Code and Zed
 
 VS Code and Zed recognize `#if`, `#elif`, `#else`, and `#endif` directives and highlight them as control keywords. The rest of a condition line is highlighted by each editor's existing rules; Zed's tree-sitter grammar also recognizes `!` as an operator.
 

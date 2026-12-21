@@ -417,31 +417,36 @@ pub fn helper() {}
 }
 
 #[test]
-fn modules_in_other_namespaces_are_rejected() {
+fn links_modules_in_other_namespaces() {
     let root = source(
         "main.bsl",
         r#"
 namespace app;
-fn main() {}
+use other.util;
+fn main() { helper(); }
 "#,
     );
     let util = source(
         "util.bsl",
         r#"
 namespace other;
+export helper;
 fn helper() {}
 "#,
     );
     let link = link(&root, &[util]);
-    let errors = link_errors(&link);
+    assert!(link_errors(&link).is_empty(), "{:?}", link.diagnostics);
+    let linked = link.linked.as_ref().expect("linking should succeed");
     assert!(
-        errors
+        linked
+            .program
+            .functions
             .iter()
-            .any(|item| item.diagnostic.code == codes::UNSUPPORTED),
-        "{:?}",
-        link.diagnostics
+            .any(|function| function.name.text == "__bs_m_other.util.helper")
     );
-    assert!(link.linked.is_none());
+    let output = analyze(&link);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    assert!(output.analyzed.is_some());
 }
 
 #[test]
@@ -478,10 +483,9 @@ fn single_module_link_keeps_source_names() {
         "main.bsl",
         r#"
 namespace app;
-use std.exe;
 export helper;
 const limit = 2;
-fn helper() { tellraw(@a, "value: " + limit); }
+fn helper() { let value = limit; }
 fn main() { helper(); }
 "#,
     );

@@ -102,15 +102,15 @@ fn collect_functions(
 }
 
 fn raw_function_owns_id(id: &str, raw_functions: &BTreeSet<String>) -> bool {
-    let Some((_namespace, path)) = id.split_once(':') else {
+    let Some((namespace, path)) = id.split_once(':') else {
         return false;
     };
     if let Some(rest) = path.strip_prefix("__bs/blocks/") {
         if let Some((name, _index)) = rest.rsplit_once('/') {
-            return raw_functions.contains(name);
+            return raw_functions.contains(&format!("{namespace}:{name}"));
         }
     } else if path.starts_with("__bs/state/main/") {
-        return raw_functions.contains("main");
+        return raw_functions.contains(&format!("{namespace}:main"));
     }
     false
 }

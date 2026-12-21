@@ -7,6 +7,7 @@
 {skill} <command> "Install or remove the bsc skill for the current user or a project"
 :OPTIONS
 (--backend <version>) "Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview), 1.21/1.21.1 (preview)"
+(--no-std) "Disable embedded and built-in standard-library APIs; supply std replacements with --include"
 (--optimize|-O) "Enable the aggressive optimizer"
 (--emit-ir) "Write textual IR for build and direct compilation"
 (--no-log) "Disable logs"

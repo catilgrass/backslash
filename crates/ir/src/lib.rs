@@ -17,19 +17,32 @@ use lang_frontend::{
 use std::collections::BTreeSet;
 
 pub mod bslir;
+mod link;
 mod optimize;
 
-pub use optimize::{has_opaque_function_calls, inline_template_specializations, optimize};
+pub use link::{
+    instantiate_std_functions, prune_module_functions, split_namespaces, validate_bundle,
+};
+pub use optimize::{
+    has_opaque_function_calls, inline_template_specializations, optimize, optimize_bundle,
+};
 
 /// Iterations allowed by a generated `while` loop before it exits silently.
 pub const DEFAULT_WHILE_LIMIT: u32 = 1_000;
 
-/// Target-independent program ready for backend lowering.
+/// Target-independent namespace program ready for backend lowering.
+///
+/// A multi-namespace module bundle contains one program per namespace. The
+/// root namespace program comes first and owns `main` and all hooks; other
+/// namespace programs may omit `main`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Program {
     /// Validated data-pack namespace.
     pub namespace: String,
-    /// Functions in declaration order. One is always named `main`.
+    /// Functions in declaration order.
+    ///
+    /// Standalone programs and the root program of a module bundle contain
+    /// exactly one `main`; other namespace programs may have no `main`.
     pub functions: Vec<Function>,
     /// Tick and event hook declarations in source order.
     pub hooks: Vec<Hook>,
@@ -74,14 +87,14 @@ pub struct HookState {
 }
 
 impl Program {
-    /// Returns the required entry function.
+    /// Returns the entry function.
     ///
     /// # Panics
     ///
-    /// Panics if called on an invalid program without `fn main`.
+    /// Panics if this namespace program has no `fn main`.
     #[must_use]
     pub fn main_function(&self) -> &Function {
-        // UNWRAP: lowering and validation require exactly one fn main.
+        // UNWRAP: standalone programs and root bundle programs have fn main.
         self.functions
             .iter()
             .find(|function| function.name == "main")
@@ -89,23 +102,24 @@ impl Program {
     }
 
     /// Returns whether the main function suspends at an `await`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if this namespace program has no `fn main`.
     #[must_use]
     pub fn is_coroutine(&self) -> bool {
         self.main_function().is_coroutine()
     }
 
-    /// Checks structural invariants that every backend is allowed to rely on.
+    /// Checks structural invariants for a standalone program with one `main`.
+    ///
+    /// Use [`validate_bundle`] for multi-namespace module bundles, whose
+    /// non-root programs need not contain an entry function.
     ///
     /// # Errors
     ///
     /// Returns the first broken invariant.
     pub fn validate(&self) -> Result<(), ValidationError> {
-        if self.functions.is_empty() {
-            return Err(ValidationError {
-                block: 0,
-                message: "a program must have a main function".to_owned(),
-            });
-        }
         let main_count = self
             .functions
             .iter()
@@ -119,6 +133,11 @@ impl Program {
                 ),
             });
         }
+        self.validate_module()
+    }
+
+    /// Validates one namespace module without requiring an entry function.
+    pub(crate) fn validate_module(&self) -> Result<(), ValidationError> {
         let mut function_names = BTreeSet::new();
         for function in self
             .functions
@@ -220,8 +239,11 @@ impl Program {
         operation: &Operation,
     ) -> Result<(), ValidationError> {
         if let Operation::Call {
-            function: callee, ..
+            function: callee,
+            namespace,
+            ..
         } = operation
+            && namespace.is_empty()
             && !self
                 .functions
                 .iter()
@@ -314,12 +336,14 @@ impl Program {
 /// One lowered function and its visibility.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Function {
-    /// Name within the namespace.
+    /// Canonical function name within its namespace.
     pub name: String,
-    /// Whether the backend exports the function at `namespace:name`.
+    /// Source-level public name when it differs from the canonical name.
+    pub public_name: Option<String>,
+    /// Whether the backend exports the function as a public Minecraft function.
     ///
-    /// `main` is always exported as the namespace entry even when written
-    /// without `pub`.
+    /// Public module functions use `public_name` in their namespace. `main` is
+    /// always exported as the namespace entry even when written without `pub`.
     pub public: bool,
     /// Number of runtime local slots allocated for this function.
     pub local_count: u32,
@@ -475,10 +499,14 @@ pub enum Operation {
         /// Generated body function.
         function: String,
     },
-    /// Call another function in the same namespace.
+    /// Call another function in the same or another namespace.
     Call {
-        /// Callee name in the same namespace.
+        /// Callee canonical name.
         function: String,
+        /// Target namespace; empty means the owning program's namespace.
+        namespace: String,
+        /// Public output name of the callee when the callee is public.
+        public_name: Option<String>,
         /// Checked arguments in source order.
         arguments: Vec<AnalyzedIntExpr>,
     },
@@ -607,7 +635,11 @@ pub fn lower(analyzed: &AnalyzedProgram) -> Program {
     Program {
         namespace: analyzed.namespace.clone(),
         functions: analyzed.functions.iter().map(lower_function).collect(),
-        hooks: analyzed.hooks.iter().map(lower_hook).collect(),
+        hooks: analyzed
+            .hooks
+            .iter()
+            .map(|hook| lower_hook(hook, &analyzed.namespace))
+            .collect(),
         entity_score_keys: analyzed.entity_score_keys.clone(),
         location_score_keys: analyzed.location_score_keys.clone(),
         global_score_keys: analyzed.global_score_keys.clone(),
@@ -615,8 +647,8 @@ pub fn lower(analyzed: &AnalyzedProgram) -> Program {
     }
 }
 
-fn lower_hook(analyzed: &AnalyzedHook) -> Hook {
-    let mut builder = BlockBuilder::new(analyzed.local_count);
+fn lower_hook(analyzed: &AnalyzedHook, namespace: &str) -> Hook {
+    let mut builder = BlockBuilder::new(analyzed.local_count, namespace.to_owned());
     let current = builder.lower_statements(&analyzed.body, 0);
     if !builder.returned {
         builder.blocks[current].terminator = Terminator::Return;
@@ -639,6 +671,7 @@ fn lower_hook(analyzed: &AnalyzedHook) -> Hook {
             .collect(),
         function: Function {
             name: analyzed.function_name.clone(),
+            public_name: None,
             public: false,
             local_count,
             parameter_count: 0,
@@ -650,7 +683,7 @@ fn lower_hook(analyzed: &AnalyzedHook) -> Hook {
 }
 
 fn lower_function(analyzed: &AnalyzedFunction) -> Function {
-    let mut builder = BlockBuilder::new(analyzed.local_count);
+    let mut builder = BlockBuilder::new(analyzed.local_count, analyzed.namespace.clone());
     let current = builder.lower_statements(&analyzed.statements, 0);
     if !builder.returned {
         builder.blocks[current].terminator = Terminator::Return;
@@ -658,6 +691,7 @@ fn lower_function(analyzed: &AnalyzedFunction) -> Function {
     let local_count = builder.next_slot;
     Function {
         name: analyzed.name.clone(),
+        public_name: analyzed.public_name.clone(),
         public: analyzed.public,
         local_count,
         parameter_count: analyzed.parameter_count,
@@ -671,14 +705,16 @@ struct BlockBuilder {
     blocks: Vec<Block>,
     next_slot: u32,
     returned: bool,
+    namespace: String,
 }
 
 impl BlockBuilder {
-    fn new(next_slot: u32) -> Self {
+    fn new(next_slot: u32, namespace: String) -> Self {
         Self {
             blocks: vec![Block::default()],
             next_slot,
             returned: false,
+            namespace,
         }
     }
 
@@ -784,11 +820,19 @@ impl BlockBuilder {
                 }
                 AnalyzedStmt::Call {
                     function,
+                    namespace,
+                    public_name,
                     arguments,
                     ..
                 } => {
                     self.blocks[current].operations.push(Operation::Call {
                         function: function.clone(),
+                        namespace: if *namespace == self.namespace {
+                            String::new()
+                        } else {
+                            namespace.clone()
+                        },
+                        public_name: public_name.clone(),
                         arguments: arguments.clone(),
                     });
                 }

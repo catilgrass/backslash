@@ -755,13 +755,18 @@ pub fn greet() { raw { say lib; }; }
     );
     assert!(
         custom_root
-            .join("data/smoke/functions/__bs/internal/__bs_m_smoke.func.helper.mcfunction")
+            .join("data/smoke/functions/__bs/internal/helper.mcfunction")
             .is_file()
+    );
+    assert!(
+        !custom_root
+            .join("data/smoke/functions/__bs/internal/__bs_m_smoke.func.helper.mcfunction")
+            .exists()
     );
     let custom_main =
         fs::read_to_string(custom_root.join("data/smoke/functions/main.mcfunction")).unwrap();
     assert!(
-        custom_main.contains("function smoke:__bs/internal/__bs_m_smoke.func.helper\n"),
+        custom_main.contains("function smoke:__bs/internal/helper\n"),
         "{custom_main}"
     );
     assert!(
@@ -1591,6 +1596,37 @@ fn emit_ir_and_bslir_input_reject_invalid_flag_combinations() {
     assert_eq!(include.status.code(), Some(2));
     assert!(text(&include.stderr).contains("`--include` cannot be combined"));
 
+    let no_std_check = run_bsc(
+        Some(temp.path()),
+        &["check", "ir/fine.bslir", "--no-std", "--no-log"],
+        None,
+    );
+    assert_eq!(no_std_check.status.code(), Some(2));
+    assert!(text(&no_std_check.stderr).contains("`--no-std` cannot be combined"));
+
+    let no_std_build = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "ir/fine.bslir",
+            "--no-std",
+            "--output",
+            "out",
+            "--no-log",
+        ],
+        None,
+    );
+    assert_eq!(no_std_build.status.code(), Some(2));
+    assert!(text(&no_std_build.stderr).contains("`--no-std` cannot be combined"));
+
+    let no_std_direct = run_bsc(
+        Some(temp.path()),
+        &["ir/fine.bslir", "--no-std", "--output", "out", "--no-log"],
+        None,
+    );
+    assert_eq!(no_std_direct.status.code(), Some(2));
+    assert!(text(&no_std_direct.stderr).contains("`--no-std` cannot be combined"));
+
     let level = run_bsc(
         Some(temp.path()),
         &[
@@ -1655,4 +1691,134 @@ fn a_missing_bslir_file_is_treated_as_a_direct_compile_error() {
     assert_eq!(result.status.code(), Some(2));
     assert!(text(&result.stderr).contains("failed to read"));
     assert!(!text(&result.stderr).contains("unknown command"));
+}
+
+#[test]
+fn cross_namespace_includes_build_public_module_functions() {
+    let temp = TempDir::new("cross-namespace-includes");
+    fs::write(
+        temp.path().join("app.bsl"),
+        "namespace app;\nuse lib.util;\nfn main() { show(3); }\n",
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("util.bsl"),
+        "namespace lib;\nuse std.exe;\nexport show;\npub fn show(value: Int) { tellraw(@a, \"value: \" + value); }\n",
+    )
+    .unwrap();
+    let build = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "app.bsl",
+            "--include",
+            "util.bsl",
+            "--output",
+            "out",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(build.status.success(), "{}", text(&build.stderr));
+    let out = temp.path().join("out");
+    let snapshot = directory_snapshot(&out);
+    assert!(out.join("data/app/functions/main.mcfunction").is_file());
+    assert!(out.join("data/lib/functions/show.mcfunction").is_file());
+    assert!(
+        snapshot
+            .values()
+            .any(|contents| { String::from_utf8_lossy(contents).contains("function lib:show\n") }),
+        "the root must call the public module function in its own namespace"
+    );
+    assert!(!out.join("data/std").exists());
+}
+
+#[test]
+fn no_std_uses_embedded_sources_or_explicit_replacements() {
+    let temp = TempDir::new("no-std-cli");
+    fs::write(
+        temp.path().join("main.bsl"),
+        "namespace app;\nuse std.time;\nfn main() { let ticks = TICK; }\n",
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("time.bsl"),
+        "namespace std;\nexport TICK;\nconst TICK = 7;\n",
+    )
+    .unwrap();
+
+    let embedded = run_bsc(Some(temp.path()), &["check", "main.bsl", "--no-log"], None);
+    assert!(embedded.status.success(), "{}", text(&embedded.stderr));
+
+    let missing = run_bsc(
+        Some(temp.path()),
+        &["check", "main.bsl", "--no-std", "--no-log"],
+        None,
+    );
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(text(&missing.stderr).contains("std.time"));
+
+    let replacement = run_bsc(
+        Some(temp.path()),
+        &[
+            "check",
+            "main.bsl",
+            "--no-std",
+            "--include",
+            "time.bsl",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(
+        replacement.status.success(),
+        "{}",
+        text(&replacement.stderr)
+    );
+
+    let build = run_bsc(
+        Some(temp.path()),
+        &[
+            "build",
+            "main.bsl",
+            "--no-std",
+            "--include",
+            "time.bsl",
+            "--output",
+            "out",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(build.status.success(), "{}", text(&build.stderr));
+    assert!(temp.path().join("out/pack.mcmeta").is_file());
+
+    let direct = run_bsc(
+        Some(temp.path()),
+        &[
+            "main.bsl",
+            "--no-std",
+            "--include",
+            "time.bsl",
+            "--output",
+            "direct",
+            "--no-log",
+        ],
+        None,
+    );
+    assert!(direct.status.success(), "{}", text(&direct.stderr));
+    assert!(temp.path().join("direct/pack.mcmeta").is_file());
+
+    fs::write(
+        temp.path().join("qualified.bsl"),
+        "namespace app;\nfn main() { let ticks = std.time.TICK; }\n",
+    )
+    .unwrap();
+    let qualified = run_bsc(
+        Some(temp.path()),
+        &["check", "qualified.bsl", "--no-std", "--no-log"],
+        None,
+    );
+    assert_eq!(qualified.status.code(), Some(1));
+    assert!(!qualified.status.success());
 }

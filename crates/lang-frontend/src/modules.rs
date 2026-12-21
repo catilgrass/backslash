@@ -2,20 +2,32 @@
 //!
 //! This stage validates the module graph before semantic analysis. It parses
 //! target-conditional source, assigns each source its `<namespace>.<stem>`
-//! module identifier, and checks module-level declaration rules. Function
-//! bodies and compile-time expressions are analyzed later by the compiler.
+//! module identifier, loads referenced embedded standard modules, and checks
+//! module-level declaration rules. Function bodies are analyzed later.
 
 use crate::ast::Program;
 use crate::conditional;
 use crate::diagnostic::{Diagnostic, codes};
-use crate::lexer::lex;
+use crate::lexer::{TokenKind, lex};
 use crate::parser::parse_with_module_items;
 use crate::span::Span;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
-pub(crate) const STANDARD_MODULES: [&str; 3] = ["std.time", "std.exe", "std.anchor"];
+/// Built-in standard modules which remain compiler-owned.
+pub(crate) const BUILTIN_STANDARD_MODULES: [&str; 1] = ["std.anchor"];
+
+/// Embedded standard source modules, keyed by module identity.
+pub(crate) const EMBEDDED_STANDARD_SOURCES: &[(&str, &str)] = &[
+    ("std.exe", include_str!("../stdlib/exe.bsl")),
+    ("std.time", include_str!("../stdlib/time.bsl")),
+    ("std.compat1201", include_str!("../stdlib/compat1201.bsl")),
+    (
+        "std.compat_preview",
+        include_str!("../stdlib/compat_preview.bsl"),
+    ),
+];
 
 /// One source file supplied to the module resolver.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -61,6 +73,8 @@ pub struct ResolvedModule {
     pub root: bool,
     /// Parsed source with target conditionals applied.
     pub program: Program,
+    /// Original source text, including conditional directives.
+    pub source: String,
     /// Valid exported names, deduplicated and sorted.
     pub exports: BTreeSet<String>,
     /// Resolved user-module imports in declaration order.
@@ -82,59 +96,95 @@ pub struct ModuleResolution {
 struct ParsedModule {
     path: String,
     root: bool,
+    source: String,
     program: Program,
+    std_references: BTreeSet<String>,
 }
+
+type ParseSourcesFailure = (Vec<String>, Vec<Vec<Diagnostic>>);
 
 /// Resolves source module identities, exports, and imports for one target.
 ///
-/// The root is the compilation entry. Includes are additional modules loaded
-/// for the same compilation. Target-conditional directives are evaluated for
-/// `target_version` before module declarations are read. Import cycles are
-/// allowed; only import-name conflicts and duplicate imports are reported.
-///
-/// The function does not analyze function bodies. It returns parsed modules
-/// when the graph itself is well-formed enough to carry into linking, even if
-/// export or import diagnostics were reported.
-#[allow(clippy::too_many_lines)]
+/// User modules must be supplied explicitly. Embedded `std` modules are loaded
+/// on demand by `use` or a fully qualified reference, after exact-target
+/// preprocessing. Import cycles are allowed.
 #[must_use]
 pub fn resolve_modules(
     target_version: &str,
     root: &ModuleSource,
     includes: &[ModuleSource],
 ) -> ModuleResolution {
-    let paths = module_paths(root, includes);
-    let mut file_diagnostics = vec![Vec::new(); paths.len()];
-    let mut parsed_modules = Vec::with_capacity(paths.len());
-    let mut parse_failed = false;
-    for (index, (source, is_root)) in std::iter::once((root, true))
-        .chain(includes.iter().map(|source| (source, false)))
-        .enumerate()
-    {
-        let preprocessed = conditional::preprocess(&source.source, target_version);
-        if !preprocessed.diagnostics.is_empty() {
-            file_diagnostics[index] = preprocessed.diagnostics;
-            parse_failed = true;
-            continue;
-        }
-        let lexed = lex(&preprocessed.source);
-        let mut parsed = parse_with_module_items(&lexed.tokens);
-        let mut diagnostics = lexed.diagnostics;
-        diagnostics.append(&mut parsed.diagnostics);
-        if !diagnostics.is_empty() {
-            file_diagnostics[index] = diagnostics;
-            parse_failed = true;
-            continue;
-        }
-        parsed_modules.push(ParsedModule {
-            path: source.path.clone(),
-            root: is_root,
-            program: parsed.program,
-        });
-    }
-    if parse_failed {
-        return finish_resolution(&paths, file_diagnostics, Vec::new());
-    }
+    resolve_modules_with_std(target_version, root, includes, true)
+}
 
+/// Resolves modules with explicit control over the embedded standard library.
+///
+/// With `embedded_std` disabled, only explicitly included `namespace std`
+/// modules can satisfy standard-library references.
+#[allow(clippy::too_many_lines)]
+#[must_use]
+pub fn resolve_modules_with_std(
+    target_version: &str,
+    root: &ModuleSource,
+    includes: &[ModuleSource],
+    embedded_std: bool,
+) -> ModuleResolution {
+    let mut sources = Vec::with_capacity(includes.len() + 1);
+    sources.push(root.clone());
+    sources.extend(includes.iter().cloned());
+    let parsed_modules = loop {
+        match parse_sources(&sources, target_version) {
+            Ok(modules) => {
+                let known: BTreeSet<String> = modules
+                    .iter()
+                    .map(|module| {
+                        format!(
+                            "{}.{}",
+                            module
+                                .program
+                                .namespace
+                                .as_ref()
+                                .map_or("", |name| name.text.as_str()),
+                            module_file_stem(&module.path).unwrap_or_default()
+                        )
+                    })
+                    .collect();
+                let mut additions = Vec::new();
+                if embedded_std {
+                    for module in &modules {
+                        for reference in &module.std_references {
+                            if known.contains(reference) {
+                                continue;
+                            }
+                            if let Some((_, source)) = EMBEDDED_STANDARD_SOURCES
+                                .iter()
+                                .find(|(id, _)| *id == reference)
+                            {
+                                let stem = reference.strip_prefix("std.").unwrap_or(reference);
+                                additions.push(ModuleSource {
+                                    path: format!("<std>/{stem}.bsl"),
+                                    source: (*source).to_owned(),
+                                });
+                            }
+                        }
+                    }
+                }
+                additions.sort_by(|left, right| left.path.cmp(&right.path));
+                additions.dedup_by(|left, right| left.path == right.path);
+                if additions.is_empty() {
+                    break modules;
+                }
+                sources.extend(additions);
+            }
+            Err((paths, diagnostics)) => return finish_resolution(&paths, diagnostics, Vec::new()),
+        }
+    };
+
+    let paths: Vec<String> = parsed_modules
+        .iter()
+        .map(|module| module.path.clone())
+        .collect();
+    let mut file_diagnostics = vec![Vec::new(); paths.len()];
     let mut ids = Vec::with_capacity(parsed_modules.len());
     let mut identity_failed = false;
     for (index, module) in parsed_modules.iter().enumerate() {
@@ -149,6 +199,47 @@ pub fn resolve_modules(
             identity_failed = true;
             continue;
         };
+        if namespace == "std" {
+            let embedded_source = module.path.starts_with("<std>/");
+            if module.root {
+                file_diagnostics[index].push(Diagnostic::error(
+                    codes::INVALID_NAMESPACE,
+                    "name",
+                    module
+                        .program
+                        .namespace
+                        .as_ref()
+                        .map_or(Span::point(0), |name| name.span),
+                    "the root source cannot use the reserved `std` namespace",
+                ));
+                identity_failed = true;
+                continue;
+            }
+            if embedded_std && !embedded_source {
+                file_diagnostics[index].push(Diagnostic::error(
+                    codes::INVALID_NAMESPACE,
+                    "name",
+                    module.program.namespace.as_ref().map_or(Span::point(0), |name| name.span),
+                    "the `std` namespace is reserved for embedded standard modules; use `--no-std` to supply a replacement",
+                ));
+                identity_failed = true;
+                continue;
+            }
+            if !embedded_std && embedded_source {
+                file_diagnostics[index].push(Diagnostic::error(
+                    codes::INVALID_NAMESPACE,
+                    "name",
+                    module
+                        .program
+                        .namespace
+                        .as_ref()
+                        .map_or(Span::point(0), |name| name.span),
+                    "embedded standard modules are disabled by `--no-std`",
+                ));
+                identity_failed = true;
+                continue;
+            }
+        }
         let stem = match module_file_stem(&module.path) {
             Ok(stem) => stem,
             Err(message) => {
@@ -204,6 +295,14 @@ pub fn resolve_modules(
         let mut names = BTreeSet::new();
         for function in &module.program.functions {
             names.insert(function.name.text.clone());
+            if ids[index].namespace == "std" && function.public {
+                file_diagnostics[index].push(Diagnostic::error(
+                    codes::UNSUPPORTED,
+                    "name",
+                    function.name.span,
+                    "standard modules cannot declare `pub` functions",
+                ));
+            }
         }
         for constant in &module.program.constants {
             names.insert(constant.name.text.clone());
@@ -311,9 +410,6 @@ pub fn resolve_modules(
                 ));
                 continue;
             }
-            if STANDARD_MODULES.contains(&path.as_str()) {
-                continue;
-            }
             if declaration.path.segments.len() != 2 {
                 file_diagnostics[index].push(Diagnostic::error(
                     codes::UNKNOWN_IMPORT,
@@ -328,6 +424,12 @@ pub fn resolve_modules(
                 stem: declaration.path.segments[1].text.clone(),
             };
             let Some(target_exports) = export_registry.get(&target) else {
+                if embedded_std
+                    && target.namespace == "std"
+                    && BUILTIN_STANDARD_MODULES.contains(&path.as_str())
+                {
+                    continue;
+                }
                 file_diagnostics[index].push(
                     Diagnostic::error(
                         codes::UNKNOWN_IMPORT,
@@ -335,9 +437,11 @@ pub fn resolve_modules(
                         declaration.span,
                         format!("module `{path}` is not loaded in this compilation"),
                     )
-                    .with_note(
-                        "user modules are identified by their declared `<namespace>.<file stem>` and must be supplied explicitly; `use` does not discover module files",
-                    ),
+                    .with_note(if embedded_std {
+                        "user modules are identified by their declared `<namespace>.<file stem>` and must be supplied explicitly; `use` does not discover user module files. Embedded standard modules are loaded automatically"
+                    } else {
+                        "`--no-std` disables embedded standard modules; supply a module identified by its declared `<namespace>.<file stem>` with `--include`"
+                    }),
                 );
                 continue;
             };
@@ -377,6 +481,7 @@ pub fn resolve_modules(
             path: parsed.path,
             root: parsed.root,
             program: parsed.program,
+            source: parsed.source,
             exports: std::mem::take(&mut exports[index]),
             imports: std::mem::take(&mut imports[index]),
             imported_names: std::mem::take(&mut imported_names[index]),
@@ -385,11 +490,60 @@ pub fn resolve_modules(
     finish_resolution(&paths, file_diagnostics, modules)
 }
 
-fn module_paths(root: &ModuleSource, includes: &[ModuleSource]) -> Vec<String> {
-    let mut paths = Vec::with_capacity(includes.len() + 1);
-    paths.push(root.path.clone());
-    paths.extend(includes.iter().map(|source| source.path.clone()));
-    paths
+fn parse_sources(
+    sources: &[ModuleSource],
+    target_version: &str,
+) -> Result<Vec<ParsedModule>, ParseSourcesFailure> {
+    let paths: Vec<String> = sources.iter().map(|source| source.path.clone()).collect();
+    let mut diagnostics = vec![Vec::new(); sources.len()];
+    let mut modules = Vec::with_capacity(sources.len());
+    let mut failed = false;
+    for (index, source) in sources.iter().enumerate() {
+        let preprocessed = conditional::preprocess(&source.source, target_version);
+        if !preprocessed.diagnostics.is_empty() {
+            diagnostics[index] = preprocessed.diagnostics;
+            failed = true;
+            continue;
+        }
+        let lexed = lex(&preprocessed.source);
+        let mut parsed = parse_with_module_items(&lexed.tokens);
+        let mut file_diagnostics = lexed.diagnostics;
+        file_diagnostics.append(&mut parsed.diagnostics);
+        if !file_diagnostics.is_empty() {
+            diagnostics[index] = file_diagnostics;
+            failed = true;
+            continue;
+        }
+        let std_references = referenced_std_modules(&lexed.tokens);
+        modules.push(ParsedModule {
+            path: source.path.clone(),
+            root: index == 0,
+            source: source.source.clone(),
+            program: parsed.program,
+            std_references,
+        });
+    }
+    if failed {
+        Err((paths, diagnostics))
+    } else {
+        Ok(modules)
+    }
+}
+
+fn referenced_std_modules(tokens: &[crate::lexer::Token]) -> BTreeSet<String> {
+    let mut references = BTreeSet::new();
+    for declaration in tokens.windows(3) {
+        if let (TokenKind::Identifier(name), TokenKind::Dot, TokenKind::Identifier(stem)) = (
+            &declaration[0].kind,
+            &declaration[1].kind,
+            &declaration[2].kind,
+        ) && name == "std"
+            && valid_module_segment(stem)
+        {
+            references.insert(format!("std.{stem}"));
+        }
+    }
+    references
 }
 
 fn module_file_stem(path: &str) -> Result<String, &'static str> {

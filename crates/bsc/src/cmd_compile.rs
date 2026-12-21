@@ -16,7 +16,7 @@ use crate::args::{
     parse_message_format, protect_stdin_marker, take_include_options,
 };
 use crate::runner::{BuildOptions, run_compile, usage_error};
-use crate::setups::{ResEmitIrEnabled, ResOptimizeEnabled, ResSelectedBackend};
+use crate::setups::{ResEmitIrEnabled, ResNoStdEnabled, ResOptimizeEnabled, ResSelectedBackend};
 use crate::usage;
 
 /// Raw arguments passed after the hidden `__compile` word.
@@ -111,6 +111,7 @@ pub fn handle_compile(
     optimize: &ResOptimizeEnabled,
     emit_ir: &ResEmitIrEnabled,
     backend: &ResSelectedBackend,
+    no_std: &ResNoStdEnabled,
 ) -> Next {
     let StateCompile {
         source,
@@ -125,6 +126,7 @@ pub fn handle_compile(
         stdin_filename: stdin_filename.as_deref(),
         output: output.as_deref(),
         includes: &includes,
+        no_std: no_std.enabled(),
         level: None,
         backend: backend.explicit(),
         optimize: optimize.enabled(),

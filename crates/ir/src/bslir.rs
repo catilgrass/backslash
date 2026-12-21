@@ -7,7 +7,9 @@
 //! IR. Strings use JSON-style escapes, call syntax encodes runtime expressions,
 //! and block terminators must be the final line of their block. Source spans
 //! are not represented because they would refer to the original `.bsl` snapshot
-//! rather than this file.
+//! rather than this file. A v2 document can contain legacy independent programs
+//! or one module bundle: the first program then owns the only `main` and hooks,
+//! while the remaining namespace programs may omit `main`.
 
 use crate::{Block, Function, Hook, HookState, Operation, Program, Terminator};
 use lang_frontend::{
@@ -232,6 +234,13 @@ fn write_function(output: &mut String, indent: usize, function: &Function) {
         padding(indent),
         quote(&function.name)
     );
+    if let Some(public_name) = &function.public_name {
+        write_line(
+            output,
+            indent + 1,
+            &format!("public_name={}", quote(public_name)),
+        );
+    }
     write_line(output, indent + 1, &format!("public={}", function.public));
     write_line(
         output,
@@ -397,12 +406,20 @@ fn format_operation(operation: &Operation) -> String {
         ),
         Operation::Call {
             function,
+            namespace,
+            public_name,
             arguments,
-        } => format!(
-            "call function={} arguments={}",
-            quote(function),
-            format_expr_list(arguments)
-        ),
+        } => {
+            let mut fields = format!("call function={}", quote(function));
+            if !namespace.is_empty() {
+                let _ = write!(fields, " namespace={}", quote(namespace));
+            }
+            if let Some(public_name) = public_name {
+                let _ = write!(fields, " public_name={}", quote(public_name));
+            }
+            let _ = write!(fields, " arguments={}", format_expr_list(arguments));
+            fields
+        }
         Operation::ExecuteBlock {
             selector,
             position,
@@ -508,9 +525,29 @@ fn format_expr(expression: &AnalyzedIntExpr) -> String {
         }
         AnalyzedIntExpr::Call {
             function,
+            namespace,
+            public_name,
             arguments,
             ..
-        } => format!("call({}, {})", quote(function), format_expr_list(arguments)),
+        } => {
+            if namespace.is_empty() && public_name.is_none() {
+                format!("call({}, {})", quote(function), format_expr_list(arguments))
+            } else {
+                let namespace = if namespace.is_empty() {
+                    "none".to_owned()
+                } else {
+                    quote(namespace)
+                };
+                let public_name = public_name
+                    .as_deref()
+                    .map_or_else(|| "none".to_owned(), quote);
+                format!(
+                    "call({}, {namespace}, {public_name}, {})",
+                    quote(function),
+                    format_expr_list(arguments)
+                )
+            }
+        }
     }
 }
 
@@ -683,6 +720,10 @@ pub fn decode(source: &str) -> Result<Document, Error> {
             message: "expected at least one `program` block".to_owned(),
         });
     }
+    crate::validate_bundle(&programs).map_err(|error| Error {
+        offset: parser.source_len,
+        message: format!("invalid IR: {error}"),
+    })?;
     Ok(Document { header, programs })
 }
 
@@ -842,7 +883,7 @@ impl<'a> Parser<'a> {
             .finish()
             .map_err(|message| Self::error(program_offset, message))?;
         program
-            .validate()
+            .validate_module()
             .map_err(|error| Self::error(program_offset, format!("invalid IR: {error}")))?;
         Ok(program)
     }
@@ -900,6 +941,9 @@ impl<'a> Parser<'a> {
         let mut fields = Fields::new(fields);
         let function = Function {
             name,
+            public_name: fields
+                .take_optional_string_default("public_name")
+                .map_err(|message| Self::error(header_offset, message))?,
             public: fields
                 .take_bool("public")
                 .map_err(|message| Self::error(header_offset, message))?,
@@ -1455,6 +1499,13 @@ impl Fields {
         optional_string_value(value, &format!("field `{name}`"))
     }
 
+    fn take_optional_string_default(&mut self, name: &str) -> Result<Option<String>, String> {
+        let Some(value) = self.values.remove(name) else {
+            return Ok(None);
+        };
+        optional_string_value(value, &format!("field `{name}`"))
+    }
+
     fn take_dimension_filter(
         &mut self,
         name: &str,
@@ -1625,6 +1676,7 @@ fn states_value(value: Value, context: &str) -> Result<Vec<HookState>, String> {
         .collect()
 }
 
+#[allow(clippy::too_many_lines)]
 fn operation_from(name: &str, mut fields: Fields) -> Result<Operation, String> {
     let operation = match name {
         "tellraw" => Operation::Tellraw {
@@ -1688,6 +1740,10 @@ fn operation_from(name: &str, mut fields: Fields) -> Result<Operation, String> {
         },
         "call" => Operation::Call {
             function: fields.take_string("function")?,
+            namespace: fields
+                .take_optional_string_default("namespace")?
+                .unwrap_or_default(),
+            public_name: fields.take_optional_string_default("public_name")?,
             arguments: expression_list_value(fields.take("arguments")?, "field `arguments`")?,
         },
         "execute_block" => Operation::ExecuteBlock {
@@ -1886,9 +1942,9 @@ fn expression_call(
             })
         }
         "call" => {
-            if argument_count != 2 {
+            if argument_count != 2 && argument_count != 4 {
                 return Err(format!(
-                    "`call` expects a function name and argument list in {context}"
+                    "`call` expects a function name and argument list, or a function name, namespace, public name, and argument list in {context}"
                 ));
             }
             let function = string_value(
@@ -1897,6 +1953,19 @@ fn expression_call(
                     .ok_or_else(|| "missing function name".to_owned())?,
                 context,
             )?;
+            let (namespace, public_name) = if argument_count == 4 {
+                let namespace_value = arguments
+                    .next()
+                    .ok_or_else(|| "missing call namespace".to_owned())?;
+                let namespace =
+                    optional_string_value(namespace_value, context)?.unwrap_or_default();
+                let public_value = arguments
+                    .next()
+                    .ok_or_else(|| "missing call public name".to_owned())?;
+                (namespace, optional_string_value(public_value, context)?)
+            } else {
+                (String::new(), None)
+            };
             let arguments = expression_list_value(
                 arguments
                     .next()
@@ -1905,6 +1974,8 @@ fn expression_call(
             )?;
             Ok(AnalyzedIntExpr::Call {
                 function,
+                namespace,
+                public_name,
                 arguments,
                 span: Span::default(),
             })

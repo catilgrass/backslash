@@ -35,6 +35,7 @@ struct BackslashConfig {
 
 /// Options for one build-like invocation.
 #[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct BuildOptions<'a> {
     /// Explicit source path, or `None` to discover the build source.
     pub source: Option<&'a str>,
@@ -44,6 +45,8 @@ pub struct BuildOptions<'a> {
     pub output: Option<&'a str>,
     /// Include files selected on the command line.
     pub includes: &'a [String],
+    /// Whether embedded and built-in standard-library APIs are disabled.
+    pub no_std: bool,
     /// Save directory or `level.dat` path to install into.
     pub level: Option<&'a str>,
     /// Explicit backend version selected on the command line, if any.
@@ -60,6 +63,7 @@ pub struct BuildOptions<'a> {
 
 /// Options for one check invocation.
 #[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct CheckOptions<'a> {
     /// Whether to emit JSON Lines.
     pub json_output: bool,
@@ -71,6 +75,8 @@ pub struct CheckOptions<'a> {
     pub emit_ir: bool,
     /// Additional BSL module files selected on the command line.
     pub includes: &'a [String],
+    /// Whether embedded and built-in standard-library APIs are disabled.
+    pub no_std: bool,
     /// Directory used for relative include paths.
     pub current_dir: &'a Path,
 }
@@ -95,6 +101,7 @@ pub fn run_check(
         optimize,
         emit_ir,
         includes,
+        no_std,
         current_dir,
     } = options;
     let selected_backend = backend.unwrap_or(setups::DEFAULT_BACKEND);
@@ -122,6 +129,12 @@ pub fn run_check(
             "`--include` cannot be combined with `.bslir` input; a `.bslir` bundle already contains all programs",
         );
     }
+    if ir_input && no_std {
+        return usage_error(
+            "check",
+            "`--no-std` cannot be combined with `.bslir` input; a `.bslir` bundle already contains all programs",
+        );
+    }
     log::info!("checking `{}`", input.path);
     let source_path = input.path.clone();
     let files = if ir_input {
@@ -139,6 +152,7 @@ pub fn run_check(
         optimize,
         profile,
         target_version: Some(selection.version),
+        no_std,
     };
     log::debug!("optimization enabled: {}", compile_options.optimize);
     let output = if ir_input {
@@ -217,6 +231,12 @@ fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) 
             "`--include` cannot be combined with `.bslir` input; a `.bslir` bundle already contains all programs",
         );
     }
+    if ir_input && options.no_std {
+        return usage_error(
+            command,
+            "`--no-std` cannot be combined with `.bslir` input; a `.bslir` bundle already contains all programs",
+        );
+    }
     if options.emit_ir && resolved.level.is_some() {
         return usage_error(command, "`--level` cannot be combined with `--emit-ir`");
     }
@@ -250,6 +270,7 @@ fn run_build_like(options: &BuildOptions<'_>, read_config: bool, command: &str) 
         optimize: options.optimize,
         profile,
         target_version: Some(selection.version),
+        no_std: options.no_std,
     };
     log::debug!("optimization enabled: {}", compile_options.optimize);
     if options.emit_ir {

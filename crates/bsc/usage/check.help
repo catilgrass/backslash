@@ -4,6 +4,7 @@
 (--stdin-filename <path>) "Logical path for a `-` source on standard input"
 (--message-format <format>) "Output format: `human` or `json`"
 (-i|--include <file>) "Add a BSL module file to the check"
+(--no-std) "Disable embedded and built-in standard-library APIs; supply std replacements with --include"
 (--backend <version>) "Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview), 1.21/1.21.1 (preview)"
 (--optimize|-O) "Enable the aggressive optimizer"
 (--no-log) "Disable logs"
@@ -13,3 +14,4 @@
 "Use `-` as <source> to read from standard input."
 "JSON mode writes JSON Lines to standard output."
 "Version 2 `.bslir` records its target version; select the same backend when checking it."
+"`--include` and `--no-std` are source-linking options and cannot be used with `.bslir` input."

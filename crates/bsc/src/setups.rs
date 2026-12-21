@@ -16,6 +16,8 @@ const ARG_BACKEND: PickerArg<'static, String> = PickerArg::new(&["backend"], Non
 const ARG_NO_LOG: PickerArg<'static, Flag> = PickerArg::new(&["no-log"], None, false);
 /// Global flag that raises logging to debug and trace records.
 const ARG_VERBOSE: PickerArg<'static, Flag> = PickerArg::new(&["verbose"], Some('v'), false);
+/// Global flag that disables embedded and built-in standard-library APIs.
+const ARG_NO_STD: PickerArg<'static, Flag> = PickerArg::new(&["no-std"], None, false);
 /// Global flag that enables the optional aggressive optimization pipeline.
 const ARG_OPTIMIZE: PickerArg<'static, Flag> = PickerArg::new(&["optimize"], Some('O'), false);
 /// Global flag that selects textual IR output instead of a data pack.
@@ -39,6 +41,18 @@ impl ResSelectedBackend {
     #[must_use]
     pub fn explicit(&self) -> Option<&str> {
         self.0.as_deref()
+    }
+}
+
+/// Whether standard-library sources and built-ins were disabled.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Grouped, Wrap)]
+pub struct ResNoStdEnabled(bool);
+
+impl ResNoStdEnabled {
+    /// Returns whether `--no-std` was requested.
+    #[must_use]
+    pub const fn enabled(&self) -> bool {
+        self.0
     }
 }
 
@@ -92,6 +106,19 @@ pub fn validate_backend_value(selected: &str) -> Result<BackendSelection, String
     let version = mc_profile::matched_version(selected)
         .ok_or_else(|| format!("backend `{selected}` is not a registered version"))?;
     Ok(BackendSelection { profile, version })
+}
+
+/// Selects `--no-std` before command dispatch.
+pub struct NoStdSetup;
+
+impl<ThisProgram> ProgramSetup<ThisProgram> for NoStdSetup
+where
+    ThisProgram: ProgramCollect<Enum = ThisProgram>,
+{
+    fn setup(self, program: &mut mingling::Program<ThisProgram>) {
+        let no_std = matches!(program.pick_argument(&ARG_NO_STD), Some(Flag::Active));
+        program.with_resource(ResNoStdEnabled(no_std));
+    }
 }
 
 /// Enables the optional aggressive optimization pipeline before command

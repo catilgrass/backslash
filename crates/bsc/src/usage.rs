@@ -422,6 +422,25 @@ mod tests {
     }
 
     #[test]
+    fn help_documents_document_no_std_and_source_options() {
+        for (name, prefix, source) in HELP_DOCUMENTS {
+            if matches!(name, "bsc" | "check" | "build" | "__compile") {
+                assert!(
+                    plain(prefix, source).contains("--no-std"),
+                    "{name}.help does not document --no-std"
+                );
+            }
+            if matches!(name, "check" | "build" | "__compile") {
+                assert!(
+                    plain(prefix, source)
+                        .contains("`--include` and `--no-std` are source-linking options"),
+                    "{name}.help does not document the .bslir source-option rejection"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn top_level_commands_are_entries_not_usage_lines() {
         let text = plain("", HELP_DOCUMENTS[0].2);
         assert_eq!(
@@ -438,6 +457,7 @@ Commands:
 
 Options:
   --backend <VERSION>       Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview), 1.21/1.21.1 (preview)
+  --no-std                  Disable embedded and built-in standard-library APIs; supply std replacements with --include
   -O, --optimize            Enable the aggressive optimizer
   --emit-ir                 Write textual IR for build and direct compilation
   --no-log                  Disable logs
@@ -459,6 +479,7 @@ Flags:
   --stdin-filename <PATH>    Logical path for a `-` source on standard input
   --message-format <FORMAT>  Output format: `human` or `json`
   -i, --include <FILE>       Add a BSL module file to the check
+  --no-std                   Disable embedded and built-in standard-library APIs; supply std replacements with --include
   --backend <VERSION>        Minecraft backend version: 1.20.1 (default), 1.20.2 (preview), 1.20.3/1.20.4 (preview), 1.20.5/1.20.6 (preview), 1.21/1.21.1 (preview)
   -O, --optimize             Enable the aggressive optimizer
   --no-log                   Disable logs
@@ -467,7 +488,8 @@ Flags:
 
 Use `-` as <source> to read from standard input.
 JSON mode writes JSON Lines to standard output.
-Version 2 `.bslir` records its target version; select the same backend when checking it."
+Version 2 `.bslir` records its target version; select the same backend when checking it.
+`--include` and `--no-std` are source-linking options and cannot be used with `.bslir` input."
         );
     }
 

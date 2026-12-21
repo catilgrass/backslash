@@ -8,7 +8,7 @@
 //! The analyzer is the pure compiler-session boundary. It intentionally has no
 //! filesystem or terminal dependencies so the CLI and future clients can share it.
 
-use lang_frontend::link::{ModuleLink, link_modules};
+use lang_frontend::link::{ModuleLink, link_modules_with_std};
 use lang_frontend::modules::{ModuleDiagnostic, ModuleSource};
 use lang_frontend::{analyze_source_with_target as analyze_frontend, codes};
 use std::collections::BTreeMap;
@@ -74,6 +74,8 @@ pub struct CompileOptions {
     /// strings. When absent, the profile's canonical version is used. An
     /// invalid profile/version combination is reported before analysis.
     pub target_version: Option<&'static str>,
+    /// Disable embedded and compiler-built-in standard-library APIs for source compilation.
+    pub no_std: bool,
 }
 
 /// One named source snapshot.
@@ -251,8 +253,9 @@ pub fn compile_files_to_ir_with_options(
 
 /// Compiles a root source and included module sources into one pack.
 ///
-/// The root source is the compilation entry and the included sources are
-/// modules in the same namespace. Only the root may declare `main` or hooks.
+/// The root source is the compilation entry. Included modules may declare
+/// different namespaces; only the root may declare `main` or hooks. Standard
+/// modules are loaded automatically unless [`CompileOptions::no_std`] is set.
 #[must_use]
 pub fn compile_source_modules(root: &SourceFile, includes: &[SourceFile]) -> CompileFilesOutput {
     compile_source_modules_with_options(root, includes, CompileOptions::default())
@@ -260,8 +263,9 @@ pub fn compile_source_modules(root: &SourceFile, includes: &[SourceFile]) -> Com
 
 /// Compiles a root source and included module sources with explicit options.
 ///
-/// The root source is the compilation entry and the included sources are
-/// modules in the same namespace. Only the root may declare `main` or hooks.
+/// The root source is the compilation entry. Included modules may declare
+/// different namespaces; only the root may declare `main` or hooks. Standard
+/// modules are loaded automatically unless [`CompileOptions::no_std`] is set.
 #[must_use]
 pub fn compile_source_modules_with_options(
     root: &SourceFile,
@@ -280,20 +284,17 @@ pub fn compile_source_modules_with_options(
             };
         }
     };
-    let (diagnostics, program) = lower_source_modules(root, includes, options, target_version);
+    let (diagnostics, programs) = lower_source_modules(root, includes, options, target_version);
     let pack = if has_source_errors(&diagnostics) {
         None
     } else {
-        program.map(|program| {
-            let optimize_emit = options.optimize && !ir::has_opaque_function_calls(&program);
-            lang_backend::emit_many_with_options(
-                std::slice::from_ref(&program),
-                lang_backend::EmitOptions {
-                    optimize: optimize_emit,
-                    profile: options.profile,
-                },
-            )
-        })
+        Some(lang_backend::emit_many_with_options(
+            &programs,
+            lang_backend::EmitOptions {
+                optimize: options.optimize && !programs.iter().any(ir::has_opaque_function_calls),
+                profile: options.profile,
+            },
+        ))
     };
     CompileFilesOutput { diagnostics, pack }
 }
@@ -306,7 +307,9 @@ pub fn compile_source_modules_to_ir(root: &SourceFile, includes: &[SourceFile]) 
 
 /// Compiles a root source and included module sources to textual IR with options.
 ///
-/// The emitted bundle contains the linked root namespace as one program.
+/// The emitted bundle contains one program per linked namespace. The root
+/// namespace comes first with the only `main` and all hooks; included module
+/// namespaces follow without entry functions.
 #[must_use]
 pub fn compile_source_modules_to_ir_with_options(
     root: &SourceFile,
@@ -326,16 +329,14 @@ pub fn compile_source_modules_to_ir_with_options(
             };
         }
     };
-    let (diagnostics, program) = lower_source_modules(root, includes, options, target_version);
+    let (diagnostics, programs) = lower_source_modules(root, includes, options, target_version);
     let ir = if has_source_errors(&diagnostics) {
         None
     } else {
-        program
-            .as_ref()
-            .map(|program| ir::bslir::encode(std::slice::from_ref(program), target_version))
+        Some(ir::bslir::encode(&programs, target_version))
     };
     let namespace = if ir.is_some() {
-        program.as_ref().map(|program| program.namespace.clone())
+        programs.first().map(|program| program.namespace.clone())
     } else {
         None
     };
@@ -459,34 +460,40 @@ fn lower_source_modules(
     includes: &[SourceFile],
     options: CompileOptions,
     target_version: &'static str,
-) -> (Vec<SourceDiagnostic>, Option<ir::Program>) {
+) -> (Vec<SourceDiagnostic>, Vec<ir::Program>) {
     let module_root = module_source(root);
     let module_includes: Vec<ModuleSource> = includes.iter().map(module_source).collect();
     let ModuleLink {
         linked,
         diagnostics: module_diagnostics,
-    } = link_modules(target_version, &module_root, &module_includes);
+    } = link_modules_with_std(
+        target_version,
+        &module_root,
+        &module_includes,
+        !options.no_std,
+    );
     let mut diagnostics: Vec<SourceDiagnostic> = module_diagnostics
         .into_iter()
         .map(source_from_module_diagnostic)
         .collect();
     if has_source_errors(&diagnostics) {
-        return (diagnostics, None);
+        return (diagnostics, Vec::new());
     }
     let Some(linked) = linked else {
         diagnostics.push(internal_error(
             &root.path,
             "internal compiler error: module linking produced no program and no diagnostics",
         ));
-        return (diagnostics, None);
+        return (diagnostics, Vec::new());
     };
     let lang_frontend::AnalyzeOutput {
         analyzed,
         diagnostics: analyzer_diagnostics,
-    } = lang_frontend::analyze_linked_with_profile(
+    } = lang_frontend::analyze_linked_with_std(
         &linked.program,
         options.profile,
         linked.declaration_imports.clone(),
+        !options.no_std,
     );
     for mut diagnostic in analyzer_diagnostics {
         apply_display_names(&mut diagnostic, &linked.display_names);
@@ -506,43 +513,54 @@ fn lower_source_modules(
         diagnostics.push(source_diagnostic);
     }
     if has_source_errors(&diagnostics) {
-        return (diagnostics, None);
+        return (diagnostics, Vec::new());
     }
     let Some(analyzed) = analyzed else {
         diagnostics.push(internal_error(
             &root.path,
             "internal compiler error: linked frontend produced no program and no diagnostics",
         ));
-        return (diagnostics, None);
+        return (diagnostics, Vec::new());
     };
 
+    let function_namespaces: BTreeMap<String, String> = analyzed
+        .functions
+        .iter()
+        .map(|function| (function.name.clone(), function.namespace.clone()))
+        .collect();
     let mut program = ir::lower(&analyzed);
     if let Err(error) = ir::inline_template_specializations(&mut program) {
         diagnostics.push(internal_error(
             &root.path,
             format!("internal template lowering failed: {error}"),
         ));
-        return (diagnostics, None);
+        return (diagnostics, Vec::new());
     }
-    if let Err(error) = program.validate() {
+    let mut programs = ir::split_namespaces(&program, &function_namespaces);
+    ir::instantiate_std_functions(&mut programs);
+    ir::prune_module_functions(&mut programs);
+    if let Err(error) = ir::validate_bundle(&programs) {
         diagnostics.push(internal_error(
             &root.path,
             format!("internal IR validation failed: {error}"),
         ));
-        return (diagnostics, None);
+        return (diagnostics, Vec::new());
     }
-    if options.optimize && !ir::has_opaque_function_calls(&program) {
-        let optimized = ir::optimize(&program);
-        if let Err(error) = optimized.validate() {
+    if options.optimize && !programs.iter().any(ir::has_opaque_function_calls) {
+        programs = if programs.len() == 1 {
+            programs.iter().map(ir::optimize).collect()
+        } else {
+            ir::optimize_bundle(&programs)
+        };
+        if let Err(error) = ir::validate_bundle(&programs) {
             diagnostics.push(internal_error(
                 &root.path,
                 format!("internal IR validation failed after optimization: {error}"),
             ));
-            return (diagnostics, None);
+            return (diagnostics, Vec::new());
         }
-        program = optimized;
     }
-    (diagnostics, Some(program))
+    (diagnostics, programs)
 }
 
 fn lower_source_files(
@@ -707,27 +725,35 @@ fn optimize_programs(
     if !optimize {
         return programs.into_iter().map(|(_, program)| program).collect();
     }
-    let mut optimized_programs = Vec::with_capacity(programs.len());
-    let mut valid = true;
-    for (path, program) in programs {
-        let optimized = ir::optimize(&program);
-        if let Err(error) = optimized.validate() {
-            diagnostics.push(SourceDiagnostic {
-                path,
-                diagnostic: Diagnostic::error(
-                    "BSL9001",
-                    "internal",
-                    Span::point(0),
-                    format!("internal IR validation failed after optimization: {error}"),
-                ),
-            });
-            valid = false;
-        }
-        optimized_programs.push(optimized);
-    }
-    if valid {
-        optimized_programs
+    let path = programs
+        .first()
+        .map_or_else(|| "<memory>".to_owned(), |(path, _)| path.clone());
+    let optimized_programs: Vec<ir::Program> =
+        programs.into_iter().map(|(_, program)| program).collect();
+    let independent_programs = optimized_programs.len() == 1
+        || optimized_programs.iter().all(|program| {
+            program
+                .functions
+                .iter()
+                .any(|function| function.name == "main")
+        });
+    let optimized = if independent_programs {
+        optimized_programs.iter().map(ir::optimize).collect()
     } else {
+        ir::optimize_bundle(&optimized_programs)
+    };
+    if let Err(error) = ir::validate_bundle(&optimized) {
+        diagnostics.push(SourceDiagnostic {
+            path,
+            diagnostic: Diagnostic::error(
+                "BSL9001",
+                "internal",
+                Span::point(0),
+                format!("internal IR validation failed after optimization: {error}"),
+            ),
+        });
         Vec::new()
+    } else {
+        optimized
     }
 }

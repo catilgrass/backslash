@@ -900,9 +900,11 @@ impl<'a> Resolver<'a> {
             }
         }
         let detail = match path.joined().as_str() {
-            "std.time.TICK" | "TICK" => Some("builtin constant std.time.TICK = 1".to_owned()),
+            "std.time.TICK" | "TICK" => {
+                Some("standard-library constant std.time.TICK = 1".to_owned())
+            }
             "std.time.SECOND" | "SECOND" => {
-                Some("builtin constant std.time.SECOND = 20".to_owned())
+                Some("standard-library constant std.time.SECOND = 20".to_owned())
             }
             _ => None,
         };
@@ -953,9 +955,11 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    // WORKAROUND: Standard-library functions are still compiler builtins, so
-    // their names and hover text are hardcoded here. Once std is supplied as
-    // source modules, derive this documentation from those source declarations.
+    // WORKAROUND: Document queries use the legacy single-source analysis and
+    // do not load the module graph. Standard-library names and hover text are
+    // therefore hardcoded even when the source compiler uses embedded std
+    // modules. Derive this documentation from source declarations once document
+    // queries gain target-aware module loading.
     fn builtin_detail(&self, path: &Path) -> Option<&'static str> {
         if path.segments.len() == 1
             && let Some(root) = lang_frontend::commands::wrapper_root(&path.segments[0].text)
@@ -973,7 +977,9 @@ impl<'a> Resolver<'a> {
             "fill_relative" if self.imports.contains("std.exe") => {
                 Some("builtin fill_relative(x1, y1, z1, x2, y2, z2, block)")
             }
-            "translate" if self.imports.contains("std.exe") => Some("builtin translate(x, y, z)"),
+            "translate" if self.imports.contains("std.exe") => {
+                Some("standard-library translate(x, y, z)")
+            }
             "actionbar" if self.imports.contains("std.exe") => {
                 Some("builtin actionbar(selector, text)")
             }
@@ -992,7 +998,7 @@ impl<'a> Resolver<'a> {
             "wait" if self.imports.contains("std.time") => Some("builtin wait(ticks)"),
             "std.exe.tellraw" => Some("builtin tellraw(selector, text)"),
             "std.exe.fill_relative" => Some("builtin fill_relative(x1, y1, z1, x2, y2, z2, block)"),
-            "std.exe.translate" => Some("builtin translate(x, y, z)"),
+            "std.exe.translate" => Some("standard-library translate(x, y, z)"),
             "std.exe.actionbar" => Some("builtin actionbar(selector, text)"),
             "std.exe.play_sound" => {
                 Some("builtin play_sound(selector, sound, source, volume, pitch)")

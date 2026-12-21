@@ -142,6 +142,10 @@ pub struct AnalyzedTargetBlock {
 pub struct AnalyzedFunction {
     /// Function name, without the namespace prefix.
     pub name: String,
+    /// Namespace that owns this function's generated file and static frame.
+    pub namespace: String,
+    /// Source-level public name when it differs from the canonical name.
+    pub public_name: Option<String>,
     /// Whether the function is exported at `namespace:name`.
     pub public: bool,
     /// Statements in source order.
@@ -276,10 +280,14 @@ pub enum AnalyzedStmt {
         /// Source span.
         span: Span,
     },
-    /// Call another function in the same namespace.
+    /// Call another runtime function.
     Call {
         /// Callee function name.
         function: String,
+        /// Namespace that owns the callee's static frame and function file.
+        namespace: String,
+        /// Public output name of the callee when the callee is public.
+        public_name: Option<String>,
         /// Checked integer arguments in source order.
         arguments: Vec<AnalyzedIntExpr>,
         /// Source span.
@@ -417,6 +425,7 @@ pub enum AnalyzedTextPart {
 }
 
 /// A checked conditional expression.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AnalyzedCondition {
     /// A compile-time constant condition.
@@ -510,6 +519,10 @@ pub enum AnalyzedIntExpr {
     Call {
         /// Callee function name.
         function: String,
+        /// Namespace that owns the callee's static frame and function file.
+        namespace: String,
+        /// Public output name of the callee when the callee is public.
+        public_name: Option<String>,
         /// Checked integer arguments in source order.
         arguments: Vec<Self>,
         /// Source span.
@@ -695,6 +708,25 @@ pub fn analyze_linked_with_profile(
     analyzer.run(program)
 }
 
+/// Checks a linked module program with explicit standard-library policy.
+///
+/// `allow_builtin_std` is false for `--no-std`; private intrinsics remain
+/// available to functions whose canonical module namespace is `std`.
+#[must_use]
+pub fn analyze_linked_with_std(
+    program: &Program,
+    profile_id: ProfileId,
+    declaration_imports: DeclarationImports,
+    allow_builtin_std: bool,
+) -> AnalyzeOutput {
+    let profile = mc_profile::profile(profile_id);
+    let mut analyzer = Analyzer::new(profile, hook_capabilities(profile));
+    analyzer.declaration_imports = Some(declaration_imports);
+    analyzer.prevalidated_declarations = true;
+    analyzer.allow_builtin_std = allow_builtin_std;
+    analyzer.run(program)
+}
+
 /// Builds the hook gate for one backend profile.
 #[must_use]
 pub fn hook_capabilities_for_profile(profile_id: ProfileId) -> HookCapabilities {
@@ -723,6 +755,7 @@ struct Analyzer {
     imports: BTreeSet<String>,
     declaration_imports: Option<DeclarationImports>,
     prevalidated_declarations: bool,
+    allow_builtin_std: bool,
     diagnostics: Vec<Diagnostic>,
     local_constants: BTreeMap<String, i32>,
     local_texts: BTreeMap<String, String>,
@@ -760,6 +793,7 @@ struct Analyzer {
     hook_self_available: bool,
     hook_entity_bindings: BTreeSet<String>,
     namespace: String,
+    definition_namespace: String,
     entity_score_keys: BTreeSet<String>,
     location_score_keys: BTreeSet<String>,
     global_score_keys: BTreeSet<String>,
@@ -772,6 +806,8 @@ struct FunctionSignature {
     parameter_types: Vec<ParamType>,
     returns_int: bool,
     template: bool,
+    namespace: String,
+    public_name: Option<String>,
 }
 
 enum TemplateArgument {
@@ -783,6 +819,8 @@ enum TemplateArgument {
 
 struct TemplateCall {
     function: String,
+    namespace: String,
+    public_name: Option<String>,
     arguments: Vec<AnalyzedIntExpr>,
 }
 
@@ -791,6 +829,29 @@ fn function_is_template(function: &FnDecl) -> bool {
         .params
         .iter()
         .any(|parameter| parameter.ty.is_compile_time())
+}
+
+fn canonical_namespace(name: &str, fallback: &str) -> String {
+    name.strip_prefix("__bs_m_")
+        .and_then(|rest| rest.split('.').next())
+        .filter(|namespace| !namespace.is_empty())
+        .unwrap_or(fallback)
+        .to_owned()
+}
+
+fn canonical_public_name(name: &str, public: bool) -> Option<String> {
+    (public && name.starts_with("__bs_m_"))
+        .then(|| name.rsplit('.').next().unwrap_or(name).to_owned())
+}
+
+fn public_output_name(name: &str, public: bool) -> Option<String> {
+    public.then(|| {
+        if name.starts_with("__bs_m_") {
+            name.rsplit('.').next().unwrap_or(name).to_owned()
+        } else {
+            name.to_owned()
+        }
+    })
 }
 
 struct TemplateBodyScan<'a> {
@@ -1172,6 +1233,7 @@ impl Analyzer {
             imports: BTreeSet::new(),
             declaration_imports: None,
             prevalidated_declarations: false,
+            allow_builtin_std: true,
             diagnostics: Vec::new(),
             local_constants: BTreeMap::new(),
             local_texts: BTreeMap::new(),
@@ -1209,6 +1271,7 @@ impl Analyzer {
             hook_self_available: false,
             hook_entity_bindings: BTreeSet::new(),
             namespace: String::new(),
+            definition_namespace: String::new(),
             entity_score_keys: BTreeSet::new(),
             location_score_keys: BTreeSet::new(),
             global_score_keys: BTreeSet::new(),
@@ -1234,6 +1297,7 @@ impl Analyzer {
         if let Some(namespace) = &namespace {
             self.namespace.clone_from(namespace);
         }
+        let root_namespace = self.namespace.clone();
         if self.declaration_imports.is_some() {
             self.imports.clear();
         } else {
@@ -1252,6 +1316,8 @@ impl Analyzer {
                         parameter_types: function.params.iter().map(|param| param.ty).collect(),
                         returns_int: function.return_type == ValueType::Int,
                         template: function_is_template(function),
+                        namespace: canonical_namespace(&function.name.text, &root_namespace),
+                        public_name: public_output_name(&function.name.text, function.public),
                     },
                 )
             })
@@ -1272,6 +1338,8 @@ impl Analyzer {
             self.anchors.clear();
             self.next_anchor = 0;
             self.current_function.clone_from(&function.name.text);
+            self.namespace = canonical_namespace(&function.name.text, &root_namespace);
+            self.definition_namespace.clone_from(&self.namespace);
             let function_imports = self.declaration_imports.as_ref().map(|imports| {
                 imports
                     .function_imports
@@ -1311,6 +1379,8 @@ impl Analyzer {
             }
             functions.push(AnalyzedFunction {
                 name: function.name.text.clone(),
+                namespace: self.namespace.clone(),
+                public_name: canonical_public_name(&function.name.text, function.public),
                 public: function.public,
                 statements,
                 local_count: self.next_local,
@@ -1321,6 +1391,8 @@ impl Analyzer {
             });
         }
         let mut hooks = Vec::new();
+        self.namespace.clone_from(&root_namespace);
+        self.definition_namespace.clone_from(&root_namespace);
         if let Some(imports) = self.declaration_imports.as_ref() {
             self.imports = imports.hook_imports.clone();
         }
@@ -1331,7 +1403,7 @@ impl Analyzer {
         }
         functions.extend(std::mem::take(&mut self.generated_functions));
         // Rebuild call edges after statements hold their resolved targets.
-        let calls = collect_call_edges(&functions);
+        let calls = collect_call_edges(&functions, &hooks);
         self.check_recursion(&calls);
         let analyzed = if self.diagnostics.is_empty() {
             namespace.map(|namespace| AnalyzedProgram {
@@ -2534,6 +2606,8 @@ impl Analyzer {
         let anchor_count = self.next_anchor;
         self.generated_functions.push(AnalyzedFunction {
             name: function.clone(),
+            namespace: self.namespace.clone(),
+            public_name: None,
             public: false,
             statements: body,
             local_count,
@@ -3292,6 +3366,9 @@ impl Analyzer {
     }
 
     fn anchor_builtin(&self, path: &Path) -> Option<AnchorBuiltin> {
+        if !self.allow_builtin_std {
+            return None;
+        }
         let segments: Vec<&str> = path
             .segments
             .iter()
@@ -3576,6 +3653,8 @@ impl Analyzer {
             let call = self.instantiate_template(name, &signature, args, span)?;
             return Some(AnalyzedIntExpr::Call {
                 function: call.function,
+                namespace: call.namespace,
+                public_name: call.public_name,
                 arguments: call.arguments,
                 span,
             });
@@ -3608,6 +3687,8 @@ impl Analyzer {
         }
         Some(AnalyzedIntExpr::Call {
             function: name.to_owned(),
+            namespace: signature.namespace,
+            public_name: signature.public_name,
             arguments,
             span,
         })
@@ -3983,6 +4064,12 @@ impl Analyzer {
             );
             return None;
         }
+        if self.definition_namespace == "std"
+            && statement.callee.segments.len() == 1
+            && statement.callee.segments[0].text == "__bs_intrinsic_translate"
+        {
+            return self.check_intrinsic_translate(statement);
+        }
         if statement.callee.segments.len() == 1
             && commands::wrapper_root(&statement.callee.segments[0].text).is_some()
         {
@@ -4042,6 +4129,8 @@ impl Analyzer {
                     )?;
                     return Some(AnalyzedStmt::Call {
                         function: call.function,
+                        namespace: call.namespace,
+                        public_name: call.public_name,
                         arguments: call.arguments,
                         span: statement.span,
                     });
@@ -4075,6 +4164,8 @@ impl Analyzer {
                 }
                 return Some(AnalyzedStmt::Call {
                     function: target.text.clone(),
+                    namespace: signature.namespace,
+                    public_name: signature.public_name,
                     arguments,
                     span: statement.span,
                 });
@@ -4204,6 +4295,8 @@ impl Analyzer {
         let saved_next_local = self.next_local;
         let saved_next_anchor = self.next_anchor;
         let saved_current_function = std::mem::take(&mut self.current_function);
+        let saved_definition_namespace = std::mem::take(&mut self.definition_namespace);
+        let specialization_namespace = self.namespace.clone();
         let saved_returns_int = self.returns_int;
         let saved_control_depth = self.control_depth;
         let saved_in_execute_block = self.in_execute_block;
@@ -4213,6 +4306,7 @@ impl Analyzer {
         self.next_local = 0;
         self.next_anchor = 0;
         self.current_function.clone_from(&specialization);
+        self.definition_namespace.clone_from(&signature.namespace);
         self.returns_int = signature.returns_int;
         self.control_depth = 0;
         self.in_execute_block = false;
@@ -4291,6 +4385,8 @@ impl Analyzer {
         } else {
             Some(AnalyzedFunction {
                 name: specialization.clone(),
+                namespace: specialization_namespace.clone(),
+                public_name: None,
                 public: false,
                 statements,
                 local_count,
@@ -4310,6 +4406,7 @@ impl Analyzer {
         self.next_local = saved_next_local;
         self.next_anchor = saved_next_anchor;
         self.current_function = saved_current_function;
+        self.definition_namespace = saved_definition_namespace;
         self.returns_int = saved_returns_int;
         self.control_depth = saved_control_depth;
         self.in_execute_block = saved_in_execute_block;
@@ -4322,6 +4419,8 @@ impl Analyzer {
         self.generated_functions.push(generated);
         Some(TemplateCall {
             function: specialization,
+            namespace: specialization_namespace,
+            public_name: None,
             arguments: runtime_arguments,
         })
     }
@@ -5399,7 +5498,49 @@ impl Analyzer {
         }
     }
 
+    fn check_intrinsic_translate(&mut self, statement: &CallStmt) -> Option<AnalyzedStmt> {
+        if statement.args.len() != 3 {
+            self.error(
+                codes::INVALID_CALL,
+                "type",
+                statement.span,
+                "the private translate intrinsic expects three integer arguments",
+            );
+            return None;
+        }
+        let mut offset = [0_i32; 3];
+        for (index, argument) in statement.args.iter().enumerate() {
+            let CallArgValue::Int(expression) = &argument.value else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "type",
+                    argument.span,
+                    "the private translate intrinsic expects integer arguments",
+                );
+                return None;
+            };
+            let Some(AnalyzedIntExpr::Literal(value)) = self.analyze_runtime_expr(expression)
+            else {
+                self.error(
+                    codes::INVALID_ARGUMENT,
+                    "const",
+                    argument.span,
+                    "translate offsets must be compile-time integer values",
+                );
+                return None;
+            };
+            offset[index] = value;
+        }
+        Some(AnalyzedStmt::Translate {
+            offset,
+            span: statement.span,
+        })
+    }
+
     fn lookup_builtin(&self, path: &Path) -> Option<Builtin> {
+        if !self.allow_builtin_std {
+            return None;
+        }
         let segments: Vec<&str> = path
             .segments
             .iter()
@@ -5408,7 +5549,11 @@ impl Analyzer {
         match segments.as_slice() {
             ["tellraw"] if self.imports.contains("std.exe") => Some(Builtin::Tellraw),
             ["fill_relative"] if self.imports.contains("std.exe") => Some(Builtin::FillRelative),
-            ["translate"] if self.imports.contains("std.exe") => Some(Builtin::Translate),
+            ["translate"]
+                if !self.prevalidated_declarations && self.imports.contains("std.exe") =>
+            {
+                Some(Builtin::Translate)
+            }
             ["actionbar"] if self.imports.contains("std.exe") => Some(Builtin::Actionbar),
             ["play_sound"] if self.imports.contains("std.exe") => Some(Builtin::PlaySound),
             ["set_location_score"] if self.imports.contains("std.exe") => {
@@ -5423,7 +5568,9 @@ impl Analyzer {
             ["wait"] if self.imports.contains("std.time") => Some(Builtin::Wait),
             ["std", "exe", "tellraw"] => Some(Builtin::Tellraw),
             ["std", "exe", "fill_relative"] => Some(Builtin::FillRelative),
-            ["std", "exe", "translate"] => Some(Builtin::Translate),
+            ["std", "exe", "translate"] if !self.prevalidated_declarations => {
+                Some(Builtin::Translate)
+            }
             ["std", "exe", "actionbar"] => Some(Builtin::Actionbar),
             ["std", "exe", "play_sound"] => Some(Builtin::PlaySound),
             ["std", "exe", "set_location_score"] => Some(Builtin::SetLocationScore),
@@ -5450,15 +5597,20 @@ impl Analyzer {
                 ["wait"] => "std.time",
                 _ => "the matching std module",
             };
+            let note = if self.allow_builtin_std {
+                format!("import `{module}` with `use` or use the fully qualified name")
+            } else if matches!(segments.as_slice(), ["wait"] | ["std", "time", "wait"]) {
+                "`wait` is a compiler-provided special form and is unavailable with `--no-std`; omit `--no-std` to use it".to_owned()
+            } else {
+                "`--no-std` disables built-in standard APIs; supply a module declaring `namespace std;` with `--include` or omit `--no-std`".to_owned()
+            };
             let diagnostic = Diagnostic::error(
                 codes::UNKNOWN_CALL,
                 "name",
                 path.span,
                 format!("`{joined}` is not available here"),
             )
-            .with_note(format!(
-                "import `{module}` with `use` or use the fully qualified name"
-            ));
+            .with_note(note);
             self.diagnostics.push(diagnostic);
         } else {
             let diagnostic = Diagnostic::error(
@@ -5708,10 +5860,10 @@ impl Analyzer {
             .map(|name| name.text.as_str())
             .collect();
         let value = match segments.as_slice() {
-            ["TICK"] if self.imports.contains("std.time") => Some(1),
-            ["SECOND"] if self.imports.contains("std.time") => Some(20),
-            ["std", "time", "TICK"] => Some(1),
-            ["std", "time", "SECOND"] => Some(20),
+            ["TICK"] if self.allow_builtin_std && self.imports.contains("std.time") => Some(1),
+            ["SECOND"] if self.allow_builtin_std && self.imports.contains("std.time") => Some(20),
+            ["std", "time", "TICK"] if self.allow_builtin_std => Some(1),
+            ["std", "time", "SECOND"] if self.allow_builtin_std => Some(20),
             _ => None,
         };
         if value.is_none() {
@@ -5765,10 +5917,13 @@ const fn compare_ints(op: CompareOp, left: i32, right: i32) -> bool {
     }
 }
 
-fn collect_call_edges(functions: &[AnalyzedFunction]) -> Vec<CallEdge> {
+fn collect_call_edges(functions: &[AnalyzedFunction], hooks: &[AnalyzedHook]) -> Vec<CallEdge> {
     let mut calls = Vec::new();
     for function in functions {
         collect_statement_calls(&function.name, &function.statements, &mut calls);
+    }
+    for hook in hooks {
+        collect_statement_calls(&hook.function_name, &hook.body, &mut calls);
     }
     calls
 }
@@ -5780,6 +5935,7 @@ fn collect_statement_calls(caller: &str, statements: &[AnalyzedStmt], calls: &mu
                 function,
                 arguments,
                 span,
+                ..
             } => {
                 calls.push(CallEdge {
                     caller: caller.to_owned(),
@@ -5883,6 +6039,7 @@ fn collect_expression_call(caller: &str, expression: &AnalyzedIntExpr, calls: &m
             function,
             arguments,
             span,
+            ..
         } => {
             calls.push(CallEdge {
                 caller: caller.to_owned(),

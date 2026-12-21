@@ -79,12 +79,14 @@ pub fn emit(program: &Program) -> Pack {
     emit_many(std::slice::from_ref(program))
 }
 
-/// Lowers and renders all included namespace programs into one data pack.
+/// Lowers and renders namespace programs into one data pack.
 ///
-/// `main` is always exported as the namespace entry. Other functions are
-/// exported at `namespace:name` only when marked `pub`; private functions live
-/// under `namespace:__bs/internal/name`. An empty program list yields an empty
-/// pack and is rejected earlier by the analyzer.
+/// The first program must contain `main`, which is exported as the pack entry;
+/// module programs in other namespaces need not contain an entry function.
+/// Public functions are exported in their own namespace using their public
+/// output name; private functions live under `namespace:__bs/internal/name`.
+/// An empty program list yields an empty pack and is rejected earlier by the
+/// analyzer.
 #[must_use]
 pub fn emit_many(programs: &[Program]) -> Pack {
     emit_many_with_options(programs, EmitOptions::default())
@@ -176,12 +178,16 @@ fn raw_function_names(programs: &[Program]) -> BTreeSet<String> {
     for program in programs {
         for function in &program.functions {
             if function_has_raw(function) {
-                names.insert(function.name.clone());
+                names.insert(format!(
+                    "{}:{name}",
+                    program.namespace,
+                    name = function.name
+                ));
             }
         }
         for hook in &program.hooks {
             if function_has_raw(&hook.function) {
-                names.insert(hook.function.name.clone());
+                names.insert(format!("{}:{}", program.namespace, hook.function.name));
             }
         }
     }
@@ -233,8 +239,12 @@ impl NamespaceEmitter<'_> {
         let namespace = self.namespace;
         let objective = format!("bs.{namespace}.state");
         let vars_objective = format!("bs.{namespace}.vars");
-        let main = self.program.main_function();
-        let coroutine = main.is_coroutine();
+        let main = self
+            .program
+            .functions
+            .iter()
+            .find(|function| function.name == "main");
+        let coroutine = main.is_some_and(Function::is_coroutine);
         let has_tick_hooks = self.program.hooks.iter().any(|hook| hook.event == "tick");
         let has_mined_stat_hooks = self
             .program
@@ -644,11 +654,7 @@ impl NamespaceEmitter<'_> {
 
 /// Pack-relative path of a function file.
 fn function_path(namespace: &str, function: &Function, profile: &BackendProfile) -> String {
-    let name = if function.name == "main" || function.public {
-        function.name.clone()
-    } else {
-        format!("__bs/internal/{}", function.name)
-    };
+    let name = function_output_name(function);
     function_file_path(namespace, profile, &name)
 }
 
@@ -668,12 +674,47 @@ fn advancement_file_path(namespace: &str, profile: &BackendProfile, name: &str) 
 
 /// Minecraft function id of a function.
 fn function_id(namespace: &str, function: &Function) -> String {
-    let name = if function.name == "main" || function.public {
-        function.name.clone()
+    format!("{namespace}:{}", function_output_name(function))
+}
+
+fn function_output_name(function: &Function) -> String {
+    if function.name == "main" {
+        "main".to_owned()
+    } else if function.public {
+        function
+            .public_name
+            .clone()
+            .unwrap_or_else(|| function.name.clone())
     } else {
         format!("__bs/internal/{}", function.name)
+    }
+}
+
+fn call_id(
+    program: &Program,
+    namespace: &str,
+    function: &str,
+    public_name: Option<&str>,
+) -> String {
+    let target_namespace = if namespace.is_empty() {
+        &program.namespace
+    } else {
+        namespace
     };
-    format!("{namespace}:{name}")
+    if target_namespace == program.namespace
+        && let Some(target) = program
+            .functions
+            .iter()
+            .find(|target| target.name == function)
+    {
+        return function_id(target_namespace, target);
+    }
+    if let Some(public_name) = public_name
+        && !public_name.is_empty()
+    {
+        return format!("{target_namespace}:{public_name}");
+    }
+    format!("{target_namespace}:__bs/internal/{function}")
 }
 
 fn pack_meta(namespace: &str, profile: &BackendProfile) -> String {
@@ -1093,6 +1134,8 @@ fn append_operations(
             }
             Operation::Call {
                 function: callee,
+                namespace,
+                public_name,
                 arguments,
             } => {
                 append_call_operation(
@@ -1102,6 +1145,8 @@ fn append_operations(
                     vars_objective,
                     next_temp,
                     callee,
+                    namespace,
+                    public_name.as_deref(),
                     arguments,
                     optimize,
                 );
@@ -1311,16 +1356,17 @@ fn append_call_operation(
     vars_objective: &str,
     next_temp: &mut u32,
     callee: &str,
+    namespace: &str,
+    public_name: Option<&str>,
     arguments: &[AnalyzedIntExpr],
     optimize: bool,
 ) {
-    let Some(target) = program
-        .functions
-        .iter()
-        .find(|candidate| candidate.name == callee)
-    else {
-        return;
+    let target_namespace = if namespace.is_empty() {
+        &program.namespace
+    } else {
+        namespace
     };
+    let target_objective = format!("bs.{target_namespace}.vars");
     let operands = arguments
         .iter()
         .map(|argument| {
@@ -1335,10 +1381,10 @@ fn append_call_operation(
             )
         })
         .collect::<Vec<_>>();
-    assign_call_arguments(lines, &target.name, operands, vars_objective);
+    assign_call_arguments(lines, callee, operands, &target_objective, vars_objective);
     lines.push(format!(
         "function {}",
-        function_id(&program.namespace, target)
+        call_id(program, namespace, callee, public_name)
     ));
 }
 
@@ -1893,16 +1939,17 @@ fn emit_int_expression(
         }
         AnalyzedIntExpr::Call {
             function: callee,
+            namespace,
+            public_name,
             arguments,
             ..
         } => {
-            let Some(target) = program
-                .functions
-                .iter()
-                .find(|candidate| &candidate.name == callee)
-            else {
-                return Operand::Literal(0);
+            let target_namespace = if namespace.is_empty() {
+                &program.namespace
+            } else {
+                namespace
             };
+            let target_objective = format!("bs.{target_namespace}.vars");
             let operands = arguments
                 .iter()
                 .map(|argument| {
@@ -1911,15 +1958,15 @@ fn emit_int_expression(
                     )
                 })
                 .collect::<Vec<_>>();
-            assign_call_arguments(lines, &target.name, operands, objective);
+            assign_call_arguments(lines, callee, operands, &target_objective, objective);
             lines.push(format!(
                 "function {}",
-                function_id(&program.namespace, target)
+                call_id(program, namespace, callee, public_name.as_deref())
             ));
-            let result = result_holder(&target.name);
+            let result = result_holder(callee);
             let destination = allocate_temp(next_temp, function);
             lines.push(format!(
-                "scoreboard players operation {destination} {objective} = {result} {objective}"
+                "scoreboard players operation {destination} {objective} = {result} {target_objective}"
             ));
             Operand::Holder(destination)
         }
@@ -2281,16 +2328,17 @@ fn emit_int_expression_optimized(
         }
         AnalyzedIntExpr::Call {
             function: callee,
+            namespace,
+            public_name,
             arguments,
             ..
         } => {
-            let Some(target) = program
-                .functions
-                .iter()
-                .find(|candidate| &candidate.name == callee)
-            else {
-                return Operand::Literal(0);
+            let target_namespace = if namespace.is_empty() {
+                &program.namespace
+            } else {
+                namespace
             };
+            let target_objective = format!("bs.{target_namespace}.vars");
             let operands = arguments
                 .iter()
                 .map(|argument| {
@@ -2299,15 +2347,15 @@ fn emit_int_expression_optimized(
                     )
                 })
                 .collect::<Vec<_>>();
-            assign_call_arguments(lines, &target.name, operands, objective);
+            assign_call_arguments(lines, callee, operands, &target_objective, objective);
             lines.push(format!(
                 "function {}",
-                function_id(&program.namespace, target)
+                call_id(program, namespace, callee, public_name.as_deref())
             ));
-            let result = result_holder(&target.name);
+            let result = result_holder(callee);
             let destination = allocate_temp(next_temp, function);
             lines.push(format!(
-                "scoreboard players operation {destination} {objective} = {result} {objective}"
+                "scoreboard players operation {destination} {objective} = {result} {target_objective}"
             ));
             Operand::Temp(destination)
         }
@@ -2442,17 +2490,17 @@ fn emit_expression_into_holder(
         }
         AnalyzedIntExpr::Call {
             function: callee,
+            namespace,
+            public_name,
             arguments,
             ..
         } => {
-            let Some(target) = program
-                .functions
-                .iter()
-                .find(|candidate| &candidate.name == callee)
-            else {
-                assign_literal(lines, destination, destination_objective, 0);
-                return;
+            let target_namespace = if namespace.is_empty() {
+                &program.namespace
+            } else {
+                namespace
             };
+            let target_objective = format!("bs.{target_namespace}.vars");
             let operands = arguments
                 .iter()
                 .map(|argument| {
@@ -2466,14 +2514,14 @@ fn emit_expression_into_holder(
                     )
                 })
                 .collect::<Vec<_>>();
-            assign_call_arguments(lines, &target.name, operands, vars_objective);
+            assign_call_arguments(lines, callee, operands, &target_objective, vars_objective);
             lines.push(format!(
                 "function {}",
-                function_id(&program.namespace, target)
+                call_id(program, namespace, callee, public_name.as_deref())
             ));
             lines.push(format!(
-                "scoreboard players operation {destination} {destination_objective} = {} {vars_objective}",
-                result_holder(&target.name)
+                "scoreboard players operation {destination} {destination_objective} = {} {target_objective}",
+                result_holder(callee)
             ));
         }
         _ => {
@@ -3408,24 +3456,41 @@ fn assign_call_arguments(
     lines: &mut Vec<String>,
     function: &str,
     operands: Vec<Operand>,
-    objective: &str,
+    target_objective: &str,
+    source_objective: &str,
 ) {
     for (index, operand) in operands.into_iter().enumerate() {
         let slot = u32::try_from(index).unwrap_or(u32::MAX);
-        assign_holder(lines, &local_holder(function, slot), operand, objective);
+        assign_holder_from(
+            lines,
+            &local_holder(function, slot),
+            operand,
+            target_objective,
+            source_objective,
+        );
     }
 }
 
 fn assign_holder(lines: &mut Vec<String>, target: &str, operand: Operand, objective: &str) {
+    assign_holder_from(lines, target, operand, objective, objective);
+}
+
+fn assign_holder_from(
+    lines: &mut Vec<String>,
+    target: &str,
+    operand: Operand,
+    target_objective: &str,
+    source_objective: &str,
+) {
     match operand {
         Operand::Literal(value) => {
             lines.push(format!(
-                "scoreboard players set {target} {objective} {value}"
+                "scoreboard players set {target} {target_objective} {value}"
             ));
         }
         Operand::Holder(holder) | Operand::Temp(holder) => {
             lines.push(format!(
-                "scoreboard players operation {target} {objective} = {holder} {objective}"
+                "scoreboard players operation {target} {target_objective} = {holder} {source_objective}"
             ));
         }
     }

@@ -17,6 +17,19 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 /// result is deterministic for a given input.
 #[must_use]
 pub fn optimize(program: &Program) -> Program {
+    optimize_with_function_passes(program, true)
+}
+
+/// Optimizes retained function bodies without bundle-unaware function pruning.
+#[must_use]
+pub fn optimize_bundle(programs: &[Program]) -> Vec<Program> {
+    programs
+        .iter()
+        .map(|program| optimize_with_function_passes(program, false))
+        .collect()
+}
+
+fn optimize_with_function_passes(program: &Program, function_passes: bool) -> Program {
     let mut optimized = program.clone();
     // A structurally failed inline is skipped for the rest of this run; later
     // passes cannot repair its preconditions.
@@ -31,7 +44,7 @@ pub fn optimize(program: &Program) -> Program {
         changed |= prune_unreachable_blocks(&mut optimized);
         changed |= merge_unconditional_jumps(&mut optimized);
         changed |= remove_dead_local_writes(&mut optimized);
-        if !has_opaque_function_calls(&optimized) {
+        if function_passes && !has_opaque_function_calls(&optimized) {
             // Raw function commands make the call graph incomplete, so keep all
             // private functions and defer inlining.
             changed |= prune_unreachable_functions(&mut optimized);
@@ -908,6 +921,7 @@ fn collect_operation_references(
         Operation::Call {
             function,
             arguments,
+            ..
         } => {
             references.push(FunctionReference {
                 callee: function.clone(),

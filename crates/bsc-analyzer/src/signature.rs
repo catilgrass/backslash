@@ -335,9 +335,10 @@ fn collect_predicate(
     }
 }
 
-// WORKAROUND: Builtin standard-library signatures are hardcoded while std
-// functions are still compiler builtins. Once std is supplied as source
-// modules, derive signatures and parameters from their source declarations.
+// WORKAROUND: Standard-library signatures are hardcoded because document
+// queries use the legacy single-source analysis and do not load the module
+// graph. Derive signatures and parameters from source declarations once
+// document queries gain target-aware module loading.
 fn signature_for_path(path: &Path, program: &Program) -> Option<(String, Vec<String>)> {
     let name = path.joined();
     let builtin = match name.as_str() {

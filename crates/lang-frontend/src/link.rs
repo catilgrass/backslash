@@ -1,4 +1,4 @@
-//! Source module linking for one namespace.
+//! Source module linking across namespaces.
 //!
 //! The linker turns validated module sources into a single source-level
 //! program with canonical internal declaration names. It resolves imported and
@@ -14,7 +14,7 @@ use crate::commands;
 use crate::conditional;
 use crate::diagnostic::{Diagnostic, Severity, codes};
 use crate::lexer::lex;
-use crate::modules::{ModuleDiagnostic, ModuleId, ModuleSource, STANDARD_MODULES, resolve_modules};
+use crate::modules::{ModuleDiagnostic, ModuleId, ModuleSource, resolve_modules_with_std};
 use crate::parser::parse_with_module_items;
 use crate::semantic::{DeclarationImports, constant_name_diagnostic, function_name_diagnostic};
 use crate::span::Span;
@@ -35,7 +35,7 @@ pub struct LinkedSource {
     pub length: usize,
 }
 
-/// A source program merged from all modules of one namespace.
+/// A source program merged from all modules of one compilation.
 #[derive(Clone, Debug)]
 pub struct LinkedProgram {
     /// Linked source-level program.
@@ -85,9 +85,8 @@ pub struct ModuleLink {
     pub diagnostics: Vec<ModuleDiagnostic>,
 }
 
-/// Links source modules that share the root namespace into one program.
+/// Links source modules from every namespace into one canonical program.
 ///
-/// Cross-namespace module linking is intentionally rejected at this stage.
 /// Module graph validation, source name validation, and import visibility are
 /// checked before a linked program is returned. Warnings from module
 /// resolution are preserved in the result.
@@ -98,7 +97,19 @@ pub fn link_modules(
     root: &ModuleSource,
     includes: &[ModuleSource],
 ) -> ModuleLink {
-    let resolution = resolve_modules(target_version, root, includes);
+    link_modules_with_std(target_version, root, includes, true)
+}
+
+/// Links modules with explicit control over embedded standard-library loading.
+#[allow(clippy::too_many_lines)]
+#[must_use]
+pub fn link_modules_with_std(
+    target_version: &str,
+    root: &ModuleSource,
+    includes: &[ModuleSource],
+    embedded_std: bool,
+) -> ModuleLink {
+    let resolution = resolve_modules_with_std(target_version, root, includes, embedded_std);
     let mut diagnostics = resolution.diagnostics;
     if has_errors(&diagnostics) {
         return ModuleLink {
@@ -107,10 +118,14 @@ pub fn link_modules(
         };
     }
 
-    let mut sources = Vec::with_capacity(includes.len() + 1);
-    sources.push(root);
-    sources.extend(includes);
-    let preserve_names = includes.is_empty();
+    let sources: Vec<ModuleSource> = resolution
+        .modules
+        .iter()
+        .map(|module| ModuleSource {
+            path: module.path.clone(),
+            source: module.source.clone(),
+        })
+        .collect();
     if sources.len() != resolution.modules.len() {
         diagnostics.push(ModuleDiagnostic {
             path: root.path.clone(),
@@ -161,42 +176,6 @@ pub fn link_modules(
         }
     }
 
-    let root_namespace = programs
-        .first()
-        .and_then(|program| program.namespace.as_ref())
-        .map_or_default(|name| name.text.clone());
-    for (program, range) in programs.iter().zip(&ranges) {
-        let namespace = program
-            .namespace
-            .as_ref()
-            .map_or("", |name| name.text.as_str());
-        if namespace != root_namespace {
-            let span = program
-                .namespace
-                .as_ref()
-                .map_or(Span::point(0), |name| name.span);
-            let diagnostic = Diagnostic::error(
-                codes::UNSUPPORTED,
-                "name",
-                localize_span(span, range.base),
-                format!(
-                    "module namespace `{namespace}` differs from root namespace `{root_namespace}`"
-                ),
-            )
-            .with_note("cross-namespace module calls are not linked yet");
-            diagnostics.push(ModuleDiagnostic {
-                path: range.path.clone(),
-                diagnostic,
-            });
-        }
-    }
-    if has_errors(&diagnostics) {
-        return ModuleLink {
-            linked: None,
-            diagnostics,
-        };
-    }
-
     let mut modules = Vec::with_capacity(programs.len());
     for ((program, resolved), range) in programs
         .into_iter()
@@ -217,7 +196,7 @@ pub fn link_modules(
             imported_names: resolved.imported_names,
             export_names: resolved.exports,
             visible: BTreeMap::new(),
-            preserve_names,
+            preserve_names: resolved.root,
         });
     }
 
@@ -389,7 +368,7 @@ fn standard_imports(program: &Program) -> BTreeSet<String> {
         .uses
         .iter()
         .map(|declaration| declaration.path.joined())
-        .filter(|module| STANDARD_MODULES.contains(&module.as_str()))
+        .filter(|module| module.starts_with("std."))
         .collect()
 }
 
@@ -414,7 +393,7 @@ fn canonical_function_name(
 ) -> String {
     if function.name.text == "main" {
         "main".to_owned()
-    } else if preserve_names || (function.public && !is_template(function)) {
+    } else if preserve_names && !is_template(function) {
         function.name.text.clone()
     } else {
         internal_name(module_id, &function.name.text)
@@ -511,8 +490,8 @@ fn collect_module_symbols(
 fn collect_public_functions(
     modules: &[ModuleData],
     diagnostics: &mut Vec<ModuleDiagnostic>,
-) -> BTreeMap<String, PublicFunction> {
-    let mut public: BTreeMap<String, PublicFunction> = BTreeMap::new();
+) -> BTreeMap<(String, String), PublicFunction> {
+    let mut public: BTreeMap<(String, String), PublicFunction> = BTreeMap::new();
     for module in modules {
         for function in &module.program.functions {
             if !function.public || is_template(function) {
@@ -520,7 +499,8 @@ fn collect_public_functions(
             }
             let name = function.name.text.clone();
             let exported = module.exported_symbols.contains_key(&name);
-            if let Some(previous) = public.get(&name) {
+            let key = (module.id.namespace.clone(), name.clone());
+            if let Some(previous) = public.get(&key) {
                 let diagnostic = Diagnostic::error(
                     codes::DUPLICATE_FUNCTION,
                     "name",
@@ -534,7 +514,7 @@ fn collect_public_functions(
                 diagnostics.push(module_diagnostic(&module.path, module.base, diagnostic));
             } else {
                 public.insert(
-                    name,
+                    key,
                     PublicFunction {
                         module_id: module.id.clone(),
                         exported,
@@ -620,7 +600,7 @@ struct RewriteContext<'a> {
     base: usize,
     visible: &'a BTreeMap<String, SymbolEntry>,
     std_imports: &'a BTreeSet<String>,
-    public_functions: &'a BTreeMap<String, PublicFunction>,
+    public_functions: &'a BTreeMap<(String, String), PublicFunction>,
     exports_by_id: &'a BTreeMap<ModuleId, BTreeMap<String, SymbolEntry>>,
     diagnostics: &'a mut Vec<ModuleDiagnostic>,
     preserve_names: bool,
@@ -985,8 +965,11 @@ impl RewriteContext<'_> {
                 }
                 return;
             }
-            if self.public_functions.contains_key(&name) {
-                self.report_public_function(&name, callee.span);
+            if let Some(public) = self
+                .public_functions
+                .get(&(self.module_id.namespace.clone(), name.clone()))
+            {
+                self.report_public_function(&name, public, callee.span);
             }
             return;
         }
@@ -1002,13 +985,6 @@ impl RewriteContext<'_> {
     }
 
     fn rewrite_statement_callee(&mut self, callee: &mut Path) {
-        if callee
-            .segments
-            .first()
-            .is_some_and(|segment| segment.text == "std")
-        {
-            return;
-        }
         if callee.segments.len() == 1 {
             let name = callee.segments[0].text.clone();
             if commands::wrapper_root(&name).is_some()
@@ -1033,8 +1009,11 @@ impl RewriteContext<'_> {
                 }
                 return;
             }
-            if self.public_functions.contains_key(&name) {
-                self.report_public_function(&name, callee.span);
+            if let Some(public) = self
+                .public_functions
+                .get(&(self.module_id.namespace.clone(), name.clone()))
+            {
+                self.report_public_function(&name, public, callee.span);
             }
             return;
         }
@@ -1054,12 +1033,7 @@ impl RewriteContext<'_> {
     }
 
     fn qualified_symbol(&self, path: &Path) -> Option<&SymbolEntry> {
-        if path.segments.len() != 3
-            || path
-                .segments
-                .first()
-                .is_some_and(|segment| segment.text == "std")
-        {
+        if path.segments.len() != 3 {
             return None;
         }
         let module_id = ModuleId {
@@ -1071,10 +1045,7 @@ impl RewriteContext<'_> {
             .get(&path.segments[2].text)
     }
 
-    fn report_public_function(&mut self, name: &str, span: Span) {
-        let Some(public) = self.public_functions.get(name) else {
-            return;
-        };
+    fn report_public_function(&mut self, name: &str, public: &PublicFunction, span: Span) {
         let diagnostic = if public.exported {
             Diagnostic::error(
                 codes::UNKNOWN_CALL,
@@ -1134,10 +1105,8 @@ impl RewriteContext<'_> {
 
 fn is_imported_std_builtin(name: &str, std_imports: &BTreeSet<String>) -> bool {
     match name {
-        "tellraw" | "fill_relative" | "translate" | "actionbar" | "play_sound"
-        | "set_location_score" | "set_entity_score" | "set_global_score" => {
-            std_imports.contains("std.exe")
-        }
+        "tellraw" | "fill_relative" | "actionbar" | "play_sound" | "set_location_score"
+        | "set_entity_score" | "set_global_score" => std_imports.contains("std.exe"),
         "wait" => std_imports.contains("std.time"),
         _ => false,
     }
