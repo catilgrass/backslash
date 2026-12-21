@@ -1,0 +1,30 @@
+namespace probe;
+
+fn main() {
+    raw {
+        scoreboard objectives add bsc.probe dummy;
+        scoreboard players set #marker_found bsc.probe 0;
+        scoreboard players set #marker_removed bsc.probe 0;
+        data modify storage bsc:probe value set value {int: 7, flag: 1b, text: "hello", nested: {a: 1, b: [10, 20, 30]}, list: {head: {value: 11, next: {value: 22, next: {value: 33, next: {}}}}}};
+        data modify storage bsc:probe copy set from storage bsc:probe value;
+        data modify storage bsc:probe copy.nested.b[1] set value 99;
+        execute store result score #copy_read bsc.probe run data get storage bsc:probe copy.nested.b[1];
+        execute store result score #source_index bsc.probe run data get storage bsc:probe value.nested.b[1];
+        data modify storage bsc:probe cursor set from storage bsc:probe copy.list.head;
+        data modify storage bsc:probe cursor set from storage bsc:probe cursor.next;
+        execute store result score #walk_value bsc.probe run data get storage bsc:probe cursor.value;
+        data modify storage bsc:probe copy.nested.b append value 40;
+        execute store result score #append_read bsc.probe run data get storage bsc:probe copy.nested.b[3];
+        data remove storage bsc:probe copy.flag;
+        execute unless data storage bsc:probe copy.flag run scoreboard players set #remove_ok bsc.probe 1;
+        execute store result storage bsc:probe stored int 1 run scoreboard players get #copy_read bsc.probe;
+        execute store result score #roundtrip bsc.probe run data get storage bsc:probe stored;
+        data modify storage bsc:probe text_copy set from storage bsc:probe value.text;
+        summon minecraft:marker 0 100 0 {Tags:["bsc-probe-marker"]};
+        execute if entity @e[type=minecraft:marker,tag=bsc-probe-marker,limit=1] run scoreboard players set #marker_found bsc.probe 1;
+        execute store result score #marker_y bsc.probe run data get entity @e[type=minecraft:marker,tag=bsc-probe-marker,limit=1] Pos[1];
+        kill @e[type=minecraft:marker,tag=bsc-probe-marker];
+        execute unless entity @e[type=minecraft:marker,tag=bsc-probe-marker,limit=1] run scoreboard players set #marker_removed bsc.probe 1;
+        scoreboard players set #done bsc.probe 1;
+    };
+}
