@@ -2,7 +2,7 @@
 
 User-visible changes to the bsc compiler and its editor clients.
 
-# 0.2.0 (Unreleased)
+# 0.2.0 (2026-12-24)
 
 ## Bugfix
 
