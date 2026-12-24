@@ -401,6 +401,7 @@ use std.effect;
 use std.particle;
 use std.sound;
 use std.world;
+use std.player;
 fn main() {
     tag_add(@a, "marked");
     tag_remove(@a, "marked");
@@ -428,6 +429,20 @@ fn main() {
     fill(1, 2, 3, 4, 5, 6, "minecraft:stone");
     set_time("day");
     set_weather("clear");
+    summon_here("minecraft:marker");
+    summon_at("minecraft:marker", "~ ~1 ~");
+    summon_at_position("minecraft:marker", 4, 5, 6);
+    set_gamemode(@a, "creative");
+    add_experience(@a, 5);
+    add_levels(@a, 2);
+    set_experience(@a, 10);
+    set_levels(@a, 3);
+    show_title(@a, "Hello");
+    show_subtitle(@a, "World");
+    show_actionbar(@a, "Status");
+    clear_title(@a);
+    reset_title(@a);
+    set_title_times(@a, 10, 70, 20);
 }
 "#,
     );
@@ -458,6 +473,20 @@ fn main() {
         "fill 1 2 3 4 5 6 minecraft:stone",
         "time set day",
         "weather clear",
+        "summon minecraft:marker ~ ~ ~",
+        "summon minecraft:marker ~ ~1 ~",
+        "summon minecraft:marker 4 5 6",
+        "gamemode creative @a",
+        "experience add @a 5",
+        "experience add @a 2 levels",
+        "experience set @a 10",
+        "experience set @a 3 levels",
+        "title @a title {\"text\":\"Hello\"}",
+        "title @a subtitle {\"text\":\"World\"}",
+        "title @a actionbar {\"text\":\"Status\"}",
+        "title @a clear",
+        "title @a reset",
+        "title @a times 10 70 20",
     ];
     for (profile, version) in [
         (ProfileId::V1_20_1, "1.20.1"),

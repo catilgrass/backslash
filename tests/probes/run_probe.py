@@ -61,6 +61,26 @@ EXPECTED_SCORES = {
     "stdlib_result": 67421,
     "phase2_result": 44213,
 }
+STDLIB_EXPECTED_SCORES = {
+    "stdlib_marker_count": 3,
+    "stdlib_tags": 1,
+    "stdlib_untagged": 1,
+    "stdlib_tp_count": 3,
+    "stdlib_team_join": 1,
+    "stdlib_team_leave": 1,
+    "stdlib_effect": 1,
+    "stdlib_setblock": 1,
+    "stdlib_fill": 1,
+    "stdlib_world": 1,
+    "stdlib_particle": 1,
+    "stdlib_sound": 1,
+    "stdlib_player": 1,
+    "stdlib_item": 1,
+    "stdlib_predicate": 1,
+    "stdlib_random": 1,
+    "stdlib_cleanup": 1,
+    "stdlib_done": 1,
+}
 RECURSION_EXPECTED_SCORES = {
     "recursion_direct": 120,
     "recursion_mutual": 3,
@@ -291,6 +311,20 @@ SUITES: dict[str, dict[str, object]] = {
                 "commands": ["function probe:main"],
                 "settle": 0.8,
                 "expected_scores": EXPECTED_SCORES,
+                "expected_failures": [],
+            }
+        ],
+    },
+    "stdlib": {
+        "source": "probe_stdlib.bsl",
+        "build_args": [],
+        "objective": "bsc.probe",
+        "steps": [
+            {
+                "name": "stdlib",
+                "commands": ["function probe:main"],
+                "settle": 0.8,
+                "expected_scores": STDLIB_EXPECTED_SCORES,
                 "expected_failures": [],
             }
         ],

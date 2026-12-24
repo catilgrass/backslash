@@ -5,6 +5,7 @@
 The suites are:
 
 - `values` (default) builds `probe_values.bsl` and runs `probe:main` to verify runtime values, aggregates, arrays, methods, generics, traits, and position queries.
+- `stdlib` builds `probe_stdlib.bsl` and runs `probe:main` to verify standard-library command wrappers for entity tags, teleports, summon, teams, effects, blocks, particles, sound, player commands, item arguments, predicates, random chance, and cleanup on every selectable target.
 - `recursion` builds `probe_recursion.bsl` and runs `probe:main` to verify direct and mutual recursion, method and associated-function recursion, generic and trait method recursion, aggregate return recursion, the default depth limit boundary, and calls from an execute block.
 - `matrix` builds `probe_matrix.bsl` and runs `probe:main` to verify compile-time execute matrix ordering, sorting, deduplication, cartesian expansion, dimension and selector matrices, empty lists, and block-search matrix compatibility.
 - `failure` builds `probe_runtime_failure.bsl` with `--max-recursion-depth 8`, then runs separate public entry functions to verify the depth boundary, recursion overflow, array index out of bounds, invalid enum casts, synchronous entry stop, failure cleanup (`bs:__frames frames` is `{}`), root-cause suppression, the frozen `[bsc] runtime failure: ...` feedback text, and recovery through a later public entry.

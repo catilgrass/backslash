@@ -159,3 +159,9 @@ The phase 4 evaluation produced these results.
 - `std.random` is implemented for `chance(probability: Text) -> Bool` using a generated `minecraft:random_chance` predicate. Integer-range random is not implemented: the `random` command root is not exposed by any selectable profile, 1.20.1 has no `random` command, and `select(...)` has no `sort` or `limit`. Offering random ranges would need a profile command root or selector support, or a different compiler-owned proposal.
 - `std.text` stays deferred until after the remaining phases.
 - Runtime verification of the item stacks and predicates on real servers is still pending because no cached vanilla server jars are available under `.cache/backslash/vanilla/`; compile-time output and JSON validation passed on all eight selectable backends.
+
+## Runtime probe status
+
+`tests/probes/probe_stdlib.bsl` and the `stdlib` suite in `tests/probes/run_probe.py` cover the standard-library runtime surface: entity tags, teleport to position, summon helpers, teams, effects, block and fill helpers, time and weather, particles, sound helpers, player commands, item arguments, predicate builders, random chance, cleanup, and completion. The probe source passes `bsc check` on all eight selectable backends.
+
+The suite is not executed yet: `.cache/backslash/vanilla/<version>/server.jar` is absent for every selectable target. When a server jar is cached, run `python tests/probes/run_probe.py --version <version> --suite stdlib` and record or fix any runtime findings, especially item component syntax on 1.20.5 and later and predicate behavior on real entities.

@@ -11,12 +11,13 @@ Standard-library source modules compile on every selectable backend: 1.20.1 and 
 | Module | Exports |
 | --- | --- |
 | `std.exe` | `translate`, `fill_relative`, `play_sound`, `set_location_score`, `set_entity_score`, `set_global_score` |
-| `std.entity` | `tag_add`, `tag_remove`, `teleport_to`, `teleport_to_position`, `kill_entity` |
+| `std.entity` | `tag_add`, `tag_remove`, `teleport_to`, `teleport_to_position`, `kill_entity`, `summon_here`, `summon_at`, `summon_at_position` |
 | `std.team` | `ensure`, `join`, `leave`, `set_collision_rule`, `show_friendly_invisibles`, `hide_friendly_invisibles` |
 | `std.effect` | `INFINITE`, `give`, `give_hidden`, `clear`, `clear_all` |
 | `std.particle` | `spawn_here`, `spawn_at`, `spawn_area` |
 | `std.sound` | `play_at`, `play_at_here`, `stop`, `stop_all` |
 | `std.world` | `set_block`, `fill`, `set_time`, `set_weather` |
+| `std.player` | `set_gamemode`, `add_experience`, `add_levels`, `set_experience`, `set_levels`, `show_title`, `show_subtitle`, `show_actionbar`, `clear_title`, `reset_title`, `set_title_times` |
 | `std.item` | `give_stack`, `give_custom` |
 | `std.predicate` | `holding_item`, `holding_custom` |
 | `std.random` | `chance` |

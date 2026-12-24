@@ -517,6 +517,7 @@ fn main() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn command_modules_export_helpers_on_every_backend() {
     let root = source(
         "main.bsl",
@@ -528,6 +529,7 @@ use std.effect;
 use std.particle;
 use std.sound;
 use std.world;
+use std.player;
 fn main() {
     tag_add(@a, "marked");
     ensure("red");
@@ -535,6 +537,10 @@ fn main() {
     spawn_here("minecraft:portal", 10);
     play_at(@a, "minecraft:entity.player.levelup", "master", "~ ~ ~", "1", "1");
     set_block(1, 2, 3, "minecraft:stone");
+    summon_here("minecraft:marker");
+    set_gamemode(@a, "creative");
+    add_experience(@a, 5);
+    show_title(@a, "Hello");
 }
 "#,
     );
@@ -555,6 +561,7 @@ fn main() {
             "std.particle",
             "std.sound",
             "std.world",
+            "std.player",
         ] {
             assert!(
                 ids.contains(&module.to_owned()),
@@ -562,7 +569,7 @@ fn main() {
             );
         }
     }
-    let expected: [(&str, &[&str]); 6] = [
+    let expected: [(&str, &[&str]); 7] = [
         (
             "std.entity",
             &[
@@ -571,6 +578,9 @@ fn main() {
                 "teleport_to",
                 "teleport_to_position",
                 "kill_entity",
+                "summon_here",
+                "summon_at",
+                "summon_at_position",
             ],
         ),
         (
@@ -596,6 +606,22 @@ fn main() {
         (
             "std.world",
             &["set_block", "fill", "set_time", "set_weather"],
+        ),
+        (
+            "std.player",
+            &[
+                "set_gamemode",
+                "add_experience",
+                "add_levels",
+                "set_experience",
+                "set_levels",
+                "show_title",
+                "show_subtitle",
+                "show_actionbar",
+                "clear_title",
+                "reset_title",
+                "set_title_times",
+            ],
         ),
     ];
     for (module, names) in expected {
