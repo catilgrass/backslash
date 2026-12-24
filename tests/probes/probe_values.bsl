@@ -1,6 +1,10 @@
 namespace probe;
 use std.exe;
 use std.position;
+use std.math;
+use std.array;
+use std.time;
+use std.query;
 
 enum ProbeColor { Red, Green = 5, Blue }
 
@@ -386,6 +390,89 @@ fn unified_probe_value() -> Int {
     return result;
 }
 
+fn stdlib_probe_value() -> Int {
+    let numbers: Array<Int> = [3, -1, 4, 1, 5, -1];
+    let ordered = array_sorted_ascending(numbers);
+    let descending = array_sorted_descending(numbers);
+    let reversed = array_reverse(numbers);
+    let points: Array<ProbePoint> = [ProbePoint { x: 1, y: 2 }, ProbePoint { x: 3, y: 4 }];
+    let flags: Array<Bool> = [true, false];
+    let array_ok = array_sum(numbers) == 11
+        && array_min(numbers) == -1
+        && array_max(numbers) == 5
+        && array_index_of(numbers, 4) == 2
+        && array_index_of(numbers, 9) == -1
+        && array_contains(numbers, 5)
+        && !array_contains(numbers, 7)
+        && array_contains(flags, false)
+        && array_index_of(flags, true) == 0
+        && array_index_of(points, ProbePoint { x: 3, y: 4 }) == 1
+        && ordered == [-1, -1, 1, 3, 4, 5]
+        && descending == [5, 4, 3, 1, -1, -1]
+        && reversed == [-1, 5, 1, 4, -1, 3]
+        && numbers == [3, -1, 4, 1, 5, -1];
+    let math_ok = abs(-7) == 7
+        && abs(3) == 3
+        && min(2, 9) == 2
+        && max(2, 9) == 9
+        && clamp(12, 0, 10) == 10
+        && clamp(-3, 0, 10) == 0
+        && clamp(5, 0, 10) == 5
+        && sign(-9) == -1
+        && sign(0) == 0
+        && sign(9) == 1
+        && gcd(12, 18) == 6
+        && gcd(-12, 18) == 6
+        && gcd(0, 0) == 0
+        && pow(2, 10) == 1024
+        && pow(5, 0) == 1
+        && pow(2, -3) == 0
+        && isqrt(0) == 0
+        && isqrt(1) == 1
+        && isqrt(1000) == 31
+        && isqrt(2147483647) == 46340;
+    if array_ok && math_ok {
+        return 67421;
+    };
+    return 0;
+}
+
+fn phase2_probe_value() -> Int {
+    let origin = Vector3 { x: 2, y: -3, z: 5 };
+    let other = Vector3 { x: -4, y: 6, z: 1 };
+    let added = origin.add(other);
+    let subtracted = origin.sub(other);
+    let scaled = Vector3 { x: 1, y: -2, z: 3 }.scale(4);
+    let vector_ok = added == Vector3 { x: -2, y: 3, z: 6 }
+        && subtracted == Vector3 { x: 6, y: -9, z: 4 }
+        && scaled == Vector3 { x: 4, y: -8, z: 12 }
+        && origin.distance_squared(other) == 133
+        && origin.manhattan_distance(other) == 19;
+    let start = game_time();
+    let deadline = deadline_after(0);
+    let time_ok = TICK == 1
+        && SECOND == 20
+        && MINUTE == 1200
+        && HOUR == 72000
+        && DAY_CYCLE == 24000
+        && elapsed_since(start) >= 0
+        && has_elapsed(start, 0)
+        && deadline_reached(deadline)
+        && !deadline_reached(deadline + 1000000);
+    raw {
+        summon minecraft:marker 0 101 0 {Tags:["bsc-stdlib-marker"]};
+    };
+    let found = exists(select(@e, p => p.tag == "bsc-stdlib-marker"));
+    raw {
+        kill @e[type=minecraft:marker,tag=bsc-stdlib-marker];
+    };
+    let missing = exists(select(@e, p => p.tag == "bsc-stdlib-marker"));
+    if vector_ok && time_ok && found && !missing {
+        return 44213;
+    };
+    return 0;
+}
+
 fn main() {
     raw {
         scoreboard objectives add bsc.probe dummy;
@@ -472,5 +559,15 @@ fn main() {
     set_global_score("trait_probe_result", trait_computed);
     raw {
         execute store result score #trait_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.trait_probe_result;
+    };
+    let stdlib_computed = stdlib_probe_value();
+    set_global_score("stdlib_probe_result", stdlib_computed);
+    raw {
+        execute store result score #stdlib_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.stdlib_probe_result;
+    };
+    let phase2_computed = phase2_probe_value();
+    set_global_score("phase2_probe_result", phase2_computed);
+    raw {
+        execute store result score #phase2_result bsc.probe run scoreboard players get #__bs_global bs.probe.g.phase2_probe_result;
     };
 }

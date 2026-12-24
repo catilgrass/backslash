@@ -306,6 +306,322 @@ fn main() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
+#[allow(clippy::literal_string_with_formatting_args)]
+fn item_predicate_random_modules_compile_on_every_backend() {
+    let root = source(
+        "main.bsl",
+        r#"
+namespace app;
+use std.item;
+use std.predicate;
+use std.random;
+fn main() {
+    give_stack(@s, "minecraft:stick");
+    give_stack(@s, "minecraft:stick", 2);
+    give_custom(@s, "minecraft:stick", "{Probe:1b}");
+    give_custom(@s, "minecraft:stick", 2, "{Probe:1b}");
+    let plain = holding_item("minecraft:stick");
+    let custom = holding_custom("minecraft:stick", "{Probe:1b}");
+    let lucky = chance("0.25");
+}
+"#,
+    );
+    for (profile, version) in [
+        (ProfileId::V1_20_1, "1.20.1"),
+        (ProfileId::V1_20_2, "1.20.2"),
+        (ProfileId::V1_20_3, "1.20.3"),
+        (ProfileId::V1_20_3, "1.20.4"),
+        (ProfileId::V1_20_5, "1.20.5"),
+        (ProfileId::V1_20_5, "1.20.6"),
+        (ProfileId::V1_21, "1.21"),
+        (ProfileId::V1_21, "1.21.1"),
+    ] {
+        let options = CompileOptions {
+            profile,
+            target_version: Some(version),
+            ..CompileOptions::default()
+        };
+        let output = compile_source_modules_with_options(&root, &[], options);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{version}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.as_ref().expect("pack should be emitted");
+        let modern = matches!(profile, ProfileId::V1_20_5 | ProfileId::V1_21);
+        let custom_stack = if modern {
+            "give @s minecraft:stick[minecraft:custom_data={Probe:1b}] 1"
+        } else {
+            "give @s minecraft:stick{Probe:1b} 1"
+        };
+        assert!(
+            pack.files
+                .iter()
+                .any(|artifact| artifact.contents.lines().any(|line| line == custom_stack)),
+            "{version}: missing `{custom_stack}`"
+        );
+        let custom_predicate = if modern {
+            r#""predicates":{"minecraft:custom_data":"{Probe:1b}"}"#
+        } else {
+            r#""nbt":"{Probe:1b}""#
+        };
+        assert!(
+            pack.files
+                .iter()
+                .any(|artifact| artifact.contents.contains(custom_predicate)),
+            "{version}: missing predicate fragment `{custom_predicate}`"
+        );
+        assert!(
+            pack.files.iter().any(|artifact| artifact
+                .contents
+                .contains(r#"{"condition":"minecraft:random_chance","chance":0.25}"#)),
+            "{version}: missing random chance predicate"
+        );
+        assert!(
+            !pack
+                .files
+                .iter()
+                .any(|artifact| artifact.path.starts_with("data/std/")),
+            "{version}: standard modules must not emit a public std namespace"
+        );
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn command_modules_compile_on_every_backend() {
+    let root = source(
+        "main.bsl",
+        r#"
+namespace app;
+use std.entity;
+use std.team;
+use std.effect;
+use std.particle;
+use std.sound;
+use std.world;
+fn main() {
+    tag_add(@a, "marked");
+    tag_remove(@a, "marked");
+    teleport_to(@a, @s);
+    teleport_to_position(@a, 1, 2, 3);
+    kill_entity(@e);
+    ensure("red");
+    join("red", @a);
+    leave(@a);
+    set_collision_rule("red", "always");
+    show_friendly_invisibles("red");
+    hide_friendly_invisibles("red");
+    give(@a, "minecraft:speed", 30, 1);
+    give_hidden(@a, "minecraft:speed", INFINITE, 0);
+    clear(@a, "minecraft:speed");
+    clear_all(@a);
+    spawn_here("minecraft:portal", 10);
+    spawn_at("minecraft:portal", "~ ~1 ~", 5);
+    spawn_area("minecraft:portal", "~ ~1 ~", "0.5 1 0.5", "0.2", 70);
+    play_at(@a, "minecraft:entity.player.levelup", "master", "~ ~ ~", "1", "1");
+    play_at_here(@a, "minecraft:entity.player.levelup", "master", "1", "1");
+    stop(@a, "minecraft:entity.player.levelup");
+    stop_all(@a);
+    set_block(1, 2, 3, "minecraft:stone");
+    fill(1, 2, 3, 4, 5, 6, "minecraft:stone");
+    set_time("day");
+    set_weather("clear");
+}
+"#,
+    );
+    let expected_commands = [
+        "tag @a add marked",
+        "tag @a remove marked",
+        "tp @a @s",
+        "tp @a 1 2 3",
+        "kill @e",
+        "team add red",
+        "team modify red collisionRule never",
+        "team join red @a",
+        "team leave @a",
+        "team modify red collisionRule always",
+        "team modify red seeFriendlyInvisibles true",
+        "team modify red seeFriendlyInvisibles false",
+        "effect give @a minecraft:speed 30 1",
+        "effect give @a minecraft:speed 1000000 0 true",
+        "effect clear @a minecraft:speed",
+        "effect clear @a",
+        "particle minecraft:portal ~ ~ ~ 0 0 0 0 10",
+        "particle minecraft:portal ~ ~1 ~ 0 0 0 0 5",
+        "particle minecraft:portal ~ ~1 ~ 0.5 1 0.5 0.2 70",
+        "playsound minecraft:entity.player.levelup master @a ~ ~ ~ 1 1",
+        "stopsound @a * minecraft:entity.player.levelup",
+        "stopsound @a",
+        "setblock 1 2 3 minecraft:stone",
+        "fill 1 2 3 4 5 6 minecraft:stone",
+        "time set day",
+        "weather clear",
+    ];
+    for (profile, version) in [
+        (ProfileId::V1_20_1, "1.20.1"),
+        (ProfileId::V1_20_2, "1.20.2"),
+        (ProfileId::V1_20_3, "1.20.3"),
+        (ProfileId::V1_20_3, "1.20.4"),
+        (ProfileId::V1_20_5, "1.20.5"),
+        (ProfileId::V1_20_5, "1.20.6"),
+        (ProfileId::V1_21, "1.21"),
+        (ProfileId::V1_21, "1.21.1"),
+    ] {
+        let options = CompileOptions {
+            profile,
+            target_version: Some(version),
+            ..CompileOptions::default()
+        };
+        let output = compile_source_modules_with_options(&root, &[], options);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{version}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.as_ref().expect("pack should be emitted");
+        for command in expected_commands {
+            assert!(
+                pack.files
+                    .iter()
+                    .any(|artifact| artifact.contents.lines().any(|line| line == command)),
+                "{version}: missing command `{command}`"
+            );
+        }
+        assert!(
+            !pack
+                .files
+                .iter()
+                .any(|artifact| artifact.path.starts_with("data/std/")),
+            "{version}: standard modules must not emit a public std namespace"
+        );
+    }
+}
+
+#[test]
+fn math_and_array_helpers_compile_on_every_backend() {
+    let root = source(
+        "main.bsl",
+        r#"
+namespace app;
+use std.math;
+use std.array;
+fn main() {
+    let numbers: Array<Int> = [3, -1, 4, 1, 5];
+    let ordered = array_sorted_ascending(numbers);
+    let descending = array_sorted_descending(numbers);
+    let reversed = array_reverse(numbers);
+    let total = array_sum(ordered) + array_min(numbers) + array_max(numbers);
+    let found = array_index_of(numbers, 4);
+    let present = array_contains(numbers, 5);
+    let flags: Array<Bool> = [true, false];
+    let flags_present = array_contains(flags, false);
+    let math = abs(-7) + min(2, 9) + max(2, 9) + clamp(total, 0, 10) + sign(-5) + gcd(12, 18) + pow(2, 10) + isqrt(1000);
+}
+"#,
+    );
+    for (profile, version) in [
+        (ProfileId::V1_20_1, "1.20.1"),
+        (ProfileId::V1_20_2, "1.20.2"),
+        (ProfileId::V1_20_3, "1.20.3"),
+        (ProfileId::V1_20_3, "1.20.4"),
+        (ProfileId::V1_20_5, "1.20.5"),
+        (ProfileId::V1_20_5, "1.20.6"),
+        (ProfileId::V1_21, "1.21"),
+        (ProfileId::V1_21, "1.21.1"),
+    ] {
+        let options = CompileOptions {
+            profile,
+            target_version: Some(version),
+            ..CompileOptions::default()
+        };
+        let output = compile_source_modules_with_options(&root, &[], options);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{version}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.as_ref().expect("pack should be emitted");
+        assert!(
+            pack.files
+                .iter()
+                .any(|artifact| artifact.path.ends_with("/main.mcfunction")),
+            "{version}: {:?}",
+            pack.files
+                .iter()
+                .map(|artifact| artifact.path.as_str())
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !pack
+                .files
+                .iter()
+                .any(|artifact| artifact.path.starts_with("data/std/")),
+            "{version}: standard modules must not emit a public std namespace"
+        );
+    }
+}
+
+#[test]
+fn position_time_and_query_helpers_compile_on_every_backend() {
+    let root = source(
+        "main.bsl",
+        r#"
+namespace app;
+use std.position;
+use std.time;
+use std.query;
+fn main() {
+    let here: Vector3 = position();
+    let other = Vector3 { x: 4, y: -1, z: 2 };
+    let sum = here.add(other);
+    let diff = sum.sub(other);
+    let scaled = diff.scale(2);
+    let squared = scaled.distance_squared(other);
+    let manhattan = scaled.manhattan_distance(other);
+    let ticks = TICK + SECOND + MINUTE + HOUR + DAY_CYCLE;
+    let start = game_time();
+    let elapsed = elapsed_since(start);
+    let done = has_elapsed(start, SECOND);
+    let deadline = deadline_after(SECOND);
+    let reached = deadline_reached(deadline);
+    let present = exists(@a);
+}
+"#,
+    );
+    for (profile, version) in [
+        (ProfileId::V1_20_1, "1.20.1"),
+        (ProfileId::V1_20_2, "1.20.2"),
+        (ProfileId::V1_20_3, "1.20.3"),
+        (ProfileId::V1_20_3, "1.20.4"),
+        (ProfileId::V1_20_5, "1.20.5"),
+        (ProfileId::V1_20_5, "1.20.6"),
+        (ProfileId::V1_21, "1.21"),
+        (ProfileId::V1_21, "1.21.1"),
+    ] {
+        let options = CompileOptions {
+            profile,
+            target_version: Some(version),
+            ..CompileOptions::default()
+        };
+        let output = compile_source_modules_with_options(&root, &[], options);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{version}: {:?}",
+            output.diagnostics
+        );
+        let pack = output.pack.as_ref().expect("pack should be emitted");
+        assert!(
+            pack.files
+                .iter()
+                .any(|artifact| artifact.path.ends_with("/main.mcfunction")),
+            "{version}: missing main function"
+        );
+    }
+}
+
+#[test]
 fn position_module_compiles_runtime_coordinates_and_round_trips_ir() {
     let root = source(
         "main.bsl",

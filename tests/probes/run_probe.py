@@ -58,6 +58,8 @@ EXPECTED_SCORES = {
     "position_result": 1,
     "generic_result": 1,
     "trait_result": 149,
+    "stdlib_result": 67421,
+    "phase2_result": 44213,
 }
 RECURSION_EXPECTED_SCORES = {
     "recursion_direct": 120,

@@ -399,6 +399,285 @@ fn standard_exports_conflict_with_local_declarations() {
     );
 }
 
+#[test]
+fn math_and_array_modules_export_helpers_on_every_backend() {
+    let root = source(
+        "main.bsl",
+        r"
+namespace app;
+use std.math;
+use std.array;
+fn main() {
+    let numbers: Array<Int> = [3, 1, 2];
+    let ordered = array_sorted_ascending(numbers);
+    let total = array_sum(ordered) + clamp(gcd(12, 18), 0, 10) + pow(2, 3) + isqrt(9);
+    let present = array_contains(numbers, 2);
+    let index = array_index_of(numbers, 1);
+}
+",
+    );
+    for version in [
+        "1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.20.5", "1.20.6", "1.21", "1.21.1",
+    ] {
+        let resolution = resolve_modules(version, &root, &[]);
+        assert!(
+            resolution.diagnostics.is_empty(),
+            "{version}: {:?}",
+            resolution.diagnostics
+        );
+        let ids = module_ids(&resolution);
+        assert!(ids.contains(&"std.math".to_owned()), "{version}: {ids:?}");
+        assert!(ids.contains(&"std.array".to_owned()), "{version}: {ids:?}");
+    }
+    let math = resolution_modules(&root, "std.math");
+    for name in ["abs", "min", "max", "clamp", "sign", "gcd", "pow", "isqrt"] {
+        assert!(
+            math.contains(name),
+            "std.math should export `{name}`: {math:?}"
+        );
+    }
+    let array = resolution_modules(&root, "std.array");
+    for name in [
+        "array_sum",
+        "array_min",
+        "array_max",
+        "array_contains",
+        "array_index_of",
+        "array_reverse",
+        "array_sorted_ascending",
+        "array_sorted_descending",
+    ] {
+        assert!(
+            array.contains(name),
+            "std.array should export `{name}`: {array:?}"
+        );
+    }
+}
+
+#[test]
+fn position_time_and_query_modules_export_helpers_on_every_backend() {
+    let root = source(
+        "main.bsl",
+        r"
+namespace app;
+use std.position;
+use std.time;
+use std.query;
+fn main() {
+    let here: Vector3 = position();
+    let moved = here.add(Vector3 { x: 1, y: 2, z: 3 });
+    let ticks = TICK + SECOND + MINUTE + HOUR + DAY_CYCLE;
+    let elapsed = elapsed_since(game_time());
+    let ready = has_elapsed(game_time(), SECOND);
+    let deadline = deadline_after(SECOND);
+    let reached = deadline_reached(deadline);
+    let present = exists(@a);
+}
+",
+    );
+    for version in [
+        "1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.20.5", "1.20.6", "1.21", "1.21.1",
+    ] {
+        let resolution = resolve_modules(version, &root, &[]);
+        assert!(
+            resolution.diagnostics.is_empty(),
+            "{version}: {:?}",
+            resolution.diagnostics
+        );
+        let ids = module_ids(&resolution);
+        assert!(
+            ids.contains(&"std.position".to_owned()),
+            "{version}: {ids:?}"
+        );
+        assert!(ids.contains(&"std.time".to_owned()), "{version}: {ids:?}");
+        assert!(ids.contains(&"std.query".to_owned()), "{version}: {ids:?}");
+    }
+    let time = resolution_modules(&root, "std.time");
+    for name in [
+        "TICK",
+        "SECOND",
+        "MINUTE",
+        "HOUR",
+        "DAY_CYCLE",
+        "elapsed_since",
+        "has_elapsed",
+        "deadline_after",
+        "deadline_reached",
+    ] {
+        assert!(
+            time.contains(name),
+            "std.time should export `{name}`: {time:?}"
+        );
+    }
+    let query = resolution_modules(&root, "std.query");
+    assert!(
+        query.contains("exists"),
+        "std.query should export `exists`: {query:?}"
+    );
+}
+
+#[test]
+fn command_modules_export_helpers_on_every_backend() {
+    let root = source(
+        "main.bsl",
+        r#"
+namespace app;
+use std.entity;
+use std.team;
+use std.effect;
+use std.particle;
+use std.sound;
+use std.world;
+fn main() {
+    tag_add(@a, "marked");
+    ensure("red");
+    give(@a, "minecraft:speed", 30, 1);
+    spawn_here("minecraft:portal", 10);
+    play_at(@a, "minecraft:entity.player.levelup", "master", "~ ~ ~", "1", "1");
+    set_block(1, 2, 3, "minecraft:stone");
+}
+"#,
+    );
+    for version in [
+        "1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.20.5", "1.20.6", "1.21", "1.21.1",
+    ] {
+        let resolution = resolve_modules(version, &root, &[]);
+        assert!(
+            resolution.diagnostics.is_empty(),
+            "{version}: {:?}",
+            resolution.diagnostics
+        );
+        let ids = module_ids(&resolution);
+        for module in [
+            "std.entity",
+            "std.team",
+            "std.effect",
+            "std.particle",
+            "std.sound",
+            "std.world",
+        ] {
+            assert!(
+                ids.contains(&module.to_owned()),
+                "{version}: missing {module}: {ids:?}"
+            );
+        }
+    }
+    let expected: [(&str, &[&str]); 6] = [
+        (
+            "std.entity",
+            &[
+                "tag_add",
+                "tag_remove",
+                "teleport_to",
+                "teleport_to_position",
+                "kill_entity",
+            ],
+        ),
+        (
+            "std.team",
+            &[
+                "ensure",
+                "join",
+                "leave",
+                "set_collision_rule",
+                "show_friendly_invisibles",
+                "hide_friendly_invisibles",
+            ],
+        ),
+        (
+            "std.effect",
+            &["INFINITE", "give", "give_hidden", "clear", "clear_all"],
+        ),
+        ("std.particle", &["spawn_here", "spawn_at", "spawn_area"]),
+        (
+            "std.sound",
+            &["play_at", "play_at_here", "stop", "stop_all"],
+        ),
+        (
+            "std.world",
+            &["set_block", "fill", "set_time", "set_weather"],
+        ),
+    ];
+    for (module, names) in expected {
+        let exports = resolution_modules(&root, module);
+        for name in names {
+            assert!(
+                exports.contains(*name),
+                "{module} should export `{name}`: {exports:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[allow(clippy::literal_string_with_formatting_args)]
+fn item_predicate_random_modules_export_helpers_on_every_backend() {
+    let root = source(
+        "main.bsl",
+        r#"
+namespace app;
+use std.item;
+use std.predicate;
+use std.random;
+fn main() {
+    give_stack(@s, "minecraft:stick");
+    give_stack(@s, "minecraft:stick", 2);
+    give_custom(@s, "minecraft:stick", "{Probe:1b}");
+    give_custom(@s, "minecraft:stick", 2, "{Probe:1b}");
+    let plain = holding_item("minecraft:stick");
+    let custom = holding_custom("minecraft:stick", "{Probe:1b}");
+    let lucky = chance("0.25");
+}
+"#,
+    );
+    for version in [
+        "1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.20.5", "1.20.6", "1.21", "1.21.1",
+    ] {
+        let resolution = resolve_modules(version, &root, &[]);
+        assert!(
+            resolution.diagnostics.is_empty(),
+            "{version}: {:?}",
+            resolution.diagnostics
+        );
+        let ids = module_ids(&resolution);
+        for module in ["std.item", "std.predicate", "std.random"] {
+            assert!(
+                ids.contains(&module.to_owned()),
+                "{version}: missing {module}: {ids:?}"
+            );
+        }
+    }
+    for (module, names) in [
+        ("std.item", vec!["give_stack", "give_custom"]),
+        ("std.predicate", vec!["holding_item", "holding_custom"]),
+        ("std.random", vec!["chance"]),
+    ] {
+        let exports = resolution_modules(&root, module);
+        for name in names {
+            assert!(
+                exports.contains(name),
+                "{module} should export `{name}`: {exports:?}"
+            );
+        }
+    }
+}
+
+fn resolution_modules(root: &ModuleSource, module_id: &str) -> std::collections::BTreeSet<String> {
+    let resolution = resolve_modules("1.20.1", root, &[]);
+    assert!(
+        resolution.diagnostics.is_empty(),
+        "{:?}",
+        resolution.diagnostics
+    );
+    resolution
+        .modules
+        .iter()
+        .find(|module| module.id.to_string() == module_id)
+        .unwrap_or_else(|| panic!("{module_id} must be loaded"))
+        .exports
+        .clone()
+}
+
 fn module_constant_expr(
     target: &str,
     root: &ModuleSource,

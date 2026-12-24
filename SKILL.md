@@ -125,7 +125,7 @@ Important differences from Rust:
 ## Program structure
 
 - A source file begins with one `namespace` declaration. Namespaces use lowercase letters, digits, `_`, or `-` and start with a lowercase letter or `_`. The namespace becomes the data-pack namespace for that file's declarations and the prefix in `/function <namespace>:name`. Different modules in one compilation may use different namespaces; the root namespace remains the pack entry.
-- `use` declarations come before the `const`, `enum`, `struct`, `trait`, `impl`, `fn`, `async fn`, `pub fn`, and `hook` items. They can import `std.exe`, `std.time`, `std.position`, `std.anchor`, a generated `std.minecraft_*` module, or any included user module, including one in another namespace. See Source modules.
+- `use` declarations come before the `const`, `enum`, `struct`, `trait`, `impl`, `fn`, `async fn`, `pub fn`, and `hook` items. They can import `std.exe`, `std.time`, `std.position`, `std.math`, `std.array`, `std.query`, `std.entity`, `std.team`, `std.effect`, `std.particle`, `std.sound`, `std.world`, `std.item`, `std.predicate`, `std.random`, `std.anchor`, a generated `std.minecraft_*` module, or any included user module, including one in another namespace. See Source modules.
 - Then come any number of `const`, `enum`, `struct`, `trait`, `impl`, `fn`, `async fn`, `pub fn`, and `hook` items. `export name;` statements can appear anywhere among top-level items, including before `use`. `hook` is allowed only in the root source. Declaration order does not matter after the imports.
 - Exactly one `fn main()` or `async fn main()` is required in the root source. It has no parameters and no return value. It can be empty. Included module files must not declare `main`.
 - `fn`, `enum`, `struct`, `trait`, `impl`, `export`, and `hook` are top-level items and cannot be nested. User functions can call functions in the same file and, through imports or fully qualified names, functions exported by other included modules, including modules in other namespaces. Included files are modules, not separate programs.
@@ -159,18 +159,156 @@ Standard-library imports are file-local. An included module that uses `tellraw` 
 
 ### Position module
 
-`std.position` exports `struct Vector3 { x: Int, y: Int, z: Int }` and `fn position() -> Vector3`, which returns the floor of the current execution position on each axis. Use it after `use std.position;`:
+`std.position` exports `struct Vector3 { x: Int, y: Int, z: Int }` and `fn position() -> Vector3`, which returns the floor of the current execution position on each axis. `Vector3` methods are `add(other)`, `sub(other)`, `scale(factor)`, `distance_squared(other)`, and `manhattan_distance(other)`. Arithmetic follows 32-bit score semantics, including wrapping overflow; `distance_squared` also wraps when a coordinate difference exceeds 46340 in absolute value because the squared term no longer fits in 32 bits. Use it after `use std.position;`:
 
 ```bsl
 use std.position;
 fn main() {
     let here: Vector3 = position();
+    let origin = Vector3 { x: 0, y: 0, z: 0 };
     let copy = Vector3 { x: here.x, y: here.y, z: here.z };
-    let sum = copy.x + copy.y + copy.z;
+    let doubled = copy.scale(2);
+    let moved = doubled.add(Vector3 { x: 1, y: 0, z: -1 });
+    let offset = moved.sub(here);
+    let sum = offset.x + offset.y + offset.z;
+    let squared = here.distance_squared(origin);
+    let manhattan = here.manhattan_distance(origin);
 }
 ```
 
 Without the import, write the qualified names directly: `let here: std.position.Vector3 = std.position.position();`. The `position_int("x" | "y" | "z")` query remains available as a language-level expression and needs no import.
+
+### Math module
+
+`std.math` exports runtime `Int` helpers: `abs(value)`, `min(left, right)`, `max(left, right)`, `clamp(value, low, high)`, `sign(value)`, `gcd(left, right)`, `pow(base, exponent)`, and `isqrt(value)`. `clamp` requires `low <= high`. `pow` raises to a non-negative exponent and returns 0 for a negative exponent. `isqrt` returns the floor of the square root and returns 0 for negative input. `gcd` uses the absolute values and returns 0 for `gcd(0, 0)`. Arithmetic follows 32-bit score semantics, including wrapping overflow; values whose absolute value is not representable are undefined for `gcd`. Integer `/` and `%` already use floor division and floor remainder, so no separate floor helpers exist.
+
+```bsl
+namespace mathdemo;
+use std.math;
+fn main() {
+    let limited = clamp(12, 0, 10);
+    let divisor = gcd(12, 18);
+    let power = pow(2, 10);
+    let root = isqrt(1000);
+}
+```
+
+### Array module
+
+`std.array` exports free functions over arrays. Arrays keep value semantics, so every function returns a new array and never changes its argument. `array_sum(values)`, `array_min(values)`, and `array_max(values)` take `Array<Int>`; empty input returns 0. `array_reverse(values)`, `array_sorted_ascending(values)`, and `array_sorted_descending(values)` take `Array<Int>` and return a new `Array<Int>`. `array_contains(values, target)` returns `Bool` and `array_index_of(values, target)` returns the first index or -1; both are generic over element type and require a type that supports `==`, such as `Int`, `Bool`, a unit enum, a struct, or an array.
+
+```bsl
+namespace arraydemo;
+use std.array;
+fn main() {
+    let numbers: Array<Int> = [3, 1, 4, 1, 5];
+    let ordered = array_sorted_ascending(numbers);
+    let total = array_sum(ordered);
+    let found = array_contains(numbers, 4);
+    let index = array_index_of(numbers, 1);
+}
+```
+
+### Time module
+
+`std.time` exports tick constants `TICK = 1`, `SECOND = 20`, `MINUTE = 1200`, `HOUR = 72000`, and `DAY_CYCLE = 24000` (one day and night cycle). It also exports runtime deadline helpers built on `game_time()`: `elapsed_since(start) -> Int` returns the ticks since `start`, `has_elapsed(start, duration) -> Bool` reports whether `duration` ticks have passed, `deadline_after(duration) -> Int` returns the game time after `duration` ticks, and `deadline_reached(deadline) -> Bool` reports whether the current game time has reached `deadline`. The module is also the import that unlocks `wait(ticks)` and `wait_until(condition)` in async functions.
+
+```bsl
+namespace timedemo;
+use std.time;
+fn main() {
+    let start = game_time();
+    let deadline = deadline_after(MINUTE);
+    let late = has_elapsed(start, SECOND);
+    let ready = deadline_reached(deadline);
+}
+```
+
+### Query module
+
+`std.query` exports `exists(selector) -> Bool`, a template over `entity_count(selector)` that returns true when the selector matches at least one entity. The selector is a compile-time argument, so use a selector literal, `select(...)`, a selector constant, or a hook entity binding.
+
+```bsl
+namespace querydemo;
+use std.query;
+fn main() {
+    let any_player = exists(@a);
+    let any_tagged = exists(select(@e, p => p.tag == "marked"));
+}
+```
+
+### Command wrapper modules
+
+These modules provide typed templates over the `mc_*` command wrappers. Every argument is compile-time: selectors are selector literals, `select(...)`, selector constants, `self`, or hook bindings; integer coordinates and counts are `const Int`; text arguments are string or compile-time text values. Runtime locals and runtime query results cannot be passed. Wrapper text is validated by the command wrapper rules, not the full Minecraft grammar, so use identifiers, effect names, particle names, block strings, and values valid for the selected backend.
+
+- `std.entity`: `tag_add(target, tag)`, `tag_remove(target, tag)`, `teleport_to(target, destination)`, `teleport_to_position(target, x, y, z)`, and `kill_entity(target)`. `destination` is a selector; `x`, `y`, and `z` are absolute `const Int` coordinates.
+- `std.team`: `ensure(name)` adds the team when missing and sets `collisionRule never` and `seeFriendlyInvisibles false`; `join(name, target)` and `leave(target)` manage membership; `set_collision_rule(name, rule)` accepts `always`, `never`, `pushOtherTeams`, or `pushOwnTeam`; `show_friendly_invisibles(name)` and `hide_friendly_invisibles(name)` toggle friendly invisibility.
+- `std.effect`: `INFINITE` is `1000000`; `give(target, effect, seconds, amplifier)` and `give_hidden(target, effect, seconds, amplifier)` apply an effect (`seconds` and `amplifier` are `const Int`); `clear(target, effect)` clears one effect and `clear_all(target)` clears every effect.
+- `std.particle`: `spawn_here(name, count)`, `spawn_at(name, pos, count)`, and `spawn_area(name, pos, delta, speed, count)`. `name`, `pos`, `delta`, and `speed` are compile-time text, for example `"minecraft:portal"`, `"~ ~1 ~"`, `"0.5 1 0.5"`, and `"0.2"`; `count` is `const Int`.
+- `std.sound`: `play_at(target, sound, source, pos, volume, pitch)`, `play_at_here(target, sound, source, volume, pitch)`, `stop(target, sound)`, and `stop_all(target)`. `source`, `pos`, `volume`, and `pitch` are compile-time text, for example `"master"`, `"~ ~ ~"`, `"1"`, and `"0.8"`.
+- `std.world`: `set_block(x, y, z, block)` and `fill(x1, y1, z1, x2, y2, z2, block)` use absolute `const Int` coordinates and a compile-time block string; `set_time(value)` accepts `"day"`, `"night"`, or tick text; `set_weather(kind)` accepts `"clear"`, `"rain"`, or `"thunder"`.
+
+```bsl
+namespace commanddemo;
+use std.entity;
+use std.team;
+use std.effect;
+use std.particle;
+use std.sound;
+use std.world;
+fn main() {
+    tag_add(@a, "marked");
+    ensure("red");
+    join("red", @a);
+    give(@a, "minecraft:speed", 30, 1);
+    give_hidden(@a, "minecraft:speed", INFINITE, 0);
+    spawn_area("minecraft:portal", "~ ~1 ~", "0.5 1 0.5", "0.2", 70);
+    play_at_here(@a, "minecraft:entity.player.levelup", "master", "1", "1");
+    set_block(1, 64, 1, "minecraft:stone");
+    set_weather("clear");
+}
+```
+
+### Item module
+
+`std.item` builds item stack arguments for item commands. `give_stack(target, stack)` and `give_stack(target, stack, count)` pass a complete target-valid item argument with count 1 or a compile-time `Int` count. `give_custom(target, item, data)` and `give_custom(target, item, count, data)` add custom data `data` to the item `item`; `data` is compile-time text holding an NBT compound such as `"{Probe:1b}"`. On 1.20.1 through 1.20.4 the generated stack uses the NBT suffix form `item{data}`; on 1.20.5 and later it uses the data component form `item[minecraft:custom_data=data]`. All arguments are compile-time.
+
+```bsl
+namespace itemdemo;
+use std.item;
+fn main() {
+    give_custom(@s, "minecraft:stick", "{Wand:1b}");
+    give_custom(@s, "minecraft:stick", 2, "{Wand:1b}");
+    give_stack(@s, "minecraft:stick", 1);
+}
+```
+
+### Predicate module
+
+`std.predicate` builds entity predicates for the current entity's main hand and returns `Bool`. `holding_item(item)` matches when the main hand holds `item`. `holding_custom(item, data)` additionally requires the custom data compound `data` such as `"{Probe:1b}"`. On 1.20.1 through 1.20.4 the predicate uses the item `nbt` field; on 1.20.5 and later it uses `predicates` with `minecraft:custom_data`. The item and data text must be valid JSON string content for the selected backend, and `predicate_matches` validates the assembled JSON at compile time. Runtime predicate behavior still follows the selected backend.
+
+```bsl
+namespace predicatedemo;
+use std.predicate;
+fn main() {
+    let plain = holding_item("minecraft:stick");
+    let wand = holding_custom("minecraft:stick", "{Wand:1b}");
+}
+```
+
+### Random module
+
+`std.random` exports `chance(probability) -> Bool`, where `probability` is compile-time text holding a JSON number from 0 through 1, for example `"0.25"`. Each call evaluates a `minecraft:random_chance` predicate. There is no integer-range random helper: the `random` command is not exposed by the command wrappers, and selectors have no `sort` or `limit` support.
+
+```bsl
+namespace randomdemo;
+use std.random;
+fn main() {
+    if chance("0.25") {
+        let lucky = 1;
+    };
+}
+```
 
 ### Vanilla constant modules
 
@@ -666,7 +804,7 @@ fn main() {
 - `spawn f(args)` starts `f` immediately in the current task chain until its first suspension or completion and returns a `Task<T>` handle, where `T` is the async function's return type (a `Void` async function produces a `Task` handle). The task may already be complete when `spawn` returns. `spawn` is allowed in synchronous and async functions, methods, hooks, and `main`, but not in an `execute` block or a template body.
 - `Task<T>` is a built-in type and needs no import. Handles can be copied, stored in locals, structs, and arrays, and passed to functions; copies share one task identity. `Task` handles and aggregates containing them do not support `==` or `!=`. `await handle` waits until the task completes and returns its result; awaiting an already completed task again returns the same result. A completed result and task frames are released when the last handle is dropped.
 - `handle.cancel();` requests cooperative cancellation of a running or suspended task. Cancellation takes effect at the task's next suspension point (`await` or a wait); a running synchronous segment is not interrupted. Cancelling a completed or already cancelled task does nothing.
-- `await wait(<compile-time ticks>);` or `await std.time.wait(<compile-time ticks>);` suspends the current async function for 1 through 1,000,000 game ticks. The unqualified spelling requires `use std.time;`; the fully qualified spelling loads the standard module automatically. `std.time` provides `TICK` (1) and `SECOND` (20). `await wait_until(<Bool expression>);` suspends until the condition first evaluates to true. The condition is a runtime `Bool` expression reevaluated on every tick and may call functions or read runtime values. Both `wait` and `wait_until` require the standard library (`use std.time;` or a fully qualified `std.time` call) and are unavailable under `--no-std`; `spawn`, `await`, `Task<T>`, and `Bool` remain available under `--no-std`.
+- `await wait(<compile-time ticks>);` or `await std.time.wait(<compile-time ticks>);` suspends the current async function for 1 through 1,000,000 game ticks. The unqualified spelling requires `use std.time;`; the fully qualified spelling loads the standard module automatically. `std.time` provides `TICK` (1), `SECOND` (20), `MINUTE` (1200), `HOUR` (72000), and `DAY_CYCLE` (24000) plus runtime deadline helpers. `await wait_until(<Bool expression>);` suspends until the condition first evaluates to true. The condition is a runtime `Bool` expression reevaluated on every tick and may call functions or read runtime values. Both `wait` and `wait_until` require the standard library (`use std.time;` or a fully qualified `std.time` call) and are unavailable under `--no-std`; `spawn`, `await`, `Task<T>`, and `Bool` remain available under `--no-std`.
 - A synchronous hook or `main` can call `spawn`, and an async function can be called from a hook with `spawn`, but hook bodies themselves cannot use `await` or be declared `async`. An `execute` block can call only synchronous functions: it cannot contain `await`, `spawn`, or a call to an async function.
 - Async scheduling uses a generated tick phase that runs before user tick hooks and is omitted when the program has no async functions or tasks. When a tick makes a wait or task ready, it resumes in that same tick: the active `main` resumes first, then ready tasks in ascending spawn slot order. Readiness is snapshotted at the start of the scheduling phase, so a task spawned or made ready during a tick resumes on the next tick, except for the immediate synchronous part of `spawn` itself. `spawn` captures the current execution context (executor, position, and dimension) and restores it whenever the task resumes; with no context it uses the default context. A pack load or `/reload` resets in-progress async state, spawned tasks, and the active task count; tasks do not persist across reloads.
 - `max_concurrent_tasks` (default 64) bounds active started spawn tasks; `main` and finished tasks whose results are still retained by handles do not count. Exceeding the limit reports the `task-limit` runtime failure. A runtime failure cancels the failing task chain and propagates cancellation to tasks waiting on it; a root failure reports `[bsc] runtime failure: <category>` once, and propagated cancellation is not reported again. `max_concurrent_tasks` is a compile option: set `"max_concurrent_tasks": <positive integer>` in `backslash.json` or pass `--max-concurrent-tasks <n>` to `check`, `build`, or direct compilation; CLI overrides config, and config overrides the default. `.bslir` compilation uses recorded limits unless overridden by CLI or, for `build`, `backslash.json`.
